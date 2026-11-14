@@ -1,0 +1,24 @@
+{
+  "name": "parallel",
+  "version": "0.1.0",
+  "main": "index.js",
+  "author": "HoundTek",
+  "contributors": [
+    {
+      "name": "Zhou Chenyu",
+      "email": "zhouc_yu@foxmail.com"
+    },
+    {
+      "name": "Frank Steven",
+      "email": "FrankStevenTool@outlook.com"
+    }
+  ],
+  "license": "MIT",
+  "dependencies": {
+    "@tauri-apps/cli": "^2.11.2",
+    "hound-tauri-build": "0.4.2",
+    "husky": "^9.1.7",
+    "jest": "30.5.2",
+    "three.js": "^0.77.1"
+  }
+}

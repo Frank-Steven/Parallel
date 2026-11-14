@@ -1,0 +1,17 @@
+# Rust build output
+target/
+
+# htb 交叉构建时临时复制的前端目录
+.htb-frontend-dist/
+
+# Tauri generated project files
+gen/
+
+# Generated platform icons (regenerate with `yarn icon`)
+icons/
+
+# Rust backup files
+*.rs.bk
+
+# Windows debug symbols
+*.pdb

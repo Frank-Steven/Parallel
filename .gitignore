@@ -1,0 +1,54 @@
+# Dependencies
+node_modules/
+
+# Build outputs
+dist/
+coverage
+release
+
+# Environment variables
+.env
+.env.local
+.env.*.local
+
+# Node.js
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.npm
+.yarn-integrity
+
+# Agent tooling artifacts
+.pi-subagents/
+.crush/
+
+# IDEs and editors
+.idea/
+*.swp
+*.swo
+*~
+
+# OS generated files
+.DS_Store
+.DS_Store?
+._/
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+
+# Logs
+logs/
+*.log
+
+# Temporary files
+*.tmp
+*.temp
+icons/temp/
+
+# Android signing key (DO NOT COMMIT)
+keys/
+*.jks
+*.keystore
+*.pkcs12
+debug.keystore
