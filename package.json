@@ -1,7 +1,8 @@
 {
   "name": "parallel",
   "version": "0.1.0",
-  "main": "index.js",
+  "private": true,
+  "type": "module",
   "author": "HoundTek",
   "contributors": [
     {
@@ -14,11 +15,24 @@
     }
   ],
   "license": "MIT",
+  "scripts": {
+    "dev": "node node_modules/vite/bin/vite.js",
+    "build": "node node_modules/vite/bin/vite.js build",
+    "preview": "node node_modules/vite/bin/vite.js preview",
+    "test": "node node_modules/vitest/vitest.mjs run",
+    "tauri": "tauri"
+  },
   "dependencies": {
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
     "@tauri-apps/cli": "^2.11.2",
+    "@types/node": "^26.6.6",
+    "@types/three": "^0.187.0",
     "hound-tauri-build": "0.4.2",
     "husky": "^9.1.7",
-    "jest": "30.5.2",
-    "three.js": "^0.77.1"
+    "typescript": "^7.0.2",
+    "vite": "^8.3.8",
+    "vitest": "^5.1.0"
   }
 }

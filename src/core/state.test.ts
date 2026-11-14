@@ -1,0 +1,90 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { Direction } from "./direction";
+import { parseLevel } from "./level";
+import { GameState } from "./state";
+import type { LevelData } from "./level";
+
+const intro1: LevelData = parseLevel(
+  JSON.parse(readFileSync(join(import.meta.dirname, "../../levels/intro/1.json"), "utf-8")),
+);
+
+describe("intro/1", () => {
+  it("两名角色同步移动", () => {
+    const state = GameState.fromLevel(intro1).step(Direction.South);
+    expect(state.entity("A")?.position).toEqual({ x: 1, y: 2 });
+    expect(state.entity("B")?.position).toEqual({ x: 3, y: 2 });
+  });
+
+  it("墙挡住角色", () => {
+    const state = GameState.fromLevel(intro1).step(Direction.West);
+    expect(state.entity("A")?.position).toEqual({ x: 1, y: 1 });
+    expect(state.entity("B")?.position).toEqual({ x: 3, y: 1 });
+  });
+
+  it("墙只挡住被挡的角色，其他角色照常移动", () => {
+    const level: LevelData = {
+      maps: [{ id: "1", tiles: ["WWWW", "W..W", "W.WW", "WWWW"] }],
+      objects: [
+        { type: "player", id: "A", position: { x: 1, y: 1 } },
+        { type: "player", id: "B", position: { x: 1, y: 2 } },
+      ],
+      conditions: [],
+    };
+    const state = GameState.fromLevel(level).step(Direction.East);
+    expect(state.entity("A")?.position).toEqual({ x: 2, y: 1 });
+    expect(state.entity("B")?.position).toEqual({ x: 1, y: 2 });
+  });
+
+  it("到达各自目标点后通关", () => {
+    let state = GameState.fromLevel(intro1);
+    expect(state.isSolved()).toBe(false);
+    for (let i = 0; i < 3; i++) state = state.step(Direction.South);
+    expect(state.entity("A")?.position).toEqual({ x: 1, y: 4 });
+    expect(state.isSolved()).toBe(true);
+  });
+});
+
+describe("箱子", () => {
+  const level: LevelData = {
+    maps: [{ id: "1", tiles: ["WWWWW", "W...W", "WWWWW"] }],
+    objects: [
+      { type: "player", id: "A", position: { x: 1, y: 1 } },
+      { type: "box", id: "c", position: { x: 2, y: 1 } },
+    ],
+    conditions: [],
+  };
+
+  it("角色推动箱子", () => {
+    const state = GameState.fromLevel(level).step(Direction.East);
+    expect(state.entity("A")?.position).toEqual({ x: 2, y: 1 });
+    expect(state.entity("c")?.position).toEqual({ x: 3, y: 1 });
+  });
+
+  it("箱子抵墙时整链不动", () => {
+    const state = GameState.fromLevel(level).step(Direction.East).step(Direction.East);
+    expect(state.entity("A")?.position).toEqual({ x: 2, y: 1 });
+    expect(state.entity("c")?.position).toEqual({ x: 3, y: 1 });
+  });
+});
+
+describe("阻塞传播", () => {
+  it("链条末端被挡时整链不动", () => {
+    const level: LevelData = {
+      maps: [{ id: "1", tiles: ["WWWWW", "W...W", "WWWWW"] }],
+      objects: [
+        { type: "player", id: "A", position: { x: 1, y: 1 } },
+        { type: "player", id: "B", position: { x: 3, y: 1 } },
+        { type: "box", id: "c", position: { x: 2, y: 1 } },
+      ],
+      conditions: [],
+    };
+    // B 向东撞墙不动 → 箱子的末位置 (3,1) 被不动的 B 占据 → 阻塞沿链条
+    // 反向传播，A 和箱子都不移动。
+    const state = GameState.fromLevel(level).step(Direction.East);
+    expect(state.entity("A")?.position).toEqual({ x: 1, y: 1 });
+    expect(state.entity("B")?.position).toEqual({ x: 3, y: 1 });
+    expect(state.entity("c")?.position).toEqual({ x: 2, y: 1 });
+  });
+});

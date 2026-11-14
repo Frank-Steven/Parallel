@@ -2,9 +2,10 @@
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "parallel",
   "version": "0.1.0",
-  "identifier": "com.hound.whiteboard",
+  "identifier": "com.houndtek.parallel",
   "build": {
-    "frontendDist": "../src",
+    "frontendDist": "../dist",
+    "devUrl": "http://localhost:5173",
     "beforeDevCommand": "yarn dev",
     "beforeBuildCommand": "yarn build"
   },
