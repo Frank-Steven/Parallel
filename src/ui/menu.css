@@ -148,6 +148,58 @@
   opacity: 0.45;
 }
 
+/* 多行说明文字（存档信息），避免长文溢出块 */
+.multiline {
+  white-space: pre-line;
+  text-align: center;
+  line-height: 1.8;
+}
+
+/* 键位绑定按钮：行内小块样式，三态区分（悬停/捕获中/普通） */
+.key-binding {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  pointer-events: auto;
+  padding: 4px 0;
+  background: #161a2e;
+  border: 1px solid #2a3052;
+  border-radius: 6px;
+  color: #e8ecff;
+  font-size: 13px;
+  font-weight: 300;
+  letter-spacing: 0.2em;
+  text-indent: 0.2em;
+  cursor: pointer;
+  transition:
+    color 0.15s,
+    border-color 0.15s,
+    box-shadow 0.15s;
+}
+
+.key-binding:hover:not(:disabled),
+.key-binding.kb-focus:not(:disabled) {
+  color: #ffd166;
+  border-color: #ffd166;
+  box-shadow: 0 0 12px rgba(255, 209, 102, 0.25);
+}
+
+.key-binding.capturing {
+  color: #ffd166;
+  border-color: #ffd166;
+  animation: key-capture-pulse 0.9s ease-in-out infinite;
+}
+
+.key-binding:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+@keyframes key-capture-pulse {
+  50% {
+    box-shadow: 0 0 16px rgba(255, 209, 102, 0.55);
+  }
+}
+
 .menu-toast {
   position: absolute;
   bottom: 12%;
@@ -157,4 +209,54 @@
   letter-spacing: 0.25em;
   opacity: 0.7;
   transition: opacity 0.6s;
+}
+
+/* 关卡内 HUD：关卡名与可直接点击的按钮（标注快捷键） */
+.level-hud {
+  position: absolute;
+  top: 18px;
+  left: 0;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 24px;
+}
+
+.level-name {
+  font-size: 15px;
+  font-weight: 300;
+  letter-spacing: 0.4em;
+  text-indent: 0.4em;
+  opacity: 0.8;
+}
+
+.level-buttons {
+  position: absolute;
+  right: 24px;
+  display: flex;
+  gap: 10px;
+}
+
+.level-button {
+  pointer-events: auto;
+  cursor: pointer;
+  color: #e8ecff;
+  background: rgba(11, 14, 26, 0.55);
+  border: 1px solid rgba(232, 236, 255, 0.35);
+  border-radius: 6px;
+  padding: 5px 12px;
+  font-size: 12px;
+  font-family: inherit;
+  letter-spacing: 0.15em;
+  transition:
+    border-color 0.15s,
+    color 0.15s,
+    box-shadow 0.15s;
+}
+
+.level-button:hover {
+  color: #ffd166;
+  border-color: #ffd166;
+  box-shadow: 0 0 10px rgba(255, 209, 102, 0.25);
 }

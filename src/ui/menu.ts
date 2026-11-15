@@ -6,12 +6,14 @@ import { GameState } from "../core/state";
 import { LevelRenderer, roundedRectGeometry } from "../renderer/scene";
 import {
   FIRST_LEVEL,
+  KEY_ACTION_LABELS,
   clearProgress,
+  keyName,
   loadProgress,
   loadSettings,
   saveSettings,
 } from "./store";
-import type { Settings } from "./store";
+import type { KeyAction, Settings } from "./store";
 import "./menu.css";
 
 /**
@@ -96,11 +98,12 @@ const OPTION_CELLS: Vec2[] = OPTION_ROWS.map((y) => ({ x: 11, y }));
 // 设置岛
 const SIDEBAR_X = 7;
 const SIDEBAR_ITEMS = [
-  { page: "volume" as const, label: "音量", y: 2 },
-  { page: "display" as const, label: "画面", y: 4 },
-  { page: "progress" as const, label: "进度", y: 6 },
+  { page: "volume" as const, label: "音量", y: 1 },
+  { page: "display" as const, label: "画面", y: 3 },
+  { page: "keys" as const, label: "键位", y: 5 },
+  { page: "progress" as const, label: "进度", y: 7 },
 ];
-const SIDEBAR_BACK_Y = 8;
+const SIDEBAR_BACK_Y = 9;
 const VOLUME_ROWS = [
   { key: "music" as const, label: "音乐", y: 2, boxId: "vol-music" },
   { key: "sfx" as const, label: "音效", y: 5, boxId: "vol-sfx" },
@@ -128,7 +131,7 @@ function islandSolidCells(island: Island): Vec2[] {
       return [
         ...perimeter,
         ...DIVIDER_WALLS,
-        ...[2, 4, 6, 8].flatMap((y) => [6, 7, 8].map((x) => ({ x, y }))),
+        ...[1, 3, 5, 7, 9].flatMap((y) => [6, 7, 8].map((x) => ({ x, y }))),
       ];
     default:
       return [
@@ -157,12 +160,26 @@ const MENU_SPAWNS: [Vec2, Vec2] = [
 ];
 // 设置岛两区不连通：A 住侧栏区，B 住内容区
 const SETTINGS_SPAWNS: [Vec2, Vec2] = [
-  { x: 7, y: 9 },
+  { x: 5, y: 9 },
   { x: 16, y: 9 },
 ];
 const LOAD_SPAWNS: [Vec2, Vec2] = [
   { x: 8, y: 8 },
   { x: 14, y: 8 },
+];
+
+/** 转场站位范围：角色走到范围内最近的格子即可（不必精确到点） */
+const MENU_TARGETS: [Region, Region] = [
+  { minX: 8, minY: 8, maxX: 11, maxY: 9 },
+  { minX: 12, minY: 8, maxX: 14, maxY: 9 },
+];
+const SETTINGS_TARGETS: [Region, Region] = [
+  { minX: 5, minY: 8, maxX: 8, maxY: 8 },
+  { minX: 10, minY: 9, maxX: 18, maxY: 9 },
+];
+const LOAD_TARGETS: [Region, Region] = [
+  { minX: 8, minY: 8, maxX: 11, maxY: 9 },
+  { minX: 12, minY: 8, maxX: 14, maxY: 9 },
 ];
 
 /** 闲置游走的活动范围：随场景切换，角色不会游荡进虚空或其他区域 */
@@ -181,6 +198,8 @@ const ACCENT = new THREE.Color(0xffd166);
 const FLASH_COLOR = new THREE.Color(0xe8ecff);
 const KNOB_OFF = new THREE.Color(0x8b93b8);
 const DARK = new THREE.Color(0x0b0e1a);
+/** 点亮（当前生效）状态的底色：基底色调一点强调色 */
+const LIT_BG = BLOCK_BG.clone().lerp(ACCENT, 0.16);
 
 /** 无操作多久后把记住的悬停位置重置为初始位置（毫秒） */
 const KEYBOARD_RESET_MS = 8000;
@@ -233,6 +252,40 @@ function findPath(walls: ReadonlySet<string>, from: Vec2, to: Vec2): Vec2[] {
       if (walls.has(key) || prev.has(key)) continue;
       prev.set(key, current);
       if (sameCell(next, to)) {
+        const path: Vec2[] = [next];
+        let back: Vec2 | null = current;
+        while (back && !sameCell(back, from)) {
+          path.unshift(back);
+          back = prev.get(cellKey(back)) ?? null;
+        }
+        return path;
+      }
+      queue.push(next);
+    }
+  }
+  return [];
+}
+
+/** BFS 寻路到区域内最近的格子（不含起点，含终点）；已在区域内或不可达时返回空。 */
+function findPathToRegion(
+  walls: ReadonlySet<string>,
+  from: Vec2,
+  region: Region,
+  avoid: Vec2,
+): Vec2[] {
+  const inRegion = (p: Vec2) =>
+    p.x >= region.minX && p.x <= region.maxX && p.y >= region.minY && p.y <= region.maxY;
+  if (inRegion(from) && !sameCell(from, avoid)) return [];
+  const prev = new Map<string, Vec2 | null>([[cellKey(from), null]]);
+  const queue: Vec2[] = [from];
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    for (const delta of STEP_DELTAS) {
+      const next = { x: current.x + delta.x, y: current.y + delta.y };
+      const key = cellKey(next);
+      if (walls.has(key) || prev.has(key)) continue;
+      prev.set(key, current);
+      if (inRegion(next) && !sameCell(next, avoid)) {
         const path: Vec2[] = [next];
         let back: Vec2 | null = current;
         while (back && !sameCell(back, from)) {
@@ -337,8 +390,10 @@ class Stage {
   private blackout: Blackout | null = null;
   private readonly flashes: { mat: THREE.MeshBasicMaterial; base: THREE.Color; t: number }[] = [];
   private readonly fades: Fade[] = [];
-  private readonly slideTweens: { obj: THREE.Object3D; to: number }[] = [];
+  private readonly slideTweens: { obj: THREE.Object3D; to: { x?: number; z?: number } }[] = [];
+  private readonly pulses: { mat: THREE.MeshBasicMaterial; base: THREE.Color; t: number }[] = [];
   private indicator: { mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial; t: number } | null = null;
+  private squeezing = false;
   private speedScale = 1;
   private readonly timeouts = new Set<number>();
   private readonly idleCallbacks: (() => void)[] = [];
@@ -415,6 +470,14 @@ class Stage {
     this.blackout = { mat, opacity: 0, target: 0, onSettled: null };
   }
 
+  /** 立即把黑场置为彻底黑（从黑场中抵达的入场起点）。 */
+  blackoutNow(): void {
+    if (!this.blackout) return;
+    this.blackout.opacity = 1;
+    this.blackout.target = 1;
+    this.blackout.mat.opacity = 1;
+  }
+
   /** 黑场淡入（1 = 彻底黑掉）/淡出（0 = 亮起）；淡到位后回调一次。 */
   setBlackout(target: 0 | 1, onSettled?: () => void): void {
     if (!this.blackout) return;
@@ -444,7 +507,10 @@ class Stage {
     return mats;
   }
 
-  /** 一组场景对象/实体一起淡入（1）或淡出（0）。 */
+  /**
+   * 一组场景对象/实体一起淡入（1）或淡出（0）。可打断：与进行中动画
+   * 共享对象/实体的旧动画被替换，从当前透明度直接转向新的末状态。
+   */
   fade(
     targets: { objects?: THREE.Object3D[]; entityIds?: string[] },
     target: 0 | 1,
@@ -452,6 +518,17 @@ class Stage {
   ): void {
     const objects = targets.objects ?? [];
     const entityIds = targets.entityIds ?? [];
+    const objectSet = new Set(objects);
+    const entitySet = new Set(entityIds);
+    for (let i = this.fades.length - 1; i >= 0; i--) {
+      const fade = this.fades[i];
+      if (
+        fade.objects.some((o) => objectSet.has(o)) ||
+        fade.entityIds.some((id) => entitySet.has(id))
+      ) {
+        this.fades.splice(i, 1);
+      }
+    }
     const mats = [
       ...this.collectMats(objects),
       ...entityIds.flatMap((id) => this.view.entityMaterials(id)),
@@ -469,9 +546,29 @@ class Stage {
     for (const obj of objects) obj.visible = opacity > 0;
   }
 
-  /** 开关旋钮的滑动动画。 */
-  slideX(obj: THREE.Object3D, to: number): void {
+  /** 对象的滑动动画（可打断：同一对象的旧动画直接转向新的目标位置）。 */
+  slide(obj: THREE.Object3D, to: { x?: number; z?: number }): void {
+    for (let i = this.slideTweens.length - 1; i >= 0; i--) {
+      if (this.slideTweens[i].obj === obj) this.slideTweens.splice(i, 1);
+    }
     this.slideTweens.push({ obj, to });
+  }
+
+  /** 待交互状态：材质在基础色与强调色之间脉冲，直到 stopPulse。 */
+  startPulse(mat: THREE.MeshBasicMaterial): void {
+    if (this.pulses.some((p) => p.mat === mat)) return;
+    this.pulses.push({ mat, base: mat.color.clone(), t: 0 });
+  }
+
+  stopPulse(mat: THREE.MeshBasicMaterial): void {
+    const index = this.pulses.findIndex((p) => p.mat === mat);
+    if (index < 0) return;
+    const [pulse] = this.pulses.splice(index, 1);
+    pulse.mat.color.copy(pulse.base);
+  }
+
+  isPulsing(mat: THREE.MeshBasicMaterial): boolean {
+    return this.pulses.some((p) => p.mat === mat);
   }
 
   /** 临时指示器：点击后角色还没到位时，在目标位置显示脉冲光圈。 */
@@ -502,12 +599,18 @@ class Stage {
     this.view.moveEntity(id, position);
   }
 
-  /** 是否有进行中的交互（挤压/推箱）。 */
+  /** 是否有进行中的交互（待挤压/挤压中/推箱）。 */
   isBusy(): boolean {
     return (
       this.pendingInteraction !== null ||
+      this.squeezing ||
       this.characters.some((c) => c.pushSteps.length > 0)
     );
+  }
+
+  /** 是否处于不可打断的交互段落（挤压中/推箱；待交互仍可改目标）。 */
+  interactionLocked(): boolean {
+    return this.squeezing || this.characters.some((c) => c.pushSteps.length > 0);
   }
 
   /** 两个角色都停下后回调（转场走位、让位完成检测）。 */
@@ -539,21 +642,6 @@ class Stage {
     this.boxesActive = active;
   }
 
-  /** 两个角色各自寻路到指定位置。角色永不瞬移：路一定存在（虚空连通各岛）。 */
-  walkToTargets(targets: [Vec2, Vec2], regions?: [Region, Region]): void {
-    const now = performance.now();
-    const walls = this.wallsNow();
-    this.characters.forEach((char, i) => {
-      if (regions) char.region = regions[i];
-      const path = findPath(walls, char.pos, targets[i]);
-      if (path.length === 0 && !sameCell(char.pos, targets[i])) {
-        console.warn(`角色 ${char.id} 无法到达`, targets[i]);
-      }
-      char.path = path;
-      char.idleSince = now;
-    });
-  }
-
   /** 立即放置角色（仅初始化/深链/转场全员离屏后使用，均不可见，不构成可见瞬移）。 */
   placeChars(spawns: [Vec2, Vec2], regions: [Region, Region]): void {
     const now = performance.now();
@@ -569,8 +657,10 @@ class Stage {
   /**
    * 两个角色走到 cell 两侧。按总路径最短分配站位（含 A/B 互换），
    * 都不可达时（如不连通的另一个区域）回退为任一角色走到任一侧。
+   * 有待交互/推箱时不改道（否则角色会在错误的位置与机关交互）。
    */
   walkAround(cell: Vec2): void {
+    if (this.pendingInteraction || this.characters.some((c) => c.pushSteps.length > 0)) return;
     const now = performance.now();
     const walls = this.wallsNow();
     let best: { paths: [Vec2[], Vec2[]]; cost: number } | null = null;
@@ -619,10 +709,12 @@ class Stage {
   /**
    * 点击机关：显示临时指示器，角色先走到两侧（若未到位），到位后挤压，
    * 挤压完成后 effect 才生效——一切操作在角色交互之后生效。
+   * 待交互阶段再次点击别处：直接改目标（打断，操作立即得到响应）。
    */
   interact(cell: Vec2, effect: () => void): void {
-    if (this.isBusy()) return;
-    this.showIndicator(cell);
+    if (this.interactionLocked()) return;
+    this.pendingInteraction = null; // 取消旧的待交互，walkAround 不被守卫拦住
+    this.walkAround(cell);
     this.pendingInteraction = {
       cell,
       effect: () => {
@@ -630,7 +722,18 @@ class Stage {
         effect();
       },
     };
-    this.walkAround(cell);
+    this.showIndicator(cell);
+  }
+
+  /** 两个角色各自寻路到目标区域内最近的格子（转场站位是范围而非点）。 */
+  walkToRegions(targets: [Region, Region], regions?: [Region, Region]): void {
+    const now = performance.now();
+    const walls = this.wallsNow();
+    this.characters.forEach((char, i) => {
+      if (regions) char.region = regions[i];
+      char.path = findPathToRegion(walls, char.pos, targets[i], this.characters[1 - i].pos);
+      char.idleSince = now;
+    });
   }
 
   /** 找到能到达 target 的角色中路径最短的一个，返回其下标与路径。 */
@@ -645,7 +748,7 @@ class Stage {
     return best;
   }
 
-  /** 让角色走到 approach 的终点后按 steps 逐步推箱，完成后回调。 */
+  /** 让角色走到 approach 的终点后按 steps 逐步推箱，完成后回调。可打断旧的待交互/推箱。 */
   startPush(
     charIndex: number,
     boxId: string,
@@ -653,6 +756,7 @@ class Stage {
     steps: { char: Vec2; box: Vec2 }[],
     onDone: () => void,
   ): void {
+    this.pendingInteraction = null; // 推箱取代旧的待交互
     const char = this.characters[charIndex];
     char.path = approach;
     char.pushSteps = steps;
@@ -761,8 +865,12 @@ class Stage {
     ) {
       const { cell, effect } = this.pendingInteraction;
       this.pendingInteraction = null;
+      this.squeezing = true;
       this.squeezeTowards(cell);
-      this.later(effect, EFFECT_DELAY);
+      this.later(() => {
+        this.squeezing = false;
+        effect();
+      }, EFFECT_DELAY);
     }
 
     // 转场走位/让位完成检测
@@ -810,17 +918,26 @@ class Stage {
       }
     }
 
-    // 开关旋钮滑动
+    // 开关铡刀等滑动
     const slideEase = 1 - Math.exp(-12 * 0.05);
     for (let i = this.slideTweens.length - 1; i >= 0; i--) {
       const tween = this.slideTweens[i];
-      const x = tween.obj.position.x + (tween.to - tween.obj.position.x) * slideEase;
-      if (Math.abs(tween.to - x) < 0.01) {
-        tween.obj.position.x = tween.to;
+      const pos = tween.obj.position;
+      if (tween.to.x !== undefined) pos.x += (tween.to.x - pos.x) * slideEase;
+      if (tween.to.z !== undefined) pos.z += (tween.to.z - pos.z) * slideEase;
+      const doneX = tween.to.x === undefined || Math.abs(tween.to.x - pos.x) < 0.01;
+      const doneZ = tween.to.z === undefined || Math.abs(tween.to.z - pos.z) < 0.01;
+      if (doneX && doneZ) {
+        if (tween.to.x !== undefined) pos.x = tween.to.x;
+        if (tween.to.z !== undefined) pos.z = tween.to.z;
         this.slideTweens.splice(i, 1);
-      } else {
-        tween.obj.position.x = x;
       }
+    }
+
+    // 待交互脉冲
+    for (const pulse of this.pulses) {
+      pulse.t += 0.05;
+      pulse.mat.color.copy(pulse.base).lerp(ACCENT, 0.5 + 0.5 * Math.sin(pulse.t * 4));
     }
 
     // 临时指示器：脉冲
@@ -916,59 +1033,54 @@ function makePlate(): PlateMats & { group: THREE.Group } {
   return { ringMat, padMat, group };
 }
 
-/** 全屏开关：滑轨 + 两端指示点 + 滑动旋钮（右 = 开）。 */
+/** 全屏开关：1×1 铡刀——边框 + 上下滑动的刀闸（推下 = 合闸 = 开）。 */
 interface SwitchMats {
-  bgMat: THREE.MeshBasicMaterial;
-  knob: THREE.Mesh;
-  knobMat: THREE.MeshBasicMaterial;
+  frameMat: THREE.MeshBasicMaterial;
+  baseMat: THREE.MeshBasicMaterial;
+  blade: THREE.Mesh;
+  bladeMat: THREE.MeshBasicMaterial;
 }
 
+const BLADE_OFF_Z = -0.24;
+const BLADE_ON_Z = 0.24;
+
 function makeSwitch(on: boolean): SwitchMats & { group: THREE.Group } {
-  const borderMat = new THREE.MeshBasicMaterial({
+  const frameMat = new THREE.MeshBasicMaterial({
     color: BLOCK_BORDER.clone(),
     transparent: true,
     side: THREE.DoubleSide,
   });
-  const border = new THREE.Mesh(roundedRectGeometry(1.78, 0.72, 0.3), borderMat);
-  border.rotation.x = -Math.PI / 2;
-  border.position.y = 0.015;
-  const bgMat = new THREE.MeshBasicMaterial({
+  const frame = new THREE.Mesh(roundedRectGeometry(0.86, 0.86, 0.14), frameMat);
+  frame.rotation.x = -Math.PI / 2;
+  frame.position.y = 0.015;
+  const baseMat = new THREE.MeshBasicMaterial({
     color: BLOCK_BG.clone(),
     transparent: true,
     side: THREE.DoubleSide,
   });
-  const bg = new THREE.Mesh(roundedRectGeometry(1.62, 0.56, 0.24), bgMat);
-  bg.rotation.x = -Math.PI / 2;
-  bg.position.y = 0.02;
-  // 两端指示点：左关右开
-  const dotOffMat = new THREE.MeshBasicMaterial({
-    color: KNOB_OFF.clone(),
-    transparent: true,
-    side: THREE.DoubleSide,
-  });
-  const dotOnMat = new THREE.MeshBasicMaterial({
-    color: ACCENT.clone(),
-    transparent: true,
-    side: THREE.DoubleSide,
-  });
-  const dotGeo = new THREE.CircleGeometry(0.07, 16);
-  const dotOff = new THREE.Mesh(dotGeo, dotOffMat);
-  dotOff.rotation.x = -Math.PI / 2;
-  dotOff.position.set(-0.55, 0.025, 0);
-  const dotOn = new THREE.Mesh(dotGeo, dotOnMat);
-  dotOn.rotation.x = -Math.PI / 2;
-  dotOn.position.set(0.55, 0.025, 0);
-  const knobMat = new THREE.MeshBasicMaterial({
+  const base = new THREE.Mesh(roundedRectGeometry(0.7, 0.7, 0.1), baseMat);
+  base.rotation.x = -Math.PI / 2;
+  base.position.y = 0.02;
+  // 刀闸：一根可上下推动的横杆，底端合闸位置有一个触点
+  const bladeMat = new THREE.MeshBasicMaterial({
     color: (on ? ACCENT : KNOB_OFF).clone(),
     transparent: true,
     side: THREE.DoubleSide,
   });
-  const knob = new THREE.Mesh(roundedRectGeometry(0.5, 0.4, 0.1), knobMat);
-  knob.rotation.x = -Math.PI / 2;
-  knob.position.set(on ? 0.55 : -0.55, 0.03, 0);
+  const blade = new THREE.Mesh(roundedRectGeometry(0.46, 0.15, 0.06), bladeMat);
+  blade.rotation.x = -Math.PI / 2;
+  blade.position.set(0, 0.03, on ? BLADE_ON_Z : BLADE_OFF_Z);
+  const contactMat = new THREE.MeshBasicMaterial({
+    color: KNOB_OFF.clone(),
+    transparent: true,
+    side: THREE.DoubleSide,
+  });
+  const contact = new THREE.Mesh(new THREE.CircleGeometry(0.07, 16), contactMat);
+  contact.rotation.x = -Math.PI / 2;
+  contact.position.set(0, 0.025, BLADE_ON_Z);
   const group = new THREE.Group();
-  group.add(border, bg, dotOff, dotOn, knob);
-  return { bgMat, knob, knobMat, group };
+  group.add(frame, base, blade, contact);
+  return { frameMat, baseMat, blade, bladeMat, group };
 }
 
 /** 键盘/悬停统一的可操作项。 */
@@ -990,10 +1102,11 @@ interface Projected {
 }
 
 type Screen = "main" | "settings" | "load" | "transition";
-type SettingsPage = "volume" | "display" | "progress";
+type SettingsPage = "volume" | "display" | "keys" | "progress";
 
 interface TravelPlan {
-  spawns: [Vec2, Vec2];
+  /** 转场站位：两个角色各自的目标区域（是范围而非点，走到最近格即可） */
+  targets: [Region, Region];
   regions: [Region, Region];
   view: { center: Vec2; h: number };
   /** 彻底黑掉的旧岛与新岛亮起的名字 */
@@ -1043,9 +1156,13 @@ export class MenuController {
   private volumePlates: Partial<Record<keyof Settings["volumes"], PlateMats[]>> = {};
   private switchMats: SwitchMats | null = null;
   private progressInfo: HTMLElement | null = null;
+  private keyRows: { action: KeyAction; button: HTMLButtonElement }[] = [];
+  private capturing: KeyAction | null = null;
+  private sidebarHover: SettingsPage | "back" | null = null;
 
   // 存档场景
   private slotInfo: HTMLElement | null = null;
+  private slotNote: HTMLElement | null = null;
   private loadBlocks: { slot: BlockMats; back: BlockMats } | null = null;
 
   private projected: Projected[] = [];
@@ -1053,6 +1170,7 @@ export class MenuController {
   constructor(
     container: HTMLElement,
     private readonly callbacks: { onStartLevel: (url: string) => void },
+    options?: { arrive?: boolean },
   ) {
     this.volumeIndex = {
       music: Math.round(this.settings.volumes.music / 20),
@@ -1090,8 +1208,12 @@ export class MenuController {
     }
     // 覆盖整个世界的黑场遮罩：转场时淡入，换岛后淡出
     this.stage.addBlackout(WORLD_W, WORLD_H);
+    // 从关卡返回（arrive）：场景从黑场中开始，角色已在出生点就位
+    if (options?.arrive) this.stage.blackoutNow();
     for (const row of VOLUME_ROWS) {
       this.stage.trackBox(row.boxId, { x: PLATE_XS[this.volumeIndex[row.key]], y: row.y });
+      // 音量箱是设置岛的机关，初始隐去（到设置岛音量页时才出现）
+      this.stage.view.setEntityVisible(row.boxId, false);
     }
 
     this.root.className = "menu-ui";
@@ -1129,6 +1251,13 @@ export class MenuController {
       this.stage.view.focus(LOAD_VIEW.center, LOAD_VIEW.h, true);
       this.showLoadScreen();
     }
+
+    // 抵达模式收尾：DOM 黑场与场景黑场一起淡出，菜单从黑场中亮起
+    if (options?.arrive) {
+      this.blackout.classList.add("on");
+      requestAnimationFrame(() => this.blackout.classList.remove("on"));
+      this.stage.setBlackout(0);
+    }
   }
 
   dispose(): void {
@@ -1155,8 +1284,12 @@ export class MenuController {
     };
   }
 
+  /**
+   * 界面级输入锁（转场/页面切换中）。进行中的交互不锁输入：
+   * 待交互阶段点击别处会改目标，推箱中点击别的踏板会改推（打断动画）。
+   */
   private inputLocked(): boolean {
-    return this.transitioning || this.pageBusy || this.stage.isBusy();
+    return this.transitioning || this.pageBusy;
   }
 
   // ---------- 场景搭建 ----------
@@ -1245,12 +1378,14 @@ export class MenuController {
 
     const hint = document.createElement("div");
     hint.className = "menu-hint";
-    hint.textContent = "鼠标选择 · ↑↓ 移动 Space 确认 · 关卡内 WASD 移动 Esc 返回";
+    const km = this.settings.keymap;
+    hint.textContent = `鼠标选择 · ${keyName(km.up)}${keyName(km.down)} 移动 ${keyName(km.confirm)} 确认 · ${keyName(km.back)} 返回`;
     this.menuLayer.appendChild(hint);
   }
 
   private buildSettingsArea(): void {
-    // 侧栏块（音量/画面/进度/返回），与内容区之间是实墙，不连通
+    const { signal } = this.abort;
+    // 侧栏块（音量/画面/键位/进度/返回），与内容区之间是实墙，不连通
     this.sidebarBlocks = [];
     const sidebarEntries = [
       ...SIDEBAR_ITEMS,
@@ -1267,6 +1402,13 @@ export class MenuController {
           if (this.screen !== "settings" || this.inputLocked()) return;
           this.kbIndex = null;
           this.hoverSidebar(entry.page);
+        },
+        leave: () => {
+          // 没有使用键盘时，鼠标移走相当于没有任何悬停
+          if (this.kbIndex === null) {
+            this.sidebarHover = null;
+            this.refreshSidebarStyles();
+          }
         },
         click: () => {
           if (this.screen === "settings") this.clickSidebar(entry.page);
@@ -1303,7 +1445,11 @@ export class MenuController {
             hover: () => {
               if (this.screen !== "settings" || this.inputLocked()) return;
               this.kbIndex = null;
+              plate.ringMat.color.copy(ACCENT);
               this.stage.walkAround({ x, y: row.y });
+            },
+            leave: () => {
+              if (!this.stage.isPulsing(plate.ringMat)) plate.ringMat.color.copy(PLATE_BORDER);
             },
             click: () => {
               if (this.screen === "settings") this.clickVolumePlate(row.key, i);
@@ -1322,7 +1468,7 @@ export class MenuController {
     this.pageKb.volume = volumeKb;
     this.pageObjects.volume = volumeObjects;
 
-    // 画面页：全屏开关（滑轨 + 旋钮）
+    // 画面页：全屏开关（1×1 铡刀，任意方向推动都切换）
     const displayDom = this.pageDiv("display");
     this.label("全屏", { x: 10, y: SWITCH_CELL.y }, "right", displayDom);
     const switchMats = makeSwitch(this.settings.fullscreen);
@@ -1330,16 +1476,28 @@ export class MenuController {
     this.islandGroups.settings.add(switchMats.group);
     this.switchMats = switchMats;
     this.pageObjects.display = [switchMats.group];
-    const toggleFullscreen = () =>
-      this.stage.interact(SWITCH_CELL, () => void this.applyFullscreen());
+    const toggleFullscreen = () => {
+      this.stage.startPulse(switchMats.frameMat);
+      this.stage.interact(SWITCH_CELL, () => {
+        this.stage.stopPulse(switchMats.frameMat);
+        switchMats.frameMat.color.copy(BLOCK_BORDER);
+        void this.applyFullscreen();
+      });
+    };
     this.catcher(
       SWITCH_CELL,
-      2.1,
+      1.2,
       {
         hover: () => {
           if (this.screen !== "settings" || this.inputLocked()) return;
           this.kbIndex = null;
+          switchMats.frameMat.color.copy(ACCENT);
           this.stage.walkAround(SWITCH_CELL);
+        },
+        leave: () => {
+          if (!this.stage.isPulsing(switchMats.frameMat)) {
+            switchMats.frameMat.color.copy(BLOCK_BORDER);
+          }
         },
         click: () => {
           if (this.screen === "settings") toggleFullscreen();
@@ -1356,22 +1514,60 @@ export class MenuController {
       },
     ];
 
+    // 键位页：动作与绑定的列表（点击或确认后按新键绑定，方向键是移动的备选）
+    const keysDom = this.pageDiv("keys");
+    this.label("点击后按新键绑定 · 方向键始终是移动备选", { x: 14, y: 0.5 }, "center", keysDom).classList.add(
+      "setting-note",
+    );
+    this.pageObjects.keys = [];
+    const keyActions = Object.keys(KEY_ACTION_LABELS) as KeyAction[];
+    this.keyRows = keyActions.map((action, i) => {
+      const y = 2 + i * 0.9;
+      this.label(KEY_ACTION_LABELS[action], { x: 12.5, y }, "right", keysDom);
+      const button = document.createElement("button");
+      button.className = "key-binding";
+      button.textContent = keyName(this.settings.keymap[action]);
+      button.addEventListener(
+        "click",
+        () => {
+          if (this.screen === "settings" && !this.inputLocked()) this.captureKey(action);
+        },
+        { signal },
+      );
+      keysDom.appendChild(button);
+      this.projected.push({ el: button, cell: { x: 14.5, y }, w: 2, align: "center" });
+      return { action, button };
+    });
+    this.pageKb.keys = keyActions.map((action, i) => ({
+      hover: () => {
+        this.keyRows.forEach((row) =>
+          row.button.classList.toggle("kb-focus", row.action === action),
+        );
+        this.stage.walkAround({ x: 14, y: 2 + i * 0.9 });
+      },
+      click: () => this.captureKey(action),
+    }));
+
     // 进度页：存档信息 + 重置块
     const progressDom = this.pageDiv("progress");
     this.progressInfo = this.label("", { x: 13, y: 3 }, "center", progressDom);
-    this.progressInfo.classList.add("setting-note");
+    this.progressInfo.classList.add("setting-note", "multiline");
     const resetBlock = makeBlock(2.6, 0.66);
     resetBlock.group.position.set(RESET_CELL.x, 0, RESET_CELL.y);
     this.islandGroups.settings.add(resetBlock.group);
     this.pageObjects.progress = [resetBlock.group];
     const resetLabel = this.label("重置进度", RESET_CELL, "center", progressDom);
     resetLabel.classList.add("menu-option");
-    const doReset = () =>
+    const doReset = () => {
+      this.stage.startPulse(resetBlock.borderMat);
       this.stage.interact(RESET_CELL, () => {
+        this.stage.stopPulse(resetBlock.borderMat);
+        resetBlock.borderMat.color.copy(BLOCK_BORDER);
         clearProgress();
         this.refreshProgressInfo();
         this.stage.flash(resetBlock.bgMat);
       });
+    };
     this.catcher(
       RESET_CELL,
       3,
@@ -1379,7 +1575,13 @@ export class MenuController {
         hover: () => {
           if (this.screen !== "settings" || this.inputLocked()) return;
           this.kbIndex = null;
+          resetBlock.borderMat.color.copy(ACCENT);
           this.stage.walkAround(RESET_CELL);
+        },
+        leave: () => {
+          if (!this.stage.isPulsing(resetBlock.borderMat)) {
+            resetBlock.borderMat.color.copy(BLOCK_BORDER);
+          }
         },
         click: () => {
           if (this.screen === "settings") doReset();
@@ -1391,7 +1593,7 @@ export class MenuController {
     this.refreshProgressInfo();
 
     // 初始只显示音量页：其余页面元素隐藏且透明
-    for (const page of ["display", "progress"] as const) {
+    for (const page of ["display", "keys", "progress"] as const) {
       this.stage.setFadeNow(this.pageObjects[page] ?? [], 0);
     }
   }
@@ -1408,23 +1610,34 @@ export class MenuController {
 
     this.slotInfo = this.label("", SLOT_CELL, "center", this.loadLayer);
     this.slotInfo.classList.add("menu-option");
+    this.slotNote = this.label("", { x: SLOT_CELL.x, y: SLOT_CELL.y + 0.75 }, "center", this.loadLayer);
+    this.slotNote.classList.add("setting-note");
     const backLabel = this.label("返回", LOAD_BACK_CELL, "center", this.loadLayer);
     backLabel.classList.add("menu-option");
 
+    const hoverBlock = (block: BlockMats, on: boolean) => {
+      if (!this.stage.isPulsing(block.borderMat)) {
+        block.borderMat.color.copy(on ? ACCENT : BLOCK_BORDER);
+      }
+    };
     this.catcher(SLOT_CELL, 3, {
       hover: () => {
         if (this.screen !== "load" || this.inputLocked()) return;
         this.kbIndex = null;
+        hoverBlock(slotBlock, true);
         this.stage.walkAround(SLOT_CELL);
       },
+      leave: () => hoverBlock(slotBlock, false),
       click: () => this.clickLoadSlot(),
     });
     this.catcher(LOAD_BACK_CELL, 3, {
       hover: () => {
         if (this.screen !== "load" || this.inputLocked()) return;
         this.kbIndex = null;
+        hoverBlock(backBlock, true);
         this.stage.walkAround(LOAD_BACK_CELL);
       },
+      leave: () => hoverBlock(backBlock, false),
       click: () => this.clickLoadBack(),
     });
     this.loadBlocks = { slot: slotBlock, back: backBlock };
@@ -1471,7 +1684,7 @@ export class MenuController {
       this.stage.setIslandOpen(plan.leaveIsland, true);
       // 音量箱是实体、在遮罩之上：换岛时一并隐去，到达后按页面恢复
       for (const row of VOLUME_ROWS) this.stage.view.setEntityVisible(row.boxId, false);
-      this.stage.walkToTargets(plan.spawns, plan.regions);
+      this.stage.walkToRegions(plan.targets, plan.regions);
       this.stage.whenIdle(() => {
         // 全员到位后新岛才亮起出现
         this.stage.setBlackout(0, () => {
@@ -1489,7 +1702,7 @@ export class MenuController {
 
   private toSettings(): void {
     this.travel({
-      spawns: SETTINGS_SPAWNS,
+      targets: SETTINGS_TARGETS,
       regions: [SIDEBAR_REGION, CONTENT_REGION],
       view: SETTINGS_VIEW,
       leaveIsland: this.islandOf(this.screen),
@@ -1500,7 +1713,7 @@ export class MenuController {
 
   private toMenu(): void {
     this.travel({
-      spawns: MENU_SPAWNS,
+      targets: MENU_TARGETS,
       regions: [MENU_REGION, MENU_REGION],
       view: MENU_VIEW,
       leaveIsland: this.islandOf(this.screen),
@@ -1511,7 +1724,7 @@ export class MenuController {
 
   private toLoad(): void {
     this.travel({
-      spawns: LOAD_SPAWNS,
+      targets: LOAD_TARGETS,
       regions: [LOAD_REGION, LOAD_REGION],
       view: LOAD_VIEW,
       leaveIsland: this.islandOf(this.screen),
@@ -1554,9 +1767,12 @@ export class MenuController {
     this.kbIndex = null;
     const progress = loadProgress();
     if (this.slotInfo) {
-      this.slotInfo.textContent = progress
-        ? `关卡 ${progress.current.split("/").pop()} · ${new Date(progress.updatedAt).toLocaleString()}`
-        : "暂无存档";
+      this.slotInfo.textContent = progress ? `关卡 ${progress.current.split("/").pop()}` : "暂无存档";
+    }
+    if (this.slotNote) {
+      this.slotNote.textContent = progress
+        ? new Date(progress.updatedAt).toLocaleString()
+        : "";
     }
     this.kbItems = [
       {
@@ -1595,7 +1811,14 @@ export class MenuController {
     if (option.needsSave && !loadProgress()) return;
     this.transitioning = true;
     this.hover(null);
+    this.menuBlocks.forEach((block, i) => {
+      this.stage.stopPulse(block.borderMat);
+      block.borderMat.color.copy(BLOCK_BORDER);
+      if (i === index) this.stage.startPulse(block.borderMat);
+    });
     this.stage.interact(OPTION_CELLS[index], () => {
+      this.stage.stopPulse(this.menuBlocks[index].borderMat);
+      this.menuBlocks[index].borderMat.color.copy(BLOCK_BORDER);
       this.stage.flash(this.menuBlocks[index].bgMat);
       switch (option.action) {
         case "settings":
@@ -1646,7 +1869,8 @@ export class MenuController {
   private pageSolidCells(page: SettingsPage): Vec2[] {
     if (page === "display") return [SWITCH_CELL];
     if (page === "progress") return RESET_BLOCK_CELLS;
-    return VOLUME_ROWS.map((row) => this.stage.boxCell(row.boxId));
+    if (page === "volume") return VOLUME_ROWS.map((row) => this.stage.boxCell(row.boxId));
+    return [];
   }
 
   /** 页面的淡入淡出目标：音量页包含指示箱子。 */
@@ -1669,7 +1893,7 @@ export class MenuController {
   private applyPage(page: SettingsPage, instant: boolean): void {
     this.settingsPage = page;
     this.applyPageObstacles(page);
-    for (const p of ["volume", "display", "progress"] as const) {
+    for (const p of ["volume", "display", "keys", "progress"] as const) {
       const visible = p === page;
       this.pageRoots[p]?.classList.toggle("hidden", !visible);
       if (instant) {
@@ -1679,7 +1903,7 @@ export class MenuController {
         }
       }
     }
-    this.updateSidebarHighlight();
+    this.refreshSidebarStyles();
     this.refreshKb();
   }
 
@@ -1692,7 +1916,7 @@ export class MenuController {
     this.pageBusy = true;
     const oldPage = this.settingsPage;
     this.settingsPage = page;
-    this.updateSidebarHighlight();
+    this.refreshSidebarStyles();
     this.pageRoots[oldPage]?.classList.add("hidden");
     // 淡出与让位同时开始，都完成后新元素淡入
     const ready = this.afterAll(2, () => {
@@ -1708,9 +1932,15 @@ export class MenuController {
     this.stage.whenIdle(ready);
   }
 
-  private updateSidebarHighlight(): void {
+  /** 侧栏三态：点亮 = 当前页（底色点亮），悬停 = 边框强调，待交互 = 边框脉冲。 */
+  private refreshSidebarStyles(): void {
     for (const entry of this.sidebarBlocks) {
-      entry.mats.borderMat.color.copy(entry.page === this.settingsPage ? ACCENT : BLOCK_BORDER);
+      const lit = entry.page === this.settingsPage;
+      const hovered = entry.page === this.sidebarHover;
+      entry.mats.bgMat.color.copy(lit ? LIT_BG : BLOCK_BG);
+      if (!this.stage.isPulsing(entry.mats.borderMat)) {
+        entry.mats.borderMat.color.copy(hovered ? ACCENT : BLOCK_BORDER);
+      }
     }
   }
 
@@ -1730,13 +1960,10 @@ export class MenuController {
   }
 
   private hoverSidebar(page: SettingsPage | "back"): void {
+    this.sidebarHover = page;
+    this.refreshSidebarStyles();
     const y =
       page === "back" ? SIDEBAR_BACK_Y : (SIDEBAR_ITEMS.find((i) => i.page === page)?.y ?? 2);
-    for (const entry of this.sidebarBlocks) {
-      entry.mats.borderMat.color.copy(
-        entry.page === page || entry.page === this.settingsPage ? ACCENT : BLOCK_BORDER,
-      );
-    }
     this.stage.walkAround({ x: SIDEBAR_X, y });
   }
 
@@ -1746,9 +1973,14 @@ export class MenuController {
       page === "back" ? SIDEBAR_BACK_Y : (SIDEBAR_ITEMS.find((i) => i.page === page)?.y ?? 2);
     const cell = { x: SIDEBAR_X, y };
     const entry = this.sidebarBlocks.find((e) => e.page === page);
+    if (entry) this.stage.startPulse(entry.mats.borderMat);
     // 页面切换/返回在角色挤压侧栏块之后生效
     this.stage.interact(cell, () => {
-      if (entry) this.stage.flash(entry.mats.bgMat);
+      if (entry) {
+        this.stage.stopPulse(entry.mats.borderMat);
+        this.stage.flash(entry.mats.bgMat);
+      }
+      this.refreshSidebarStyles();
       if (page === "back") {
         this.toMenu();
       } else if (page !== this.settingsPage) {
@@ -1777,11 +2009,19 @@ export class MenuController {
         box: { x: PLATE_XS[current] + k * dir, y: row.y },
       });
     }
+    // 改推别的档位时，清掉本行旧的待交互脉冲
+    for (const p of this.volumePlates[key]!) {
+      this.stage.stopPulse(p.ringMat);
+      p.ringMat.color.copy(PLATE_BORDER);
+    }
     const plate = this.volumePlates[key]![index];
     this.stage.showIndicator({ x: PLATE_XS[index], y: row.y });
+    this.stage.startPulse(plate.ringMat);
     this.stage.startPush(found.index, row.boxId, found.path, steps, () => {
       // 推到位后设置才生效
       this.stage.hideIndicator();
+      this.stage.stopPulse(plate.ringMat);
+      plate.ringMat.color.copy(PLATE_BORDER);
       this.volumeIndex[key] = index;
       this.settings.volumes[key] = index * 20;
       saveSettings(this.settings);
@@ -1797,12 +2037,12 @@ export class MenuController {
     const progress = loadProgress();
     if (this.progressInfo) {
       this.progressInfo.textContent = progress
-        ? `当前关卡 ${progress.current.split("/").pop()} · ${new Date(progress.updatedAt).toLocaleString()}`
+        ? `当前关卡 ${progress.current.split("/").pop()}\n${new Date(progress.updatedAt).toLocaleString()}`
         : "暂无存档";
     }
   }
 
-  /** 全屏在角色挤压开关后生效，旋钮滑向对应一侧。 */
+  /** 全屏在角色挤压开关后生效：任意方向推铡刀都会切换，刀闸滑向另一端。 */
   private async applyFullscreen(): Promise<void> {
     if (document.fullscreenElement) {
       await document.exitFullscreen();
@@ -1812,9 +2052,11 @@ export class MenuController {
     this.settings.fullscreen = !!document.fullscreenElement;
     saveSettings(this.settings);
     if (this.switchMats) {
-      this.stage.slideX(this.switchMats.knob, this.settings.fullscreen ? 0.55 : -0.55);
-      this.switchMats.knobMat.color.copy(this.settings.fullscreen ? ACCENT : KNOB_OFF);
-      this.stage.flash(this.switchMats.bgMat);
+      this.stage.slide(this.switchMats.blade, {
+        z: this.settings.fullscreen ? BLADE_ON_Z : BLADE_OFF_Z,
+      });
+      this.switchMats.bladeMat.color.copy(this.settings.fullscreen ? ACCENT : KNOB_OFF);
+      this.stage.flash(this.switchMats.baseMat);
     }
   }
 
@@ -1823,10 +2065,14 @@ export class MenuController {
   private clickLoadSlot(): void {
     if (this.inputLocked() || this.screen !== "load") return;
     const progress = loadProgress();
-    if (!progress) return;
+    if (!progress || !this.loadBlocks) return;
     this.transitioning = true;
+    const block = this.loadBlocks.slot;
+    this.stage.startPulse(block.borderMat);
     this.stage.interact(SLOT_CELL, () => {
-      if (this.loadBlocks) this.stage.flash(this.loadBlocks.slot.bgMat);
+      this.stage.stopPulse(block.borderMat);
+      block.borderMat.color.copy(BLOCK_BORDER);
+      this.stage.flash(block.bgMat);
       this.later(
         () => this.fadeToBlack(() => this.callbacks.onStartLevel(progress.current)),
         150,
@@ -1835,31 +2081,69 @@ export class MenuController {
   }
 
   private clickLoadBack(): void {
-    if (this.inputLocked() || this.screen !== "load") return;
+    if (this.inputLocked() || this.screen !== "load" || !this.loadBlocks) return;
+    const block = this.loadBlocks.back;
+    this.stage.startPulse(block.borderMat);
     this.stage.interact(LOAD_BACK_CELL, () => {
-      if (this.loadBlocks) this.stage.flash(this.loadBlocks.back.bgMat);
+      this.stage.stopPulse(block.borderMat);
+      block.borderMat.color.copy(BLOCK_BORDER);
+      this.stage.flash(block.bgMat);
       this.toMenu();
     });
   }
 
   // ---------- 键盘 ----------
 
+  /** 键位绑定：进入捕获状态，下一次按键成为新绑定（Escape 取消）。 */
+  private captureKey(action: KeyAction): void {
+    this.capturing = action;
+    for (const row of this.keyRows) {
+      const active = row.action === action;
+      row.button.classList.toggle("capturing", active);
+      row.button.disabled = !active;
+      if (active) row.button.textContent = "按键…";
+    }
+  }
+
+  private finishCapture(key: string | null): void {
+    const action = this.capturing;
+    this.capturing = null;
+    if (action && key) {
+      this.settings.keymap[action] = key;
+      saveSettings(this.settings);
+    }
+    for (const row of this.keyRows) {
+      row.button.classList.remove("capturing");
+      row.button.disabled = false;
+      row.button.textContent = keyName(this.settings.keymap[row.action]);
+    }
+  }
+
   private onKey(event: KeyboardEvent): void {
+    const key = event.key.toLowerCase();
+    // 键位捕获中：下一次按键成为新绑定（Escape 取消）
+    if (this.capturing) {
+      event.preventDefault();
+      this.finishCapture(event.key === "Escape" ? null : key);
+      return;
+    }
     if (this.transitioning) return;
-    if (this.screen === "load" && event.key === "Escape") {
+    const km = this.settings.keymap;
+    const is = (action: KeyAction): boolean => key === km[action].toLowerCase();
+    // Escape 始终是返回（如同方向键始终是移动备选）
+    if (this.screen === "load" && (event.key === "Escape" || is("back"))) {
       this.clickLoadBack();
       return;
     }
-    if (this.screen === "settings" && event.key === "Escape") {
+    if (this.screen === "settings" && (event.key === "Escape" || is("back"))) {
       this.clickSidebar("back");
       return;
     }
-    const key = event.key.toLowerCase();
     const items = this.kbItems;
     if (items.length === 0) return;
 
     const delta =
-      key === "arrowup" || key === "w" ? -1 : key === "arrowdown" || key === "s" ? 1 : 0;
+      key === "arrowup" || is("up") ? -1 : key === "arrowdown" || is("down") ? 1 : 0;
     if (delta !== 0) {
       event.preventDefault();
       if (this.screen === "main") {
@@ -1880,13 +2164,13 @@ export class MenuController {
     }
     if (this.kbIndex === null) return;
     const item = items[this.kbIndex];
-    if (key === "arrowleft" || key === "a") {
+    if (key === "arrowleft" || is("left")) {
       event.preventDefault();
       item.left?.();
-    } else if (key === "arrowright" || key === "d") {
+    } else if (key === "arrowright" || is("right")) {
       event.preventDefault();
       item.right?.();
-    } else if (event.key === " " || event.key === "Enter") {
+    } else if (is("confirm") || event.key === "Enter") {
       event.preventDefault();
       item.click();
     }
@@ -1919,7 +2203,7 @@ export class MenuController {
   private catcher(
     cell: Vec2,
     w: number,
-    handlers: { hover: () => void; click: () => void },
+    handlers: { hover: () => void; click: () => void; leave?: () => void },
     parent: HTMLElement = this.settingsLayer,
   ): HTMLButtonElement {
     const button = document.createElement("button");
@@ -1929,6 +2213,13 @@ export class MenuController {
       "mouseenter",
       () => {
         if (!this.transitioning && !this.pageBusy) handlers.hover();
+      },
+      { signal },
+    );
+    button.addEventListener(
+      "mouseleave",
+      () => {
+        handlers.leave?.();
       },
       { signal },
     );
