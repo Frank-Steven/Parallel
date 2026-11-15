@@ -3,6 +3,7 @@ import type { Vec2 } from "../../core/direction";
 import { UiScene } from "../scene";
 import type { KbItem, SceneManager } from "../scene";
 import { cellKey, perimeterWalls } from "../stage";
+import { DEFAULT_STEP_INTERVALS } from "../stage";
 import type { Region, Stage } from "../stage";
 import {
   ACCENT,
@@ -144,6 +145,8 @@ export class SettingsMenuScene extends UiScene {
   /** 黑场盖满后换入本岛：音量箱就位（位置即当前值），应用当前页面状态。 */
   onSwapIn(stage: Stage): void {
     stage.view.setFlags([]);
+    // 设置岛的 B 脚步更快
+    stage.setStepIntervals(DEFAULT_STEP_INTERVALS[0], 145);
     const keep = new Set<string>();
     for (const row of VOLUME_ROWS) {
       const pos = stage.boxCell(row.boxId) ?? {

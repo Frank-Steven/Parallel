@@ -37,21 +37,24 @@
 }
 
 /* 选项文字：放在场景中的块内，本身透明无边框；字号随格子大小缩放（--cell 由布局逐帧更新）。
-   点击区覆盖整个块（宽度由投影布局按块宽设置），与其他页面的按钮同一套逻辑。 */
+   点击区覆盖整个块（宽度由投影布局按块宽设置），与其他页面的按钮同一套逻辑。
+   注意侧栏/存档页的标签是 div（不是 button），没有 UA 的居中行为，
+   统一用 flex 双向居中；末字符字间距造成的视觉左偏用左内边距补偿。 */
 .menu-option {
   position: absolute;
   transform: translate(-50%, -50%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
   pointer-events: auto;
   height: calc(var(--cell, 48px) * 0.8);
-  padding: 4px 8px;
+  padding: 4px 8px 4px calc(8px + 0.4em);
   background: transparent;
   border: none;
   color: #e8ecff;
   font-size: clamp(10px, calc(var(--cell, 48px) * 0.32), 18px);
   font-weight: 300;
-  text-align: center;
   letter-spacing: 0.4em;
-  text-indent: 0.2em;
   white-space: nowrap;
   cursor: pointer;
   transition:

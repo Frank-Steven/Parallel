@@ -57,6 +57,9 @@ const STEP_DELTAS: Vec2[] = [
 /** 角色挤压后操作生效的延迟（毫秒） */
 const EFFECT_DELAY = 400;
 
+/** 角色的默认脚步间隔（毫秒）：A 慢 B 快，两角色移动不同步。场景可临时覆盖（如设置岛的 B 更快），转场时恢复。 */
+export const DEFAULT_STEP_INTERVALS: [number, number] = [180, 235];
+
 export function cellKey(p: Vec2): string {
   return `${p.x},${p.y}`;
 }
@@ -228,8 +231,8 @@ export class Stage {
     const now = performance.now();
     const fullMap: Region = { minX: 0, minY: 0, maxX: cols - 1, maxY: rows - 1 };
     this.characters = [
-      { id: "A", pos: spawns[0], path: [], lastStep: 0, stepInterval: 180, idleSince: now, blockedSince: null, pushBoxId: null, pushSteps: [], onPushDone: null, region: fullMap },
-      { id: "B", pos: spawns[1], path: [], lastStep: 0, stepInterval: 145, idleSince: now, blockedSince: null, pushBoxId: null, pushSteps: [], onPushDone: null, region: fullMap },
+      { id: "A", pos: spawns[0], path: [], lastStep: 0, stepInterval: DEFAULT_STEP_INTERVALS[0], idleSince: now, blockedSince: null, pushBoxId: null, pushSteps: [], onPushDone: null, region: fullMap },
+      { id: "B", pos: spawns[1], path: [], lastStep: 0, stepInterval: DEFAULT_STEP_INTERVALS[1], idleSince: now, blockedSince: null, pushBoxId: null, pushSteps: [], onPushDone: null, region: fullMap },
     ];
     this.timer = window.setInterval(() => this.tick(), 50);
   }
@@ -297,6 +300,12 @@ export class Stage {
   /** 转场时的脚步加快比例（1 = 正常）。 */
   setSpeedScale(scale: number): void {
     this.speedScale = scale;
+  }
+
+  /** 覆盖两个角色的脚步间隔（场景级个性，如设置岛的 B 走得更快）。 */
+  setStepIntervals(a: number, b: number): void {
+    this.characters[0].stepInterval = a;
+    this.characters[1].stepInterval = b;
   }
 
   /** 让材质闪一下。 */

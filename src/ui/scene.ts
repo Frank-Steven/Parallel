@@ -4,6 +4,7 @@ import { loadLevel } from "../core/level";
 import type { LevelData } from "../core/level";
 import { Stage } from "./stage";
 import type { Region } from "./stage";
+import { DEFAULT_STEP_INTERVALS } from "./stage";
 import { loadSettings, recordLevelStarted } from "./store";
 import type { KeyAction, Settings } from "./store";
 
@@ -159,6 +160,7 @@ export class SceneManager {
     this.stage.setIslandOpen(name, false);
     this.stage.placeChars(scene.spawns, scene.regions);
     this.stage.view.focus(scene.view.center, scene.view.h, true);
+    this.stage.setStepIntervals(...DEFAULT_STEP_INTERVALS);
     scene.onSwapIn(this.stage);
     if (scene.gameplay) this.stage.setCharsActive(false);
     scene.layer.classList.remove("hidden");
@@ -194,6 +196,8 @@ export class SceneManager {
       this.stage.setPageWalls([]);
       this.stage.setBoxesActive(false);
       this.stage.setNoWander([]);
+      // 脚步间隔恢复默认，场景可在 onSwapIn 里覆盖（如设置岛的 B 更快）
+      this.stage.setStepIntervals(...DEFAULT_STEP_INTERVALS);
       scene.onSwapIn(this.stage);
       this.stage.walkToRegions(scene.targets, scene.regions);
       this.stage.whenIdle(() => {
