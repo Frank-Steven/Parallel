@@ -17,11 +17,12 @@ import "./menu.css";
 /**
  * 主菜单、设置与存档选择（见 docs/vision.md）：三张完全不同的岛屿地图，
  * 被彻底黑暗的虚空隔开（同一世界坐标系，但互不相连）。转场时旧岛彻底
- * 黑掉，角色穿过虚空走到新岛——永不瞬移、不凭空消失或出现，只会从画面
- * 边缘自然离开/进入；摄像机始终缓慢运动并框住角色（不偏台）；到达后
- * 新岛亮起。设置页内的内容变化不涉及地形，不黑场：旧元素淡出 → 站位
- * 冲突的角色移动到安全位置让位 → 新元素淡入。一切操作在角色交互完成
- * 后生效；角色还没到位时，目标位置显示临时指示器。
+ * 黑掉，角色穿过虚空直接走到新岛范围内的目标位置（此时新岛的围墙尚不
+ * 设防，所以岛屿不需要缺口）——永不瞬移、不凭空消失或出现；摄像机始终
+ * 缓慢运动并框住角色（不偏台）；角色位置合适后，新岛在他们周围亮起、
+ * 围墙恢复设防。设置页内的内容变化不涉及地形，不黑场：旧元素淡出 →
+ * 站位冲突的角色移动到安全位置让位 → 新元素淡入。一切操作在角色交互
+ * 完成后生效；角色还没到位时，目标位置显示临时指示器。
  */
 
 // ---------- 世界布局：三张岛屿 ----------
@@ -36,63 +37,43 @@ interface Region {
 interface Island {
   name: string;
   bounds: Region;
-  /** 围墙上的缺口（角色进出岛屿的通道） */
-  gaps: Vec2[];
 }
 
 const WORLD_W = 41;
 const WORLD_H = 32;
 
-// 主菜单岛：东缺口通往设置岛，南缺口通往存档岛
+// 三张岛屿的周界都是完整的墙：转场时角色穿过虚空直接走到岛内的目标位置
+// （此时该岛周界不设防），到位后岛屿在他们周围亮起、周界恢复设防
 const MENU_ISLAND: Island = {
   name: "menu",
   bounds: { minX: 0, minY: 0, maxX: 8, maxY: 10 },
-  gaps: [
-    { x: 8, y: 5 },
-    { x: 4, y: 10 },
-  ],
 };
-// 设置岛：西缺口（x=24,y=5）进侧栏区，南缺口（x=33,y=10）进内容区；
-// 侧栏 x25–28 与内容区 x30–38 之间是实墙（x=29，不连通）；
+// 设置岛：侧栏 x25–28 与内容区 x30–38 之间是实墙（x=29，不连通）；
 // 侧栏块只占 x26–28，x=25 留作纵向走廊（否则块行把侧栏切成互不相通的小格）
 const SETTINGS_ISLAND: Island = {
   name: "settings",
   bounds: { minX: 24, minY: 0, maxX: 39, maxY: 10 },
-  gaps: [
-    { x: 24, y: 5 },
-    { x: 33, y: 10 },
-  ],
 };
-// 存档选择岛：北缺口通往主菜单岛
 const LOAD_ISLAND: Island = {
   name: "load",
   bounds: { minX: 0, minY: 22, maxX: 8, maxY: 30 },
-  gaps: [{ x: 4, y: 22 }],
 };
 const ISLANDS = [MENU_ISLAND, SETTINGS_ISLAND, LOAD_ISLAND];
 
 function perimeterWalls(island: Island): Vec2[] {
   const { minX, minY, maxX, maxY } = island.bounds;
-  const gaps = new Set(island.gaps.map(cellKey));
   const walls: Vec2[] = [];
   for (let x = minX; x <= maxX; x++) {
-    for (const y of [minY, maxY]) {
-      if (!gaps.has(cellKey({ x, y }))) walls.push({ x, y });
-    }
+    walls.push({ x, y: minY }, { x, y: maxY });
   }
-  for (let y = minY; y <= maxY; y++) {
-    for (const x of [minX, maxX]) {
-      if (!gaps.has(cellKey({ x, y }))) walls.push({ x, y });
-    }
+  for (let y = minY + 1; y < maxY; y++) {
+    walls.push({ x: minX, y }, { x: maxX, y });
   }
   return walls;
 }
 
-// 岛屿围墙（含设置岛的侧栏/内容隔墙）
-const ISLAND_WALLS: Vec2[] = [
-  ...ISLANDS.flatMap(perimeterWalls),
-  ...Array.from({ length: 9 }, (_, i) => ({ x: 29, y: 1 + i })), // x=29 实墙
-];
+// 设置岛的侧栏/内容隔墙（始终设防）
+const DIVIDER_WALLS: Vec2[] = Array.from({ length: 9 }, (_, i) => ({ x: 29, y: 1 + i }));
 
 // 世界边界（不可见，仅限制寻路范围）
 const BOUNDARY_WALLS: Vec2[] = [];
@@ -137,7 +118,8 @@ const BLOCK_WALLS: Vec2[] = [
   ...[2, 4, 6, 8].flatMap((y) => [26, 27, 28].map((x) => ({ x, y }))),
   ...[SLOT_CELL.y, LOAD_BACK_CELL.y].flatMap((y) => [3, 4, 5].map((x) => ({ x, y }))),
 ];
-const BASE_WALLS: Vec2[] = [...ISLAND_WALLS, ...BOUNDARY_WALLS, ...BLOCK_WALLS];
+// 常驻障碍：隔墙、世界边界、固定块（岛屿周界单独管理，可设防/撤防）
+const BASE_WALLS: Vec2[] = [...DIVIDER_WALLS, ...BOUNDARY_WALLS, ...BLOCK_WALLS];
 
 // 闲置游走不踩的格子：踏板可行走（压力板不影响移动），但不在上面停留
 const NO_WANDER: Vec2[] = VOLUME_ROWS.flatMap((row) =>
@@ -331,6 +313,9 @@ class Stage {
   readonly view: LevelRenderer;
   private readonly characters: Character[];
   private readonly walls = new Set<string>();
+  /** 各岛周界墙与撤防状态：只有当前活跃岛屿的周界是实心障碍 */
+  private readonly islandWalls = new Map<string, Set<string>>();
+  private readonly openIslands = new Set<string>();
   /** 当前设置页的实心机关（开关/重置块），随页面切换 */
   private pageWalls = new Set<string>();
   /** 音量页的箱子当前是否为障碍（仅音量页有效） */
@@ -397,6 +382,18 @@ class Stage {
     this.boxCells.set(id, cell);
   }
 
+  /** 登记某座岛的周界墙；open = 周界撤防（黑掉/未出现的岛，角色可穿过）。 */
+  addIslandWalls(name: string, cells: Vec2[], open: boolean): void {
+    this.islandWalls.set(name, new Set(cells.map(cellKey)));
+    if (open) this.openIslands.add(name);
+  }
+
+  /** 切换某座岛周界的设防状态（转场开始撤防旧岛，到达后设防新岛）。 */
+  setIslandOpen(name: string, open: boolean): void {
+    if (open) this.openIslands.add(name);
+    else this.openIslands.delete(name);
+  }
+
   /** 添加区域黑场遮罩：origin 为区域左上角格子，w/h 为格数。 */
   addRegionOverlay(name: string, origin: Vec2, w: number, h: number, initial: number): void {
     const mat = new THREE.MeshBasicMaterial({ color: DARK, transparent: true, opacity: initial });
@@ -421,8 +418,8 @@ class Stage {
     }
   }
 
-  /** 任一角色进入 bounds 时触发一次（转场时新岛提前亮起用）。 */
-  watchEnter(bounds: Region, cb: () => void): void {
+  /** 所有角色都进入 bounds 时触发一次（转场时新岛在角色就位后亮起）。 */
+  watchAllEnter(bounds: Region, cb: () => void): void {
     this.enterWatch = { bounds, cb };
   }
 
@@ -519,9 +516,13 @@ class Stage {
     this.idleCallbacks.push(callback);
   }
 
-  /** 当前障碍 = 基础墙 + 页面实心机关 +（音量页的）箱子。 */
+  /** 当前障碍 = 常驻墙 + 设防岛屿的周界 + 页面实心机关 +（音量页的）箱子。 */
   private wallsNow(): Set<string> {
     const walls = new Set(this.walls);
+    for (const [name, cells] of this.islandWalls) {
+      if (this.openIslands.has(name)) continue;
+      for (const key of cells) walls.add(key);
+    }
     for (const key of this.pageWalls) walls.add(key);
     if (this.boxesActive) {
       for (const cell of this.boxCells.values()) walls.add(cellKey(cell));
@@ -761,10 +762,10 @@ class Stage {
       }
     });
 
-    // 角色进入目标岛屿：新岛提前亮起
+    // 角色全部进入目标岛屿：位置合适，新岛在他们周围亮起
     if (this.enterWatch) {
       const { bounds, cb } = this.enterWatch;
-      if (this.characters.some((char) => inRegion(char.pos, bounds))) {
+      if (this.characters.every((char) => inRegion(char.pos, bounds))) {
         this.enterWatch = null;
         cb();
       }
@@ -1093,6 +1094,10 @@ export class MenuController {
     this.stage.placeChars(MENU_SPAWNS, [MENU_REGION, MENU_REGION]);
     this.stage.view.focus(MENU_VIEW.center, MENU_VIEW.h, true);
     this.buildTerrain();
+    // 周界设防状态：只有当前所在岛屿的周界是实心；其余岛屿黑掉、撤防
+    for (const island of ISLANDS) {
+      this.stage.addIslandWalls(island.name, perimeterWalls(island), island.name !== "menu");
+    }
     // 区域黑场遮罩：设置岛与存档岛初始彻底黑掉，菜单岛亮
     for (const island of ISLANDS) {
       const { minX, minY, maxX, maxY } = island.bounds;
@@ -1130,12 +1135,16 @@ export class MenuController {
     // 开发深链：#settings / #load 直达对应界面（初始化瞬移，画面尚未呈现）
     if (location.hash === "#settings") {
       this.stage.placeChars(SETTINGS_SPAWNS, [SIDEBAR_REGION, CONTENT_REGION]);
+      this.stage.setIslandOpen("menu", true);
+      this.stage.setIslandOpen("settings", false);
       this.stage.setRegionDim("menu", 1);
       this.stage.setRegionDim("settings", 0);
       this.stage.view.focus(SETTINGS_VIEW.center, SETTINGS_VIEW.h, true);
       this.showSettingsScreen("volume");
     } else if (location.hash === "#load") {
       this.stage.placeChars(LOAD_SPAWNS, [LOAD_REGION, LOAD_REGION]);
+      this.stage.setIslandOpen("menu", true);
+      this.stage.setIslandOpen("load", false);
       this.stage.setRegionDim("menu", 1);
       this.stage.setRegionDim("load", 0);
       this.stage.view.focus(LOAD_VIEW.center, LOAD_VIEW.h, true);
@@ -1193,7 +1202,7 @@ export class MenuController {
     }
     const wallGeo = new THREE.PlaneGeometry(1, 1);
     const wallMat = new THREE.MeshBasicMaterial({ color: WALL_COLOR });
-    for (const cell of ISLAND_WALLS) {
+    for (const cell of [...ISLANDS.flatMap(perimeterWalls), ...DIVIDER_WALLS]) {
       const wall = new THREE.Mesh(wallGeo, wallMat);
       wall.rotation.x = -Math.PI / 2;
       wall.position.set(cell.x, 0.01, cell.y);
@@ -1451,8 +1460,9 @@ export class MenuController {
   }
 
   /**
-   * 岛屿间转场：旧岛彻底黑掉（角色保持常亮）→ 角色穿过虚空走到新岛
-   * （永不瞬移）→ 摄像机始终缓慢跟随、框住角色 → 角色进岛后新岛亮起。
+   * 岛屿间转场：旧岛彻底黑掉、周界撤防（角色保持常亮）→ 角色穿过虚空
+   * 直接走到新岛范围内的目标位置（永不瞬移）→ 摄像机始终缓慢跟随、
+   * 框住角色 → 角色位置合适后新岛在他们周围亮起、周界恢复设防。
    */
   private travel(plan: TravelPlan): void {
     const fromScreen = this.screen;
@@ -1468,7 +1478,8 @@ export class MenuController {
     this.stage.setSpeedScale(TRAVEL_SPEED_SCALE);
     this.layerOf(fromScreen)?.classList.add("hidden");
     this.stage.setRegionDim(plan.leaveIsland, 1);
-    this.stage.watchEnter(plan.enterBounds, () => this.stage.setRegionDim(plan.enterIsland, 0));
+    this.stage.setIslandOpen(plan.leaveIsland, true);
+    this.stage.watchAllEnter(plan.enterBounds, () => this.stage.setRegionDim(plan.enterIsland, 0));
     this.stage.walkToTargets(plan.spawns, plan.regions);
     this.stage.whenIdle(() => {
       this.tracking = false;
@@ -1476,6 +1487,7 @@ export class MenuController {
       view.focusSpeed = 3.5;
       view.maxPanSpeed = 18;
       view.maxZoomSpeed = 14;
+      this.stage.setIslandOpen(plan.enterIsland, false);
       this.stage.setRegionDim(plan.enterIsland, 0);
       view.focus(plan.view.center, plan.view.h);
       plan.onArrive();
