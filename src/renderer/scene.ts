@@ -1,7 +1,6 @@
 import * as THREE from "three";
 import { DIRECTION_DELTAS } from "../core/direction";
 import type { Direction, Orientation, Vec2 } from "../core/direction";
-import type { LevelData } from "../core/level";
 import type { GameState } from "../core/state";
 
 const COLORS = {
@@ -94,21 +93,23 @@ interface PlayerRig {
   blinkT: number;
 }
 
-/** 2D 俯视渲染：正交相机 + 平面图形，把 GameState 画出来，位置变化用补间动画过渡。 */
+/** 2D 俯视渲染：正交相机 + 平面图形。常驻实例：角色 A/B 永不销毁，
+ *  场景（菜单岛/关卡岛）切换时实体可增删、世界尺寸可换、旗帜按需重建。 */
 export class LevelRenderer {
   private readonly renderer: THREE.WebGLRenderer;
   /** 公开场景以便界面层添加装饰（如菜单选项块），游戏逻辑不要往这里放东西 */
   readonly scene = new THREE.Scene();
-  /** 环境材质（地板、墙），用于调暗环境而保留角色 */
-  private readonly envMaterials: THREE.MeshBasicMaterial[] = [];
   private readonly camera: THREE.OrthographicCamera;
   private readonly entityMeshes = new Map<string, THREE.Object3D>();
   private readonly facingGroups = new Map<string, THREE.Group>();
   private readonly playerRigs = new Map<string, PlayerRig>();
+  /** 角色颜色：按加入顺序分配（A/B 互补色，见 docs/vision.md） */
+  private readonly playerColors = new Map<string, number>();
+  /** 目标点圆环组（随场景重建） */
+  private flagsGroup: THREE.Group | null = null;
   private readonly clock = new THREE.Clock();
-  private readonly cols: number;
-  private readonly rows: number;
-  private state: GameState;
+  private cols: number;
+  private rows: number;
   private aspect = 1;
   /** 摄像机视野：中心格子坐标 + 半高（格）。autoFit 时自动适配整张地图 */
   private viewCurrent = { cx: 0, cy: 0, h: 8 };
@@ -116,162 +117,25 @@ export class LevelRenderer {
   private autoFit = true;
   private readonly frameListeners = new Set<() => void>();
   /** 摄像机运动手感：聚焦趋近速度（越大越快）与平移/缩放限速（格/秒）。
-   *  转场时调慢可让镜头始终缓慢运动（见 ui/menu.ts）。 */
+   *  转场时调慢可让镜头始终缓慢运动（见 ui/scene.ts）。 */
   focusSpeed = 3.5;
   maxPanSpeed = 18;
   maxZoomSpeed = 14;
 
-  constructor(
-    container: HTMLElement,
-    level: LevelData,
-    state: GameState,
-    options?: { drawTerrain?: boolean },
-  ) {
-    this.state = state;
+  constructor(container: HTMLElement, cols: number, rows: number) {
+    this.cols = cols;
+    this.rows = rows;
     this.renderer = new THREE.WebGLRenderer({ antialias: true });
     this.renderer.setPixelRatio(window.devicePixelRatio);
     container.appendChild(this.renderer.domElement);
 
     this.scene.background = new THREE.Color(COLORS.background);
 
-    const map = level.maps[0];
-    this.rows = map.tiles.length;
-    this.cols = map.tiles[0].length;
     this.camera = new THREE.OrthographicCamera();
     // 正俯视：x 向右、网格 y 向下，对准地图中心
     this.camera.position.set(this.cols / 2 - 0.5, 10, this.rows / 2 - 0.5);
     this.camera.up.set(0, 0, -1);
     this.camera.lookAt(this.cols / 2 - 0.5, 0, this.rows / 2 - 0.5);
-
-    // 菜单等自定义场景可以跳过地板/墙的绘制，由界面层按岛屿自行搭建
-    if (options?.drawTerrain !== false) {
-      const floor = new THREE.Mesh(
-        new THREE.PlaneGeometry(this.cols, this.rows),
-        new THREE.MeshBasicMaterial({ color: COLORS.floor, transparent: true }),
-      );
-      floor.rotation.x = -Math.PI / 2;
-      floor.position.set(this.cols / 2 - 0.5, 0, this.rows / 2 - 0.5);
-      this.scene.add(floor);
-      this.envMaterials.push(floor.material as THREE.MeshBasicMaterial);
-
-      const wallGeometry = new THREE.PlaneGeometry(1, 1);
-      const wallMaterial = new THREE.MeshBasicMaterial({ color: COLORS.wall, transparent: true });
-      this.envMaterials.push(wallMaterial);
-      map.tiles.forEach((row, y) => {
-        for (let x = 0; x < row.length; x++) {
-          if (row[x] !== "W") continue;
-          const wall = new THREE.Mesh(wallGeometry, wallMaterial);
-          wall.rotation.x = -Math.PI / 2;
-          wall.position.set(x, 0.01, y);
-          this.scene.add(wall);
-        }
-      });
-    }
-
-    // 角色颜色按 entities 顺序分配；目标与角色的绑定由 match 通关条件表达，
-    // 圆环按绑定角色的颜色分段，未绑定的目标为中性色
-    const playerColors = new Map<string, number>();
-    let playerIndex = 0;
-    for (const entity of state.entities) {
-      if (entity.type === "player") {
-        playerColors.set(entity.id, COLORS.players[playerIndex++ % COLORS.players.length]);
-      }
-    }
-
-    for (const flag of state.flags) {
-      const bound = level.conditions
-        .filter((c) => c.type === "match" && c.flag === flag.id)
-        .map((c) => playerColors.get(c.player))
-        .filter((c): c is number => c !== undefined);
-      const segments = Math.max(bound.length, 1);
-      const seg = (Math.PI * 2) / segments;
-      for (let i = 0; i < segments; i++) {
-        const arc = new THREE.Mesh(
-          new THREE.RingGeometry(0.24, 0.34, 24, 1, Math.PI / 2 - (i + 0.925) * seg, seg * 0.85),
-          new THREE.MeshBasicMaterial({ color: bound[i] ?? COLORS.flag }),
-        );
-        arc.rotation.x = -Math.PI / 2;
-        arc.position.set(flag.position.x, 0.02, flag.position.y);
-        this.scene.add(arc);
-      }
-    }
-
-    for (const entity of state.entities) {
-      if (entity.type === "player") {
-        const color = playerColors.get(entity.id)!;
-        // 结构：root 定位/补间 → tilt 放平到地面 → squash 挤压拉伸 → facing 朝向/镜像
-        // scale.x = -1 会翻转绕序，角色相关材质都需要双面渲染
-        const doubleSided = (c: number, opacity = 1) =>
-          new THREE.MeshBasicMaterial({
-            color: c,
-            side: THREE.DoubleSide,
-            transparent: opacity < 1,
-            opacity,
-          });
-        const body = new THREE.Mesh(PLAYER_BODY_GEOMETRY, doubleSided(color));
-        const shine = new THREE.Mesh(SHINE_GEOMETRY, doubleSided(0xffffff, 0.22));
-        shine.position.z = 0.006;
-        shine.visible = entity.orientation.mirrored;
-
-        const eyeWhites: THREE.Mesh[] = [];
-        const pupils: THREE.Mesh[] = [];
-        const eyes = new THREE.Group();
-        eyes.position.set(0, 0.12, 0.01); // 中间偏上
-        for (const side of [-1, 1]) {
-          const white = new THREE.Mesh(EYE_GEOMETRY, doubleSided(COLORS.eye));
-          white.position.set(side * 0.135, 0, 0);
-          const pupil = new THREE.Mesh(PUPIL_GEOMETRY, doubleSided(COLORS.pupil));
-          pupil.position.z = 0.005;
-          white.add(pupil);
-          eyeWhites.push(white);
-          pupils.push(pupil);
-          eyes.add(white);
-        }
-
-        const facing = new THREE.Group();
-        facing.add(body, shine, eyes);
-        setFacing(facing, entity.orientation);
-
-        const squash = new THREE.Group();
-        squash.add(facing);
-        const tilt = new THREE.Group();
-        tilt.rotation.x = -Math.PI / 2;
-        tilt.add(squash);
-        const root = new THREE.Group();
-        root.add(tilt);
-        // 角色高于调暗遮罩（y=0.04），场景变暗时保持常亮（见 ui/menu.ts 的转场）
-        root.position.set(entity.position.x, 0.05, entity.position.y);
-        root.userData.pos = { x: entity.position.x, y: entity.position.y };
-        this.entityMeshes.set(entity.id, root);
-        this.facingGroups.set(entity.id, facing);
-        this.playerRigs.set(entity.id, {
-          squash,
-          eyes,
-          eyeWhites,
-          pupils,
-          shine,
-          shinePhase: Math.random() * SHINE_PERIOD,
-          look: { x: 0, y: 0 },
-          lookTarget: { x: 0, y: 0 },
-          lastLookSet: 0,
-          nextGlance: 0,
-          squeeze: null,
-          nextBlink: 1.5 + Math.random() * 3,
-          blinkT: -1,
-        });
-        this.scene.add(root);
-      } else {
-        const mesh = new THREE.Mesh(
-          new THREE.PlaneGeometry(0.7, 0.7),
-          new THREE.MeshBasicMaterial({ color: COLORS.box, transparent: true }),
-        );
-        mesh.rotation.x = -Math.PI / 2;
-        mesh.position.set(entity.position.x, 0.03, entity.position.y);
-        mesh.userData.pos = { x: entity.position.x, y: entity.position.y };
-        this.entityMeshes.set(entity.id, mesh);
-        this.scene.add(mesh);
-      }
-    }
 
     const resize = () => {
       const width = container.clientWidth;
@@ -287,13 +151,149 @@ export class LevelRenderer {
     this.renderer.setAnimationLoop(() => this.animate());
   }
 
+  /** 切换世界尺寸（进入关卡时换成关卡地图大小，autoFit 据此取景）。 */
+  setWorld(cols: number, rows: number): void {
+    this.cols = cols;
+    this.rows = rows;
+    if (this.autoFit) this.viewTarget = this.fitView();
+  }
+
+  /** 给定地图尺寸的适配取景（纯计算，不改变当前视野）。 */
+  fitFor(cols: number, rows: number): { cx: number; cy: number; h: number } {
+    return {
+      cx: cols / 2 - 0.5,
+      cy: rows / 2 - 0.5,
+      h: (Math.max(rows, cols / this.aspect) + VIEW_PADDING * 2) / 2,
+    };
+  }
+
+  /** 角色颜色（目标圆环按绑定角色分段用）。 */
+  playerColor(id: string): number {
+    return this.playerColors.get(id) ?? COLORS.flag;
+  }
+
+  /** 添加常驻角色（游戏全程不销毁，跨场景连续存在）。 */
+  addPlayer(id: string, position: Vec2): void {
+    if (this.entityMeshes.has(id)) return;
+    const color = COLORS.players[this.playerColors.size % COLORS.players.length];
+    this.playerColors.set(id, color);
+    // 结构：root 定位/补间 → tilt 放平到地面 → squash 挤压拉伸 → facing 朝向/镜像
+    // scale.x = -1 会翻转绕序，角色相关材质都需要双面渲染
+    const doubleSided = (c: number, opacity = 1) =>
+      new THREE.MeshBasicMaterial({
+        color: c,
+        side: THREE.DoubleSide,
+        transparent: opacity < 1,
+        opacity,
+      });
+    const body = new THREE.Mesh(PLAYER_BODY_GEOMETRY, doubleSided(color));
+    const shine = new THREE.Mesh(SHINE_GEOMETRY, doubleSided(0xffffff, 0.22));
+    shine.position.z = 0.006;
+    shine.visible = false;
+
+    const eyeWhites: THREE.Mesh[] = [];
+    const pupils: THREE.Mesh[] = [];
+    const eyes = new THREE.Group();
+    eyes.position.set(0, 0.12, 0.01); // 中间偏上
+    for (const side of [-1, 1]) {
+      const white = new THREE.Mesh(EYE_GEOMETRY, doubleSided(COLORS.eye));
+      white.position.set(side * 0.135, 0, 0);
+      const pupil = new THREE.Mesh(PUPIL_GEOMETRY, doubleSided(COLORS.pupil));
+      pupil.position.z = 0.005;
+      white.add(pupil);
+      eyeWhites.push(white);
+      pupils.push(pupil);
+      eyes.add(white);
+    }
+
+    const facing = new THREE.Group();
+    facing.add(body, shine, eyes);
+
+    const squash = new THREE.Group();
+    squash.add(facing);
+    const tilt = new THREE.Group();
+    tilt.rotation.x = -Math.PI / 2;
+    tilt.add(squash);
+    const root = new THREE.Group();
+    root.add(tilt);
+    // 角色高于黑场遮罩（y=0.04），场景变暗时保持常亮（见 ui/transition.ts）
+    root.position.set(position.x, 0.05, position.y);
+    root.userData.pos = { x: position.x, y: position.y };
+    this.entityMeshes.set(id, root);
+    this.facingGroups.set(id, facing);
+    this.playerRigs.set(id, {
+      squash,
+      eyes,
+      eyeWhites,
+      pupils,
+      shine,
+      shinePhase: Math.random() * SHINE_PERIOD,
+      look: { x: 0, y: 0 },
+      lookTarget: { x: 0, y: 0 },
+      lastLookSet: 0,
+      nextGlance: 0,
+      squeeze: null,
+      nextBlink: 1.5 + Math.random() * 3,
+      blinkT: -1,
+    });
+    this.scene.add(root);
+  }
+
+  /** 确保箱子实体存在（不存在则创建在指定格；已存在则不动，避免可见瞬移）。 */
+  ensureBox(id: string, position: Vec2): void {
+    if (this.entityMeshes.has(id)) return;
+    const mesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.7, 0.7),
+      new THREE.MeshBasicMaterial({ color: COLORS.box, transparent: true }),
+    );
+    mesh.rotation.x = -Math.PI / 2;
+    mesh.position.set(position.x, 0.03, position.y);
+    mesh.userData.pos = { x: position.x, y: position.y };
+    this.entityMeshes.set(id, mesh);
+    this.scene.add(mesh);
+  }
+
+  /** 移除不在保留列表中的箱子（角色常驻永不移除；黑场掩护下调用）。 */
+  removeBoxesExcept(keep: ReadonlySet<string>): void {
+    for (const [id, mesh] of this.entityMeshes) {
+      if (this.playerRigs.has(id) || keep.has(id)) continue;
+      this.scene.remove(mesh);
+      (mesh as THREE.Mesh).geometry?.dispose();
+      ((mesh as THREE.Mesh).material as THREE.Material | undefined)?.dispose();
+      this.entityMeshes.delete(id);
+    }
+  }
+
+  /** 重建目标点圆环：按绑定角色的颜色分段，未绑定的目标为中性色。 */
+  setFlags(flags: { position: Vec2; colors: number[] }[]): void {
+    if (this.flagsGroup) {
+      this.scene.remove(this.flagsGroup);
+      this.flagsGroup.traverse((obj) => {
+        (obj as THREE.Mesh).geometry?.dispose();
+        ((obj as THREE.Mesh).material as THREE.Material | undefined)?.dispose();
+      });
+    }
+    const group = new THREE.Group();
+    for (const flag of flags) {
+      const segments = Math.max(flag.colors.length, 1);
+      const seg = (Math.PI * 2) / segments;
+      for (let i = 0; i < segments; i++) {
+        const arc = new THREE.Mesh(
+          new THREE.RingGeometry(0.24, 0.34, 24, 1, Math.PI / 2 - (i + 0.925) * seg, seg * 0.85),
+          new THREE.MeshBasicMaterial({ color: flag.colors[i] ?? COLORS.flag }),
+        );
+        arc.rotation.x = -Math.PI / 2;
+        arc.position.set(flag.position.x, 0.02, flag.position.y);
+        group.add(arc);
+      }
+    }
+    this.flagsGroup = group;
+    this.scene.add(group);
+  }
+
   private fitView(): { cx: number; cy: number; h: number } {
     // 保证整张地图始终完整可见
-    return {
-      cx: this.cols / 2 - 0.5,
-      cy: this.rows / 2 - 0.5,
-      h: (Math.max(this.rows, this.cols / this.aspect) + VIEW_PADDING * 2) / 2,
-    };
+    return this.fitFor(this.cols, this.rows);
   }
 
   /**
@@ -305,53 +305,14 @@ export class LevelRenderer {
     this.viewTarget = { cx: center.x, cy: center.y, h: halfHeight };
     if (immediate) {
       this.viewCurrent = { ...this.viewTarget };
-      // 立即应用相机，使 cellToScreen/screenToCell 在下一帧前即可用（转场衔接依赖）
+      // 立即应用相机，使 cellToScreen 在下一帧前即可用（启动直落依赖）
       this.applyView();
     }
   }
 
-  /** 交还镜头控制权：恢复自动适配整张地图（场景亮起后镜头缓慢就位）。 */
+  /** 交还镜头控制权：恢复自动适配整张地图（关卡亮起后镜头缓慢就位）。 */
   releaseView(): void {
     this.autoFit = true;
-  }
-
-  /** 镜头是否已到达目标取景（转场衔接：到位后才交接）。 */
-  viewSettled(): boolean {
-    const v = this.viewCurrent;
-    const t = this.viewTarget;
-    return Math.abs(v.cx - t.cx) + Math.abs(v.cy - t.cy) + Math.abs(v.h - t.h) < 0.01;
-  }
-
-  /** 当前取景（中心格子坐标 + 半高）。 */
-  currentView(): { cx: number; cy: number; h: number } {
-    return { ...this.viewCurrent };
-  }
-
-  /** 当前视野下每格的像素数（衔接两端一致，角色大小不突变）。 */
-  cellPx(): number {
-    return this.renderer.domElement.getBoundingClientRect().height / (2 * this.viewCurrent.h);
-  }
-
-  /** 画布在页面中的矩形。 */
-  canvasRect(): DOMRect {
-    return this.renderer.domElement.getBoundingClientRect();
-  }
-
-  /** 隐藏/显示画布（转场衔接时新画布先藏在旧画布下）。 */
-  setCanvasHidden(hidden: boolean): void {
-    this.renderer.domElement.style.visibility = hidden ? "hidden" : "";
-  }
-
-  /** 屏幕像素坐标反投影为格子坐标（cellToScreen 的逆）。 */
-  screenToCell(px: { x: number; y: number }): Vec2 {
-    const rect = this.renderer.domElement.getBoundingClientRect();
-    const v = new THREE.Vector3(
-      ((px.x - rect.left) / rect.width) * 2 - 1,
-      1 - ((px.y - rect.top) / rect.height) * 2,
-      0,
-    );
-    v.unproject(this.camera);
-    return { x: v.x, y: v.z };
   }
 
   /** 显式改变角色的注视方向（移动或挤压时），并重置闲置计时。 */
@@ -362,7 +323,6 @@ export class LevelRenderer {
 
   /** 状态变化后调用，网格位置会平滑过渡到新状态，朝向/镜像同步更新。 */
   sync(state: GameState): void {
-    this.state = state;
     for (const entity of state.entities) {
       const mesh = this.entityMeshes.get(entity.id);
       const previous = (mesh?.userData.target ?? mesh?.userData.pos) as
@@ -419,11 +379,6 @@ export class LevelRenderer {
       x: rect.left + ((v.x + 1) / 2) * rect.width,
       y: rect.top + ((1 - v.y) / 2) * rect.height,
     };
-  }
-
-  /** 调暗/恢复环境（地板与墙），角色不受影响；菜单转场使用。 */
-  setEnvironmentOpacity(opacity: number): void {
-    for (const material of this.envMaterials) material.opacity = opacity;
   }
 
   /** 实体的所有基础材质（界面层用来做淡入淡出）。 */
@@ -499,9 +454,7 @@ export class LevelRenderer {
     }
     this.applyView();
 
-    for (const entity of this.state.entities) {
-      const root = this.entityMeshes.get(entity.id);
-      if (!root) continue;
+    for (const [id, root] of this.entityMeshes) {
       const pos = root.userData.pos as { x: number; y: number };
       const target = root.userData.target as { x: number; y: number } | undefined;
       let vx = 0;
@@ -519,7 +472,7 @@ export class LevelRenderer {
       root.position.x = pos.x;
       root.position.z = pos.y;
 
-      const rig = this.playerRigs.get(entity.id);
+      const rig = this.playerRigs.get(id);
       if (!rig) continue;
 
       // 挤压：正弦相位，挤出后弹回

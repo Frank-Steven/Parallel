@@ -18,17 +18,23 @@ parallel/
 ├── docs/                  # 设计文档（profile / vision / audio / 本文档）
 ├── src/
 │   ├── index.html         # Vite 入口
-│   ├── main.ts            # 启动：界面流转（菜单 ↔ 关卡）的薄路由
+│   ├── main.ts            # 启动：创建常驻舞台与场景管理器，登记各场景
 │   ├── core/              # 游戏核心，纯 TypeScript，不依赖渲染
 │   │   ├── direction.ts   # 方向枚举与向量运算、角色朝向/镜像（Orientation）
 │   │   ├── level.ts       # 关卡数据类型与加载/校验
 │   │   └── state.ts       # GameState：动量处理循环、状态转移、通关判定
-│   ├── renderer/          # three.js 渲染层（2D 正交 + 摄像机聚焦过渡），把 GameState 画出来
+│   ├── renderer/          # three.js 渲染层（2D 正交 + 摄像机聚焦过渡）；常驻实例，实体可增删
 │   ├── audio/             # Web Audio 音乐分层与音效（按 audio.md 实现）
 │   └── ui/                # 界面（按 vision.md 实现）
-│       ├── menu.ts        # 主菜单/设置/存档选择：三张同址岛屿地图，黑场中原地换岛转场
-│       ├── level.ts       # 关卡内界面：HUD（可点击的撤销/重置/菜单按钮+快捷键）、历史栈
-│       ├── transition.ts  # 全局转场：3D 黑场遮罩（菜单/关卡共用）与跨场景角色衔接（Handoff）
+│       ├── stage.ts       # 舞台：常驻角色 A/B、寻路/推箱/挤压、淡入淡出、黑场驱动
+│       ├── scene.ts       # Scene 接口/基类 + SceneManager：全局唯一的场景切换（黑场转场）
+│       ├── scenes/        # 各场景，与关卡同一构造方式（一座岛 + 一层 DOM）
+│       │   ├── mainMenu.ts      # 主菜单岛
+│       │   ├── settingsMenu.ts  # 设置岛（侧栏 + 四个子页面机关）
+│       │   ├── loadMenu.ts      # 存档选择岛
+│       │   └── levelScene.ts    # 关卡岛：HUD、历史栈、游戏规则驱动角色
+│       ├── theme.ts       # 界面配色与控件造型（文字块/踏板/铡刀开关/岛屿地形）
+│       ├── transition.ts  # 全局转场的黑场遮罩（所有场景切换共用）
 │       ├── menu.css       # 极简线框界面样式（菜单/设置/存档/关卡 HUD 共用）
 │       └── store.ts       # 设置（含键位映射）与进度的 localStorage 持久化
 ├── src-tauri/             # Tauri 配置与壳代码
