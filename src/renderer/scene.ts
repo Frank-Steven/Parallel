@@ -402,15 +402,6 @@ export class LevelRenderer {
     return mesh ? (mesh.userData.pos as Vec2) : undefined;
   }
 
-  /** 格子是否在当前摄像机视野内（margin 为向外扩展的格数）。 */
-  isInView(pos: Vec2, margin = 1): boolean {
-    const v = this.viewCurrent;
-    return (
-      Math.abs(pos.x - v.cx) <= v.h * this.aspect + margin &&
-      Math.abs(pos.y - v.cy) <= v.h + margin
-    );
-  }
-
   /** 每帧渲染后回调（界面层用它让 DOM 与摄像机严格同步）。 */
   addFrameListener(callback: () => void): void {
     this.frameListeners.add(callback);

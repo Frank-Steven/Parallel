@@ -16,13 +16,14 @@ import "./menu.css";
 
 /**
  * 主菜单、设置与存档选择（见 docs/vision.md）：三张完全不同的岛屿地图，
- * 被彻底黑暗的虚空隔开（同一世界坐标系，但互不相连）。转场时旧岛彻底
- * 黑掉，角色穿过虚空直接走到新岛范围内的目标位置（此时新岛的围墙尚不
- * 设防，所以岛屿不需要缺口）——永不瞬移、不凭空消失或出现；摄像机始终
- * 缓慢运动并框住角色（不偏台）；角色位置合适后，新岛在他们周围亮起、
- * 围墙恢复设防。设置页内的内容变化不涉及地形，不黑场：旧元素淡出 →
- * 站位冲突的角色移动到安全位置让位 → 新元素淡入。一切操作在角色交互
- * 完成后生效；角色还没到位时，目标位置显示临时指示器。
+ * 岛屿之间没有相对位置关系——它们重叠放置在同一区域，同一时刻只存在
+ * 一座。转场时黑场淡入、旧岛彻底黑掉（角色在遮罩之上保持常亮，是跨
+ * 场景的唯一线索），黑场中旧岛隐去、新岛几乎在原地生成，角色在黑场里
+ * 走一两步就到新站位（全程留在画面内，永不瞬移、不凭空消失或出现）；
+ * 全员到位后黑场淡出、新岛亮起出现、实心格恢复设防。镜头始终缓慢运动，
+ * 但三座岛同址，几乎不用动。设置页内的内容变化不涉及地形，不黑场：
+ * 旧元素淡出 → 站位冲突的角色移动到安全位置让位 → 新元素淡入。一切
+ * 操作在角色交互完成后生效；角色还没到位时，目标位置显示临时指示器。
  */
 
 // ---------- 世界布局：三张岛屿 ----------
@@ -39,24 +40,26 @@ interface Island {
   bounds: Region;
 }
 
-const WORLD_W = 41;
-const WORLD_H = 34;
+const WORLD_W = 20;
+const WORLD_H = 11;
 
-// 三张岛屿的周界都是完整的墙：转场时角色穿过虚空直接走到岛内的目标位置
-// （此时该岛周界不设防），到位后岛屿在他们周围亮起、周界恢复设防
+// 三座岛屿之间没有相对位置关系：它们重叠放置在同一区域，同一时刻只存在一座。
+// 转场时旧岛在黑场中隐去、新岛几乎在原地生成，角色在黑场里走一两步就到新
+// 站位、全程留在画面内。岛屿周界都是完整的墙：只有活跃岛屿的墙（周界 + 岛上
+// 实心块）设防，转场黑场中撤防，角色直接穿过
 const MENU_ISLAND: Island = {
   name: "menu",
-  bounds: { minX: 0, minY: 0, maxX: 8, maxY: 10 },
+  bounds: { minX: 7, minY: 0, maxX: 15, maxY: 10 },
 };
-// 设置岛：侧栏 x25–28 与内容区 x30–38 之间是实墙（x=29，不连通）；
-// 侧栏块只占 x26–28，x=25 留作纵向走廊（否则块行把侧栏切成互不相通的小格）
+// 设置岛：侧栏 x5–8 与内容区 x10–18 之间是实墙（x=9，不连通）；
+// 侧栏块只占 x6–8，x=5 留作纵向走廊（否则块行把侧栏切成互不相通的小格）
 const SETTINGS_ISLAND: Island = {
   name: "settings",
-  bounds: { minX: 24, minY: 0, maxX: 39, maxY: 10 },
+  bounds: { minX: 4, minY: 0, maxX: 19, maxY: 10 },
 };
 const LOAD_ISLAND: Island = {
   name: "load",
-  bounds: { minX: 0, minY: 22, maxX: 8, maxY: 30 },
+  bounds: { minX: 7, minY: 0, maxX: 15, maxY: 10 },
 };
 const ISLANDS = [MENU_ISLAND, SETTINGS_ISLAND, LOAD_ISLAND];
 
@@ -72,8 +75,8 @@ function perimeterWalls(island: Island): Vec2[] {
   return walls;
 }
 
-// 设置岛的侧栏/内容隔墙（始终设防）
-const DIVIDER_WALLS: Vec2[] = Array.from({ length: 9 }, (_, i) => ({ x: 29, y: 1 + i }));
+// 设置岛的侧栏/内容隔墙（随设置岛一起设防/撤防）
+const DIVIDER_WALLS: Vec2[] = Array.from({ length: 9 }, (_, i) => ({ x: 9, y: 1 + i }));
 
 // 世界边界（不可见，仅限制寻路范围）
 const BOUNDARY_WALLS: Vec2[] = [];
@@ -86,12 +89,12 @@ for (let y = -1; y <= WORLD_H; y++) {
 
 // ---------- 各岛内容布局 ----------
 
-// 主菜单岛：选项块 x 3–5，中心 (4, y)
+// 主菜单岛：选项块 x 10–12，中心 (11, y)
 const OPTION_ROWS = [2, 3, 4, 5, 6];
-const OPTION_CELLS: Vec2[] = OPTION_ROWS.map((y) => ({ x: 4, y }));
+const OPTION_CELLS: Vec2[] = OPTION_ROWS.map((y) => ({ x: 11, y }));
 
 // 设置岛
-const SIDEBAR_X = 27;
+const SIDEBAR_X = 7;
 const SIDEBAR_ITEMS = [
   { page: "volume" as const, label: "音量", y: 2 },
   { page: "display" as const, label: "画面", y: 4 },
@@ -103,53 +106,70 @@ const VOLUME_ROWS = [
   { key: "sfx" as const, label: "音效", y: 5, boxId: "vol-sfx" },
   { key: "ui" as const, label: "界面", y: 8, boxId: "vol-ui" },
 ];
-const PLATE_XS = [31, 32, 33, 34, 35, 36]; // 0/20/40/60/80/100
-const SWITCH_CELL: Vec2 = { x: 33, y: 4 };
-const RESET_CELL: Vec2 = { x: 33, y: 6 };
-const RESET_BLOCK_CELLS: Vec2[] = [32, 33, 34].map((x) => ({ x, y: RESET_CELL.y }));
+const PLATE_XS = [11, 12, 13, 14, 15, 16]; // 0/20/40/60/80/100
+const SWITCH_CELL: Vec2 = { x: 13, y: 4 };
+const RESET_CELL: Vec2 = { x: 13, y: 6 };
+const RESET_BLOCK_CELLS: Vec2[] = [12, 13, 14].map((x) => ({ x, y: RESET_CELL.y }));
 
 // 存档岛：存档块与返回块
-const SLOT_CELL: Vec2 = { x: 4, y: 25 };
-const LOAD_BACK_CELL: Vec2 = { x: 4, y: 27 };
+const SLOT_CELL: Vec2 = { x: 11, y: 4 };
+const LOAD_BACK_CELL: Vec2 = { x: 11, y: 6 };
 
-// 固定的实心块（任何页面都在）：菜单选项块、侧栏块、存档岛块
-const BLOCK_WALLS: Vec2[] = [
-  ...OPTION_ROWS.flatMap((y) => [3, 4, 5].map((x) => ({ x, y }))),
-  ...[2, 4, 6, 8].flatMap((y) => [26, 27, 28].map((x) => ({ x, y }))),
-  ...[SLOT_CELL.y, LOAD_BACK_CELL.y].flatMap((y) => [3, 4, 5].map((x) => ({ x, y }))),
-];
-// 常驻障碍：隔墙、世界边界、固定块（岛屿周界单独管理，可设防/撤防）
-const BASE_WALLS: Vec2[] = [...DIVIDER_WALLS, ...BOUNDARY_WALLS, ...BLOCK_WALLS];
+/**
+ * 每座岛的实心格 = 周界 + 岛上实心块（设置岛含隔墙）。
+ * 岛屿重叠放置，实心格必须随岛设防/撤防，否则会在别的岛上留下幻影墙。
+ */
+function islandSolidCells(island: Island): Vec2[] {
+  const perimeter = perimeterWalls(island);
+  switch (island.name) {
+    case "menu":
+      return [...perimeter, ...OPTION_ROWS.flatMap((y) => [10, 11, 12].map((x) => ({ x, y })))];
+    case "settings":
+      return [
+        ...perimeter,
+        ...DIVIDER_WALLS,
+        ...[2, 4, 6, 8].flatMap((y) => [6, 7, 8].map((x) => ({ x, y }))),
+      ];
+    default:
+      return [
+        ...perimeter,
+        ...[SLOT_CELL.y, LOAD_BACK_CELL.y].flatMap((y) => [10, 11, 12].map((x) => ({ x, y }))),
+      ];
+  }
+}
+
+// 常驻障碍只有世界边界（岛屿实心格单独管理，可设防/撤防）
+const BASE_WALLS: Vec2[] = BOUNDARY_WALLS;
 
 // 闲置游走不踩的格子：踏板可行走（压力板不影响移动），但不在上面停留
 const NO_WANDER: Vec2[] = VOLUME_ROWS.flatMap((row) =>
   PLATE_XS.map((x) => ({ x, y: row.y })),
 );
 
-// 摄像机聚焦区域（中心格子 + 视野半高）
-const MENU_VIEW = { center: { x: 4, y: 5 }, h: 6.5 };
-const SETTINGS_VIEW = { center: { x: 31.5, y: 5 }, h: 6.2 };
-const LOAD_VIEW = { center: { x: 4, y: 26 }, h: 5 };
+// 摄像机聚焦区域（中心格子 + 视野半高）：三座岛同址，镜头几乎不动
+const MENU_VIEW = { center: { x: 11, y: 5 }, h: 6.5 };
+const SETTINGS_VIEW = { center: { x: 11.5, y: 5 }, h: 6.2 };
+const LOAD_VIEW = { center: { x: 11, y: 5 }, h: 5.5 };
 
 const MENU_SPAWNS: [Vec2, Vec2] = [
-  { x: 1, y: 9 },
-  { x: 7, y: 9 },
+  { x: 8, y: 9 },
+  { x: 14, y: 9 },
 ];
-// 设置岛两区不连通：A 走西缺口进侧栏区，B 走南缺口进内容区
+// 设置岛两区不连通：A 住侧栏区，B 住内容区
 const SETTINGS_SPAWNS: [Vec2, Vec2] = [
-  { x: 27, y: 9 },
-  { x: 36, y: 9 },
+  { x: 7, y: 9 },
+  { x: 16, y: 9 },
 ];
 const LOAD_SPAWNS: [Vec2, Vec2] = [
-  { x: 2, y: 29 },
-  { x: 6, y: 29 },
+  { x: 8, y: 8 },
+  { x: 14, y: 8 },
 ];
 
 /** 闲置游走的活动范围：随场景切换，角色不会游荡进虚空或其他区域 */
-const MENU_REGION: Region = { minX: 1, minY: 1, maxX: 7, maxY: 9 };
-const SIDEBAR_REGION: Region = { minX: 25, minY: 1, maxX: 28, maxY: 9 };
-const CONTENT_REGION: Region = { minX: 30, minY: 1, maxX: 38, maxY: 9 };
-const LOAD_REGION: Region = { minX: 1, minY: 23, maxX: 7, maxY: 29 };
+const MENU_REGION: Region = { minX: 8, minY: 1, maxX: 14, maxY: 9 };
+const SIDEBAR_REGION: Region = { minX: 5, minY: 1, maxX: 8, maxY: 9 };
+const CONTENT_REGION: Region = { minX: 10, minY: 1, maxX: 18, maxY: 9 };
+const LOAD_REGION: Region = { minX: 8, minY: 1, maxX: 14, maxY: 9 };
 
 const FLOOR_COLOR = 0x161a2e;
 const WALL_COLOR = 0x2a3052;
@@ -166,6 +186,8 @@ const DARK = new THREE.Color(0x0b0e1a);
 const KEYBOARD_RESET_MS = 8000;
 /** 角色挤压后操作生效的延迟（毫秒） */
 const EFFECT_DELAY = 400;
+/** 转场时角色的脚步加快比例（走位不宜拖沓） */
+const TRAVEL_SPEED_SCALE = 0.55;
 
 type MenuAction = "new" | "continue" | "load" | "settings" | "exit";
 
@@ -278,11 +300,12 @@ interface Character {
   region: Region;
 }
 
-/** 区域调暗遮罩（场景黑、角色不黑；彻底黑场时角色仍是唯一线索）。 */
-interface RegionOverlay {
+/** 全屏黑场遮罩（场景黑、角色不黑；黑场中角色仍是唯一线索）。 */
+interface Blackout {
   mat: THREE.MeshBasicMaterial;
   opacity: number;
   target: number;
+  onSettled: (() => void) | null;
 }
 
 /** 一组对象/实体的淡入淡出动画。 */
@@ -302,7 +325,7 @@ class Stage {
   readonly view: LevelRenderer;
   private readonly characters: Character[];
   private readonly walls = new Set<string>();
-  /** 各岛周界墙与撤防状态：只有当前活跃岛屿的周界是实心障碍 */
+  /** 各岛实心格（周界 + 岛上实心块）与撤防状态：只有当前活跃岛屿是实心障碍 */
   private readonly islandWalls = new Map<string, Set<string>>();
   private readonly openIslands = new Set<string>();
   /** 当前设置页的实心机关（开关/重置块），随页面切换 */
@@ -311,11 +334,12 @@ class Stage {
   private boxesActive = true;
   private noWander = new Set<string>();
   private readonly boxCells = new Map<string, Vec2>();
-  private readonly overlays = new Map<string, RegionOverlay>();
+  private blackout: Blackout | null = null;
   private readonly flashes: { mat: THREE.MeshBasicMaterial; base: THREE.Color; t: number }[] = [];
   private readonly fades: Fade[] = [];
   private readonly slideTweens: { obj: THREE.Object3D; to: number }[] = [];
   private indicator: { mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial; t: number } | null = null;
+  private speedScale = 1;
   private readonly timeouts = new Set<number>();
   private readonly idleCallbacks: (() => void)[] = [];
   private pendingInteraction: { cell: Vec2; effect: () => void } | null = null;
@@ -369,40 +393,38 @@ class Stage {
     this.boxCells.set(id, cell);
   }
 
-  /** 登记某座岛的周界墙；open = 周界撤防（黑掉/未出现的岛，角色可穿过）。 */
+  /** 登记某座岛的实心格；open = 撤防（黑掉/未出现的岛，角色可穿过）。 */
   addIslandWalls(name: string, cells: Vec2[], open: boolean): void {
     this.islandWalls.set(name, new Set(cells.map(cellKey)));
     if (open) this.openIslands.add(name);
   }
 
-  /** 切换某座岛周界的设防状态（转场开始撤防旧岛，到达后设防新岛）。 */
+  /** 切换某座岛的设防状态（转场黑场中撤防旧岛，到达后设防新岛）。 */
   setIslandOpen(name: string, open: boolean): void {
     if (open) this.openIslands.add(name);
     else this.openIslands.delete(name);
   }
 
-  /** 添加区域黑场遮罩：origin 为区域左上角格子，w/h 为格数。 */
-  addRegionOverlay(name: string, origin: Vec2, w: number, h: number, initial: number): void {
-    const mat = new THREE.MeshBasicMaterial({ color: DARK, transparent: true, opacity: initial });
+  /** 添加覆盖整个世界的黑场遮罩：高于场景与机关（≤0.03），低于角色（0.05）。 */
+  addBlackout(w: number, h: number): void {
+    const mat = new THREE.MeshBasicMaterial({ color: DARK, transparent: true, opacity: 0 });
     const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat);
     mesh.rotation.x = -Math.PI / 2;
-    // 高于场景与机关（≤0.03），低于角色（0.05）：场景黑掉时角色保持常亮
-    mesh.position.set(origin.x + w / 2 - 0.5, 0.04, origin.y + h / 2 - 0.5);
+    mesh.position.set(w / 2 - 0.5, 0.04, h / 2 - 0.5);
     this.view.scene.add(mesh);
-    this.overlays.set(name, { mat, opacity: initial, target: initial });
+    this.blackout = { mat, opacity: 0, target: 0, onSettled: null };
   }
 
-  /** 让某个岛屿变暗（1 = 彻底黑掉）/亮起（0），角色不受影响。 */
-  setRegionDim(name: string, target: number): void {
-    this.overlays.get(name)!.target = target;
+  /** 黑场淡入（1 = 彻底黑掉）/淡出（0 = 亮起）；淡到位后回调一次。 */
+  setBlackout(target: 0 | 1, onSettled?: () => void): void {
+    if (!this.blackout) return;
+    this.blackout.target = target;
+    this.blackout.onSettled = onSettled ?? null;
   }
 
-  /** 所有遮罩立即落到目标值（初始化/深链用）。 */
-  snapOverlays(): void {
-    for (const overlay of this.overlays.values()) {
-      overlay.opacity = overlay.target;
-      overlay.mat.opacity = overlay.opacity;
-    }
+  /** 转场时的脚步加快比例（1 = 正常）。 */
+  setSpeedScale(scale: number): void {
+    this.speedScale = scale;
   }
 
   /** 让材质闪一下。 */
@@ -681,18 +703,11 @@ class Stage {
     });
   }
 
-  /** 两个角色的当前渲染位置（摄像机跟随用）。 */
-  renderedPositions(): Vec2[] {
-    return this.characters
-      .map((char) => this.view.entityPosition(char.id))
-      .filter((p): p is Vec2 => p !== undefined);
-  }
-
   private tick(): void {
     const now = performance.now();
     this.characters.forEach((char, i) => {
       const other = this.characters[1 - i];
-      const interval = char.stepInterval;
+      const interval = char.stepInterval * this.speedScale;
       if (char.path.length > 0) {
         if (now - char.lastStep < interval) return;
         // 不与另一个角色重叠：对方正站在下一格就等它走开；
@@ -759,12 +774,20 @@ class Stage {
       for (const callback of callbacks) callback();
     }
 
-    // 区域黑场遮罩
-    const ease = 1 - Math.exp(-6 * 0.05);
-    for (const overlay of this.overlays.values()) {
-      overlay.opacity += (overlay.target - overlay.opacity) * ease;
-      if (Math.abs(overlay.opacity - overlay.target) < 0.005) overlay.opacity = overlay.target;
-      overlay.mat.opacity = overlay.opacity;
+    // 黑场遮罩
+    if (this.blackout) {
+      const b = this.blackout;
+      const ease = 1 - Math.exp(-6 * 0.05);
+      b.opacity += (b.target - b.opacity) * ease;
+      if (Math.abs(b.opacity - b.target) < 0.005) {
+        b.opacity = b.target;
+        b.mat.opacity = b.opacity;
+        const cb = b.onSettled;
+        b.onSettled = null;
+        cb?.();
+      } else {
+        b.mat.opacity = b.opacity;
+      }
     }
 
     // 淡入淡出
@@ -971,27 +994,12 @@ type SettingsPage = "volume" | "display" | "progress";
 
 interface TravelPlan {
   spawns: [Vec2, Vec2];
-  /** 画面外 reposition 的入口格（新岛周界外几步，镜头移开时不可见） */
-  entries: [Vec2, Vec2];
   regions: [Region, Region];
   view: { center: Vec2; h: number };
   /** 彻底黑掉的旧岛与新岛亮起的名字 */
   leaveIsland: string;
   enterIsland: string;
   onArrive: () => void;
-}
-
-/** 出生点对应的画面外入口：取离岛边缘最近的一侧，周界外 3 格。 */
-function entryCell(spawn: Vec2, bounds: Region): Vec2 {
-  const dists: Array<[number, Vec2]> = [
-    [spawn.x - bounds.minX + 1, { x: bounds.minX - 3, y: spawn.y }],
-    [bounds.maxX - spawn.x, { x: bounds.maxX + 3, y: spawn.y }],
-    [spawn.y - bounds.minY + 1, { x: spawn.x, y: bounds.minY - 3 }],
-    [bounds.maxY - spawn.y, { x: spawn.x, y: bounds.maxY + 3 }],
-  ];
-  dists.sort((a, b) => a[0] - b[0]);
-  const e = dists[0][1];
-  return { x: Math.min(Math.max(e.x, 1), WORLD_W - 2), y: Math.min(Math.max(e.y, 1), WORLD_H - 2) };
 }
 
 export class MenuController {
@@ -1005,10 +1013,10 @@ export class MenuController {
   private settingsPage: SettingsPage = "volume";
   private transitioning = false;
   private pageBusy = false;
-  private awaitReposition: TravelPlan | null = null;
   private cellPx = 48;
   private readonly layoutBound = (): void => this.layoutAll();
-  private readonly repositionBound = (): void => this.repositionWatcher();
+  /** 每座岛一个分组（地形 + 岛上内容），同址重叠，同时只显示一座 */
+  private readonly islandGroups: Record<string, THREE.Group> = {};
 
   // DOM 层
   private readonly menuLayer = document.createElement("div");
@@ -1076,21 +1084,12 @@ export class MenuController {
     this.stage.placeChars(MENU_SPAWNS, [MENU_REGION, MENU_REGION]);
     this.stage.view.focus(MENU_VIEW.center, MENU_VIEW.h, true);
     this.buildTerrain();
-    // 周界设防状态：只有当前所在岛屿的周界是实心；其余岛屿黑掉、撤防
+    // 设防状态：只有当前所在岛屿的实心格是障碍；其余岛屿隐去、撤防
     for (const island of ISLANDS) {
-      this.stage.addIslandWalls(island.name, perimeterWalls(island), island.name !== "menu");
+      this.stage.addIslandWalls(island.name, islandSolidCells(island), island.name !== "menu");
     }
-    // 区域黑场遮罩：设置岛与存档岛初始彻底黑掉，菜单岛亮
-    for (const island of ISLANDS) {
-      const { minX, minY, maxX, maxY } = island.bounds;
-      this.stage.addRegionOverlay(
-        island.name,
-        { x: minX, y: minY },
-        maxX - minX + 1,
-        maxY - minY + 1,
-        island.name === "menu" ? 0 : 1,
-      );
-    }
+    // 覆盖整个世界的黑场遮罩：转场时淡入，换岛后淡出
+    this.stage.addBlackout(WORLD_W, WORLD_H);
     for (const row of VOLUME_ROWS) {
       this.stage.trackBox(row.boxId, { x: PLATE_XS[this.volumeIndex[row.key]], y: row.y });
     }
@@ -1106,40 +1105,35 @@ export class MenuController {
     this.buildMenuArea();
     this.buildSettingsArea();
     this.buildLoadArea();
+    this.showIsland("menu");
     this.showMainScreen();
 
     const { signal } = this.abort;
     window.addEventListener("keydown", (event) => this.onKey(event), { signal });
-    // DOM 逐帧跟随摄像机投影；转场时监听全员离屏以 reposition
+    // DOM 逐帧跟随摄像机投影
     this.stage.view.addFrameListener(this.layoutBound);
-    this.stage.view.addFrameListener(this.repositionBound);
 
     // 开发深链：#settings / #load 直达对应界面（初始化瞬移，画面尚未呈现）
     if (location.hash === "#settings") {
       this.stage.placeChars(SETTINGS_SPAWNS, [SIDEBAR_REGION, CONTENT_REGION]);
       this.stage.setIslandOpen("menu", true);
       this.stage.setIslandOpen("settings", false);
-      this.stage.setRegionDim("menu", 1);
-      this.stage.setRegionDim("settings", 0);
+      this.showIsland("settings");
       this.stage.view.focus(SETTINGS_VIEW.center, SETTINGS_VIEW.h, true);
       this.showSettingsScreen("volume");
     } else if (location.hash === "#load") {
       this.stage.placeChars(LOAD_SPAWNS, [LOAD_REGION, LOAD_REGION]);
       this.stage.setIslandOpen("menu", true);
       this.stage.setIslandOpen("load", false);
-      this.stage.setRegionDim("menu", 1);
-      this.stage.setRegionDim("load", 0);
+      this.showIsland("load");
       this.stage.view.focus(LOAD_VIEW.center, LOAD_VIEW.h, true);
       this.showLoadScreen();
     }
-    // 深链时黑场遮罩立即就位，不做渐入
-    if (location.hash) this.stage.snapOverlays();
   }
 
   dispose(): void {
     this.abort.abort();
     this.stage.view.removeFrameListener(this.layoutBound);
-    this.stage.view.removeFrameListener(this.repositionBound);
     for (const id of this.timeouts) window.clearTimeout(id);
     this.stage.dispose();
     this.root.remove();
@@ -1167,10 +1161,11 @@ export class MenuController {
 
   // ---------- 场景搭建 ----------
 
-  /** 岛屿地形：每座岛独立的地板与围墙（渲染器不画地形）。 */
+  /** 岛屿地形：每座岛一个分组（地板 + 围墙），同址重叠，同时只显示一座。 */
   private buildTerrain(): void {
-    const scene = this.stage.scene;
+    const wallGeo = new THREE.PlaneGeometry(1, 1);
     for (const island of ISLANDS) {
+      const group = new THREE.Group();
       const { minX, minY, maxX, maxY } = island.bounds;
       const w = maxX - minX + 1;
       const h = maxY - minY + 1;
@@ -1180,23 +1175,32 @@ export class MenuController {
       );
       floor.rotation.x = -Math.PI / 2;
       floor.position.set(minX + w / 2 - 0.5, 0, minY + h / 2 - 0.5);
-      scene.add(floor);
+      group.add(floor);
+      const wallMat = new THREE.MeshBasicMaterial({ color: WALL_COLOR });
+      const walls = [...perimeterWalls(island), ...(island.name === "settings" ? DIVIDER_WALLS : [])];
+      for (const cell of walls) {
+        const wall = new THREE.Mesh(wallGeo, wallMat);
+        wall.rotation.x = -Math.PI / 2;
+        wall.position.set(cell.x, 0.01, cell.y);
+        group.add(wall);
+      }
+      this.islandGroups[island.name] = group;
+      this.stage.scene.add(group);
     }
-    const wallGeo = new THREE.PlaneGeometry(1, 1);
-    const wallMat = new THREE.MeshBasicMaterial({ color: WALL_COLOR });
-    for (const cell of [...ISLANDS.flatMap(perimeterWalls), ...DIVIDER_WALLS]) {
-      const wall = new THREE.Mesh(wallGeo, wallMat);
-      wall.rotation.x = -Math.PI / 2;
-      wall.position.set(cell.x, 0.01, cell.y);
-      scene.add(wall);
+  }
+
+  /** 同一时刻只存在一座岛：显示指定岛的分组，其余隐去。 */
+  private showIsland(name: string): void {
+    for (const island of ISLANDS) {
+      this.islandGroups[island.name].visible = island.name === name;
     }
   }
 
   private buildMenuArea(): void {
     this.menuBlocks = OPTION_ROWS.map((y) => {
       const block = makeBlock(2.6, 0.66);
-      block.group.position.set(4, 0, y);
-      this.stage.scene.add(block.group);
+      block.group.position.set(11, 0, y);
+      this.islandGroups.menu.add(block.group);
       return block;
     });
 
@@ -1255,7 +1259,7 @@ export class MenuController {
     for (const entry of sidebarEntries) {
       const block = makeBlock(2.6, 0.66);
       block.group.position.set(SIDEBAR_X, 0, entry.y);
-      this.stage.scene.add(block.group);
+      this.islandGroups.settings.add(block.group);
       this.sidebarBlocks.push({ mats: block, page: entry.page });
 
       this.catcher({ x: SIDEBAR_X, y: entry.y }, 3, {
@@ -1282,14 +1286,14 @@ export class MenuController {
     const volumeObjects: THREE.Object3D[] = [];
     const volumeKb: KbItem[] = [];
     for (const row of VOLUME_ROWS) {
-      this.label(row.label, { x: 30, y: row.y }, "right", volumeDom);
+      this.label(row.label, { x: 10, y: row.y }, "right", volumeDom);
       const plateMats: PlateMats[] = [];
       this.volumePlates[row.key] = plateMats;
       PLATE_XS.forEach((x, i) => {
         const plate = makePlate();
         if (i === this.volumeIndex[row.key]) plate.padMat.color.copy(ACCENT);
         plate.group.position.set(x, 0, row.y);
-        this.stage.scene.add(plate.group);
+        this.islandGroups.settings.add(plate.group);
         volumeObjects.push(plate.group);
         plateMats.push(plate);
         this.catcher(
@@ -1320,10 +1324,10 @@ export class MenuController {
 
     // 画面页：全屏开关（滑轨 + 旋钮）
     const displayDom = this.pageDiv("display");
-    this.label("全屏", { x: 30, y: SWITCH_CELL.y }, "right", displayDom);
+    this.label("全屏", { x: 10, y: SWITCH_CELL.y }, "right", displayDom);
     const switchMats = makeSwitch(this.settings.fullscreen);
     switchMats.group.position.set(SWITCH_CELL.x, 0, SWITCH_CELL.y);
-    this.stage.scene.add(switchMats.group);
+    this.islandGroups.settings.add(switchMats.group);
     this.switchMats = switchMats;
     this.pageObjects.display = [switchMats.group];
     const toggleFullscreen = () =>
@@ -1354,11 +1358,11 @@ export class MenuController {
 
     // 进度页：存档信息 + 重置块
     const progressDom = this.pageDiv("progress");
-    this.progressInfo = this.label("", { x: 33, y: 3 }, "center", progressDom);
+    this.progressInfo = this.label("", { x: 13, y: 3 }, "center", progressDom);
     this.progressInfo.classList.add("setting-note");
     const resetBlock = makeBlock(2.6, 0.66);
     resetBlock.group.position.set(RESET_CELL.x, 0, RESET_CELL.y);
-    this.stage.scene.add(resetBlock.group);
+    this.islandGroups.settings.add(resetBlock.group);
     this.pageObjects.progress = [resetBlock.group];
     const resetLabel = this.label("重置进度", RESET_CELL, "center", progressDom);
     resetLabel.classList.add("menu-option");
@@ -1393,14 +1397,14 @@ export class MenuController {
   }
 
   private buildLoadArea(): void {
-    const title = this.label("读取进度", { x: 4, y: 23 }, "center", this.loadLayer);
+    const title = this.label("读取进度", { x: 11, y: 2 }, "center", this.loadLayer);
     title.classList.add("load-title");
     const slotBlock = makeBlock(2.6, 0.66);
     slotBlock.group.position.set(SLOT_CELL.x, 0, SLOT_CELL.y);
-    this.stage.scene.add(slotBlock.group);
+    this.islandGroups.load.add(slotBlock.group);
     const backBlock = makeBlock(2.6, 0.66);
     backBlock.group.position.set(LOAD_BACK_CELL.x, 0, LOAD_BACK_CELL.y);
-    this.stage.scene.add(backBlock.group);
+    this.islandGroups.load.add(backBlock.group);
 
     this.slotInfo = this.label("", SLOT_CELL, "center", this.loadLayer);
     this.slotInfo.classList.add("menu-option");
@@ -1442,47 +1446,44 @@ export class MenuController {
   }
 
   /**
-   * 岛屿间转场：旧岛彻底黑掉、周界撤防（角色保持常亮）→ 镜头直接缓慢
-   * 平移向新岛，角色原地随镜头从画面边缘自然离开 → 全部离屏后在画面外
-   * 转移到新岛边缘的入口（不可见，不构成可见瞬移）→ 从画面边缘走进来
-   * 几步 → 全员到位后新岛才亮起出现、周界恢复设防。
+   * 岛屿间转场（岛屿同址、原地换岛）：黑场淡入，旧岛彻底黑掉（角色在
+   * 遮罩之上保持常亮，是跨场景的唯一线索）→ 黑场中旧岛隐去、新岛几乎
+   * 在原地就位（仍罩在黑场下）、撤防旧岛 → 角色在黑场里走一两步到新
+   * 站位（岛屿之间没有相对位置，几乎不用走，全程留在画面内，永不瞬移）
+   * → 全员到位后黑场才淡出、新岛亮起出现，恢复设防。
    */
   private travel(plan: TravelPlan): void {
     const fromScreen = this.screen;
     this.screen = "transition";
     this.transitioning = true;
     this.hover(null);
-    // 镜头放慢：整个转场由镜头的缓慢平移主导
+    // 镜头缓慢滑向新取景（三座岛同址，镜头几乎不动）
     const view = this.stage.view;
     view.focusSpeed = 2.4;
     view.maxPanSpeed = 10;
     view.maxZoomSpeed = 8;
+    this.stage.setSpeedScale(TRAVEL_SPEED_SCALE);
     this.layerOf(fromScreen)?.classList.add("hidden");
-    this.stage.setRegionDim(plan.leaveIsland, 1);
-    this.stage.setIslandOpen(plan.leaveIsland, true);
-    // 角色不走远路：镜头移开，角色留在原地自然离屏
     view.focus(plan.view.center, plan.view.h);
-    this.awaitReposition = plan;
-  }
-
-  /** 等全员随镜头离屏后，在画面外转移到新岛入口，再走进来到位。 */
-  private repositionWatcher(): void {
-    const plan = this.awaitReposition;
-    if (!plan) return;
-    const pts = this.stage.renderedPositions();
-    if (pts.some((p) => this.stage.view.isInView(p, 1))) return;
-    this.awaitReposition = null;
-    this.stage.placeChars(plan.entries, plan.regions);
-    this.stage.walkToTargets(plan.spawns);
-    this.stage.whenIdle(() => {
-      const view = this.stage.view;
-      view.focusSpeed = 3.5;
-      view.maxPanSpeed = 18;
-      view.maxZoomSpeed = 14;
-      this.stage.setIslandOpen(plan.enterIsland, false);
-      this.stage.setRegionDim(plan.enterIsland, 0);
-      plan.onArrive();
-      this.transitioning = false;
+    this.stage.setBlackout(1, () => {
+      // 彻底黑场后换岛：旧岛隐去、新岛就位（仍罩在黑场下，交换不可见）
+      this.showIsland(plan.enterIsland);
+      this.stage.setIslandOpen(plan.leaveIsland, true);
+      // 音量箱是实体、在遮罩之上：换岛时一并隐去，到达后按页面恢复
+      for (const row of VOLUME_ROWS) this.stage.view.setEntityVisible(row.boxId, false);
+      this.stage.walkToTargets(plan.spawns, plan.regions);
+      this.stage.whenIdle(() => {
+        // 全员到位后新岛才亮起出现
+        this.stage.setBlackout(0, () => {
+          this.stage.setSpeedScale(1);
+          view.focusSpeed = 3.5;
+          view.maxPanSpeed = 18;
+          view.maxZoomSpeed = 14;
+          this.stage.setIslandOpen(plan.enterIsland, false);
+          plan.onArrive();
+          this.transitioning = false;
+        });
+      });
     });
   }
 
@@ -1493,10 +1494,6 @@ export class MenuController {
       view: SETTINGS_VIEW,
       leaveIsland: this.islandOf(this.screen),
       enterIsland: "settings",
-      entries: [
-        entryCell(SETTINGS_SPAWNS[0], SETTINGS_ISLAND.bounds),
-        entryCell(SETTINGS_SPAWNS[1], SETTINGS_ISLAND.bounds),
-      ],
       onArrive: () => this.showSettingsScreen(this.settingsPage),
     });
   }
@@ -1508,10 +1505,6 @@ export class MenuController {
       view: MENU_VIEW,
       leaveIsland: this.islandOf(this.screen),
       enterIsland: "menu",
-      entries: [
-        entryCell(MENU_SPAWNS[0], MENU_ISLAND.bounds),
-        entryCell(MENU_SPAWNS[1], MENU_ISLAND.bounds),
-      ],
       onArrive: () => this.showMainScreen(),
     });
   }
@@ -1523,10 +1516,6 @@ export class MenuController {
       view: LOAD_VIEW,
       leaveIsland: this.islandOf(this.screen),
       enterIsland: "load",
-      entries: [
-        entryCell(LOAD_SPAWNS[0], LOAD_ISLAND.bounds),
-        entryCell(LOAD_SPAWNS[1], LOAD_ISLAND.bounds),
-      ],
       onArrive: () => this.showLoadScreen(),
     });
   }
