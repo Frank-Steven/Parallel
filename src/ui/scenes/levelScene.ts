@@ -3,7 +3,7 @@ import type { Vec2 } from "../../core/direction";
 import { Direction, applyOrientation, sameCell } from "../../core/direction";
 import type { LevelData } from "../../core/level";
 import { GameState } from "../../core/state";
-import { UiScene } from "../scene";
+import { UiScene, kbd } from "../scene";
 import type { SceneManager } from "../scene";
 import type { Region, Stage } from "../stage";
 import { makeTerrain } from "../theme";
@@ -99,7 +99,7 @@ export class LevelScene extends UiScene {
     for (const { label, action, run } of actions) {
       const button = document.createElement("button");
       button.className = "level-button";
-      button.textContent = `${label} ${keyName(keymap[action])}`;
+      button.append(document.createTextNode(label), kbd(keyName(keymap[action])));
       button.addEventListener("click", run, { signal: this.abort.signal });
       buttons.appendChild(button);
     }

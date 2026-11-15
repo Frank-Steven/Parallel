@@ -30,13 +30,13 @@ parallel/
 │       ├── scene.ts       # Scene 接口/基类 + SceneManager：全局唯一的场景切换（黑场转场）
 │       ├── scenes/        # 各场景，与关卡同一构造方式（一座岛 + 一层 DOM）
 │       │   ├── mainMenu.ts      # 主菜单岛
-│       │   ├── settingsMenu.ts  # 设置岛（侧栏 + 四个子页面机关）
-│       │   ├── loadMenu.ts      # 存档选择岛
+│       │   ├── settingsMenu.ts  # 设置岛（侧栏 + 音量/画面/键位子页面机关）
+│       │   ├── loadMenu.ts      # 存档岛（多槽位）
 │       │   └── levelScene.ts    # 关卡岛：HUD、历史栈、游戏规则驱动角色
 │       ├── theme.ts       # 界面配色与控件造型（文字块/踏板/铡刀开关/岛屿地形）
 │       ├── transition.ts  # 全局转场的黑场遮罩（所有场景切换共用）
 │       ├── menu.css       # 极简线框界面样式（菜单/设置/存档/关卡 HUD 共用）
-│       └── store.ts       # 设置（含键位映射）与进度的 localStorage 持久化
+│       └── store.ts       # 设置（含键位映射）与多槽位存档的 localStorage 持久化
 ├── src-tauri/             # Tauri 配置与壳代码
 ├── levels/                # 关卡 JSON，经 Vite publicDir 挂载到 / 并随构建拷贝
 └── .github/workflows/     # CI：前端类型检查/测试/构建 + Rust cargo check
@@ -110,6 +110,6 @@ profile.md 中的动量处理循环在 `core/state.ts` 中实现，`GameState.st
 1. **M0 框架**：Vite + TS + three 工程跑通，渲染 `intro/1` 并可 WASD 同步移动两名角色、判定通关（本次完成）。
 2. **M1 核心规则**：完整动量循环，支持箱子、压力板、门、信号系统。
 3. **M2 机关扩展**：传送带、电梯、传送门、开关、钥匙/钥匙孔、灯。
-4. **M3 元游戏**：主菜单、关卡选择、设置界面、存档（主菜单、设置界面、存档选择界面与简易存档已完成；关卡选择待做）。
+4. **M3 元游戏**：主菜单、关卡选择、设置界面、存档（主菜单、设置界面、存档界面与多槽位存档已完成；关卡选择待做）。
 5. **M4 视效与音频**：粒子、泛光、分层音乐、全套音效。
 6. **M5 Parabox**：多维空间与神谕空间。

@@ -229,7 +229,7 @@ export class Stage {
     const fullMap: Region = { minX: 0, minY: 0, maxX: cols - 1, maxY: rows - 1 };
     this.characters = [
       { id: "A", pos: spawns[0], path: [], lastStep: 0, stepInterval: 180, idleSince: now, blockedSince: null, pushBoxId: null, pushSteps: [], onPushDone: null, region: fullMap },
-      { id: "B", pos: spawns[1], path: [], lastStep: 0, stepInterval: 235, idleSince: now, blockedSince: null, pushBoxId: null, pushSteps: [], onPushDone: null, region: fullMap },
+      { id: "B", pos: spawns[1], path: [], lastStep: 0, stepInterval: 145, idleSince: now, blockedSince: null, pushBoxId: null, pushSteps: [], onPushDone: null, region: fullMap },
     ];
     this.timer = window.setInterval(() => this.tick(), 50);
   }

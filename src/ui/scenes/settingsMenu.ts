@@ -22,9 +22,7 @@ import {
 import type { BlockMats, PlateMats, SwitchMats } from "../theme";
 import {
   KEY_ACTION_LABELS,
-  clearProgress,
   keyName,
-  loadProgress,
   saveSettings,
 } from "../store";
 import type { KeyAction, Settings } from "../store";
@@ -36,21 +34,21 @@ import "../menu.css";
  * 设置项用游戏机关呈现：音量是箱子+踏板（角色推箱到档位），开关是
  * 1×1 铡刀（任意方向推动都切换）。页内内容变化不涉及地形，不黑场：
  * 旧元素淡出 → 站位冲突的角色让位 → 新元素淡入。
+ * 进度管理在存档页（多槽位），不在设置里。
  */
 
-type SettingsPage = "volume" | "display" | "keys" | "progress";
+type SettingsPage = "volume" | "display" | "keys";
 
 // 岛屿边界（世界坐标）：侧栏走廊 x5–9，隔墙 x=10，内容区 x11–18（x19 周界）
 const BOUNDS = { minX: 4, minY: 0, maxX: 19, maxY: 10 };
 const DIVIDER_WALLS: Vec2[] = Array.from({ length: 9 }, (_, i) => ({ x: 10, y: 1 + i }));
 
-// 侧栏：按钮居中于宽 5 的走廊（x5–9），按钮之间没有间隔（y3–7）
+// 侧栏：按钮居中于宽 5 的走廊（x5–9），按钮之间没有间隔（y4–7）
 const SIDEBAR_X = 7;
 const SIDEBAR_ITEMS = [
-  { page: "volume" as const, label: "音量", y: 3 },
-  { page: "display" as const, label: "画面", y: 4 },
-  { page: "keys" as const, label: "键位", y: 5 },
-  { page: "progress" as const, label: "进度", y: 6 },
+  { page: "volume" as const, label: "音量", y: 4 },
+  { page: "display" as const, label: "画面", y: 5 },
+  { page: "keys" as const, label: "键位", y: 6 },
 ];
 const SIDEBAR_BACK_Y = 7;
 // 内容区：设置项文字左对齐于同一列，控件右对齐于同一列（右缘 x17；
@@ -63,8 +61,6 @@ const VOLUME_ROWS = [
 ];
 const PLATE_XS = [12, 13, 14, 15, 16, 17]; // 0/20/40/60/80/100，右对齐
 const SWITCH_CELL: Vec2 = { x: 17, y: 5 };
-const RESET_CELL: Vec2 = { x: 16, y: 5 };
-const RESET_BLOCK_CELLS: Vec2[] = [15, 16, 17].map((x) => ({ x, y: RESET_CELL.y }));
 
 const VIEW = { center: { x: 11.5, y: 5 }, h: 6.2 };
 // 设置岛两区不连通：A 住侧栏区，B 住内容区
@@ -76,8 +72,9 @@ const TARGETS: [Region, Region] = [
   { minX: 5, minY: 8, maxX: 9, maxY: 9 },
   { minX: 11, minY: 9, maxX: 18, maxY: 9 },
 ];
-const SIDEBAR_REGION: Region = { minX: 5, minY: 1, maxX: 9, maxY: 9 };
-const CONTENT_REGION: Region = { minX: 11, minY: 1, maxX: 18, maxY: 9 };
+// 闲置游走只在没有文字/控件的底部行进行，避免角色走到文字或键位列表里
+const SIDEBAR_REGION: Region = { minX: 5, minY: 8, maxX: 9, maxY: 9 };
+const CONTENT_REGION: Region = { minX: 11, minY: 9, maxX: 18, maxY: 9 };
 
 export class SettingsMenuScene extends UiScene {
   readonly spawns = SPAWNS;
@@ -96,7 +93,6 @@ export class SettingsMenuScene extends UiScene {
   private readonly volumeIndex: Record<keyof Settings["volumes"], number>;
   private readonly volumePlates: Partial<Record<keyof Settings["volumes"], PlateMats[]>> = {};
   private switchMats: SwitchMats | null = null;
-  private progressInfo: HTMLElement | null = null;
   private keyRows: { action: KeyAction; button: HTMLButtonElement }[] = [];
   private capturing: KeyAction | null = null;
   private sidebarHover: SettingsPage | "back" | null = null;
@@ -126,19 +122,18 @@ export class SettingsMenuScene extends UiScene {
     this.buildVolumePage();
     this.buildDisplayPage();
     this.buildKeysPage();
-    this.buildProgressPage();
   }
 
   protected busy(): boolean {
     return this.pageBusy;
   }
 
-  /** 实心格 = 周界 + 隔墙 + 侧栏块（x6–8, y3–7） */
+  /** 实心格 = 周界 + 隔墙 + 侧栏块（x6–8, y4–7） */
   solidCells(): Vec2[] {
     return [
       ...perimeterWalls(BOUNDS.minX, BOUNDS.minY, BOUNDS.maxX, BOUNDS.maxY),
       ...DIVIDER_WALLS,
-      ...[3, 4, 5, 6, 7].flatMap((y) => [6, 7, 8].map((x) => ({ x, y }))),
+      ...[4, 5, 6, 7].flatMap((y) => [6, 7, 8].map((x) => ({ x, y }))),
     ];
   }
 
@@ -166,7 +161,6 @@ export class SettingsMenuScene extends UiScene {
 
   onArrive(): void {
     this.kbIndex = null;
-    this.refreshProgressInfo();
     this.refreshKb();
   }
 
@@ -221,7 +215,10 @@ export class SettingsMenuScene extends UiScene {
     const volumeObjects: THREE.Object3D[] = [];
     const volumeKb: KbItem[] = [];
     for (const row of VOLUME_ROWS) {
-      this.label(row.label, { x: CONTENT_LABEL_X, y: row.y }, "left", volumeDom);
+      // 标签放在踏板行的上方、与踏板左缘对齐，不与控件和游走路线抢位置
+      this.label(row.label, { x: PLATE_XS[0] - 0.4, y: row.y - 0.72 }, "left", volumeDom).classList.add(
+        "setting-note",
+      );
       const plateMats: PlateMats[] = [];
       this.volumePlates[row.key] = plateMats;
       PLATE_XS.forEach((x, i) => {
@@ -343,55 +340,11 @@ export class SettingsMenuScene extends UiScene {
     }));
   }
 
-  /** 进度页：存档信息 + 重置块。 */
-  private buildProgressPage(): void {
-    const progressDom = this.pageDiv("progress");
-    this.progressInfo = this.label("", { x: 14.5, y: 2.5 }, "center", progressDom);
-    this.progressInfo.classList.add("setting-note", "multiline");
-    const resetBlock = makeBlock(2.6, 0.66);
-    resetBlock.group.position.set(RESET_CELL.x, 0, RESET_CELL.y);
-    this.group.add(resetBlock.group);
-    this.pageObjects.progress = [resetBlock.group];
-    const resetLabel = this.label("重置进度", RESET_CELL, "center", progressDom);
-    resetLabel.classList.add("menu-option");
-    const doReset = () => {
-      this.stage.startPulse(resetBlock.borderMat);
-      this.stage.interact(RESET_CELL, () => {
-        this.stage.stopPulse(resetBlock.borderMat);
-        resetBlock.borderMat.color.copy(BLOCK_BORDER);
-        clearProgress();
-        this.refreshProgressInfo();
-        this.stage.flash(resetBlock.bgMat);
-      });
-    };
-    this.catcher(
-      RESET_CELL,
-      3,
-      {
-        hover: () => {
-          if (!this.manager.isActive(this)) return;
-          this.kbIndex = null;
-          resetBlock.borderMat.color.copy(ACCENT);
-          this.stage.walkAround(RESET_CELL);
-        },
-        leave: () => {
-          if (!this.stage.isPulsing(resetBlock.borderMat)) {
-            resetBlock.borderMat.color.copy(BLOCK_BORDER);
-          }
-        },
-        click: doReset,
-      },
-      progressDom,
-    );
-    this.pageKb.progress = [{ hover: () => this.stage.walkAround(RESET_CELL), click: doReset }];
-  }
-
   // ---------- 页面切换（岛内容变化，不黑场） ----------
 
   /** 各页面的实心机关格（内容变化时角色需要让位的格子）。 */
   private pageSolidCells(page: SettingsPage): Vec2[] {
     if (page === "display") return [SWITCH_CELL];
-    if (page === "progress") return RESET_BLOCK_CELLS;
     if (page === "volume") {
       return VOLUME_ROWS.map(
         (row) =>
@@ -411,9 +364,7 @@ export class SettingsMenuScene extends UiScene {
 
   /** 应用页面障碍（实心机关 + 箱子是否为障碍）。 */
   private applyPageObstacles(page: SettingsPage): void {
-    this.stage.setPageWalls(
-      page === "display" ? [SWITCH_CELL] : page === "progress" ? RESET_BLOCK_CELLS : [],
-    );
+    this.stage.setPageWalls(page === "display" ? [SWITCH_CELL] : []);
     this.stage.setBoxesActive(page === "volume");
   }
 
@@ -421,7 +372,7 @@ export class SettingsMenuScene extends UiScene {
   private applyPage(page: SettingsPage, instant: boolean): void {
     this.settingsPage = page;
     this.applyPageObstacles(page);
-    for (const p of ["volume", "display", "keys", "progress"] as const) {
+    for (const p of ["volume", "display", "keys"] as const) {
       const visible = p === page;
       this.pageRoots[p]?.classList.toggle("hidden", !visible);
       if (instant) {
@@ -613,15 +564,6 @@ export class SettingsMenuScene extends UiScene {
       this.switchMats.frameMat.color.copy(BLOCK_BORDER);
     }
     this.sidebarHover = null;
-  }
-
-  private refreshProgressInfo(): void {
-    const progress = loadProgress();
-    if (this.progressInfo) {
-      this.progressInfo.textContent = progress
-        ? `当前关卡 ${progress.current.split("/").pop()}\n${new Date(progress.updatedAt).toLocaleString()}`
-        : "暂无存档";
-    }
   }
 
   /** 全屏在角色挤压开关后生效：任意方向推铡刀都会切换，刀闸滑向另一端。 */

@@ -17,7 +17,8 @@
   font-size: clamp(20px, 5.5vmin, 44px);
   font-weight: 200;
   letter-spacing: 0.5em;
-  text-indent: 0.5em;
+  /* 末字符的字间距会把视觉中心左移半个间距，缩进一半补偿居中 */
+  text-indent: 0.25em;
 }
 
 .menu-subtitle {
@@ -25,7 +26,7 @@
   margin-top: 10px;
   font-size: 13px;
   letter-spacing: 0.6em;
-  text-indent: 0.6em;
+  text-indent: 0.3em;
   opacity: 0.45;
 }
 
@@ -48,8 +49,9 @@
   color: #e8ecff;
   font-size: clamp(10px, calc(var(--cell, 48px) * 0.32), 18px);
   font-weight: 300;
+  text-align: center;
   letter-spacing: 0.4em;
-  text-indent: 0.4em;
+  text-indent: 0.2em;
   white-space: nowrap;
   cursor: pointer;
   transition:
@@ -76,6 +78,7 @@
   text-align: center;
   font-size: 12px;
   letter-spacing: 0.3em;
+  text-indent: 0.15em;
   opacity: 0.35;
 }
 
@@ -100,7 +103,8 @@
     visibility 0s 0.25s;
 }
 
-/* 悬浮在场景格子上的文字标签（字号随格子缩放，与选项文字一致） */
+/* 悬浮在场景格子上的文字标签（字号随格子缩放，与选项文字一致）。
+   居中标签补偿末字符字间距造成的视觉偏移；左对齐标签从格子处起排。 */
 .scene-label {
   position: absolute;
   pointer-events: none;
@@ -108,8 +112,12 @@
   font-size: clamp(10px, calc(var(--cell, 48px) * 0.32), 15px);
   font-weight: 300;
   letter-spacing: 0.35em;
-  text-indent: 0.35em;
   white-space: nowrap;
+}
+
+.scene-label.align-center {
+  text-align: center;
+  text-indent: 0.175em;
 }
 
 /* 覆盖在场景块/踏板/开关上的透明点击区 */
@@ -127,8 +135,57 @@
 .load-title {
   font-size: 18px;
   letter-spacing: 0.5em;
-  text-indent: 0.5em;
+  text-indent: 0.25em;
   opacity: 0.75;
+}
+
+/* 存档槽块上的两行文字（名称 + 关卡/时间） */
+.slot-label {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  text-align: center;
+  line-height: 1.6;
+  white-space: nowrap;
+  transition:
+    color 0.15s,
+    text-shadow 0.15s;
+}
+
+.slot-name {
+  font-size: clamp(10px, calc(var(--cell, 48px) * 0.3), 17px);
+  font-weight: 300;
+  letter-spacing: 0.3em;
+  text-indent: 0.15em;
+}
+
+.slot-info {
+  font-size: clamp(8px, calc(var(--cell, 48px) * 0.18), 12px);
+  letter-spacing: 0.1em;
+  text-indent: 0.05em;
+  opacity: 0.5;
+}
+
+.slot-label.kb-focus .slot-name {
+  color: #ffd166;
+  text-shadow: 0 0 14px rgba(255, 209, 102, 0.55);
+}
+
+/* 键位指示：键名外套一个小方块 */
+.kbd {
+  display: inline-block;
+  min-width: 1.6em;
+  padding: 0.1em 0.35em;
+  border: 1px solid rgba(232, 236, 255, 0.4);
+  border-radius: 4px;
+  background: rgba(22, 26, 46, 0.85);
+  font-family: inherit;
+  font-size: 0.9em;
+  line-height: 1.4;
+  text-align: center;
+  letter-spacing: 0;
+  text-indent: 0;
+  vertical-align: baseline;
 }
 
 .setting-note {
@@ -158,7 +215,7 @@
   font-size: 13px;
   font-weight: 300;
   letter-spacing: 0.2em;
-  text-indent: 0.2em;
+  text-indent: 0.1em;
   cursor: pointer;
   transition:
     color 0.15s,
@@ -197,6 +254,7 @@
   text-align: center;
   font-size: 13px;
   letter-spacing: 0.25em;
+  text-indent: 0.125em;
   opacity: 0.7;
   transition: opacity 0.6s;
 }
@@ -217,7 +275,7 @@
   font-size: 15px;
   font-weight: 300;
   letter-spacing: 0.4em;
-  text-indent: 0.4em;
+  text-indent: 0.2em;
   opacity: 0.8;
 }
 
@@ -229,6 +287,9 @@
 }
 
 .level-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
   pointer-events: auto;
   cursor: pointer;
   color: #e8ecff;

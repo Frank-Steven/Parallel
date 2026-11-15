@@ -237,6 +237,14 @@ export class SceneManager {
   }
 }
 
+/** 键位指示的小方块（HUD、菜单提示里框住键名）。 */
+export function kbd(label: string): HTMLElement {
+  const el = document.createElement("kbd");
+  el.className = "kbd";
+  el.textContent = label;
+  return el;
+}
+
 /** 场景基类：DOM 工具（标签/点击区/投影布局）与键盘导航。 */
 export abstract class UiScene implements Scene {
   readonly layer = document.createElement("div");
@@ -297,7 +305,7 @@ export abstract class UiScene implements Scene {
     parent: HTMLElement = this.layer,
   ): HTMLElement {
     const el = document.createElement("div");
-    el.className = "scene-label";
+    el.className = `scene-label align-${align}`;
     el.textContent = text;
     parent.appendChild(el);
     this.projected.push({ el, cell, w: 0, align });

@@ -1,19 +1,19 @@
 import * as THREE from "three";
 import type { Vec2 } from "../../core/direction";
-import { UiScene } from "../scene";
+import { UiScene, kbd } from "../scene";
 import type { SceneManager } from "../scene";
 import { perimeterWalls } from "../stage";
 import type { Region, Stage } from "../stage";
 import { ACCENT, BLOCK_BORDER, makeBlock, makeTerrain } from "../theme";
 import type { BlockMats } from "../theme";
-import { FIRST_LEVEL, clearProgress, keyName, loadProgress } from "../store";
+import { FIRST_LEVEL, keyName, latestSave, pickNewGameSlot, setActiveSlot } from "../store";
 import "../menu.css";
 
 /**
  * 主菜单岛（11×11 带框正方形）：标题 + 五个文字按钮块。
  * 悬停（或键盘导航）时角色走到块的两侧但不挤；点击时角色到位后往中间
- * 挤一下 → 块闪一下 → 生效（转场/进关卡/提示）。没有存档时「继续/读取
- * 进度」也不禁用：挤压照常，生效时提示「暂无存档」。
+ * 挤一下 → 块闪一下 → 生效（转场/进关卡/提示）。「继续」进最近更新的
+ * 存档，没有存档时挤压照常、生效时提示「暂无存档」。
  */
 
 // 岛屿边界（世界坐标）：11×11 带框正方形，按钮块位于岛内 (3,5)–(7,7)
@@ -49,7 +49,7 @@ interface MenuOption {
 const OPTIONS: MenuOption[] = [
   { label: "新游戏", action: "new" },
   { label: "继续", action: "continue" },
-  { label: "读取进度", action: "load" },
+  { label: "存档", action: "load" },
   { label: "设置", action: "settings" },
   { label: "退出游戏", action: "exit" },
 ];
@@ -126,7 +126,16 @@ export class MainMenuScene extends UiScene {
     const hint = document.createElement("div");
     hint.className = "menu-hint";
     const km = this.settings.keymap;
-    hint.textContent = `鼠标选择 · ${keyName(km.up)}${keyName(km.down)} 移动 ${keyName(km.confirm)} 确认 · ${keyName(km.back)} 返回`;
+    hint.append(
+      "鼠标选择 · ",
+      kbd(keyName(km.up)),
+      kbd(keyName(km.down)),
+      " 移动 · ",
+      kbd(keyName(km.confirm)),
+      " 确认 · ",
+      kbd(keyName(km.back)),
+      " 返回",
+    );
     this.layer.appendChild(hint);
   }
 
@@ -196,24 +205,23 @@ export class MainMenuScene extends UiScene {
           this.later(() => this.manager.goTo("settings"), 150);
           break;
         case "load":
-          // 无存档也走同一套挤压/闪块流程，只是生效时提示而非转场
-          if (loadProgress()) {
-            this.later(() => this.manager.goTo("load"), 150);
-          } else {
-            this.manager.toast("暂无存档");
-          }
+          // 存档页总是可用：空槽位可以直接开始新游戏
+          this.later(() => this.manager.goTo("load"), 150);
           break;
         case "new":
           this.later(() => {
-            clearProgress();
+            setActiveSlot(pickNewGameSlot());
             void this.manager.startLevel(FIRST_LEVEL);
           }, 150);
           break;
         case "continue": {
-          // 与「读取进度」同一套逻辑：无存档时挤压照常，生效时提示
-          const p = loadProgress();
-          if (p) {
-            this.later(() => void this.manager.startLevel(p.current), 150);
+          // 进最近更新的存档；无存档时挤压照常，生效时提示
+          const latest = latestSave();
+          if (latest) {
+            this.later(() => {
+              setActiveSlot(latest.index);
+              void this.manager.startLevel(latest.slot.current);
+            }, 150);
           } else {
             this.manager.toast("暂无存档");
           }
