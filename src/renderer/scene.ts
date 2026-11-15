@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { DIRECTION_DELTAS } from "../core/direction";
-import type { Direction, Orientation } from "../core/direction";
+import type { Direction, Orientation, Vec2 } from "../core/direction";
 import type { LevelData } from "../core/level";
 import type { GameState } from "../core/state";
 
@@ -36,23 +36,28 @@ const GLANCE_FORWARD_CHANCE = 0.35; // 闲置瞥视时正视前方（眼睛回�
 const SHINE_PERIOD = 3.2; // 镜像反光扫过一遍的时长（秒）
 const SHINE_RANGE = 0.24;
 
-function roundedRectGeometry(size: number, corner: number): THREE.ShapeGeometry {
-  const h = size / 2;
+export function roundedRectGeometry(
+  width: number,
+  height: number,
+  corner: number,
+): THREE.ShapeGeometry {
+  const hw = width / 2;
+  const hh = height / 2;
   const shape = new THREE.Shape();
-  shape.moveTo(-h + corner, -h);
-  shape.lineTo(h - corner, -h);
-  shape.absarc(h - corner, -h + corner, corner, -Math.PI / 2, 0, false);
-  shape.lineTo(h, h - corner);
-  shape.absarc(h - corner, h - corner, corner, 0, Math.PI / 2, false);
-  shape.lineTo(-h + corner, h);
-  shape.absarc(-h + corner, h - corner, corner, Math.PI / 2, Math.PI, false);
-  shape.lineTo(-h, -h + corner);
-  shape.absarc(-h + corner, -h + corner, corner, Math.PI, Math.PI * 1.5, false);
+  shape.moveTo(-hw + corner, -hh);
+  shape.lineTo(hw - corner, -hh);
+  shape.absarc(hw - corner, -hh + corner, corner, -Math.PI / 2, 0, false);
+  shape.lineTo(hw, hh - corner);
+  shape.absarc(hw - corner, hh - corner, corner, 0, Math.PI / 2, false);
+  shape.lineTo(-hw + corner, hh);
+  shape.absarc(-hw + corner, hh - corner, corner, Math.PI / 2, Math.PI, false);
+  shape.lineTo(-hw, -hh + corner);
+  shape.absarc(-hw + corner, -hh + corner, corner, Math.PI, Math.PI * 1.5, false);
   shape.closePath();
   return new THREE.ShapeGeometry(shape);
 }
 
-const PLAYER_BODY_GEOMETRY = roundedRectGeometry(0.72, 0.12);
+const PLAYER_BODY_GEOMETRY = roundedRectGeometry(0.72, 0.72, 0.12);
 const EYE_GEOMETRY = new THREE.CircleGeometry(0.085, 20);
 const PUPIL_GEOMETRY = new THREE.CircleGeometry(0.04, 16);
 const SHINE_GEOMETRY = new THREE.PlaneGeometry(0.14, 0.56);
@@ -92,7 +97,10 @@ interface PlayerRig {
 /** 2D 俯视渲染：正交相机 + 平面图形，把 GameState 画出来，位置变化用补间动画过渡。 */
 export class LevelRenderer {
   private readonly renderer: THREE.WebGLRenderer;
-  private readonly scene = new THREE.Scene();
+  /** 公开场景以便界面层添加装饰（如菜单选项块），游戏逻辑不要往这里放东西 */
+  readonly scene = new THREE.Scene();
+  /** 环境材质（地板、墙），用于调暗环境而保留角色 */
+  private readonly envMaterials: THREE.MeshBasicMaterial[] = [];
   private readonly camera: THREE.OrthographicCamera;
   private readonly entityMeshes = new Map<string, THREE.Object3D>();
   private readonly facingGroups = new Map<string, THREE.Group>();
@@ -101,6 +109,12 @@ export class LevelRenderer {
   private readonly cols: number;
   private readonly rows: number;
   private state: GameState;
+  private aspect = 1;
+  /** 摄像机视野：中心格子坐标 + 半高（格）。autoFit 时自动适配整张地图 */
+  private viewCurrent = { cx: 0, cy: 0, h: 8 };
+  private viewTarget = { cx: 0, cy: 0, h: 8 };
+  private autoFit = true;
+  private readonly frameListeners = new Set<() => void>();
 
   constructor(
     container: HTMLElement,
@@ -125,14 +139,16 @@ export class LevelRenderer {
 
     const floor = new THREE.Mesh(
       new THREE.PlaneGeometry(this.cols, this.rows),
-      new THREE.MeshBasicMaterial({ color: COLORS.floor }),
+      new THREE.MeshBasicMaterial({ color: COLORS.floor, transparent: true }),
     );
     floor.rotation.x = -Math.PI / 2;
     floor.position.set(this.cols / 2 - 0.5, 0, this.rows / 2 - 0.5);
     this.scene.add(floor);
+    this.envMaterials.push(floor.material as THREE.MeshBasicMaterial);
 
     const wallGeometry = new THREE.PlaneGeometry(1, 1);
-    const wallMaterial = new THREE.MeshBasicMaterial({ color: COLORS.wall });
+    const wallMaterial = new THREE.MeshBasicMaterial({ color: COLORS.wall, transparent: true });
+    this.envMaterials.push(wallMaterial);
     map.tiles.forEach((row, y) => {
       for (let x = 0; x < row.length; x++) {
         if (row[x] !== "W") continue;
@@ -214,7 +230,8 @@ export class LevelRenderer {
         tilt.add(squash);
         const root = new THREE.Group();
         root.add(tilt);
-        root.position.set(entity.position.x, 0.03, entity.position.y);
+        // 角色高于调暗遮罩（y=0.04），场景变暗时保持常亮（见 ui/menu.ts 的转场）
+        root.position.set(entity.position.x, 0.05, entity.position.y);
         root.userData.pos = { x: entity.position.x, y: entity.position.y };
         this.entityMeshes.set(entity.id, root);
         this.facingGroups.set(entity.id, facing);
@@ -251,20 +268,33 @@ export class LevelRenderer {
       const width = container.clientWidth;
       const height = container.clientHeight;
       this.renderer.setSize(width, height);
-      const aspect = width / height;
-      // 保证整张地图始终完整可见
-      const halfHeight =
-        (Math.max(this.rows, this.cols / aspect) + VIEW_PADDING * 2) / 2;
-      this.camera.top = halfHeight;
-      this.camera.bottom = -halfHeight;
-      this.camera.left = -halfHeight * aspect;
-      this.camera.right = halfHeight * aspect;
-      this.camera.updateProjectionMatrix();
+      this.aspect = width / height;
+      if (this.autoFit) this.viewTarget = this.fitView();
     };
     window.addEventListener("resize", resize);
+    this.viewCurrent = this.viewTarget = this.fitView();
     resize();
 
     this.renderer.setAnimationLoop(() => this.animate());
+  }
+
+  private fitView(): { cx: number; cy: number; h: number } {
+    // 保证整张地图始终完整可见
+    return {
+      cx: this.cols / 2 - 0.5,
+      cy: this.rows / 2 - 0.5,
+      h: (Math.max(this.rows, this.cols / this.aspect) + VIEW_PADDING * 2) / 2,
+    };
+  }
+
+  /**
+   * 摄像机聚焦到某个区域：中心格子坐标 + 视野半高（格），平滑平移/缩放过去。
+   * immediate 立即到位（初始化用）。界面/关卡过渡使用。
+   */
+  focus(center: Vec2, halfHeight: number, immediate = false): void {
+    this.autoFit = false;
+    this.viewTarget = { cx: center.x, cy: center.y, h: halfHeight };
+    if (immediate) this.viewCurrent = { ...this.viewTarget };
   }
 
   /** 显式改变角色的注视方向（移动或挤压时），并重置闲置计时。 */
@@ -304,9 +334,73 @@ export class LevelRenderer {
     this.setLook(rig, delta.x, -delta.y);
   }
 
+  /** 直接设置实体的目标位置并看向移动方向（菜单等非规则场景使用）。 */
+  moveEntity(id: string, position: Vec2): void {
+    const mesh = this.entityMeshes.get(id);
+    if (!mesh) return;
+    const current = (mesh.userData.target ?? mesh.userData.pos) as Vec2;
+    mesh.userData.target = { x: position.x, y: position.y };
+    const rig = this.playerRigs.get(id);
+    const dx = position.x - current.x;
+    const dy = position.y - current.y;
+    if (rig && (dx !== 0 || dy !== 0)) this.setLook(rig, dx, -dy);
+  }
+
+  /** 立即把实体放到某格（无补间），用于跨区域瞬移。 */
+  teleportEntity(id: string, position: Vec2): void {
+    const mesh = this.entityMeshes.get(id);
+    if (!mesh) return;
+    mesh.userData.pos = { x: position.x, y: position.y };
+    mesh.userData.target = { x: position.x, y: position.y };
+  }
+
+  /** 把格子坐标投影到屏幕像素坐标（用于把 DOM 元素对齐到网格）。 */
+  cellToScreen(position: Vec2): { x: number; y: number } {
+    const v = new THREE.Vector3(position.x, 0, position.y).project(this.camera);
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    return {
+      x: rect.left + ((v.x + 1) / 2) * rect.width,
+      y: rect.top + ((1 - v.y) / 2) * rect.height,
+    };
+  }
+
+  /** 调暗/恢复环境（地板与墙），角色不受影响；菜单转场使用。 */
+  setEnvironmentOpacity(opacity: number): void {
+    for (const material of this.envMaterials) material.opacity = opacity;
+  }
+
+  /** 每帧渲染后回调（界面层用它让 DOM 与摄像机严格同步）。 */
+  addFrameListener(callback: () => void): void {
+    this.frameListeners.add(callback);
+  }
+
+  removeFrameListener(callback: () => void): void {
+    this.frameListeners.delete(callback);
+  }
+
   private animate(): void {
     const delta = Math.min(this.clock.getDelta(), 0.05);
     const now = this.clock.elapsedTime;
+
+    // 摄像机平滑聚焦（平移 + 缩放）
+    if (this.autoFit) this.viewTarget = this.fitView();
+    const v = this.viewCurrent;
+    const tv = this.viewTarget;
+    const vk = 1 - Math.exp(-3.5 * delta);
+    v.cx += (tv.cx - v.cx) * vk;
+    v.cy += (tv.cy - v.cy) * vk;
+    v.h += (tv.h - v.h) * vk;
+    if (Math.abs(tv.cx - v.cx) + Math.abs(tv.cy - v.cy) + Math.abs(tv.h - v.h) < 0.001) {
+      Object.assign(v, tv);
+    }
+    this.camera.position.set(v.cx, 10, v.cy);
+    this.camera.lookAt(v.cx, 0, v.cy);
+    this.camera.top = v.h;
+    this.camera.bottom = -v.h;
+    this.camera.left = -v.h * this.aspect;
+    this.camera.right = v.h * this.aspect;
+    this.camera.updateProjectionMatrix();
+
     for (const entity of this.state.entities) {
       const root = this.entityMeshes.get(entity.id);
       if (!root) continue;
@@ -412,10 +506,12 @@ export class LevelRenderer {
       }
     }
     this.renderer.render(this.scene, this.camera);
+    for (const callback of this.frameListeners) callback();
   }
 
   dispose(): void {
     this.renderer.setAnimationLoop(null);
+    this.frameListeners.clear();
     this.renderer.dispose();
     this.renderer.domElement.remove();
   }

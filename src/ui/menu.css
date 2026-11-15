@@ -1,0 +1,243 @@
+/* 主菜单与设置：极简线框风格，文字悬浮于场景之上（见 docs/vision.md） */
+
+.menu-ui {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  color: #e8ecff;
+  font-family: system-ui, sans-serif;
+  user-select: none;
+}
+
+.menu-blackout {
+  position: absolute;
+  inset: 0;
+  background: #0b0e1a;
+  opacity: 0;
+  transition: opacity 0.45s;
+  pointer-events: none;
+}
+
+.menu-blackout.on {
+  opacity: 1;
+}
+
+.menu-title {
+  position: absolute;
+  top: 10%;
+  width: 100%;
+  text-align: center;
+  font-size: 44px;
+  font-weight: 200;
+  letter-spacing: 0.5em;
+  text-indent: 0.5em;
+}
+
+.menu-subtitle {
+  display: block;
+  margin-top: 10px;
+  font-size: 13px;
+  letter-spacing: 0.6em;
+  text-indent: 0.6em;
+  opacity: 0.45;
+}
+
+.menu-options {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+}
+
+/* 选项文字：放在场景中的块内，本身透明无边框 */
+.menu-option {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  pointer-events: auto;
+  padding: 4px 8px;
+  background: transparent;
+  border: none;
+  color: #e8ecff;
+  font-size: 16px;
+  font-weight: 300;
+  letter-spacing: 0.4em;
+  text-indent: 0.4em;
+  cursor: pointer;
+  transition:
+    color 0.15s,
+    text-shadow 0.15s;
+}
+
+.menu-option:hover:not(:disabled),
+.menu-option.kb-focus:not(:disabled) {
+  color: #ffd166;
+  text-shadow: 0 0 14px rgba(255, 209, 102, 0.55);
+  outline: none;
+}
+
+.menu-option:disabled {
+  opacity: 0.28;
+  cursor: default;
+}
+
+.menu-hint {
+  position: absolute;
+  bottom: 6%;
+  width: 100%;
+  text-align: center;
+  font-size: 12px;
+  letter-spacing: 0.3em;
+  opacity: 0.35;
+}
+
+/* 设置场景：页面层与场景内控件 */
+.page-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+}
+
+.page-layer.hidden {
+  display: none;
+}
+
+/* 悬浮在场景格子上的文字标签 */
+.scene-label {
+  position: absolute;
+  pointer-events: none;
+  color: #e8ecff;
+  font-size: 15px;
+  font-weight: 300;
+  letter-spacing: 0.35em;
+  text-indent: 0.35em;
+  white-space: nowrap;
+}
+
+/* 覆盖在场景块/踏板/开关上的透明点击区 */
+.cell-catcher {
+  position: absolute;
+  padding: 0;
+  min-height: 40px;
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+/* 设置：菜单栏 + 设置页；进入时淡入（页面亮起） */
+.settings {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 32px;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.4s;
+}
+
+.settings.visible {
+  opacity: 1;
+}
+
+.settings-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  pointer-events: auto;
+}
+
+.settings-nav button,
+.settings-page button {
+  padding: 8px 18px 8px 24px;
+  background: rgba(11, 14, 26, 0.55);
+  border: 1px solid rgba(232, 236, 255, 0.22);
+  border-radius: 3px;
+  color: #e8ecff;
+  font-size: 14px;
+  font-weight: 300;
+  letter-spacing: 0.3em;
+  text-indent: 0.3em;
+  cursor: pointer;
+  transition:
+    border-color 0.15s,
+    color 0.15s;
+}
+
+.settings-nav button:hover,
+.settings-page button:hover,
+.settings-nav button.kb-focus,
+.settings-page button.kb-focus,
+.settings-page input.kb-focus {
+  border-color: #ffd166;
+  color: #ffd166;
+}
+
+.settings-nav button.active {
+  border-color: #ffd166;
+  color: #ffd166;
+}
+
+.settings-page {
+  min-width: 340px;
+  padding: 22px 26px;
+  background: rgba(11, 14, 26, 0.72);
+  border: 1px solid rgba(232, 236, 255, 0.16);
+  border-radius: 4px;
+  pointer-events: auto;
+}
+
+.settings-page h2 {
+  margin: 0 0 18px;
+  font-size: 16px;
+  font-weight: 300;
+  letter-spacing: 0.4em;
+  opacity: 0.8;
+}
+
+.setting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  margin-bottom: 14px;
+  font-size: 14px;
+  font-weight: 300;
+  letter-spacing: 0.2em;
+}
+
+.setting-row:last-child {
+  margin-bottom: 0;
+}
+
+.setting-row input[type="range"] {
+  width: 160px;
+  accent-color: #ffd166;
+}
+
+.setting-row .toggle {
+  min-width: 64px;
+}
+
+.setting-row .toggle.on {
+  border-color: #ffd166;
+  color: #ffd166;
+}
+
+.setting-note {
+  margin-bottom: 14px;
+  font-size: 12px;
+  letter-spacing: 0.15em;
+  opacity: 0.45;
+}
+
+.menu-toast {
+  position: absolute;
+  bottom: 12%;
+  width: 100%;
+  text-align: center;
+  font-size: 13px;
+  letter-spacing: 0.25em;
+  opacity: 0.7;
+  transition: opacity 0.6s;
+}

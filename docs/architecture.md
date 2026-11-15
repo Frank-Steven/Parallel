@@ -18,14 +18,17 @@ parallel/
 ├── docs/                  # 设计文档（profile / vision / audio / 本文档）
 ├── src/
 │   ├── index.html         # Vite 入口
-│   ├── main.ts            # 启动：加载关卡、装配核心与渲染
+│   ├── main.ts            # 启动：界面流转（菜单 ↔ 关卡）、装配核心与渲染
 │   ├── core/              # 游戏核心，纯 TypeScript，不依赖渲染
-│   │   ├── direction.ts   # 方向枚举与向量运算
+│   │   ├── direction.ts   # 方向枚举与向量运算、角色朝向/镜像（Orientation）
 │   │   ├── level.ts       # 关卡数据类型与加载/校验
 │   │   └── state.ts       # GameState：动量处理循环、状态转移、通关判定
-│   ├── renderer/          # three.js 渲染层，把 GameState 画出来
+│   ├── renderer/          # three.js 渲染层（2D 正交 + 摄像机聚焦过渡），把 GameState 画出来
 │   ├── audio/             # Web Audio 音乐分层与音效（按 audio.md 实现）
-│   └── ui/                # 主菜单、设置、关卡选择（按 vision.md 实现）
+│   └── ui/                # 界面（按 vision.md 实现）
+│       ├── menu.ts        # 主菜单与设置：同一张大地图的两个区域，角色走位 + 摄像机聚焦切换
+│       ├── menu.css       # 极简线框界面样式
+│       └── store.ts       # 设置与进度的 localStorage 持久化
 ├── src-tauri/             # Tauri 配置与壳代码
 ├── levels/                # 关卡 JSON，经 Vite publicDir 挂载到 / 并随构建拷贝
 └── .github/workflows/     # CI：前端类型检查/测试/构建 + Rust cargo check
@@ -99,6 +102,6 @@ profile.md 中的动量处理循环在 `core/state.ts` 中实现，`GameState.st
 1. **M0 框架**：Vite + TS + three 工程跑通，渲染 `intro/1` 并可 WASD 同步移动两名角色、判定通关（本次完成）。
 2. **M1 核心规则**：完整动量循环，支持箱子、压力板、门、信号系统。
 3. **M2 机关扩展**：传送带、电梯、传送门、开关、钥匙/钥匙孔、灯。
-4. **M3 元游戏**：主菜单、关卡选择、设置界面、存档。
+4. **M3 元游戏**：主菜单、关卡选择、设置界面、存档（主菜单、设置界面与简易存档已完成；关卡选择待做）。
 5. **M4 视效与音频**：粒子、泛光、分层音乐、全套音效。
 6. **M5 Parabox**：多维空间与神谕空间。
