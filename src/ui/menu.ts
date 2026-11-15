@@ -40,7 +40,7 @@ interface Island {
 }
 
 const WORLD_W = 41;
-const WORLD_H = 32;
+const WORLD_H = 34;
 
 // 三张岛屿的周界都是完整的墙：转场时角色穿过虚空直接走到岛内的目标位置
 // （此时该岛周界不设防），到位后岛屿在他们周围亮起、周界恢复设防
@@ -166,8 +166,6 @@ const DARK = new THREE.Color(0x0b0e1a);
 const KEYBOARD_RESET_MS = 8000;
 /** 角色挤压后操作生效的延迟（毫秒） */
 const EFFECT_DELAY = 400;
-/** 转场时角色的脚步加快比例（虚空走位不宜拖沓） */
-const TRAVEL_SPEED_SCALE = 0.6;
 
 type MenuAction = "new" | "continue" | "load" | "settings" | "exit";
 
@@ -198,15 +196,6 @@ function cellKey(p: Vec2): string {
 
 function sameCell(a: Vec2, b: Vec2): boolean {
   return a.x === b.x && a.y === b.y;
-}
-
-function inRegion(cell: Vec2, region: Region): boolean {
-  return (
-    cell.x >= region.minX &&
-    cell.x <= region.maxX &&
-    cell.y >= region.minY &&
-    cell.y <= region.maxY
-  );
 }
 
 /** BFS 寻路，返回从 from 到 to 的路径（不含起点，含终点）；不可达或重合时返回空。 */
@@ -327,8 +316,6 @@ class Stage {
   private readonly fades: Fade[] = [];
   private readonly slideTweens: { obj: THREE.Object3D; to: number }[] = [];
   private indicator: { mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial; t: number } | null = null;
-  private enterWatch: { bounds: Region; cb: () => void } | null = null;
-  private speedScale = 1;
   private readonly timeouts = new Set<number>();
   private readonly idleCallbacks: (() => void)[] = [];
   private pendingInteraction: { cell: Vec2; effect: () => void } | null = null;
@@ -416,16 +403,6 @@ class Stage {
       overlay.opacity = overlay.target;
       overlay.mat.opacity = overlay.opacity;
     }
-  }
-
-  /** 所有角色都进入 bounds 时触发一次（转场时新岛在角色就位后亮起）。 */
-  watchAllEnter(bounds: Region, cb: () => void): void {
-    this.enterWatch = { bounds, cb };
-  }
-
-  /** 转场时的脚步加快比例（1 = 正常）。 */
-  setSpeedScale(scale: number): void {
-    this.speedScale = scale;
   }
 
   /** 让材质闪一下。 */
@@ -555,7 +532,7 @@ class Stage {
     });
   }
 
-  /** 立即放置角色（仅初始化/深链使用，画面尚未呈现，不构成可见瞬移）。 */
+  /** 立即放置角色（仅初始化/深链/转场全员离屏后使用，均不可见，不构成可见瞬移）。 */
   placeChars(spawns: [Vec2, Vec2], regions: [Region, Region]): void {
     const now = performance.now();
     this.characters.forEach((char, i) => {
@@ -715,7 +692,7 @@ class Stage {
     const now = performance.now();
     this.characters.forEach((char, i) => {
       const other = this.characters[1 - i];
-      const interval = char.stepInterval * this.speedScale;
+      const interval = char.stepInterval;
       if (char.path.length > 0) {
         if (now - char.lastStep < interval) return;
         // 不与另一个角色重叠：对方正站在下一格就等它走开；
@@ -761,15 +738,6 @@ class Stage {
         char.idleSince = now;
       }
     });
-
-    // 角色全部进入目标岛屿：位置合适，新岛在他们周围亮起
-    if (this.enterWatch) {
-      const { bounds, cb } = this.enterWatch;
-      if (this.characters.every((char) => inRegion(char.pos, bounds))) {
-        this.enterWatch = null;
-        cb();
-      }
-    }
 
     // 交互序列：角色到位 → 挤压 → 生效
     if (
@@ -1003,13 +971,27 @@ type SettingsPage = "volume" | "display" | "progress";
 
 interface TravelPlan {
   spawns: [Vec2, Vec2];
+  /** 画面外 reposition 的入口格（新岛周界外几步，镜头移开时不可见） */
+  entries: [Vec2, Vec2];
   regions: [Region, Region];
   view: { center: Vec2; h: number };
   /** 彻底黑掉的旧岛与新岛亮起的名字 */
   leaveIsland: string;
   enterIsland: string;
-  enterBounds: Region;
   onArrive: () => void;
+}
+
+/** 出生点对应的画面外入口：取离岛边缘最近的一侧，周界外 3 格。 */
+function entryCell(spawn: Vec2, bounds: Region): Vec2 {
+  const dists: Array<[number, Vec2]> = [
+    [spawn.x - bounds.minX + 1, { x: bounds.minX - 3, y: spawn.y }],
+    [bounds.maxX - spawn.x, { x: bounds.maxX + 3, y: spawn.y }],
+    [spawn.y - bounds.minY + 1, { x: spawn.x, y: bounds.minY - 3 }],
+    [bounds.maxY - spawn.y, { x: spawn.x, y: bounds.maxY + 3 }],
+  ];
+  dists.sort((a, b) => a[0] - b[0]);
+  const e = dists[0][1];
+  return { x: Math.min(Math.max(e.x, 1), WORLD_W - 2), y: Math.min(Math.max(e.y, 1), WORLD_H - 2) };
 }
 
 export class MenuController {
@@ -1023,10 +1005,10 @@ export class MenuController {
   private settingsPage: SettingsPage = "volume";
   private transitioning = false;
   private pageBusy = false;
-  private tracking = false;
+  private awaitReposition: TravelPlan | null = null;
   private cellPx = 48;
   private readonly layoutBound = (): void => this.layoutAll();
-  private readonly trackBound = (): void => this.trackCamera();
+  private readonly repositionBound = (): void => this.repositionWatcher();
 
   // DOM 层
   private readonly menuLayer = document.createElement("div");
@@ -1061,7 +1043,7 @@ export class MenuController {
   private projected: Projected[] = [];
 
   constructor(
-    private readonly container: HTMLElement,
+    container: HTMLElement,
     private readonly callbacks: { onStartLevel: (url: string) => void },
   ) {
     this.volumeIndex = {
@@ -1128,9 +1110,9 @@ export class MenuController {
 
     const { signal } = this.abort;
     window.addEventListener("keydown", (event) => this.onKey(event), { signal });
-    // DOM 逐帧跟随摄像机投影；转场时摄像机跟随角色
+    // DOM 逐帧跟随摄像机投影；转场时监听全员离屏以 reposition
     this.stage.view.addFrameListener(this.layoutBound);
-    this.stage.view.addFrameListener(this.trackBound);
+    this.stage.view.addFrameListener(this.repositionBound);
 
     // 开发深链：#settings / #load 直达对应界面（初始化瞬移，画面尚未呈现）
     if (location.hash === "#settings") {
@@ -1157,7 +1139,7 @@ export class MenuController {
   dispose(): void {
     this.abort.abort();
     this.stage.view.removeFrameListener(this.layoutBound);
-    this.stage.view.removeFrameListener(this.trackBound);
+    this.stage.view.removeFrameListener(this.repositionBound);
     for (const id of this.timeouts) window.clearTimeout(id);
     this.stage.dispose();
     this.root.remove();
@@ -1460,56 +1442,48 @@ export class MenuController {
   }
 
   /**
-   * 岛屿间转场：旧岛彻底黑掉、周界撤防（角色保持常亮）→ 角色穿过虚空
-   * 直接走到新岛范围内的目标位置（永不瞬移）→ 摄像机始终缓慢跟随、
-   * 框住角色 → 角色位置合适后新岛在他们周围亮起、周界恢复设防。
+   * 岛屿间转场：旧岛彻底黑掉、周界撤防（角色保持常亮）→ 镜头直接缓慢
+   * 平移向新岛，角色原地随镜头从画面边缘自然离开 → 全部离屏后在画面外
+   * 转移到新岛边缘的入口（不可见，不构成可见瞬移）→ 从画面边缘走进来
+   * 几步 → 全员到位后新岛才亮起出现、周界恢复设防。
    */
   private travel(plan: TravelPlan): void {
     const fromScreen = this.screen;
     this.screen = "transition";
     this.transitioning = true;
-    this.tracking = true;
     this.hover(null);
-    // 镜头放慢、脚步加快：镜头始终缓慢运动，走位不拖沓
+    // 镜头放慢：整个转场由镜头的缓慢平移主导
     const view = this.stage.view;
     view.focusSpeed = 2.4;
     view.maxPanSpeed = 10;
     view.maxZoomSpeed = 8;
-    this.stage.setSpeedScale(TRAVEL_SPEED_SCALE);
     this.layerOf(fromScreen)?.classList.add("hidden");
     this.stage.setRegionDim(plan.leaveIsland, 1);
     this.stage.setIslandOpen(plan.leaveIsland, true);
-    this.stage.watchAllEnter(plan.enterBounds, () => this.stage.setRegionDim(plan.enterIsland, 0));
-    this.stage.walkToTargets(plan.spawns, plan.regions);
+    // 角色不走远路：镜头移开，角色留在原地自然离屏
+    view.focus(plan.view.center, plan.view.h);
+    this.awaitReposition = plan;
+  }
+
+  /** 等全员随镜头离屏后，在画面外转移到新岛入口，再走进来到位。 */
+  private repositionWatcher(): void {
+    const plan = this.awaitReposition;
+    if (!plan) return;
+    const pts = this.stage.renderedPositions();
+    if (pts.some((p) => this.stage.view.isInView(p, 1))) return;
+    this.awaitReposition = null;
+    this.stage.placeChars(plan.entries, plan.regions);
+    this.stage.walkToTargets(plan.spawns);
     this.stage.whenIdle(() => {
-      this.tracking = false;
-      this.stage.setSpeedScale(1);
+      const view = this.stage.view;
       view.focusSpeed = 3.5;
       view.maxPanSpeed = 18;
       view.maxZoomSpeed = 14;
       this.stage.setIslandOpen(plan.enterIsland, false);
       this.stage.setRegionDim(plan.enterIsland, 0);
-      view.focus(plan.view.center, plan.view.h);
       plan.onArrive();
       this.transitioning = false;
     });
-  }
-
-  /** 转场中摄像机跟随两个角色：全部框住、留边距、不偏台。 */
-  private trackCamera(): void {
-    if (!this.tracking) return;
-    const pts = this.stage.renderedPositions();
-    if (pts.length === 0) return;
-    const minX = Math.min(...pts.map((p) => p.x));
-    const maxX = Math.max(...pts.map((p) => p.x));
-    const minY = Math.min(...pts.map((p) => p.y));
-    const maxY = Math.max(...pts.map((p) => p.y));
-    const aspect = this.container.clientWidth / Math.max(this.container.clientHeight, 1);
-    const h = Math.min(
-      Math.max(Math.max((maxY - minY) / 2, (maxX - minX) / 2 / aspect) + 2.6, 4.5),
-      12,
-    );
-    this.stage.view.focus({ x: (minX + maxX) / 2, y: (minY + maxY) / 2 }, h);
   }
 
   private toSettings(): void {
@@ -1519,7 +1493,10 @@ export class MenuController {
       view: SETTINGS_VIEW,
       leaveIsland: this.islandOf(this.screen),
       enterIsland: "settings",
-      enterBounds: SETTINGS_ISLAND.bounds,
+      entries: [
+        entryCell(SETTINGS_SPAWNS[0], SETTINGS_ISLAND.bounds),
+        entryCell(SETTINGS_SPAWNS[1], SETTINGS_ISLAND.bounds),
+      ],
       onArrive: () => this.showSettingsScreen(this.settingsPage),
     });
   }
@@ -1531,7 +1508,10 @@ export class MenuController {
       view: MENU_VIEW,
       leaveIsland: this.islandOf(this.screen),
       enterIsland: "menu",
-      enterBounds: MENU_ISLAND.bounds,
+      entries: [
+        entryCell(MENU_SPAWNS[0], MENU_ISLAND.bounds),
+        entryCell(MENU_SPAWNS[1], MENU_ISLAND.bounds),
+      ],
       onArrive: () => this.showMainScreen(),
     });
   }
@@ -1543,7 +1523,10 @@ export class MenuController {
       view: LOAD_VIEW,
       leaveIsland: this.islandOf(this.screen),
       enterIsland: "load",
-      enterBounds: LOAD_ISLAND.bounds,
+      entries: [
+        entryCell(LOAD_SPAWNS[0], LOAD_ISLAND.bounds),
+        entryCell(LOAD_SPAWNS[1], LOAD_ISLAND.bounds),
+      ],
       onArrive: () => this.showLoadScreen(),
     });
   }

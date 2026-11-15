@@ -26,7 +26,7 @@ parallel/
 │   ├── renderer/          # three.js 渲染层（2D 正交 + 摄像机聚焦过渡），把 GameState 画出来
 │   ├── audio/             # Web Audio 音乐分层与音效（按 audio.md 实现）
 │   └── ui/                # 界面（按 vision.md 实现）
-│       ├── menu.ts        # 主菜单/设置/存档选择：三张岛屿地图，虚空走位转场 + 摄像机跟随
+│       ├── menu.ts        # 主菜单/设置/存档选择：三张岛屿地图，镜头平移 + 画面外 reposition 转场
 │       ├── menu.css       # 极简线框界面样式
 │       └── store.ts       # 设置与进度的 localStorage 持久化
 ├── src-tauri/             # Tauri 配置与壳代码
