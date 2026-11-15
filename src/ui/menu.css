@@ -57,7 +57,7 @@
   background: transparent;
   border: none;
   color: #e8ecff;
-  font-size: 16px;
+  font-size: 15px;
   font-weight: 300;
   letter-spacing: 0.4em;
   text-indent: 0.4em;
@@ -89,15 +89,25 @@
   opacity: 0.35;
 }
 
-/* 设置场景：页面层与场景内控件 */
+/* 设置场景：页面层与场景内控件（转场时淡出而非突兀消失） */
 .page-layer {
   position: fixed;
   inset: 0;
   pointer-events: none;
+  opacity: 1;
+  transition:
+    opacity 0.25s,
+    visibility 0s 0s;
+  visibility: visible;
 }
 
 .page-layer.hidden {
-  display: none;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition:
+    opacity 0.25s,
+    visibility 0s 0.25s;
 }
 
 /* 悬浮在场景格子上的文字标签 */
@@ -123,105 +133,12 @@
   pointer-events: auto;
 }
 
-/* 设置：菜单栏 + 设置页；进入时淡入（页面亮起） */
-.settings {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 32px;
-  pointer-events: none;
-  opacity: 0;
-  transition: opacity 0.4s;
-}
-
-.settings.visible {
-  opacity: 1;
-}
-
-.settings-nav {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  pointer-events: auto;
-}
-
-.settings-nav button,
-.settings-page button {
-  padding: 8px 18px 8px 24px;
-  background: rgba(11, 14, 26, 0.55);
-  border: 1px solid rgba(232, 236, 255, 0.22);
-  border-radius: 3px;
-  color: #e8ecff;
-  font-size: 14px;
-  font-weight: 300;
-  letter-spacing: 0.3em;
-  text-indent: 0.3em;
-  cursor: pointer;
-  transition:
-    border-color 0.15s,
-    color 0.15s;
-}
-
-.settings-nav button:hover,
-.settings-page button:hover,
-.settings-nav button.kb-focus,
-.settings-page button.kb-focus,
-.settings-page input.kb-focus {
-  border-color: #ffd166;
-  color: #ffd166;
-}
-
-.settings-nav button.active {
-  border-color: #ffd166;
-  color: #ffd166;
-}
-
-.settings-page {
-  min-width: 340px;
-  padding: 22px 26px;
-  background: rgba(11, 14, 26, 0.72);
-  border: 1px solid rgba(232, 236, 255, 0.16);
-  border-radius: 4px;
-  pointer-events: auto;
-}
-
-.settings-page h2 {
-  margin: 0 0 18px;
-  font-size: 16px;
-  font-weight: 300;
-  letter-spacing: 0.4em;
-  opacity: 0.8;
-}
-
-.setting-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 24px;
-  margin-bottom: 14px;
-  font-size: 14px;
-  font-weight: 300;
-  letter-spacing: 0.2em;
-}
-
-.setting-row:last-child {
-  margin-bottom: 0;
-}
-
-.setting-row input[type="range"] {
-  width: 160px;
-  accent-color: #ffd166;
-}
-
-.setting-row .toggle {
-  min-width: 64px;
-}
-
-.setting-row .toggle.on {
-  border-color: #ffd166;
-  color: #ffd166;
+/* 存档选择岛的标题 */
+.load-title {
+  font-size: 18px;
+  letter-spacing: 0.5em;
+  text-indent: 0.5em;
+  opacity: 0.75;
 }
 
 .setting-note {

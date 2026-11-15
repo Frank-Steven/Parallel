@@ -115,11 +115,17 @@ export class LevelRenderer {
   private viewTarget = { cx: 0, cy: 0, h: 8 };
   private autoFit = true;
   private readonly frameListeners = new Set<() => void>();
+  /** 摄像机运动手感：聚焦趋近速度（越大越快）与平移/缩放限速（格/秒）。
+   *  转场时调慢可让镜头始终缓慢运动（见 ui/menu.ts）。 */
+  focusSpeed = 3.5;
+  maxPanSpeed = 18;
+  maxZoomSpeed = 14;
 
   constructor(
     container: HTMLElement,
     level: LevelData,
     state: GameState,
+    options?: { drawTerrain?: boolean },
   ) {
     this.state = state;
     this.renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -137,27 +143,30 @@ export class LevelRenderer {
     this.camera.up.set(0, 0, -1);
     this.camera.lookAt(this.cols / 2 - 0.5, 0, this.rows / 2 - 0.5);
 
-    const floor = new THREE.Mesh(
-      new THREE.PlaneGeometry(this.cols, this.rows),
-      new THREE.MeshBasicMaterial({ color: COLORS.floor, transparent: true }),
-    );
-    floor.rotation.x = -Math.PI / 2;
-    floor.position.set(this.cols / 2 - 0.5, 0, this.rows / 2 - 0.5);
-    this.scene.add(floor);
-    this.envMaterials.push(floor.material as THREE.MeshBasicMaterial);
+    // 菜单等自定义场景可以跳过地板/墙的绘制，由界面层按岛屿自行搭建
+    if (options?.drawTerrain !== false) {
+      const floor = new THREE.Mesh(
+        new THREE.PlaneGeometry(this.cols, this.rows),
+        new THREE.MeshBasicMaterial({ color: COLORS.floor, transparent: true }),
+      );
+      floor.rotation.x = -Math.PI / 2;
+      floor.position.set(this.cols / 2 - 0.5, 0, this.rows / 2 - 0.5);
+      this.scene.add(floor);
+      this.envMaterials.push(floor.material as THREE.MeshBasicMaterial);
 
-    const wallGeometry = new THREE.PlaneGeometry(1, 1);
-    const wallMaterial = new THREE.MeshBasicMaterial({ color: COLORS.wall, transparent: true });
-    this.envMaterials.push(wallMaterial);
-    map.tiles.forEach((row, y) => {
-      for (let x = 0; x < row.length; x++) {
-        if (row[x] !== "W") continue;
-        const wall = new THREE.Mesh(wallGeometry, wallMaterial);
-        wall.rotation.x = -Math.PI / 2;
-        wall.position.set(x, 0.01, y);
-        this.scene.add(wall);
-      }
-    });
+      const wallGeometry = new THREE.PlaneGeometry(1, 1);
+      const wallMaterial = new THREE.MeshBasicMaterial({ color: COLORS.wall, transparent: true });
+      this.envMaterials.push(wallMaterial);
+      map.tiles.forEach((row, y) => {
+        for (let x = 0; x < row.length; x++) {
+          if (row[x] !== "W") continue;
+          const wall = new THREE.Mesh(wallGeometry, wallMaterial);
+          wall.rotation.x = -Math.PI / 2;
+          wall.position.set(x, 0.01, y);
+          this.scene.add(wall);
+        }
+      });
+    }
 
     // 角色颜色按 entities 顺序分配；目标与角色的绑定由 match 通关条件表达，
     // 圆环按绑定角色的颜色分段，未绑定的目标为中性色
@@ -254,7 +263,7 @@ export class LevelRenderer {
       } else {
         const mesh = new THREE.Mesh(
           new THREE.PlaneGeometry(0.7, 0.7),
-          new THREE.MeshBasicMaterial({ color: COLORS.box }),
+          new THREE.MeshBasicMaterial({ color: COLORS.box, transparent: true }),
         );
         mesh.rotation.x = -Math.PI / 2;
         mesh.position.set(entity.position.x, 0.03, entity.position.y);
@@ -369,6 +378,30 @@ export class LevelRenderer {
     for (const material of this.envMaterials) material.opacity = opacity;
   }
 
+  /** 实体的所有基础材质（界面层用来做淡入淡出）。 */
+  entityMaterials(id: string): THREE.MeshBasicMaterial[] {
+    const mesh = this.entityMeshes.get(id);
+    if (!mesh) return [];
+    const mats: THREE.MeshBasicMaterial[] = [];
+    mesh.traverse((obj) => {
+      const mat = (obj as THREE.Mesh).material as THREE.MeshBasicMaterial | undefined;
+      if (mat?.isMeshBasicMaterial) mats.push(mat);
+    });
+    return mats;
+  }
+
+  /** 显示/隐藏实体（淡出后彻底移除出画面用）。 */
+  setEntityVisible(id: string, visible: boolean): void {
+    const mesh = this.entityMeshes.get(id);
+    if (mesh) mesh.visible = visible;
+  }
+
+  /** 实体的当前渲染位置（经补间后的实际画面位置）。 */
+  entityPosition(id: string): Vec2 | undefined {
+    const mesh = this.entityMeshes.get(id);
+    return mesh ? (mesh.userData.pos as Vec2) : undefined;
+  }
+
   /** 每帧渲染后回调（界面层用它让 DOM 与摄像机严格同步）。 */
   addFrameListener(callback: () => void): void {
     this.frameListeners.add(callback);
@@ -382,14 +415,25 @@ export class LevelRenderer {
     const delta = Math.min(this.clock.getDelta(), 0.05);
     const now = this.clock.elapsedTime;
 
-    // 摄像机平滑聚焦（平移 + 缩放）
+    // 摄像机平滑聚焦（平移 + 缩放），位移/缩放速率受限，镜头始终缓慢运动
     if (this.autoFit) this.viewTarget = this.fitView();
     const v = this.viewCurrent;
     const tv = this.viewTarget;
-    const vk = 1 - Math.exp(-3.5 * delta);
-    v.cx += (tv.cx - v.cx) * vk;
-    v.cy += (tv.cy - v.cy) * vk;
-    v.h += (tv.h - v.h) * vk;
+    const vk = 1 - Math.exp(-this.focusSpeed * delta);
+    let dcx = (tv.cx - v.cx) * vk;
+    let dcy = (tv.cy - v.cy) * vk;
+    let dh = (tv.h - v.h) * vk;
+    const pan = Math.hypot(dcx, dcy);
+    const maxPan = this.maxPanSpeed * delta;
+    if (pan > maxPan && pan > 0) {
+      dcx *= maxPan / pan;
+      dcy *= maxPan / pan;
+    }
+    const maxZoom = this.maxZoomSpeed * delta;
+    if (Math.abs(dh) > maxZoom) dh = Math.sign(dh) * maxZoom;
+    v.cx += dcx;
+    v.cy += dcy;
+    v.h += dh;
     if (Math.abs(tv.cx - v.cx) + Math.abs(tv.cy - v.cy) + Math.abs(tv.h - v.h) < 0.001) {
       Object.assign(v, tv);
     }
