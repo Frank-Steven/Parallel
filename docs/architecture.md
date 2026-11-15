@@ -27,7 +27,7 @@ parallel/
 │   ├── audio/             # Web Audio 音乐分层与音效（按 audio.md 实现）
 │   └── ui/                # 界面（按 vision.md 实现）
 │       ├── menu.ts        # 主菜单/设置/存档选择：三张同址岛屿地图，黑场中原地换岛转场
-│       ├── level.ts       # 关卡内界面：HUD（可点击的撤销/重置/菜单按钮+快捷键）、历史栈、黑场进出
+│       ├── level.ts       # 关卡内界面：HUD（可点击的撤销/重置/菜单按钮+快捷键）、历史栈、同款 3D 黑场转场
 │       ├── menu.css       # 极简线框界面样式（菜单/设置/存档/关卡 HUD 共用）
 │       └── store.ts       # 设置（含键位映射）与进度的 localStorage 持久化
 ├── src-tauri/             # Tauri 配置与壳代码

@@ -9,19 +9,6 @@
   user-select: none;
 }
 
-.menu-blackout {
-  position: absolute;
-  inset: 0;
-  background: #0b0e1a;
-  opacity: 0;
-  transition: opacity 0.45s;
-  pointer-events: none;
-}
-
-.menu-blackout.on {
-  opacity: 1;
-}
-
 .menu-title {
   position: absolute;
   top: 10%;
@@ -67,16 +54,11 @@
     text-shadow 0.15s;
 }
 
-.menu-option:hover:not(:disabled),
-.menu-option.kb-focus:not(:disabled) {
+.menu-option:hover,
+.menu-option.kb-focus {
   color: #ffd166;
   text-shadow: 0 0 14px rgba(255, 209, 102, 0.55);
   outline: none;
-}
-
-.menu-option:disabled {
-  opacity: 0.28;
-  cursor: default;
 }
 
 .menu-hint {

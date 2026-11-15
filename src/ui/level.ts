@@ -1,10 +1,12 @@
 /**
  * 关卡内界面：关卡地图 + 顶部 HUD（关卡名与可直接点击的撤销/重置/菜单
  * 按钮，按钮上标注快捷键）。移动与快捷键来自设置页的键位映射（方向键
- * 永远是移动的备选，Escape 永远是返回）。进入时从黑场亮起，离开时先淡
- * 入黑场再回菜单——菜单以「抵达」模式从黑场中出现，两次黑场间无闪白。
- * 即使移动被挡住，主动操作也有朝尝试方向挤一下的反馈。
+ * 永远是移动的备选，Escape 永远是返回）。转场与菜单岛屿间转场是同一套
+ * 3D 黑场：场景彻底黑掉、角色在遮罩之上保持常亮；进入时从黑场亮起，
+ * 离开时黑场淡入后回菜单，菜单以「抵达」模式从黑场中出现——黑场相接，
+ * 中间无闪白。即使移动被挡住，主动操作也有朝尝试方向挤一下的反馈。
  */
+import * as THREE from "three";
 import { Direction, applyOrientation, sameCell } from "../core/direction";
 import type { LevelData } from "../core/level";
 import { GameState } from "../core/state";
@@ -27,14 +29,22 @@ const ACTION_TO_DIRECTION: Partial<Record<KeyAction, Direction>> = {
   right: Direction.East,
 };
 
+/** 黑场颜色，与菜单世界一致 */
+const DARK = 0x0b0e1a;
+
 export class LevelController {
   private readonly root = document.createElement("div");
-  private readonly blackout = document.createElement("div");
   private readonly abort = new AbortController();
   private readonly view: LevelRenderer;
   private state: GameState;
   private history: GameState[] = [];
   private exiting = false;
+  private hud: HTMLElement = this.root;
+  /** 3D 黑场（场景黑、角色不黑），与菜单岛屿间转场同一套 */
+  private readonly blackoutMat: THREE.MeshBasicMaterial;
+  private blackoutTarget: 0 | 1 = 1;
+  private blackoutSettled: (() => void) | null = null;
+  private lastFrame = performance.now();
 
   constructor(
     container: HTMLElement,
@@ -45,8 +55,23 @@ export class LevelController {
     this.state = GameState.fromLevel(level);
     this.view = new LevelRenderer(container, level, this.state);
 
+    // 黑场遮罩：高于地板/墙，低于角色（角色是跨场景的唯一线索）
+    const map = level.maps[0];
+    this.blackoutMat = new THREE.MeshBasicMaterial({
+      color: DARK,
+      transparent: true,
+      opacity: 1,
+    });
+    const cover = new THREE.Mesh(
+      new THREE.PlaneGeometry(map.tiles[0].length + 8, map.tiles.length + 8),
+      this.blackoutMat,
+    );
+    cover.rotation.x = -Math.PI / 2;
+    cover.position.set(map.tiles[0].length / 2 - 0.5, 0.04, map.tiles.length / 2 - 0.5);
+    this.view.scene.add(cover);
+    this.view.addFrameListener(() => this.tickBlackout());
+
     this.root.className = "menu-ui level-ui";
-    this.blackout.className = "menu-blackout on";
 
     const hud = document.createElement("div");
     hud.className = "level-hud";
@@ -69,7 +94,11 @@ export class LevelController {
       buttons.appendChild(button);
     }
     hud.append(name, buttons);
-    this.root.append(hud, this.blackout);
+    // 与菜单转场一致：场景亮起后界面文字才淡入
+    hud.style.transition = "opacity 0.3s";
+    hud.style.opacity = "0";
+    this.hud = hud;
+    this.root.append(hud);
     container.appendChild(this.root);
 
     window.addEventListener("keydown", (event) => this.onKey(event), {
@@ -84,14 +113,40 @@ export class LevelController {
       { signal: this.abort.signal },
     );
 
-    // 从黑场中进入：下一帧淡出，场景亮起
-    requestAnimationFrame(() => this.blackout.classList.remove("on"));
+    // 角色已在出生点就位，场景从黑场中亮起，亮起后 HUD 淡入
+    this.setBlackout(0, () => {
+      this.hud.style.opacity = "1";
+    });
   }
 
   dispose(): void {
     this.abort.abort();
     this.view.dispose();
     this.root.remove();
+  }
+
+  /** 黑场淡入（1 = 彻底黑掉）/淡出（0 = 亮起）；淡到位后回调一次。 */
+  private setBlackout(target: 0 | 1, onSettled?: () => void): void {
+    this.blackoutTarget = target;
+    this.blackoutSettled = onSettled ?? null;
+  }
+
+  /** 与菜单 Stage 相同的趋近曲线（按帧间隔换算，约 0.5 秒淡到位）。 */
+  private tickBlackout(): void {
+    const now = performance.now();
+    const dt = Math.min(0.1, (now - this.lastFrame) / 1000);
+    this.lastFrame = now;
+    const opacity = this.blackoutMat.opacity;
+    const ease = 1 - Math.exp(-6 * dt);
+    const next = opacity + (this.blackoutTarget - opacity) * ease;
+    if (Math.abs(next - this.blackoutTarget) < 0.005) {
+      this.blackoutMat.opacity = this.blackoutTarget;
+      const cb = this.blackoutSettled;
+      this.blackoutSettled = null;
+      cb?.();
+    } else {
+      this.blackoutMat.opacity = next;
+    }
   }
 
   private onKey(event: KeyboardEvent): void {
@@ -171,7 +226,8 @@ export class LevelController {
   private exit(): void {
     if (this.exiting) return;
     this.exiting = true;
-    this.blackout.classList.add("on");
-    window.setTimeout(() => this.callbacks.onExit(), 500);
+    // 界面文字先淡出，黑场淡入（角色保持常亮），彻底黑掉后离开；菜单从黑场中亮起
+    this.hud.style.opacity = "0";
+    this.setBlackout(1, () => this.callbacks.onExit());
   }
 }

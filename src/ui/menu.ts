@@ -51,17 +51,17 @@ const WORLD_H = 11;
 // 实心块）设防，转场黑场中撤防，角色直接穿过
 const MENU_ISLAND: Island = {
   name: "menu",
-  bounds: { minX: 7, minY: 0, maxX: 15, maxY: 10 },
+  bounds: { minX: 5, minY: 0, maxX: 15, maxY: 10 },
 };
-// 设置岛：侧栏 x5–8 与内容区 x10–18 之间是实墙（x=9，不连通）；
-// 侧栏块只占 x6–8，x=5 留作纵向走廊（否则块行把侧栏切成互不相通的小格）
+// 设置岛：侧栏走廊 x5–9（宽 5）与内容区 x11–18 之间是实墙（x=10，不连通）；
+// 侧栏块只占 x6–8 居中，x5/x9 两列留作纵向走廊（否则块行把侧栏切成互不相通的小格）
 const SETTINGS_ISLAND: Island = {
   name: "settings",
   bounds: { minX: 4, minY: 0, maxX: 19, maxY: 10 },
 };
 const LOAD_ISLAND: Island = {
   name: "load",
-  bounds: { minX: 7, minY: 0, maxX: 15, maxY: 10 },
+  bounds: { minX: 5, minY: 0, maxX: 15, maxY: 10 },
 };
 const ISLANDS = [MENU_ISLAND, SETTINGS_ISLAND, LOAD_ISLAND];
 
@@ -78,7 +78,7 @@ function perimeterWalls(island: Island): Vec2[] {
 }
 
 // 设置岛的侧栏/内容隔墙（随设置岛一起设防/撤防）
-const DIVIDER_WALLS: Vec2[] = Array.from({ length: 9 }, (_, i) => ({ x: 9, y: 1 + i }));
+const DIVIDER_WALLS: Vec2[] = Array.from({ length: 9 }, (_, i) => ({ x: 10, y: 1 + i }));
 
 // 世界边界（不可见，仅限制寻路范围）
 const BOUNDARY_WALLS: Vec2[] = [];
@@ -91,32 +91,37 @@ for (let y = -1; y <= WORLD_H; y++) {
 
 // ---------- 各岛内容布局 ----------
 
-// 主菜单岛：选项块 x 10–12，中心 (11, y)
-const OPTION_ROWS = [2, 3, 4, 5, 6];
-const OPTION_CELLS: Vec2[] = OPTION_ROWS.map((y) => ({ x: 11, y }));
+// 主菜单岛（11×11 带框正方形）：选项块占岛内侧 x3–7（世界 x8–12），
+// 中心 (10, y)，五行 y3–7
+const OPTION_ROWS = [3, 4, 5, 6, 7];
+const OPTION_CELLS: Vec2[] = OPTION_ROWS.map((y) => ({ x: 10, y }));
+/** 主菜单/存档按钮块宽 4.6（五格），两侧站位隔三格 */
+const MENU_BLOCK_W = 4.6;
 
-// 设置岛
+// 设置岛：侧栏按钮居中于宽 5 的走廊（x5–9），按钮之间没有间隔（y3–7）
 const SIDEBAR_X = 7;
 const SIDEBAR_ITEMS = [
-  { page: "volume" as const, label: "音量", y: 1 },
-  { page: "display" as const, label: "画面", y: 3 },
+  { page: "volume" as const, label: "音量", y: 3 },
+  { page: "display" as const, label: "画面", y: 4 },
   { page: "keys" as const, label: "键位", y: 5 },
-  { page: "progress" as const, label: "进度", y: 7 },
+  { page: "progress" as const, label: "进度", y: 6 },
 ];
-const SIDEBAR_BACK_Y = 9;
+const SIDEBAR_BACK_Y = 7;
+// 内容区：设置项文字左对齐于同一列，控件右对齐于同一列（右缘 x18）
+const CONTENT_LABEL_X = 11.4;
 const VOLUME_ROWS = [
   { key: "music" as const, label: "音乐", y: 2, boxId: "vol-music" },
   { key: "sfx" as const, label: "音效", y: 5, boxId: "vol-sfx" },
   { key: "ui" as const, label: "界面", y: 8, boxId: "vol-ui" },
 ];
-const PLATE_XS = [11, 12, 13, 14, 15, 16]; // 0/20/40/60/80/100
-const SWITCH_CELL: Vec2 = { x: 13, y: 4 };
-const RESET_CELL: Vec2 = { x: 13, y: 6 };
-const RESET_BLOCK_CELLS: Vec2[] = [12, 13, 14].map((x) => ({ x, y: RESET_CELL.y }));
+const PLATE_XS = [13, 14, 15, 16, 17, 18]; // 0/20/40/60/80/100，右对齐
+const SWITCH_CELL: Vec2 = { x: 18, y: 5 };
+const RESET_CELL: Vec2 = { x: 17, y: 5 };
+const RESET_BLOCK_CELLS: Vec2[] = [16, 17, 18].map((x) => ({ x, y: RESET_CELL.y }));
 
-// 存档岛：存档块与返回块
-const SLOT_CELL: Vec2 = { x: 11, y: 4 };
-const LOAD_BACK_CELL: Vec2 = { x: 11, y: 6 };
+// 存档岛（与主菜单同为 11×11）：存档块与返回块
+const SLOT_CELL: Vec2 = { x: 10, y: 4 };
+const LOAD_BACK_CELL: Vec2 = { x: 10, y: 6 };
 
 /**
  * 每座岛的实心格 = 周界 + 岛上实心块（设置岛含隔墙）。
@@ -126,17 +131,19 @@ function islandSolidCells(island: Island): Vec2[] {
   const perimeter = perimeterWalls(island);
   switch (island.name) {
     case "menu":
-      return [...perimeter, ...OPTION_ROWS.flatMap((y) => [10, 11, 12].map((x) => ({ x, y })))];
+      return [...perimeter, ...OPTION_ROWS.flatMap((y) => [8, 9, 10, 11, 12].map((x) => ({ x, y })))];
     case "settings":
       return [
         ...perimeter,
         ...DIVIDER_WALLS,
-        ...[1, 3, 5, 7, 9].flatMap((y) => [6, 7, 8].map((x) => ({ x, y }))),
+        ...[3, 4, 5, 6, 7].flatMap((y) => [6, 7, 8].map((x) => ({ x, y }))),
       ];
     default:
       return [
         ...perimeter,
-        ...[SLOT_CELL.y, LOAD_BACK_CELL.y].flatMap((y) => [10, 11, 12].map((x) => ({ x, y }))),
+        ...[SLOT_CELL.y, LOAD_BACK_CELL.y].flatMap((y) =>
+          [8, 9, 10, 11, 12].map((x) => ({ x, y })),
+        ),
       ];
   }
 }
@@ -150,13 +157,13 @@ const NO_WANDER: Vec2[] = VOLUME_ROWS.flatMap((row) =>
 );
 
 // 摄像机聚焦区域（中心格子 + 视野半高）：三座岛同址，镜头几乎不动
-const MENU_VIEW = { center: { x: 11, y: 5 }, h: 6.5 };
+const MENU_VIEW = { center: { x: 10, y: 5 }, h: 6.5 };
 const SETTINGS_VIEW = { center: { x: 11.5, y: 5 }, h: 6.2 };
-const LOAD_VIEW = { center: { x: 11, y: 5 }, h: 5.5 };
+const LOAD_VIEW = { center: { x: 10, y: 5 }, h: 5.5 };
 
 const MENU_SPAWNS: [Vec2, Vec2] = [
-  { x: 8, y: 9 },
-  { x: 14, y: 9 },
+  { x: 7, y: 9 },
+  { x: 13, y: 9 },
 ];
 // 设置岛两区不连通：A 住侧栏区，B 住内容区
 const SETTINGS_SPAWNS: [Vec2, Vec2] = [
@@ -164,29 +171,29 @@ const SETTINGS_SPAWNS: [Vec2, Vec2] = [
   { x: 16, y: 9 },
 ];
 const LOAD_SPAWNS: [Vec2, Vec2] = [
-  { x: 8, y: 8 },
-  { x: 14, y: 8 },
+  { x: 7, y: 8 },
+  { x: 13, y: 8 },
 ];
 
 /** 转场站位范围：角色走到范围内最近的格子即可（不必精确到点） */
 const MENU_TARGETS: [Region, Region] = [
-  { minX: 8, minY: 8, maxX: 11, maxY: 9 },
-  { minX: 12, minY: 8, maxX: 14, maxY: 9 },
+  { minX: 6, minY: 8, maxX: 9, maxY: 9 },
+  { minX: 11, minY: 8, maxX: 14, maxY: 9 },
 ];
 const SETTINGS_TARGETS: [Region, Region] = [
-  { minX: 5, minY: 8, maxX: 8, maxY: 8 },
-  { minX: 10, minY: 9, maxX: 18, maxY: 9 },
+  { minX: 5, minY: 8, maxX: 9, maxY: 9 },
+  { minX: 11, minY: 9, maxX: 18, maxY: 9 },
 ];
 const LOAD_TARGETS: [Region, Region] = [
-  { minX: 8, minY: 8, maxX: 11, maxY: 9 },
-  { minX: 12, minY: 8, maxX: 14, maxY: 9 },
+  { minX: 6, minY: 8, maxX: 9, maxY: 9 },
+  { minX: 11, minY: 8, maxX: 14, maxY: 9 },
 ];
 
 /** 闲置游走的活动范围：随场景切换，角色不会游荡进虚空或其他区域 */
-const MENU_REGION: Region = { minX: 8, minY: 1, maxX: 14, maxY: 9 };
-const SIDEBAR_REGION: Region = { minX: 5, minY: 1, maxX: 8, maxY: 9 };
-const CONTENT_REGION: Region = { minX: 10, minY: 1, maxX: 18, maxY: 9 };
-const LOAD_REGION: Region = { minX: 8, minY: 1, maxX: 14, maxY: 9 };
+const MENU_REGION: Region = { minX: 6, minY: 1, maxX: 14, maxY: 9 };
+const SIDEBAR_REGION: Region = { minX: 5, minY: 1, maxX: 9, maxY: 9 };
+const CONTENT_REGION: Region = { minX: 11, minY: 1, maxX: 18, maxY: 9 };
+const LOAD_REGION: Region = { minX: 6, minY: 1, maxX: 14, maxY: 9 };
 
 const FLOOR_COLOR = 0x161a2e;
 const WALL_COLOR = 0x2a3052;
@@ -213,13 +220,12 @@ type MenuAction = "new" | "continue" | "load" | "settings" | "exit";
 interface MenuOption {
   label: string;
   action: MenuAction;
-  needsSave?: boolean;
 }
 
 const OPTIONS: MenuOption[] = [
   { label: "新游戏", action: "new" },
-  { label: "继续", action: "continue", needsSave: true },
-  { label: "读取进度", action: "load", needsSave: true },
+  { label: "继续", action: "continue" },
+  { label: "读取进度", action: "load" },
   { label: "设置", action: "settings" },
   { label: "退出游戏", action: "exit" },
 ];
@@ -319,10 +325,15 @@ function sidePairs(cell: Vec2): [Vec2, Vec2][] {
       { x: cell.x - 1, y: cell.y },
       { x: cell.x + 1, y: cell.y },
     ],
-    // 三格宽的块（菜单选项、侧栏、存档块）：两侧隔两格
+    // 三格宽的块（侧栏、设置项块）：两侧隔两格
     [
       { x: cell.x - 2, y: cell.y },
       { x: cell.x + 2, y: cell.y },
+    ],
+    // 五格宽的块（主菜单选项、存档块）：两侧隔三格
+    [
+      { x: cell.x - 3, y: cell.y },
+      { x: cell.x + 3, y: cell.y },
     ],
   ];
 }
@@ -398,6 +409,8 @@ class Stage {
   private readonly timeouts = new Set<number>();
   private readonly idleCallbacks: (() => void)[] = [];
   private pendingInteraction: { cell: Vec2; effect: () => void } | null = null;
+  /** 排队的推箱请求（见 enqueuePush） */
+  private readonly pushJobs: (() => void)[] = [];
   private readonly timer: number;
 
   constructor(
@@ -642,6 +655,11 @@ class Stage {
     this.boxesActive = active;
   }
 
+  /** 清空排队的推箱请求（离开音量页/转场时，箱子与角色位置已失去意义）。 */
+  clearPushes(): void {
+    this.pushJobs.length = 0;
+  }
+
   /** 立即放置角色（仅初始化/深链/转场全员离屏后使用，均不可见，不构成可见瞬移）。 */
   placeChars(spawns: [Vec2, Vec2], regions: [Region, Region]): void {
     const now = performance.now();
@@ -698,9 +716,17 @@ class Stage {
     }
   }
 
-  /** 两个角色原地朝 cell 的方向挤一下（点击时的交互动作）。 */
+  /**
+   * 站到 cell 旁边的角色原地朝它挤一下（点击时的交互动作）。
+   * 只有真正在块旁的角色参与：块可能占多格，同行 |dx|≤3 或同列 |dy|≤1
+   * 视为「在旁」；够不到这个角色（如不连通的另一个区域）就不挤。
+   */
   squeezeTowards(cell: Vec2): void {
     for (const char of this.characters) {
+      const dx = char.pos.x - cell.x;
+      const dy = char.pos.y - cell.y;
+      const beside = (dy === 0 && Math.abs(dx) <= 3) || (dx === 0 && Math.abs(dy) <= 1);
+      if (!beside) continue;
       char.path = [];
       this.view.nudge(char.id, directionTowards(char.pos, cell));
     }
@@ -763,6 +789,15 @@ class Stage {
     char.pushBoxId = boxId;
     char.onPushDone = onDone;
     char.idleSince = performance.now();
+  }
+
+  /**
+   * 推箱请求排队：快速连续点击多个机关时，先请求的不会被后请求的覆盖，
+   * 等当前交互（待挤压/挤压/推箱）全部完成后依次执行。job 在执行时才
+   * 计算路径（此时角色/箱子位置已更新）。
+   */
+  enqueuePush(job: () => void): void {
+    this.pushJobs.push(job);
   }
 
   boxCell(boxId: string): Vec2 {
@@ -880,6 +915,16 @@ class Stage {
     ) {
       const callbacks = this.idleCallbacks.splice(0);
       for (const callback of callbacks) callback();
+    }
+
+    // 排队的推箱：当前交互（待挤压/挤压/推箱）全部完成、角色停下后依次执行
+    if (
+      this.pushJobs.length > 0 &&
+      !this.pendingInteraction &&
+      !this.squeezing &&
+      this.characters.every((c) => c.path.length === 0 && c.pushSteps.length === 0)
+    ) {
+      this.pushJobs.shift()!();
     }
 
     // 黑场遮罩
@@ -1098,7 +1143,7 @@ interface Projected {
   cell: Vec2;
   /** 宽度（格），0 = 自适应 */
   w: number;
-  align: "center" | "right";
+  align: "center" | "right" | "left";
 }
 
 type Screen = "main" | "settings" | "load" | "transition";
@@ -1117,7 +1162,6 @@ interface TravelPlan {
 
 export class MenuController {
   private readonly root = document.createElement("div");
-  private readonly blackout = document.createElement("div");
   private readonly abort = new AbortController();
   private readonly timeouts = new Set<number>();
   private readonly stage: Stage;
@@ -1217,12 +1261,11 @@ export class MenuController {
     }
 
     this.root.className = "menu-ui";
-    this.blackout.className = "menu-blackout";
     container.appendChild(this.root);
     this.menuLayer.className = "page-layer";
     this.settingsLayer.className = "page-layer hidden";
     this.loadLayer.className = "page-layer hidden";
-    this.root.append(this.menuLayer, this.settingsLayer, this.loadLayer, this.blackout);
+    this.root.append(this.menuLayer, this.settingsLayer, this.loadLayer);
 
     this.buildMenuArea();
     this.buildSettingsArea();
@@ -1252,10 +1295,8 @@ export class MenuController {
       this.showLoadScreen();
     }
 
-    // 抵达模式收尾：DOM 黑场与场景黑场一起淡出，菜单从黑场中亮起
+    // 抵达模式收尾：场景黑场淡出，菜单从黑场中亮起（与岛屿间转场的揭示相同）
     if (options?.arrive) {
-      this.blackout.classList.add("on");
-      requestAnimationFrame(() => this.blackout.classList.remove("on"));
       this.stage.setBlackout(0);
     }
   }
@@ -1331,8 +1372,8 @@ export class MenuController {
 
   private buildMenuArea(): void {
     this.menuBlocks = OPTION_ROWS.map((y) => {
-      const block = makeBlock(2.6, 0.66);
-      block.group.position.set(11, 0, y);
+      const block = makeBlock(MENU_BLOCK_W, 0.66);
+      block.group.position.set(10, 0, y);
       this.islandGroups.menu.add(block.group);
       return block;
     });
@@ -1346,17 +1387,17 @@ export class MenuController {
     title.appendChild(subtitle);
     this.menuLayer.appendChild(title);
 
-    const progress = loadProgress();
     const { signal } = this.abort;
+    // 所有按钮同一套逻辑：悬停高亮 + 角色走到两侧，点击挤压后生效；
+    // 没有存档时「读取进度」不禁用，点击后挤压照常、然后提示暂无存档
     this.optionButtons = OPTIONS.map((option, i) => {
       const button = document.createElement("button");
       button.className = "menu-option";
       button.textContent = option.label;
-      button.disabled = !!option.needsSave && !progress;
       button.addEventListener(
         "mouseenter",
         () => {
-          if (button.disabled || this.inputLocked() || this.screen !== "main") return;
+          if (this.inputLocked() || this.screen !== "main") return;
           this.kbIndex = null; // 鼠标接管
           this.hover(i);
         },
@@ -1428,7 +1469,7 @@ export class MenuController {
     const volumeObjects: THREE.Object3D[] = [];
     const volumeKb: KbItem[] = [];
     for (const row of VOLUME_ROWS) {
-      this.label(row.label, { x: 10, y: row.y }, "right", volumeDom);
+      this.label(row.label, { x: CONTENT_LABEL_X, y: row.y }, "left", volumeDom);
       const plateMats: PlateMats[] = [];
       this.volumePlates[row.key] = plateMats;
       PLATE_XS.forEach((x, i) => {
@@ -1470,7 +1511,7 @@ export class MenuController {
 
     // 画面页：全屏开关（1×1 铡刀，任意方向推动都切换）
     const displayDom = this.pageDiv("display");
-    this.label("全屏", { x: 10, y: SWITCH_CELL.y }, "right", displayDom);
+    this.label("全屏", { x: CONTENT_LABEL_X, y: SWITCH_CELL.y }, "left", displayDom);
     const switchMats = makeSwitch(this.settings.fullscreen);
     switchMats.group.position.set(SWITCH_CELL.x, 0, SWITCH_CELL.y);
     this.islandGroups.settings.add(switchMats.group);
@@ -1516,14 +1557,14 @@ export class MenuController {
 
     // 键位页：动作与绑定的列表（点击或确认后按新键绑定，方向键是移动的备选）
     const keysDom = this.pageDiv("keys");
-    this.label("点击后按新键绑定 · 方向键始终是移动备选", { x: 14, y: 0.5 }, "center", keysDom).classList.add(
+    this.label("点击后按新键绑定 · 方向键始终是移动备选", { x: 14.5, y: 1 }, "center", keysDom).classList.add(
       "setting-note",
     );
     this.pageObjects.keys = [];
     const keyActions = Object.keys(KEY_ACTION_LABELS) as KeyAction[];
     this.keyRows = keyActions.map((action, i) => {
-      const y = 2 + i * 0.9;
-      this.label(KEY_ACTION_LABELS[action], { x: 12.5, y }, "right", keysDom);
+      const y = 2 + i * 0.85;
+      this.label(KEY_ACTION_LABELS[action], { x: CONTENT_LABEL_X, y }, "left", keysDom);
       const button = document.createElement("button");
       button.className = "key-binding";
       button.textContent = keyName(this.settings.keymap[action]);
@@ -1535,7 +1576,7 @@ export class MenuController {
         { signal },
       );
       keysDom.appendChild(button);
-      this.projected.push({ el: button, cell: { x: 14.5, y }, w: 2, align: "center" });
+      this.projected.push({ el: button, cell: { x: 17.2, y }, w: 1.8, align: "center" });
       return { action, button };
     });
     this.pageKb.keys = keyActions.map((action, i) => ({
@@ -1543,14 +1584,14 @@ export class MenuController {
         this.keyRows.forEach((row) =>
           row.button.classList.toggle("kb-focus", row.action === action),
         );
-        this.stage.walkAround({ x: 14, y: 2 + i * 0.9 });
+        this.stage.walkAround({ x: 17, y: Math.round(2 + i * 0.85) });
       },
       click: () => this.captureKey(action),
     }));
 
     // 进度页：存档信息 + 重置块
     const progressDom = this.pageDiv("progress");
-    this.progressInfo = this.label("", { x: 13, y: 3 }, "center", progressDom);
+    this.progressInfo = this.label("", { x: 14.5, y: 2.5 }, "center", progressDom);
     this.progressInfo.classList.add("setting-note", "multiline");
     const resetBlock = makeBlock(2.6, 0.66);
     resetBlock.group.position.set(RESET_CELL.x, 0, RESET_CELL.y);
@@ -1601,10 +1642,10 @@ export class MenuController {
   private buildLoadArea(): void {
     const title = this.label("读取进度", { x: 11, y: 2 }, "center", this.loadLayer);
     title.classList.add("load-title");
-    const slotBlock = makeBlock(2.6, 0.66);
+    const slotBlock = makeBlock(MENU_BLOCK_W, 0.66);
     slotBlock.group.position.set(SLOT_CELL.x, 0, SLOT_CELL.y);
     this.islandGroups.load.add(slotBlock.group);
-    const backBlock = makeBlock(2.6, 0.66);
+    const backBlock = makeBlock(MENU_BLOCK_W, 0.66);
     backBlock.group.position.set(LOAD_BACK_CELL.x, 0, LOAD_BACK_CELL.y);
     this.islandGroups.load.add(backBlock.group);
 
@@ -1620,26 +1661,37 @@ export class MenuController {
         block.borderMat.color.copy(on ? ACCENT : BLOCK_BORDER);
       }
     };
-    this.catcher(SLOT_CELL, 3, {
-      hover: () => {
-        if (this.screen !== "load" || this.inputLocked()) return;
-        this.kbIndex = null;
-        hoverBlock(slotBlock, true);
-        this.stage.walkAround(SLOT_CELL);
+    // 点击区必须挂在存档层：挂错层会随别的页面一起隐藏，鼠标点不到
+    this.catcher(
+      SLOT_CELL,
+      5,
+      {
+        hover: () => {
+          if (this.screen !== "load" || this.inputLocked()) return;
+          this.kbIndex = null;
+          hoverBlock(slotBlock, true);
+          this.stage.walkAround(SLOT_CELL);
+        },
+        leave: () => hoverBlock(slotBlock, false),
+        click: () => this.clickLoadSlot(),
       },
-      leave: () => hoverBlock(slotBlock, false),
-      click: () => this.clickLoadSlot(),
-    });
-    this.catcher(LOAD_BACK_CELL, 3, {
-      hover: () => {
-        if (this.screen !== "load" || this.inputLocked()) return;
-        this.kbIndex = null;
-        hoverBlock(backBlock, true);
-        this.stage.walkAround(LOAD_BACK_CELL);
+      this.loadLayer,
+    );
+    this.catcher(
+      LOAD_BACK_CELL,
+      5,
+      {
+        hover: () => {
+          if (this.screen !== "load" || this.inputLocked()) return;
+          this.kbIndex = null;
+          hoverBlock(backBlock, true);
+          this.stage.walkAround(LOAD_BACK_CELL);
+        },
+        leave: () => hoverBlock(backBlock, false),
+        click: () => this.clickLoadBack(),
       },
-      leave: () => hoverBlock(backBlock, false),
-      click: () => this.clickLoadBack(),
-    });
+      this.loadLayer,
+    );
     this.loadBlocks = { slot: slotBlock, back: backBlock };
   }
 
@@ -1670,6 +1722,7 @@ export class MenuController {
     this.screen = "transition";
     this.transitioning = true;
     this.hover(null);
+    this.clearVolumePending();
     // 镜头缓慢滑向新取景（三座岛同址，镜头几乎不动）
     const view = this.stage.view;
     view.focusSpeed = 2.4;
@@ -1800,15 +1853,13 @@ export class MenuController {
     if (index !== null) {
       this.rememberedIndex = index;
       this.lastHoverTime = performance.now();
-      const option = OPTIONS[index];
-      if (!option.needsSave || loadProgress()) this.stage.walkAround(OPTION_CELLS[index]);
+      this.stage.walkAround(OPTION_CELLS[index]);
     }
   }
 
   /** 点击选项：角色到位后往中间挤一下（未到位时目标处有指示器）→ 块闪一下 → 生效。 */
   private activate(option: MenuOption, index: number): void {
     if (this.inputLocked() || this.screen !== "main") return;
-    if (option.needsSave && !loadProgress()) return;
     this.transitioning = true;
     this.hover(null);
     this.menuBlocks.forEach((block, i) => {
@@ -1825,28 +1876,31 @@ export class MenuController {
           this.later(() => this.toSettings(), 150);
           break;
         case "load":
-          this.later(() => this.toLoad(), 150);
+          // 无存档也走同一套挤压/闪块流程，只是生效时提示而非转场
+          if (loadProgress()) {
+            this.later(() => this.toLoad(), 150);
+          } else {
+            this.toast("暂无存档");
+            this.transitioning = false;
+          }
           break;
         case "new":
-          this.later(
-            () =>
-              this.fadeToBlack(() => {
-                clearProgress();
-                this.callbacks.onStartLevel(FIRST_LEVEL);
-              }),
-            150,
-          );
+          this.later(() => {
+            clearProgress();
+            this.departToLevel(FIRST_LEVEL);
+          }, 150);
           break;
-        case "continue":
-          this.later(
-            () =>
-              this.fadeToBlack(() => {
-                const p = loadProgress();
-                if (p) this.callbacks.onStartLevel(p.current);
-              }),
-            150,
-          );
+        case "continue": {
+          // 与「读取进度」同一套逻辑：无存档时挤压照常，生效时提示
+          const p = loadProgress();
+          if (p) {
+            this.later(() => this.departToLevel(p.current), 150);
+          } else {
+            this.toast("暂无存档");
+            this.transitioning = false;
+          }
           break;
+        }
         case "exit":
           this.later(() => {
             window.close();
@@ -1858,9 +1912,13 @@ export class MenuController {
     });
   }
 
-  private fadeToBlack(then: () => void): void {
-    this.blackout.classList.add("on");
-    this.later(then, 500);
+  /**
+   * 离开菜单进入关卡：与岛屿间转场同一套黑场——界面文字淡出、3D 黑场
+   * 淡入（角色在遮罩之上保持常亮），彻底黑掉后由关卡从黑场中亮起。
+   */
+  private departToLevel(url: string): void {
+    this.layerOf(this.screen)?.classList.add("hidden");
+    this.stage.setBlackout(1, () => this.callbacks.onStartLevel(url));
   }
 
   // ---------- 设置 ----------
@@ -1914,6 +1972,7 @@ export class MenuController {
   private changeSettingsPage(page: SettingsPage): void {
     if (page === this.settingsPage || this.pageBusy) return;
     this.pageBusy = true;
+    this.clearVolumePending();
     const oldPage = this.settingsPage;
     this.settingsPage = page;
     this.refreshSidebarStyles();
@@ -1989,13 +2048,44 @@ export class MenuController {
     });
   }
 
-  /** 点击踏板：指示器标记目标档位，角色走过去把箱子推到位后设置才生效。 */
+  /** 各行已排队/进行中的目标档位（快速连点时同行最后一次点击生效，不同行依次调整） */
+  private volumePending: Partial<Record<keyof Settings["volumes"], number>> = {};
+
+  /**
+   * 点击踏板：目标档位脉冲提示，推箱请求排队——快速调整多个滑块时
+   * 先点的不会被遗忘，当前推箱完成后依次执行；执行时角色走过去把
+   * 箱子推到位，推到位后设置才生效。
+   */
   private clickVolumePlate(key: keyof Settings["volumes"], index: number): void {
     if (this.inputLocked()) return;
     if (index < 0 || index >= PLATE_XS.length) return;
-    const current = this.volumeIndex[key];
-    if (index === current) return;
+    const effective = this.volumePending[key] ?? this.volumeIndex[key];
+    if (index === effective) return;
+    // 同一行只保留最后一个目标：替换旧目标并恢复其踏板样式
+    const old = this.volumePending[key];
+    if (old !== undefined) {
+      const oldPlate = this.volumePlates[key]![old];
+      this.stage.stopPulse(oldPlate.ringMat);
+      oldPlate.ringMat.color.copy(PLATE_BORDER);
+    }
+    this.volumePending[key] = index;
+    this.stage.startPulse(this.volumePlates[key]![index].ringMat);
+    this.stage.enqueuePush(() => this.runVolumePush(key));
+  }
+
+  /** 执行一行的推箱（从队列取出时才计算路径，位置是最新的）。 */
+  private runVolumePush(key: keyof Settings["volumes"]): void {
+    const index = this.volumePending[key];
+    if (index === undefined) return;
+    delete this.volumePending[key];
     const row = VOLUME_ROWS.find((r) => r.key === key)!;
+    const plate = this.volumePlates[key]![index];
+    const current = this.volumeIndex[key];
+    if (index === current) {
+      this.stage.stopPulse(plate.ringMat);
+      plate.ringMat.color.copy(PLATE_BORDER);
+      return;
+    }
     const dir = index > current ? 1 : -1;
     const boxCell = this.stage.boxCell(row.boxId);
     // 推箱侧（箱子的来向一侧）
@@ -2009,14 +2099,7 @@ export class MenuController {
         box: { x: PLATE_XS[current] + k * dir, y: row.y },
       });
     }
-    // 改推别的档位时，清掉本行旧的待交互脉冲
-    for (const p of this.volumePlates[key]!) {
-      this.stage.stopPulse(p.ringMat);
-      p.ringMat.color.copy(PLATE_BORDER);
-    }
-    const plate = this.volumePlates[key]![index];
     this.stage.showIndicator({ x: PLATE_XS[index], y: row.y });
-    this.stage.startPulse(plate.ringMat);
     this.stage.startPush(found.index, row.boxId, found.path, steps, () => {
       // 推到位后设置才生效
       this.stage.hideIndicator();
@@ -2031,6 +2114,17 @@ export class MenuController {
       );
       this.stage.flash(plate.padMat);
     });
+  }
+
+  /** 离开音量页/转场时丢弃排队的推箱，并恢复待执行踏板的样式。 */
+  private clearVolumePending(): void {
+    this.stage.clearPushes();
+    for (const key of Object.keys(this.volumePending) as (keyof Settings["volumes"])[]) {
+      const plate = this.volumePlates[key]![this.volumePending[key]!];
+      this.stage.stopPulse(plate.ringMat);
+      plate.ringMat.color.copy(PLATE_BORDER);
+    }
+    this.volumePending = {};
   }
 
   private refreshProgressInfo(): void {
@@ -2073,10 +2167,7 @@ export class MenuController {
       this.stage.stopPulse(block.borderMat);
       block.borderMat.color.copy(BLOCK_BORDER);
       this.stage.flash(block.bgMat);
-      this.later(
-        () => this.fadeToBlack(() => this.callbacks.onStartLevel(progress.current)),
-        150,
-      );
+      this.later(() => this.departToLevel(progress.current), 150);
     });
   }
 
@@ -2189,7 +2280,7 @@ export class MenuController {
   private label(
     text: string,
     cell: Vec2,
-    align: "center" | "right",
+    align: "center" | "right" | "left",
     parent: HTMLElement,
   ): HTMLElement {
     const el = document.createElement("div");
@@ -2245,7 +2336,11 @@ export class MenuController {
       p.el.style.top = `${screen.y}px`;
       if (p.w > 0) p.el.style.width = `${p.w * this.cellPx}px`;
       p.el.style.transform =
-        p.align === "right" ? "translate(-105%, -50%)" : "translate(-50%, -50%)";
+        p.align === "right"
+          ? "translate(-105%, -50%)"
+          : p.align === "left"
+            ? "translate(5%, -50%)"
+            : "translate(-50%, -50%)";
     }
   }
 
