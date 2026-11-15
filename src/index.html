@@ -13,8 +13,14 @@
         background: #0b0e1a;
       }
       #app {
+        position: relative;
         width: 100%;
         height: 100%;
+      }
+      /* 转场衔接时新旧画布短暂共存，绝对定位重叠叠放（新画布压旧画布） */
+      #app canvas {
+        position: absolute;
+        inset: 0;
       }
       #overlay {
         position: fixed;

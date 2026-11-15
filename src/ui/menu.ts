@@ -14,6 +14,8 @@ import {
   saveSettings,
 } from "./store";
 import type { KeyAction, Settings } from "./store";
+import { Blackout, MENU_VIEW_H } from "./transition";
+import type { Handoff } from "./transition";
 import "./menu.css";
 
 /**
@@ -107,17 +109,18 @@ const SIDEBAR_ITEMS = [
   { page: "progress" as const, label: "进度", y: 6 },
 ];
 const SIDEBAR_BACK_Y = 7;
-// 内容区：设置项文字左对齐于同一列，控件右对齐于同一列（右缘 x18）
+// 内容区：设置项文字左对齐于同一列，控件右对齐于同一列（右缘 x17；
+// x18 整列留作推箱通道——箱子在右缘时角色要站到它右侧才能往左推）
 const CONTENT_LABEL_X = 11.4;
 const VOLUME_ROWS = [
   { key: "music" as const, label: "音乐", y: 2, boxId: "vol-music" },
   { key: "sfx" as const, label: "音效", y: 5, boxId: "vol-sfx" },
   { key: "ui" as const, label: "界面", y: 8, boxId: "vol-ui" },
 ];
-const PLATE_XS = [13, 14, 15, 16, 17, 18]; // 0/20/40/60/80/100，右对齐
-const SWITCH_CELL: Vec2 = { x: 18, y: 5 };
-const RESET_CELL: Vec2 = { x: 17, y: 5 };
-const RESET_BLOCK_CELLS: Vec2[] = [16, 17, 18].map((x) => ({ x, y: RESET_CELL.y }));
+const PLATE_XS = [12, 13, 14, 15, 16, 17]; // 0/20/40/60/80/100，右对齐
+const SWITCH_CELL: Vec2 = { x: 17, y: 5 };
+const RESET_CELL: Vec2 = { x: 16, y: 5 };
+const RESET_BLOCK_CELLS: Vec2[] = [15, 16, 17].map((x) => ({ x, y: RESET_CELL.y }));
 
 // 存档岛（与主菜单同为 11×11）：存档块与返回块
 const SLOT_CELL: Vec2 = { x: 10, y: 4 };
@@ -157,7 +160,8 @@ const NO_WANDER: Vec2[] = VOLUME_ROWS.flatMap((row) =>
 );
 
 // 摄像机聚焦区域（中心格子 + 视野半高）：三座岛同址，镜头几乎不动
-const MENU_VIEW = { center: { x: 10, y: 5 }, h: 6.5 };
+// MENU_VIEW_H 同时是关卡退出时镜头对齐的角色大小（见 ui/transition.ts）
+const MENU_VIEW = { center: { x: 10, y: 5 }, h: MENU_VIEW_H };
 const SETTINGS_VIEW = { center: { x: 11.5, y: 5 }, h: 6.2 };
 const LOAD_VIEW = { center: { x: 10, y: 5 }, h: 5.5 };
 
@@ -204,7 +208,6 @@ const PLATE_PAD = new THREE.Color(0x1e2542);
 const ACCENT = new THREE.Color(0xffd166);
 const FLASH_COLOR = new THREE.Color(0xe8ecff);
 const KNOB_OFF = new THREE.Color(0x8b93b8);
-const DARK = new THREE.Color(0x0b0e1a);
 /** 点亮（当前生效）状态的底色：基底色调一点强调色 */
 const LIT_BG = BLOCK_BG.clone().lerp(ACCENT, 0.16);
 
@@ -345,6 +348,14 @@ function directionTowards(from: Vec2, to: Vec2): Direction {
   return dy >= 0 ? Direction.South : Direction.North;
 }
 
+/** 把格子坐标钳制到区域内（转场落位：反投影可能落在墙外，钳到岛内才走得到）。 */
+function clampToRegion(cell: Vec2, region: Region): Vec2 {
+  return {
+    x: Math.min(region.maxX, Math.max(region.minX, Math.round(cell.x))),
+    y: Math.min(region.maxY, Math.max(region.minY, Math.round(cell.y))),
+  };
+}
+
 /** 菜单/设置角色的游走路径状态。 */
 interface Character {
   id: string;
@@ -362,14 +373,6 @@ interface Character {
   onPushDone: (() => void) | null;
   /** 闲置游走的活动范围 */
   region: Region;
-}
-
-/** 全屏黑场遮罩（场景黑、角色不黑；黑场中角色仍是唯一线索）。 */
-interface Blackout {
-  mat: THREE.MeshBasicMaterial;
-  opacity: number;
-  target: number;
-  onSettled: (() => void) | null;
 }
 
 /** 一组对象/实体的淡入淡出动画。 */
@@ -405,6 +408,8 @@ class Stage {
   private readonly pulses: { mat: THREE.MeshBasicMaterial; base: THREE.Color; t: number }[] = [];
   private indicator: { mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial; t: number } | null = null;
   private squeezing = false;
+  /** 进行中的无缝衔接漂移（黑场中直线走向交接位置，无视几何障碍） */
+  private drifting: { targets: Vec2[]; done: () => void } | null = null;
   private speedScale = 1;
   private readonly timeouts = new Set<number>();
   private readonly idleCallbacks: (() => void)[] = [];
@@ -473,29 +478,19 @@ class Stage {
     else this.openIslands.delete(name);
   }
 
-  /** 添加覆盖整个世界的黑场遮罩：高于场景与机关（≤0.03），低于角色（0.05）。 */
+  /** 添加覆盖整个世界的黑场遮罩（与关卡共用 ui/transition.ts 的同一套黑场）。 */
   addBlackout(w: number, h: number): void {
-    const mat = new THREE.MeshBasicMaterial({ color: DARK, transparent: true, opacity: 0 });
-    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat);
-    mesh.rotation.x = -Math.PI / 2;
-    mesh.position.set(w / 2 - 0.5, 0.04, h / 2 - 0.5);
-    this.view.scene.add(mesh);
-    this.blackout = { mat, opacity: 0, target: 0, onSettled: null };
+    this.blackout = new Blackout(this.view.scene, w, h);
   }
 
   /** 立即把黑场置为彻底黑（从黑场中抵达的入场起点）。 */
   blackoutNow(): void {
-    if (!this.blackout) return;
-    this.blackout.opacity = 1;
-    this.blackout.target = 1;
-    this.blackout.mat.opacity = 1;
+    this.blackout?.now();
   }
 
   /** 黑场淡入（1 = 彻底黑掉）/淡出（0 = 亮起）；淡到位后回调一次。 */
   setBlackout(target: 0 | 1, onSettled?: () => void): void {
-    if (!this.blackout) return;
-    this.blackout.target = target;
-    this.blackout.onSettled = onSettled ?? null;
+    this.blackout?.set(target, onSettled);
   }
 
   /** 转场时的脚步加快比例（1 = 正常）。 */
@@ -610,6 +605,32 @@ class Stage {
 
   moveEntity(id: string, position: Vec2): void {
     this.view.moveEntity(id, position);
+  }
+
+  /** 各角色当前的屏幕像素位置（经补间后的实际画面位置，转场交接用）。 */
+  charScreens(): { x: number; y: number }[] {
+    return this.characters.map((char) =>
+      this.view.cellToScreen(this.view.entityPosition(char.id) ?? char.pos),
+    );
+  }
+
+  /**
+   * 无缝衔接：黑场中只有角色可见（几何障碍不可见），角色沿直线漂移
+   * 到目标格（可为分数坐标），无视墙体与寻路；到位后回调一次。
+   */
+  driftCharsTo(targets: Vec2[], done: () => void): void {
+    const now = performance.now();
+    const free: Region = { minX: 0, minY: 0, maxX: WORLD_W - 1, maxY: WORLD_H - 1 };
+    this.pendingInteraction = null;
+    this.characters.forEach((char, i) => {
+      char.path = [];
+      char.pushSteps = [];
+      char.pushBoxId = null;
+      char.idleSince = now;
+      char.region = free;
+      if (targets[i]) this.view.moveEntity(char.id, targets[i]);
+    });
+    this.drifting = { targets, done };
   }
 
   /** 是否有进行中的交互（待挤压/挤压中/推箱）。 */
@@ -908,13 +929,33 @@ class Stage {
       }, EFFECT_DELAY);
     }
 
-    // 转场走位/让位完成检测
+    // 转场走位/让位完成检测（漂移衔接期间不算「停下」）
     if (
       this.idleCallbacks.length > 0 &&
+      !this.drifting &&
       this.characters.every((c) => c.path.length === 0 && c.pushSteps.length === 0)
     ) {
       const callbacks = this.idleCallbacks.splice(0);
       for (const callback of callbacks) callback();
+    }
+
+    // 无缝衔接漂移：补间实际位置足够接近终点即算到位（终点可为分数格）
+    if (this.drifting) {
+      const { targets, done } = this.drifting;
+      const arrived = this.characters.every((char, i) => {
+        if (!targets[i]) return true;
+        const pos = this.view.entityPosition(char.id);
+        return pos !== undefined && Math.hypot(pos.x - targets[i].x, pos.y - targets[i].y) < 0.05;
+      });
+      if (arrived) {
+        this.drifting = null;
+        this.characters.forEach((char, i) => {
+          if (!targets[i]) return;
+          char.pos = { x: Math.round(targets[i].x), y: Math.round(targets[i].y) };
+          this.view.teleportEntity(char.id, targets[i]);
+        });
+        done();
+      }
     }
 
     // 排队的推箱：当前交互（待挤压/挤压/推箱）全部完成、角色停下后依次执行
@@ -927,21 +968,8 @@ class Stage {
       this.pushJobs.shift()!();
     }
 
-    // 黑场遮罩
-    if (this.blackout) {
-      const b = this.blackout;
-      const ease = 1 - Math.exp(-6 * 0.05);
-      b.opacity += (b.target - b.opacity) * ease;
-      if (Math.abs(b.opacity - b.target) < 0.005) {
-        b.opacity = b.target;
-        b.mat.opacity = b.opacity;
-        const cb = b.onSettled;
-        b.onSettled = null;
-        cb?.();
-      } else {
-        b.mat.opacity = b.opacity;
-      }
-    }
+    // 黑场遮罩（与关卡同一套趋近曲线，tick 固定 0.05s）
+    this.blackout?.tick(0.05);
 
     // 淡入淡出
     const fadeEase = 1 - Math.exp(-8 * 0.05);
@@ -1213,8 +1241,8 @@ export class MenuController {
 
   constructor(
     container: HTMLElement,
-    private readonly callbacks: { onStartLevel: (url: string) => void },
-    options?: { arrive?: boolean },
+    private readonly callbacks: { onStartLevel: (url: string, handoff: Handoff) => void },
+    options?: { arrive?: Handoff },
   ) {
     this.volumeIndex = {
       music: Math.round(this.settings.volumes.music / 20),
@@ -1252,7 +1280,7 @@ export class MenuController {
     }
     // 覆盖整个世界的黑场遮罩：转场时淡入，换岛后淡出
     this.stage.addBlackout(WORLD_W, WORLD_H);
-    // 从关卡返回（arrive）：场景从黑场中开始，角色已在出生点就位
+    // 从关卡返回（arrive）：场景从黑场中开始（角色落位在收尾统一处理）
     if (options?.arrive) this.stage.blackoutNow();
     for (const row of VOLUME_ROWS) {
       this.stage.trackBox(row.boxId, { x: PLATE_XS[this.volumeIndex[row.key]], y: row.y });
@@ -1295,9 +1323,19 @@ export class MenuController {
       this.showLoadScreen();
     }
 
-    // 抵达模式收尾：场景黑场淡出，菜单从黑场中亮起（与岛屿间转场的揭示相同）
+    // 抵达模式收尾：黑场两端的角色是同两个——按交接的屏幕位置落位（钳制
+    // 到岛内，反投影可能落在周界墙外），黑场中走到菜单站位，全员到位后
+    // 黑场才淡出、界面亮起（与岛屿间转场的揭示相同）
     if (options?.arrive) {
-      this.stage.setBlackout(0);
+      const spawns = options.arrive.playerScreens.map((s) =>
+        clampToRegion(this.stage.view.screenToCell(s), MENU_REGION),
+      ) as [Vec2, Vec2];
+      this.menuLayer.classList.add("hidden");
+      this.stage.placeChars(spawns, [MENU_REGION, MENU_REGION]);
+      this.stage.walkToRegions(MENU_TARGETS);
+      this.stage.whenIdle(() => {
+        this.stage.setBlackout(0, () => this.menuLayer.classList.remove("hidden"));
+      });
     }
   }
 
@@ -1723,6 +1761,7 @@ export class MenuController {
     this.transitioning = true;
     this.hover(null);
     this.clearVolumePending();
+    this.resetControlHovers();
     // 镜头缓慢滑向新取景（三座岛同址，镜头几乎不动）
     const view = this.stage.view;
     view.focusSpeed = 2.4;
@@ -1914,11 +1953,26 @@ export class MenuController {
 
   /**
    * 离开菜单进入关卡：与岛屿间转场同一套黑场——界面文字淡出、3D 黑场
-   * 淡入（角色在遮罩之上保持常亮），彻底黑掉后由关卡从黑场中亮起。
+   * 淡入（角色在遮罩之上保持常亮），彻底黑掉后交出角色衔接信息（屏幕
+   * 位置 + 每格像素），由关卡侧让同两个角色从完全相同的位置继续。
    */
   private departToLevel(url: string): void {
     this.layerOf(this.screen)?.classList.add("hidden");
-    this.stage.setBlackout(1, () => this.callbacks.onStartLevel(url));
+    this.stage.setBlackout(1, () => this.callbacks.onStartLevel(url, this.handoff()));
+  }
+
+  /** 转场交接信息：角色当前屏幕位置与每格像素（黑场彻底盖上时现算）。 */
+  private handoff(): Handoff {
+    return { playerScreens: this.stage.charScreens(), cellPx: this.stage.view.cellPx() };
+  }
+
+  /**
+   * 菜单→关卡衔接（黑场中由关卡侧驱动）：角色直线漂移到这些屏幕位置
+   * （关卡出生点在过渡视野下的投影），到位后回调。
+   */
+  walkCharsToScreens(screens: { x: number; y: number }[], done: () => void): void {
+    const targets = screens.map((s) => this.stage.view.screenToCell(s));
+    this.stage.driftCharsTo(targets, done);
   }
 
   // ---------- 设置 ----------
@@ -1973,6 +2027,7 @@ export class MenuController {
     if (page === this.settingsPage || this.pageBusy) return;
     this.pageBusy = true;
     this.clearVolumePending();
+    this.resetControlHovers();
     const oldPage = this.settingsPage;
     this.settingsPage = page;
     this.refreshSidebarStyles();
@@ -2091,7 +2146,12 @@ export class MenuController {
     // 推箱侧（箱子的来向一侧）
     const pushSide = { x: boxCell.x - dir, y: row.y };
     const found = this.stage.pathForNearest(pushSide);
-    if (!found) return;
+    if (!found) {
+      // 站位不可达（布局错误防护）：恢复踏板样式，不留下卡住的脉冲
+      this.stage.stopPulse(plate.ringMat);
+      plate.ringMat.color.copy(PLATE_BORDER);
+      return;
+    }
     const steps: { char: Vec2; box: Vec2 }[] = [];
     for (let k = 1; k <= Math.abs(index - current); k++) {
       steps.push({
@@ -2125,6 +2185,22 @@ export class MenuController {
       plate.ringMat.color.copy(PLATE_BORDER);
     }
     this.volumePending = {};
+  }
+
+  /**
+   * 页面切换/转场时层被隐藏，指针可能收不到 mouseleave，悬停色会卡住：
+   * 统一恢复所有控件的悬停色（脉冲中的待交互控件不动）。
+   */
+  private resetControlHovers(): void {
+    for (const plates of Object.values(this.volumePlates)) {
+      for (const plate of plates ?? []) {
+        if (!this.stage.isPulsing(plate.ringMat)) plate.ringMat.color.copy(PLATE_BORDER);
+      }
+    }
+    if (this.switchMats && !this.stage.isPulsing(this.switchMats.frameMat)) {
+      this.switchMats.frameMat.color.copy(BLOCK_BORDER);
+    }
+    this.sidebarHover = null;
   }
 
   private refreshProgressInfo(): void {
@@ -2330,6 +2406,8 @@ export class MenuController {
     const a = this.stage.cellToScreen({ x: 0, y: 0 });
     const b = this.stage.cellToScreen({ x: 1, y: 0 });
     this.cellPx = b.x - a.x;
+    // 场景内文字随格子大小缩放（窗口过小时不溢出块）
+    this.root.style.setProperty("--cell", `${this.cellPx}px`);
     for (const p of this.projected) {
       const screen = this.stage.cellToScreen(p.cell);
       p.el.style.left = `${screen.x}px`;

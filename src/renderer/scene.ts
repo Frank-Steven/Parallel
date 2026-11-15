@@ -303,7 +303,55 @@ export class LevelRenderer {
   focus(center: Vec2, halfHeight: number, immediate = false): void {
     this.autoFit = false;
     this.viewTarget = { cx: center.x, cy: center.y, h: halfHeight };
-    if (immediate) this.viewCurrent = { ...this.viewTarget };
+    if (immediate) {
+      this.viewCurrent = { ...this.viewTarget };
+      // 立即应用相机，使 cellToScreen/screenToCell 在下一帧前即可用（转场衔接依赖）
+      this.applyView();
+    }
+  }
+
+  /** 交还镜头控制权：恢复自动适配整张地图（场景亮起后镜头缓慢就位）。 */
+  releaseView(): void {
+    this.autoFit = true;
+  }
+
+  /** 镜头是否已到达目标取景（转场衔接：到位后才交接）。 */
+  viewSettled(): boolean {
+    const v = this.viewCurrent;
+    const t = this.viewTarget;
+    return Math.abs(v.cx - t.cx) + Math.abs(v.cy - t.cy) + Math.abs(v.h - t.h) < 0.01;
+  }
+
+  /** 当前取景（中心格子坐标 + 半高）。 */
+  currentView(): { cx: number; cy: number; h: number } {
+    return { ...this.viewCurrent };
+  }
+
+  /** 当前视野下每格的像素数（衔接两端一致，角色大小不突变）。 */
+  cellPx(): number {
+    return this.renderer.domElement.getBoundingClientRect().height / (2 * this.viewCurrent.h);
+  }
+
+  /** 画布在页面中的矩形。 */
+  canvasRect(): DOMRect {
+    return this.renderer.domElement.getBoundingClientRect();
+  }
+
+  /** 隐藏/显示画布（转场衔接时新画布先藏在旧画布下）。 */
+  setCanvasHidden(hidden: boolean): void {
+    this.renderer.domElement.style.visibility = hidden ? "hidden" : "";
+  }
+
+  /** 屏幕像素坐标反投影为格子坐标（cellToScreen 的逆）。 */
+  screenToCell(px: { x: number; y: number }): Vec2 {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    const v = new THREE.Vector3(
+      ((px.x - rect.left) / rect.width) * 2 - 1,
+      1 - ((px.y - rect.top) / rect.height) * 2,
+      0,
+    );
+    v.unproject(this.camera);
+    return { x: v.x, y: v.z };
   }
 
   /** 显式改变角色的注视方向（移动或挤压时），并重置闲置计时。 */
@@ -411,6 +459,18 @@ export class LevelRenderer {
     this.frameListeners.delete(callback);
   }
 
+  /** 把当前取景应用到相机（animate 每帧调用；focus immediate 时同步调用）。 */
+  private applyView(): void {
+    const v = this.viewCurrent;
+    this.camera.position.set(v.cx, 10, v.cy);
+    this.camera.lookAt(v.cx, 0, v.cy);
+    this.camera.top = v.h;
+    this.camera.bottom = -v.h;
+    this.camera.left = -v.h * this.aspect;
+    this.camera.right = v.h * this.aspect;
+    this.camera.updateProjectionMatrix();
+  }
+
   private animate(): void {
     const delta = Math.min(this.clock.getDelta(), 0.05);
     const now = this.clock.elapsedTime;
@@ -437,13 +497,7 @@ export class LevelRenderer {
     if (Math.abs(tv.cx - v.cx) + Math.abs(tv.cy - v.cy) + Math.abs(tv.h - v.h) < 0.001) {
       Object.assign(v, tv);
     }
-    this.camera.position.set(v.cx, 10, v.cy);
-    this.camera.lookAt(v.cx, 0, v.cy);
-    this.camera.top = v.h;
-    this.camera.bottom = -v.h;
-    this.camera.left = -v.h * this.aspect;
-    this.camera.right = v.h * this.aspect;
-    this.camera.updateProjectionMatrix();
+    this.applyView();
 
     for (const entity of this.state.entities) {
       const root = this.entityMeshes.get(entity.id);

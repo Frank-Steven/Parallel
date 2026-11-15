@@ -14,7 +14,7 @@
   top: 10%;
   width: 100%;
   text-align: center;
-  font-size: 44px;
+  font-size: clamp(20px, 5.5vmin, 44px);
   font-weight: 200;
   letter-spacing: 0.5em;
   text-indent: 0.5em;
@@ -35,7 +35,7 @@
   pointer-events: none;
 }
 
-/* 选项文字：放在场景中的块内，本身透明无边框 */
+/* 选项文字：放在场景中的块内，本身透明无边框；字号随格子大小缩放（--cell 由布局逐帧更新） */
 .menu-option {
   position: absolute;
   transform: translate(-50%, -50%);
@@ -44,10 +44,11 @@
   background: transparent;
   border: none;
   color: #e8ecff;
-  font-size: 15px;
+  font-size: clamp(10px, calc(var(--cell, 48px) * 0.32), 18px);
   font-weight: 300;
   letter-spacing: 0.4em;
   text-indent: 0.4em;
+  white-space: nowrap;
   cursor: pointer;
   transition:
     color 0.15s,
@@ -92,12 +93,12 @@
     visibility 0s 0.25s;
 }
 
-/* 悬浮在场景格子上的文字标签 */
+/* 悬浮在场景格子上的文字标签（字号随格子缩放，与选项文字一致） */
 .scene-label {
   position: absolute;
   pointer-events: none;
   color: #e8ecff;
-  font-size: 15px;
+  font-size: clamp(10px, calc(var(--cell, 48px) * 0.32), 15px);
   font-weight: 300;
   letter-spacing: 0.35em;
   text-indent: 0.35em;
