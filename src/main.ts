@@ -1,4 +1,4 @@
-import { Direction } from "./core/direction";
+import { Direction, applyOrientation, sameCell } from "./core/direction";
 import { loadLevel } from "./core/level";
 import { GameState } from "./core/state";
 import { LevelRenderer } from "./renderer/scene";
@@ -26,8 +26,17 @@ async function main(): Promise<void> {
     const direction = KEY_TO_DIRECTION[event.key.toLowerCase()];
     if (!direction || state.isSolved()) return;
     event.preventDefault();
+    const previous = state;
     state = state.step(direction);
     view.sync(state);
+    // 即使移动被挡住，主动操作也要有反馈：朝尝试方向挤一下
+    for (const entity of previous.entities) {
+      if (entity.type !== "player") continue;
+      const after = state.entity(entity.id)!;
+      if (sameCell(after.position, entity.position)) {
+        view.nudge(entity.id, applyOrientation(entity.orientation, direction));
+      }
+    }
     if (state.isSolved()) overlay.classList.add("show");
   });
 }
