@@ -1,5 +1,5 @@
-import { Direction, cellKey, sameCell, step } from "./direction";
-import type { Vec2 } from "./direction";
+import { Direction, applyOrientation, cellKey, sameCell, step } from "./direction";
+import type { Orientation, Vec2 } from "./direction";
 import type { LevelData, WinCondition } from "./level";
 
 export type EntityType = "player" | "box";
@@ -9,6 +9,8 @@ export interface Entity {
   type: EntityType;
   position: Vec2;
   map: string;
+  /** 朝向/镜像，仅玩家输入按它变换；对箱子的接触传递无影响 */
+  orientation: Orientation;
 }
 
 export interface Flag {
@@ -47,7 +49,15 @@ export class GameState {
     for (const object of level.objects) {
       const map = object.map ?? defaultMap;
       if (object.type === "player" || object.type === "box") {
-        entities.push({ id: object.id, type: object.type, position: object.position, map });
+        const raw = object.orientation;
+        const rotation = (((raw?.rotation ?? 0) % 4) + 4) % 4;
+        entities.push({
+          id: object.id,
+          type: object.type,
+          position: object.position,
+          map,
+          orientation: { rotation: rotation as Orientation["rotation"], mirrored: raw?.mirrored ?? false },
+        });
       } else if (object.type === "flag") {
         flags.push({ id: object.id, position: object.position, map });
       }
@@ -73,10 +83,13 @@ export class GameState {
   /** 应用一次玩家输入，返回稳定后的新状态。 */
   step(direction: Direction): GameState {
     // 阶段 1+2：预处理与仲裁。M0 中动量只来自玩家指令，
-    // 全体角色获得同一方向的主动动量，并沿接触链传递给箱子。
+    // 输入方向按每个角色各自的朝向/镜像变换后作为主动动量，
+    // 并沿接触链传递给箱子。
     const momentum = new Map<string, Direction>();
     for (const entity of this.entities) {
-      if (entity.type === "player") momentum.set(entity.id, direction);
+      if (entity.type === "player") {
+        momentum.set(entity.id, applyOrientation(entity.orientation, direction));
+      }
     }
     // 接触传递：有动量的物体把动量传给目标格上的可移动物体，直到收敛。
     let changed = true;

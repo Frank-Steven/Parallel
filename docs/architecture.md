@@ -66,7 +66,20 @@ parallel/
 { "type": "lamp", "id": "l1", "signals": ["p1", "k1"], "signalMode": "all" }
 ```
 
+目标（`flag`）与角色的绑定关系由 `match` 通关条件表达，不需要在 flag 对象上重复声明：一个 flag 被多个 `match` 条件引用即绑定多个角色（例如要求 A、B 同时站上同一目标，就写两条 `match`）。渲染时目标圆环按绑定角色的颜色分段显示，未被任何条件绑定的目标为中性色。
+
 `signalMode` 取 `"any"`（或模式）或 `"all"`（且模式），缺省为 `"any"`；只绑定一个信号源时无需指定。
+
+角色可以带 `orientation` 字段配置朝向/镜像（仅 `player` 有效）：
+
+```jsonc
+// 角色 B 顺时针转了 90°：玩家按「上」，B 实际向东走
+{ "type": "player", "id": "B", "position": { "x": 3, "y": 1 }, "orientation": { "rotation": 1 } }
+// 角色 C 被镜像：左右互换
+{ "type": "player", "id": "C", "position": { "x": 5, "y": 1 }, "orientation": { "mirrored": true } }
+```
+
+`rotation` 为顺时针 90° 的次数（0–3），`mirrored` 为是否沿竖直轴镜像，应用顺序是先旋转后镜像；缺省不旋转不镜像。玩家输入的方向按每个角色各自的 `orientation` 变换后再进入动量系统（`core/direction.ts` 的 `applyOrientation`）。悖论机关对角色朝向的旋转/镜像按相对关系用 `composeOrientation` 组合。
 
 ## 核心循环与代码的对应
 

@@ -40,6 +40,11 @@ export interface LevelObject {
   signalMode?: SignalMode;
   /** 传送带等带朝向的装置使用 */
   facing?: string;
+  /**
+   * 角色朝向/镜像（仅 player 有效）：rotation 为顺时针 90° 的次数（0–3），
+   * mirrored 为是否沿竖直轴镜像，先旋转后镜像。缺省不旋转不镜像。
+   */
+  orientation?: { rotation?: number; mirrored?: boolean };
 }
 
 export interface MatchCondition {

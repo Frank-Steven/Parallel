@@ -69,6 +69,60 @@ describe("箱子", () => {
   });
 });
 
+describe("角色朝向", () => {
+  const orientedLevel = (orientation: LevelData["objects"][number]["orientation"]): LevelData => ({
+    maps: [{ id: "1", tiles: ["WWWWW", "W...W", "W...W", "W...W", "WWWWW"] }],
+    objects: [{ type: "player", id: "A", position: { x: 2, y: 2 }, orientation }],
+    conditions: [],
+  });
+
+  it("旋转 90° 的角色把「上」走成「右」", () => {
+    const state = GameState.fromLevel(orientedLevel({ rotation: 1 })).step(Direction.North);
+    expect(state.entity("A")?.position).toEqual({ x: 3, y: 2 });
+  });
+
+  it("镜像角色左右互换", () => {
+    const state = GameState.fromLevel(orientedLevel({ mirrored: true })).step(Direction.East);
+    expect(state.entity("A")?.position).toEqual({ x: 1, y: 2 });
+  });
+
+  it("先旋转后镜像：旋转 90° 的镜像角色把「上」走成「左」", () => {
+    const state = GameState.fromLevel(orientedLevel({ rotation: 1, mirrored: true })).step(
+      Direction.North,
+    );
+    expect(state.entity("A")?.position).toEqual({ x: 1, y: 2 });
+  });
+
+  it("朝向不同的角色对同一输入各走各的方向", () => {
+    const level: LevelData = {
+      maps: [{ id: "1", tiles: ["WWWWW", "W...W", "W...W", "W...W", "WWWWW"] }],
+      objects: [
+        { type: "player", id: "A", position: { x: 1, y: 2 } },
+        { type: "player", id: "B", position: { x: 3, y: 2 }, orientation: { rotation: 2 } },
+      ],
+      conditions: [],
+    };
+    const state = GameState.fromLevel(level).step(Direction.North);
+    expect(state.entity("A")?.position).toEqual({ x: 1, y: 1 });
+    expect(state.entity("B")?.position).toEqual({ x: 3, y: 3 });
+  });
+
+  it("朝向不影响推箱子", () => {
+    const level: LevelData = {
+      maps: [{ id: "1", tiles: ["WWWWW", "W...W", "WWWWW"] }],
+      objects: [
+        { type: "player", id: "A", position: { x: 1, y: 1 }, orientation: { rotation: 1 } },
+        { type: "box", id: "c", position: { x: 2, y: 1 } },
+      ],
+      conditions: [],
+    };
+    // A 的「上」实际是「右」，向右推动箱子
+    const state = GameState.fromLevel(level).step(Direction.North);
+    expect(state.entity("A")?.position).toEqual({ x: 2, y: 1 });
+    expect(state.entity("c")?.position).toEqual({ x: 3, y: 1 });
+  });
+});
+
 describe("阻塞传播", () => {
   it("链条末端被挡时整链不动", () => {
     const level: LevelData = {

@@ -49,3 +49,39 @@ export function sameCell(a: Vec2, b: Vec2): boolean {
 export function cellKey(position: Vec2): string {
   return `${position.x},${position.y}`;
 }
+
+/**
+ * 角色的朝向/镜像状态。应用顺序：先顺时针旋转 rotation × 90°，
+ * 再（若 mirrored）沿竖直轴镜像（东西互换）。8 种取值构成二面体群，
+ * 悖论机关对角色的旋转/镜像按 composeOrientation 的相对关系组合。
+ */
+export interface Orientation {
+  /** 顺时针 90° 的次数，0–3 */
+  rotation: 0 | 1 | 2 | 3;
+  mirrored: boolean;
+}
+
+export const IDENTITY_ORIENTATION: Orientation = { rotation: 0, mirrored: false };
+
+function rotateCW(v: Vec2): Vec2 {
+  // 屏幕坐标（y 向下）中的顺时针：北 (0,-1) → 东 (1,0)
+  return { x: -v.y, y: v.x };
+}
+
+const VECTOR_TO_DIRECTION = new Map<string, Direction>(
+  DIRECTIONS.map((d) => [cellKey(DIRECTION_DELTAS[d]), d]),
+);
+
+/** 把输入方向按角色朝向变换为实际移动方向。 */
+export function applyOrientation(orientation: Orientation, direction: Direction): Direction {
+  let v = DIRECTION_DELTAS[direction];
+  for (let i = 0; i < orientation.rotation; i++) v = rotateCW(v);
+  if (orientation.mirrored) v = { x: -v.x, y: v.y };
+  return VECTOR_TO_DIRECTION.get(cellKey(v))!;
+}
+
+/** 组合两个朝向：先应用 a 再应用 b，即 apply(compose(a, b), d) === apply(b, apply(a, d))。 */
+export function composeOrientation(a: Orientation, b: Orientation): Orientation {
+  const rotation = (((a.rotation + (a.mirrored ? -b.rotation : b.rotation)) % 4) + 4) % 4;
+  return { rotation: rotation as Orientation["rotation"], mirrored: a.mirrored !== b.mirrored };
+}
