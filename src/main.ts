@@ -1,22 +1,13 @@
-import { Direction, applyOrientation, sameCell } from "./core/direction";
 import { loadLevel } from "./core/level";
-import { GameState } from "./core/state";
-import { LevelRenderer } from "./renderer/scene";
+import { LevelController } from "./ui/level";
 import { MenuController } from "./ui/menu";
-import { recordLevelCleared, recordLevelStarted } from "./ui/store";
+import { recordLevelStarted } from "./ui/store";
 
-const KEY_TO_DIRECTION: Record<string, Direction> = {
-  w: Direction.North,
-  s: Direction.South,
-  a: Direction.West,
-  d: Direction.East,
-  arrowup: Direction.North,
-  arrowdown: Direction.South,
-  arrowleft: Direction.West,
-  arrowright: Direction.East,
-};
-
-/** 界面流转：主菜单 ↔ 关卡。同一时刻只有一个界面存活，切换前 leave() 清理。 */
+/**
+ * 界面流转：主菜单 ↔ 关卡。同一时刻只有一个界面存活，切换前 leave() 清理。
+ * 进关卡：菜单先淡入黑场再回调，关卡从黑场中亮起；出关卡：关卡先淡入
+ * 黑场，菜单以 arrive 模式从黑场中出现——两次黑场相接，中间无闪白。
+ */
 function main(): void {
   const container = document.getElementById("app")!;
   const overlay = document.getElementById("overlay")!;
@@ -28,11 +19,13 @@ function main(): void {
     overlay.classList.remove("show");
   };
 
-  const showMenu = (): void => {
+  const showMenu = (arrive = false): void => {
     leave();
-    const menu = new MenuController(container, {
-      onStartLevel: (url) => void startLevel(url),
-    });
+    const menu = new MenuController(
+      container,
+      { onStartLevel: (url) => void startLevel(url) },
+      { arrive },
+    );
     cleanupCurrent = () => menu.dispose();
   };
 
@@ -44,51 +37,13 @@ function main(): void {
       level = await loadLevel(url);
     } catch (error) {
       console.error(error);
-      showMenu();
+      showMenu(true);
       return;
     }
-    let state = GameState.fromLevel(level);
-    const view = new LevelRenderer(container, level, state);
-    const abort = new AbortController();
-    cleanupCurrent = () => {
-      abort.abort();
-      view.dispose();
-    };
-
-    window.addEventListener(
-      "keydown",
-      (event) => {
-        // 通关后按任意键返回菜单
-        if (state.isSolved()) {
-          showMenu();
-          return;
-        }
-        if (event.key === "Escape") {
-          showMenu();
-          return;
-        }
-        const direction = KEY_TO_DIRECTION[event.key.toLowerCase()];
-        if (!direction) return;
-        event.preventDefault();
-        const previous = state;
-        state = state.step(direction);
-        view.sync(state);
-        // 即使移动被挡住，主动操作也要有反馈：朝尝试方向挤一下
-        for (const entity of previous.entities) {
-          if (entity.type !== "player") continue;
-          const after = state.entity(entity.id)!;
-          if (sameCell(after.position, entity.position)) {
-            view.nudge(entity.id, applyOrientation(entity.orientation, direction));
-          }
-        }
-        if (state.isSolved()) {
-          recordLevelCleared(url);
-          overlay.classList.add("show");
-        }
-      },
-      { signal: abort.signal },
-    );
-    overlay.addEventListener("click", () => showMenu(), { signal: abort.signal });
+    const controller = new LevelController(container, level, url, {
+      onExit: () => showMenu(true),
+    });
+    cleanupCurrent = () => controller.dispose();
   };
 
   showMenu();

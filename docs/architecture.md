@@ -18,7 +18,7 @@ parallel/
 ├── docs/                  # 设计文档（profile / vision / audio / 本文档）
 ├── src/
 │   ├── index.html         # Vite 入口
-│   ├── main.ts            # 启动：界面流转（菜单 ↔ 关卡）、装配核心与渲染
+│   ├── main.ts            # 启动：界面流转（菜单 ↔ 关卡）的薄路由
 │   ├── core/              # 游戏核心，纯 TypeScript，不依赖渲染
 │   │   ├── direction.ts   # 方向枚举与向量运算、角色朝向/镜像（Orientation）
 │   │   ├── level.ts       # 关卡数据类型与加载/校验
@@ -27,8 +27,9 @@ parallel/
 │   ├── audio/             # Web Audio 音乐分层与音效（按 audio.md 实现）
 │   └── ui/                # 界面（按 vision.md 实现）
 │       ├── menu.ts        # 主菜单/设置/存档选择：三张同址岛屿地图，黑场中原地换岛转场
-│       ├── menu.css       # 极简线框界面样式
-│       └── store.ts       # 设置与进度的 localStorage 持久化
+│       ├── level.ts       # 关卡内界面：HUD（可点击的撤销/重置/菜单按钮+快捷键）、历史栈、黑场进出
+│       ├── menu.css       # 极简线框界面样式（菜单/设置/存档/关卡 HUD 共用）
+│       └── store.ts       # 设置（含键位映射）与进度的 localStorage 持久化
 ├── src-tauri/             # Tauri 配置与壳代码
 ├── levels/                # 关卡 JSON，经 Vite publicDir 挂载到 / 并随构建拷贝
 └── .github/workflows/     # CI：前端类型检查/测试/构建 + Rust cargo check
