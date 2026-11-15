@@ -35,11 +35,13 @@
   pointer-events: none;
 }
 
-/* 选项文字：放在场景中的块内，本身透明无边框；字号随格子大小缩放（--cell 由布局逐帧更新） */
+/* 选项文字：放在场景中的块内，本身透明无边框；字号随格子大小缩放（--cell 由布局逐帧更新）。
+   点击区覆盖整个块（宽度由投影布局按块宽设置），与其他页面的按钮同一套逻辑。 */
 .menu-option {
   position: absolute;
   transform: translate(-50%, -50%);
   pointer-events: auto;
+  height: calc(var(--cell, 48px) * 0.8);
   padding: 4px 8px;
   background: transparent;
   border: none;
@@ -53,6 +55,11 @@
   transition:
     color 0.15s,
     text-shadow 0.15s;
+}
+
+/* 隐藏层的控件一律不接收指针事件（双保险：visibility 之外再断掉 hit test） */
+.page-layer.hidden button {
+  pointer-events: none;
 }
 
 .menu-option:hover,

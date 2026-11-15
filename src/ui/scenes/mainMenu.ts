@@ -118,7 +118,8 @@ export class MainMenuScene extends UiScene {
       );
       button.addEventListener("click", () => this.activate(option, i), { signal });
       this.layer.appendChild(button);
-      this.projected.push({ el: button, cell: OPTION_CELLS[i], w: 0, align: "center" });
+      // 点击区覆盖整个块（与其他页面按钮同一套逻辑：块有多大，点哪里都行）
+      this.projected.push({ el: button, cell: OPTION_CELLS[i], w: MENU_BLOCK_W, align: "center" });
       this.optionButtons.push(button);
     }
 
