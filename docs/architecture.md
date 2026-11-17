@@ -68,6 +68,21 @@ parallel/
 
 `objects[].type` 与 profile.md 中的机关一一对应：`player`、`box`、`flag`（目标）、`conveyor`（传送带）、`elevator`（电梯）、`door`、`portal`、`plate`（压力板）、`switch`、`keyhole`、`key`、`lamp`、`parabox`。
 
+每种对象只带自己该有的字段：
+
+| 类型 | 专有字段 |
+| --- | --- |
+| `player` | `orientation`（唯一真正生效的类型，见下） |
+| `box`、`flag`、`plate`、`switch`、`key` | 无 |
+| `conveyor`、`elevator` | `entrance`、`exit`（必填，取值 `north`/`south`/`east`/`west`） |
+| `door` | `signals`（必填）、`signalMode`、`open`（缺省为关着） |
+| `lamp` | `signals`（必填）、`signalMode` |
+| `portal` | `pair`（配对的另一扇传送门的 id） |
+| `keyhole` | `key`（配对钥匙的 id） |
+| `parabox` | `target`（它指向的空间 id） |
+
+`core/level.ts` 的 `parseLevel` 会在加载阶段拒绝这些错误：对象 id 重复、引用了不存在的地图、`conveyor`/`elevator` 缺少入口或出口、`door`/`lamp` 的 `signals` 为空、`match` 条件引用了不存在的实体、`match` 的 `flag` 指向的不是目标点。
+
 信号绑定通过 `signals` 和 `signalMode` 字段表达（见 profile.md 的信号系统，自由绑定 + 或/且模式）：
 
 ```jsonc
