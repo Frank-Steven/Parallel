@@ -21,8 +21,10 @@ parallel/
 │   ├── main.ts            # 启动：常驻世界 + 常驻舞台 + 场景管理器，登记各场景
 │   ├── core/              # 游戏核心，纯 TypeScript，不依赖渲染
 │   │   ├── direction.ts   # 方向枚举与向量运算、角色朝向/镜像（Orientation）
+│   │   ├── entity.ts      # 实体联合类型（角色/箱子/目标/传送带/门）与占用规则
+│   │   ├── momentum.ts    # 动量与颜色仲裁（MoveType 的赢面优先级）
 │   │   ├── level.ts       # 关卡数据类型与加载/校验
-│   │   └── state.ts       # GameState：动量处理循环、状态转移、通关判定
+│   │   └── state.ts       # GameState：动量处理循环、状态转移、通关判定、循环检测
 │   ├── renderer/          # three.js 显示层：统一的世界渲染与镜头
 │   │   ├── geometry.ts    # Rect：格子空间的矩形——镜头追踪、块覆盖、走位范围的统一表达
 │   │   ├── camera.ts      # 镜头：追踪一个矩形让它合适居中（整图/角色包围盒/角色附近同构）；
@@ -70,7 +72,7 @@ parallel/
 
 ## 关卡格式
 
-关卡为 JSON 文件，按章节组织：`levels/<chapter>/<n>.json`。以 `levels/intro/1.json` 为例：
+关卡为 JSON 文件，放在 `levels/` 下，按「章节-序号」命名（如 `levels/1-1.json`）。以 `levels/1-1.json` 为例：
 
 ```jsonc
 {
@@ -92,7 +94,24 @@ parallel/
 }
 ```
 
+地图的 `width`/`height` 不写在 JSON 里，由 `tiles` 的列数/行数推导（`MapData` 上有这两个字段，供核心逻辑做边界判断）。
+
 `objects[].type` 与 profile.md 中的机关一一对应：`player`、`box`、`flag`（目标）、`conveyor`（传送带）、`door`、`portal`、`plate`（压力板）、`switch`、`keyhole`、`key`、`lamp`、`parabox`。
+
+每种对象只带自己该有的字段：
+
+| 类型 | 专有字段 |
+| --- | --- |
+| `player` | `orientation`（唯一真正生效的类型，见下） |
+| `box`、`flag`、`plate`、`switch`、`key` | 无 |
+| `conveyor` | `entrance`、`exit`（必填，取值 `north`/`south`/`east`/`west`，指入口/出口所在的那一侧，如 `{"entrance": "west", "exit": "east"}` 是西进东出） |
+| `door` | `signals`（必填）、`signalMode`、`open`（缺省为关着） |
+| `lamp` | `signals`（必填）、`signalMode` |
+| `portal` | `pair`（配对的另一扇传送门的 id） |
+| `keyhole` | `key`（配对钥匙的 id） |
+| `parabox` | `target`（它指向的空间 id） |
+
+`core/level.ts` 的 `parseLevel` 会在加载阶段拒绝这些错误：对象 id 重复、引用了不存在的地图、`conveyor` 缺少入口或出口、`door`/`lamp` 的 `signals` 为空、`match` 条件引用了不存在的实体、`match` 的 `flag` 指向的不是目标点。
 
 信号绑定通过 `signals` 和 `signalMode` 字段表达（见 profile.md 的信号系统，自由绑定 + 或/且模式）：
 
@@ -120,11 +139,11 @@ parallel/
 
 ## 核心循环与代码的对应
 
-profile.md 中的动量处理循环在 `core/state.ts` 中实现，`GameState.step(direction)` 执行一次玩家输入并返回新的 `GameState`（不可变），内部按文档的四个阶段推进直到稳定：
+profile.md 中的动量处理循环在 `core/state.ts` 中实现，`GameState.applyMovement(direction)` 执行一次玩家输入，按文档的四个阶段反复推进直到稳定，返回 `{ states, loopFrom }`——`states` 是每轮循环后的帧（不含起始帧，也不含回到旧状态的那一帧），`loopFrom` 指向环在 `states` 里的起点，没有循环时为 `undefined`：
 
 1. **预处理**：动量沿接触链与特殊链条传递；
 2. **抵消和仲裁**：反向动量抵消，主动/非主动物体按规则取舍；
-3. **应用动量**：计算末位置、处理落点冲突（含传送带入口优先规则）；
+3. **应用动量**：计算末位置、处理落点冲突（含传送带进入规则：从主入口那一侧进来记为 `passive`，其余方向记为 `insert`，出口那一侧进不去）；
 4. **新动量产生**：传送带上的物体获得出口方向动量。
 
 循环终止条件与文档一致：无动量残留，或状态出现循环（循环状态会被记录，供「构造无限循环」类通关条件判定）。信号在每次进入稳定状态时统一结算。

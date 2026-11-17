@@ -13,7 +13,7 @@ import "./ui/ui.css";
  * 存档/关卡都是场景——一座岛 + 一层 DOM，任何 tiles 变化的切换统一走
  * 同一套黑场转场，见 ui/scene.ts）。
  * 开发深链：#settings / #saves 直达对应界面（启动直落，无转场）；
- * #level:/intro/1.json 直达关卡（经同一套转场进入）。
+ * #level:/1-1.json 直达关卡（经同一套转场进入）。
  */
 function main(): void {
   const container = document.getElementById("app")!;

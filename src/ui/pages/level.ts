@@ -141,14 +141,19 @@ export class LevelPage extends Page {
   /** 黑场盖满后换入关卡岛：实体换为关卡实体，目标圆环按绑定角色分段。 */
   onSwapIn(stage: Stage): void {
     const boxIds = new Set(
-      this.state.entities.filter((e) => e.type === "box").map((e) => e.id),
+      [...this.state.entities.values()]
+        .filter((e) => e.type === "box")
+        .map((e) => e.id),
     );
     stage.world.removeBoxesExcept(boxIds);
-    for (const entity of this.state.entities) {
+    for (const entity of this.state.entities.values()) {
       if (entity.type === "box") stage.world.ensureBox(entity.id, entity.position);
     }
+    const flags = [...this.state.entities.values()].filter(
+      (entity) => entity.type === "flag",
+    );
     stage.world.setFlags(
-      this.state.flags.map((flag) => ({
+      flags.map((flag) => ({
         position: flag.position,
         colors: this.level.conditions
           .filter((c) => c.type === "match" && c.flag === flag.id)
@@ -171,7 +176,7 @@ export class LevelPage extends Page {
 
   private playerPositions(): Map<string, Vec2> {
     return new Map(
-      this.state.entities
+      [...this.state.entities.values()]
         .filter((e) => e.type === "player")
         .map((e) => [e.id, { ...e.position }]),
     );
@@ -222,13 +227,14 @@ export class LevelPage extends Page {
   private move(direction: Direction): void {
     const previous = this.state;
     this.history.push(previous);
-    this.state = this.state.step(direction);
+    // 一次输入可能推进多帧（装置在稳定前会继续产出动量），取最后一帧作为新的稳定状态
+    this.state = previous.applyMovement(direction).states.at(-1) ?? previous;
     this.stage.world.sync(this.state);
     this.stage.syncCharPositions(this.playerPositions());
     // 即使移动被挡住，主动操作也要有反馈：朝尝试方向挤一下
-    for (const entity of previous.entities) {
+    for (const entity of previous.entities.values()) {
       if (entity.type !== "player") continue;
-      const after = this.state.entity(entity.id)!;
+      const after = this.state.entities.get(entity.id)!;
       if (sameCell(after.position, entity.position)) {
         this.stage.world.nudge(entity.id, applyOrientation(entity.orientation, direction));
       }

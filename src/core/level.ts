@@ -1,4 +1,5 @@
-import type { Vec2 } from "./direction";
+import { DIRECTION_BY_NAME } from "./direction";
+import type { DirectionName, Vec2 } from "./direction";
 
 /**
  * 关卡 JSON 的数据结构，格式见 docs/architecture.md 的「关卡格式」一节。
@@ -8,43 +9,61 @@ export interface MapData {
   id: string;
   /** 按行的字符画，W = 墙，. = 空地 */
   tiles: string[];
+  /** 列数，由 `tiles` 推导，不写在 JSON 里 */
+  width: number;
+  /** 行数，由 `tiles` 推导，不写在 JSON 里 */
+  height: number;
 }
-
-export type ObjectType =
-  | "player"
-  | "box"
-  | "flag"
-  | "conveyor"
-  | "door"
-  | "portal"
-  | "plate"
-  | "switch"
-  | "keyhole"
-  | "key"
-  | "lamp"
-  | "parabox";
 
 /** 信号组合模式：any = 或模式，all = 且模式，见 docs/profile.md 信号系统 */
 export type SignalMode = "any" | "all";
 
-export interface LevelObject {
-  type: ObjectType;
+/**
+ * 朝向/镜像声明：rotation 为顺时针 90° 的次数（0–3），
+ * mirrored 为是否沿竖直轴镜像，先旋转后镜像。缺省不旋转不镜像。
+ */
+export interface OrientationSpec {
+  rotation?: number;
+  mirrored?: boolean;
+}
+
+/** 所有关卡对象共有的字段。 */
+export interface BaseObject {
   id: string;
   position: Vec2;
   /** 所属地图 id，缺省为第一张地图 */
   map?: string;
-  /** 绑定的信号源 id 列表（门、灯等受控装置使用） */
-  signals?: string[];
+  /** 朝向/镜像。仅 player 参与动量变换，其余类型保留但不使用。 */
+  orientation?: OrientationSpec;
+}
+
+/** 受信号控制的装置（门、灯）共有的字段。 */
+interface Signalled {
+  /** 绑定的信号源 id 列表 */
+  signals: string[];
   /** 多个信号源的组合模式，缺省为 "any" */
   signalMode?: SignalMode;
-  /** 传送带等带朝向的装置使用 */
-  facing?: string;
-  /**
-   * 角色朝向/镜像（仅 player 有效）：rotation 为顺时针 90° 的次数（0–3），
-   * mirrored 为是否沿竖直轴镜像，先旋转后镜像。缺省不旋转不镜像。
-   */
-  orientation?: { rotation?: number; mirrored?: boolean };
 }
+
+/**
+ * 关卡对象。按 `type` 判别，每种装置只带自己的字段——
+ * 传送带必须有入口和出口，传送门必须有配对，这些在类型上就能保证。
+ */
+export type LevelObject =
+  | (BaseObject & { type: "player" })
+  | (BaseObject & { type: "box" })
+  | (BaseObject & { type: "flag" })
+  | (BaseObject & { type: "conveyor"; entrance: DirectionName; exit: DirectionName })
+  | (BaseObject & Signalled & { type: "door"; open: boolean })
+  | (BaseObject & Signalled & { type: "lamp" })
+  | (BaseObject & { type: "portal"; pair: string })
+  | (BaseObject & { type: "plate" })
+  | (BaseObject & { type: "switch" })
+  | (BaseObject & { type: "keyhole"; key: string })
+  | (BaseObject & { type: "key" })
+  | (BaseObject & { type: "parabox"; target?: string });
+
+export type ObjectType = LevelObject["type"];
 
 export interface MatchCondition {
   type: "match";
@@ -68,22 +87,219 @@ export async function loadLevel(url: string): Promise<LevelData> {
   return parseLevel(await response.json());
 }
 
-export function parseLevel(data: unknown): LevelData {
-  const level = data as LevelData;
-  if (!Array.isArray(level.maps) || level.maps.length === 0) {
-    throw new Error("关卡缺少 maps");
+function fail(message: string): never {
+  throw new Error(message);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function requireString(value: unknown, where: string): string {
+  if (typeof value !== "string" || value.length === 0) {
+    fail(`${where} 必须是非空字符串`);
   }
-  for (const map of level.maps) {
-    const width = map.tiles[0]?.length ?? 0;
-    if (width === 0 || !map.tiles.every((row) => row.length === width)) {
-      throw new Error(`地图 ${map.id} 的 tiles 不是等宽字符画`);
+  return value;
+}
+
+function requireBoolean(value: unknown, where: string): boolean {
+  if (typeof value !== "boolean") fail(`${where} 必须是布尔值`);
+  return value;
+}
+
+function requirePosition(value: unknown, where: string): Vec2 {
+  if (
+    !isRecord(value) ||
+    typeof value.x !== "number" ||
+    typeof value.y !== "number"
+  ) {
+    fail(`${where}.position 必须是 { x, y }`);
+  }
+  return { x: value.x, y: value.y };
+}
+
+function requireDirectionName(value: unknown, where: string): DirectionName {
+  if (typeof value !== "string" || !Object.hasOwn(DIRECTION_BY_NAME, value)) {
+    fail(`${where} 必须是 north / south / east / west`);
+  }
+  return value as DirectionName;
+}
+
+function parseSignalMode(
+  value: unknown,
+  where: string,
+): SignalMode | undefined {
+  if (value === undefined) return undefined;
+  if (value !== "any" && value !== "all") {
+    fail(`${where}.signalMode 必须是 "any" 或 "all"`);
+  }
+  return value;
+}
+
+function parseSignals(value: unknown, where: string): string[] {
+  if (!Array.isArray(value) || value.length === 0) {
+    fail(`${where}.signals 必须是非空数组`);
+  }
+  return value.map((signal, index) =>
+    requireString(signal, `${where}.signals[${index}]`),
+  );
+}
+
+function parseOrientation(
+  value: unknown,
+  where: string,
+): OrientationSpec | undefined {
+  if (value === undefined) return undefined;
+  if (!isRecord(value)) fail(`${where}.orientation 必须是对象`);
+
+  const rotation = value.rotation;
+  if (rotation !== undefined && typeof rotation !== "number") {
+    fail(`${where}.orientation.rotation 必须是数字`);
+  }
+  const mirrored = value.mirrored;
+  if (mirrored !== undefined && typeof mirrored !== "boolean") {
+    fail(`${where}.orientation.mirrored 必须是布尔值`);
+  }
+  return { rotation, mirrored };
+}
+
+function parseMap(raw: unknown, index: number): MapData {
+  if (!isRecord(raw)) fail(`maps[${index}] 必须是对象`);
+
+  const id = requireString(raw.id, `maps[${index}].id`);
+  if (!Array.isArray(raw.tiles) || raw.tiles.length === 0) {
+    fail(`地图 ${id} 缺少 tiles`);
+  }
+
+  const tiles = raw.tiles.map((row, rowIndex) =>
+    requireString(row, `地图 ${id} 的 tiles[${rowIndex}]`),
+  );
+  const width = tiles[0].length;
+  if (!tiles.every((row) => row.length === width)) {
+    fail(`地图 ${id} 的 tiles 不是等宽字符画`);
+  }
+  return { id, tiles, width, height: tiles.length };
+}
+
+function parseObject(raw: unknown, index: number): LevelObject {
+  const where = `objects[${index}]`;
+  if (!isRecord(raw)) fail(`${where} 必须是对象`);
+
+  const base: BaseObject = {
+    id: requireString(raw.id, `${where}.id`),
+    position: requirePosition(raw.position, where),
+    map: raw.map === undefined ? undefined : requireString(raw.map, `${where}.map`),
+    orientation: parseOrientation(raw.orientation, where),
+  };
+  const type = requireString(raw.type, `${where}.type`);
+
+  switch (type) {
+    case "player":
+    case "box":
+    case "flag":
+    case "plate":
+    case "switch":
+    case "key":
+      return { ...base, type };
+    case "conveyor":
+      return {
+        ...base,
+        type,
+        entrance: requireDirectionName(raw.entrance, `${where}.entrance`),
+        exit: requireDirectionName(raw.exit, `${where}.exit`),
+      };
+    case "door":
+      return {
+        ...base,
+        type,
+        signals: parseSignals(raw.signals, where),
+        signalMode: parseSignalMode(raw.signalMode, where),
+        open:
+          raw.open === undefined
+            ? false
+            : requireBoolean(raw.open, `${where}.open`),
+      };
+    case "lamp":
+      return {
+        ...base,
+        type,
+        signals: parseSignals(raw.signals, where),
+        signalMode: parseSignalMode(raw.signalMode, where),
+      };
+    case "portal":
+      return { ...base, type, pair: requireString(raw.pair, `${where}.pair`) };
+    case "keyhole":
+      return { ...base, type, key: requireString(raw.key, `${where}.key`) };
+    case "parabox":
+      return {
+        ...base,
+        type,
+        target:
+          raw.target === undefined
+            ? undefined
+            : requireString(raw.target, `${where}.target`),
+      };
+    default:
+      return fail(`${where}.type 未知：${type}`);
+  }
+}
+
+function parseCondition(raw: unknown, index: number): WinCondition {
+  const where = `conditions[${index}]`;
+  if (!isRecord(raw)) fail(`${where} 必须是对象`);
+
+  const type = requireString(raw.type, `${where}.type`);
+  if (type !== "match") fail(`${where}.type 未知：${type}`);
+
+  return {
+    type: "match",
+    player: requireString(raw.player, `${where}.player`),
+    flag: requireString(raw.flag, `${where}.flag`),
+  };
+}
+
+/** 校验并规范化关卡 JSON。任何结构或引用错误都会在加载阶段抛出。 */
+export function parseLevel(data: unknown): LevelData {
+  if (!isRecord(data)) fail("关卡必须是对象");
+
+  const { maps: rawMaps, objects: rawObjects, conditions: rawConditions } = data;
+
+  if (!Array.isArray(rawMaps) || rawMaps.length === 0) {
+    fail("关卡缺少 maps");
+  }
+  const maps = rawMaps.map((map, index) => parseMap(map, index));
+
+  if (!Array.isArray(rawObjects)) fail("关卡缺少 objects");
+  const objects = rawObjects.map((object, index) =>
+    parseObject(object, index),
+  );
+
+  const byId = new Map<string, LevelObject>();
+  for (const object of objects) {
+    if (byId.has(object.id)) fail(`对象 id 重复：${object.id}`);
+    byId.set(object.id, object);
+  }
+
+  const mapIds = new Set(maps.map((map) => map.id));
+  for (const object of objects) {
+    if (object.map !== undefined && !mapIds.has(object.map)) {
+      fail(`对象 ${object.id} 引用了不存在的地图：${object.map}`);
     }
   }
-  if (!Array.isArray(level.objects)) {
-    throw new Error("关卡缺少 objects");
+
+  if (!Array.isArray(rawConditions)) fail("关卡缺少 conditions");
+  const conditions = rawConditions.map((condition, index) =>
+    parseCondition(condition, index),
+  );
+
+  for (const condition of conditions) {
+    if (!byId.has(condition.player)) {
+      fail(`通关条件引用了不存在的实体：${condition.player}`);
+    }
+    if (byId.get(condition.flag)?.type !== "flag") {
+      fail(`通关条件的 flag 不是目标点：${condition.flag}`);
+    }
   }
-  if (!Array.isArray(level.conditions)) {
-    throw new Error("关卡缺少 conditions");
-  }
-  return level;
+
+  return { maps, objects, conditions };
 }

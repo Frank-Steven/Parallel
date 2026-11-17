@@ -1,144 +1,739 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { Direction } from "./direction";
-import { parseLevel } from "./level";
+import { Direction, IDENTITY_ORIENTATION } from "./direction";
+import type { Orientation } from "./direction";
 import { GameState } from "./state";
-import type { LevelData } from "./level";
+import { addMomentum, moveTypePriority, type MoveType } from "./momentum";
+import type { Entity } from "./entity";
+import type { MapData, OrientationSpec, WinCondition } from "./level";
+import { parseLevel } from "./level";
 
-const intro1: LevelData = parseLevel(
-  JSON.parse(readFileSync(join(import.meta.dirname, "../../levels/1-1.json"), "utf-8")),
-);
+interface BaseSpec {
+  id: string;
+  x: number;
+  y: number;
+  orientation?: Orientation;
+}
 
-describe("1-1", () => {
-  it("两名角色同步移动", () => {
-    const state = GameState.fromLevel(intro1).step(Direction.South);
-    expect(state.entity("A")?.position).toEqual({ x: 1, y: 2 });
-    expect(state.entity("B")?.position).toEqual({ x: 3, y: 2 });
+/** 一个实体的简写描述，`type` 缺省为 player。 */
+type Spec =
+  | (BaseSpec & { type?: "player" | "box" | "flag" })
+  | (BaseSpec & { type: "door"; open?: boolean })
+  | (BaseSpec & { type: "conveyor"; entrance: Direction; exit: Direction });
+
+/** 手写地图字面量：宽高由 tiles 推导，与 parseLevel 的做法一致。 */
+function mapOf(id: string, tiles: string[]): MapData {
+  return { id, tiles, width: tiles[0].length, height: tiles.length };
+}
+
+/** 单地图关卡：`tiles` 的字符即格子，实体坐标即格子坐标。 */
+function make(tiles: string[], objects: Spec[]): GameState {
+  const state = new GameState();
+  state.maps.set("1", mapOf("1", tiles));
+  for (const object of objects) {
+    state.entities.set(object.id, buildEntity(object));
+  }
+  return state;
+}
+
+function buildEntity(spec: Spec): Entity {
+  const base = {
+    id: spec.id,
+    position: { x: spec.x, y: spec.y },
+    mapId: "1",
+    orientation: spec.orientation ?? IDENTITY_ORIENTATION,
+  };
+  switch (spec.type) {
+    case "door":
+      return { ...base, type: "door", open: spec.open ?? false };
+    case "conveyor":
+      return {
+        ...base,
+        type: "conveyor",
+        entrance: spec.entrance,
+        exit: spec.exit,
+      };
+    default:
+      return { ...base, type: spec.type ?? "player" };
+  }
+}
+
+/** 走一步并取最后一帧。`states` 不含起始帧，没有动量时为空。 */
+function step(state: GameState, direction: Direction): GameState {
+  const { states } = state.applyMovement(direction);
+  return states.at(-1) ?? state;
+}
+
+const positionOf = (state: GameState, id: string) =>
+  state.entities.get(id)?.position;
+
+describe("动量传递", () => {
+  it("角色推动箱子", () => {
+    const state = step(
+      make(
+        ["WWWWW", "W...W", "WWWWW"],
+        [
+          { id: "A", x: 1, y: 1 },
+          { id: "c", x: 2, y: 1, type: "box" },
+        ],
+      ),
+      Direction.East,
+    );
+    expect(positionOf(state, "A")).toEqual({ x: 2, y: 1 });
+    expect(positionOf(state, "c")).toEqual({ x: 3, y: 1 });
   });
 
-  it("墙挡住角色", () => {
-    const state = GameState.fromLevel(intro1).step(Direction.West);
-    expect(state.entity("A")?.position).toEqual({ x: 1, y: 1 });
-    expect(state.entity("B")?.position).toEqual({ x: 3, y: 1 });
-  });
-
-  it("墙只挡住被挡的角色，其他角色照常移动", () => {
-    const level: LevelData = {
-      maps: [{ id: "1", tiles: ["WWWW", "W..W", "W.WW", "WWWW"] }],
-      objects: [
-        { type: "player", id: "A", position: { x: 1, y: 1 } },
-        { type: "player", id: "B", position: { x: 1, y: 2 } },
-      ],
-      conditions: [],
-    };
-    const state = GameState.fromLevel(level).step(Direction.East);
-    expect(state.entity("A")?.position).toEqual({ x: 2, y: 1 });
-    expect(state.entity("B")?.position).toEqual({ x: 1, y: 2 });
-  });
-
-  it("到达各自目标点后通关", () => {
-    let state = GameState.fromLevel(intro1);
-    expect(state.isSolved()).toBe(false);
-    for (let i = 0; i < 3; i++) state = state.step(Direction.South);
-    expect(state.entity("A")?.position).toEqual({ x: 1, y: 4 });
-    expect(state.isSolved()).toBe(true);
+  it("空地上整条链一起前进", () => {
+    const state = step(
+      make(
+        ["WWWWWW", "W....W", "WWWWWW"],
+        [
+          { id: "A", x: 1, y: 1 },
+          { id: "c1", x: 2, y: 1, type: "box" },
+          { id: "c2", x: 3, y: 1, type: "box" },
+        ],
+      ),
+      Direction.East,
+    );
+    expect(positionOf(state, "A")).toEqual({ x: 2, y: 1 });
+    expect(positionOf(state, "c1")).toEqual({ x: 3, y: 1 });
+    expect(positionOf(state, "c2")).toEqual({ x: 4, y: 1 });
   });
 });
 
-describe("箱子", () => {
-  const level: LevelData = {
-    maps: [{ id: "1", tiles: ["WWWWW", "W...W", "WWWWW"] }],
-    objects: [
-      { type: "player", id: "A", position: { x: 1, y: 1 } },
-      { type: "box", id: "c", position: { x: 2, y: 1 } },
-    ],
-    conditions: [],
-  };
-
-  it("角色推动箱子", () => {
-    const state = GameState.fromLevel(level).step(Direction.East);
-    expect(state.entity("A")?.position).toEqual({ x: 2, y: 1 });
-    expect(state.entity("c")?.position).toEqual({ x: 3, y: 1 });
-  });
+describe("阻塞", () => {
+  const tiles = ["WWWWW", "W..WW", "WWWWW"];
+  const objects: Spec[] = [
+    { id: "A", x: 1, y: 1 },
+    { id: "c", x: 2, y: 1, type: "box" },
+  ];
 
   it("箱子抵墙时整链不动", () => {
-    const state = GameState.fromLevel(level).step(Direction.East).step(Direction.East);
-    expect(state.entity("A")?.position).toEqual({ x: 2, y: 1 });
-    expect(state.entity("c")?.position).toEqual({ x: 3, y: 1 });
+    const state = step(make(tiles, objects), Direction.East);
+    expect(positionOf(state, "A")).toEqual({ x: 1, y: 1 });
+    expect(positionOf(state, "c")).toEqual({ x: 2, y: 1 });
+  });
+
+  it("阻塞结果与实体顺序无关", () => {
+    const state = step(make(tiles, [...objects].reverse()), Direction.East);
+    expect(positionOf(state, "A")).toEqual({ x: 1, y: 1 });
+    expect(positionOf(state, "c")).toEqual({ x: 2, y: 1 });
+  });
+
+  it("角色自己撞墙不动", () => {
+    const state = step(
+      make(["WWWW", "W.WW", "WWWW"], [{ id: "A", x: 1, y: 1 }]),
+      Direction.East,
+    );
+    expect(positionOf(state, "A")).toEqual({ x: 1, y: 1 });
+  });
+
+  it("同向的两名角色只挡住被挡的那个", () => {
+    const state = step(
+      make(
+        ["WWWW", "W..W", "WWWW"],
+        [
+          { id: "A", x: 1, y: 1 },
+          { id: "B", x: 2, y: 1 },
+        ],
+      ),
+      Direction.East,
+    );
+    expect(positionOf(state, "A")).toEqual({ x: 1, y: 1 });
+    expect(positionOf(state, "B")).toEqual({ x: 2, y: 1 });
+  });
+
+  it("flag 视为空气，角色可以直接走上去", () => {
+    const state = step(
+      make(
+        ["WWWW", "W..W", "WWWW"],
+        [
+          { id: "A", x: 1, y: 1 },
+          { id: "f", x: 2, y: 1, type: "flag" },
+        ],
+      ),
+      Direction.East,
+    );
+    expect(positionOf(state, "A")).toEqual({ x: 2, y: 1 });
+    expect(positionOf(state, "f")).toEqual({ x: 2, y: 1 });
+  });
+
+  it("关着的门挡住角色", () => {
+    const state = step(
+      make(
+        ["WWWW", "W..W", "WWWW"],
+        [
+          { id: "A", x: 1, y: 1 },
+          { id: "d", x: 2, y: 1, type: "door", open: false },
+        ],
+      ),
+      Direction.East,
+    );
+    expect(positionOf(state, "A")).toEqual({ x: 1, y: 1 });
+  });
+
+  it("开着的门等同空气", () => {
+    const state = step(
+      make(
+        ["WWWW", "W..W", "WWWW"],
+        [
+          { id: "A", x: 1, y: 1 },
+          { id: "d", x: 2, y: 1, type: "door", open: true },
+        ],
+      ),
+      Direction.East,
+    );
+    expect(positionOf(state, "A")).toEqual({ x: 2, y: 1 });
+  });
+
+  it("撞墙也会留下一帧，供前端判断挤压", () => {
+    const start = make(["WWWW", "W.WW", "WWWW"], [{ id: "A", x: 1, y: 1 }]);
+    const { states } = start.applyMovement(Direction.East);
+    expect(states).toHaveLength(1);
+    expect(positionOf(states[0], "A")).toEqual({ x: 1, y: 1 });
+  });
+});
+
+describe("抵消", () => {
+  it("两名角色迎面互推，都不动", () => {
+    const state = step(
+      make(
+        ["WWWWW", "W...W", "WWWWW"],
+        [
+          { id: "A", x: 1, y: 1 },
+          {
+            id: "B",
+            x: 2,
+            y: 1,
+            orientation: { rotation: 2, mirrored: false },
+          },
+        ],
+      ),
+      Direction.East,
+    );
+    expect(positionOf(state, "A")).toEqual({ x: 1, y: 1 });
+    expect(positionOf(state, "B")).toEqual({ x: 2, y: 1 });
+  });
+
+  it("箱子被两侧角色夹住，三方都不动", () => {
+    const state = step(
+      make(
+        ["WWWWWW", "W....W", "WWWWWW"],
+        [
+          { id: "A", x: 1, y: 1 },
+          { id: "c", x: 2, y: 1, type: "box" },
+          {
+            id: "B",
+            x: 3,
+            y: 1,
+            orientation: { rotation: 2, mirrored: false },
+          },
+        ],
+      ),
+      Direction.East,
+    );
+    expect(positionOf(state, "A")).toEqual({ x: 1, y: 1 });
+    expect(positionOf(state, "c")).toEqual({ x: 2, y: 1 });
+    expect(positionOf(state, "B")).toEqual({ x: 3, y: 1 });
+  });
+});
+
+describe("颜色", () => {
+  it("优先级：blocked > operated = pushed > passive > in/out", () => {
+    expect(moveTypePriority("blocked")).toBeGreaterThan(
+      moveTypePriority("operated"),
+    );
+    expect(moveTypePriority("operated")).toBe(moveTypePriority("pushed"));
+    expect(moveTypePriority("pushed")).toBeGreaterThan(
+      moveTypePriority("passive"),
+    );
+    expect(moveTypePriority("passive")).toBeGreaterThan(
+      moveTypePriority("insert"),
+    );
+  });
+
+  it("同一方向只保留优先级最高的颜色", () => {
+    const momentum = { given: undefined, on: new Map<Direction, MoveType>() };
+
+    expect(addMomentum(momentum, Direction.East, "passive")).toBe(true);
+    expect(addMomentum(momentum, Direction.East, "pushed")).toBe(true);
+    expect(momentum.on.get(Direction.East)).toBe("pushed");
+
+    expect(addMomentum(momentum, Direction.East, "passive")).toBe(false);
+    expect(momentum.on.get(Direction.East)).toBe("pushed");
+  });
+});
+
+describe("通关条件", () => {
+  const match = (subject: string, flag: string): WinCondition => ({
+    type: "match",
+    player: subject,
+    flag,
+  });
+
+  it("角色站上目标点才通关", () => {
+    const state = make(
+      ["WWWWW", "W...W", "WWWWW"],
+      [
+        { id: "A", x: 1, y: 1 },
+        { id: "f", x: 3, y: 1, type: "flag" },
+      ],
+    );
+    state.conditions = [match("A", "f")];
+    expect(state.isSolved()).toBe(false);
+
+    const after = step(step(state, Direction.East), Direction.East);
+    expect(positionOf(after, "A")).toEqual({ x: 3, y: 1 });
+    expect(after.isSolved()).toBe(true);
+  });
+
+  it("多个条件全部满足才通关", () => {
+    const state = make(
+      ["WWWWW", "W...W", "W...W", "WWWWW"],
+      [
+        { id: "A", x: 1, y: 1 },
+        { id: "f1", x: 2, y: 1, type: "flag" },
+        { id: "B", x: 1, y: 2 },
+        { id: "f2", x: 2, y: 2, type: "flag" },
+      ],
+    );
+    state.conditions = [match("A", "f1"), match("B", "f2")];
+    expect(state.isSolved()).toBe(false);
+    expect(step(state, Direction.East).isSolved()).toBe(true);
+  });
+
+  it("箱子也能作为条件的目标", () => {
+    const state = make(
+      ["WWWWW", "W...W", "WWWWW"],
+      [
+        { id: "A", x: 1, y: 1 },
+        { id: "c", x: 2, y: 1, type: "box" },
+        { id: "f", x: 3, y: 1, type: "flag" },
+      ],
+    );
+    state.conditions = [match("c", "f")];
+    expect(step(state, Direction.East).isSolved()).toBe(true);
+  });
+
+  it("条件在回合之间不会丢", () => {
+    const state = make(
+      ["WWWWW", "W...W", "WWWWW"],
+      [
+        { id: "A", x: 1, y: 1 },
+        { id: "f", x: 3, y: 1, type: "flag" },
+      ],
+    );
+    state.conditions = [match("A", "f")];
+    const after = step(step(state, Direction.East), Direction.East);
+    expect(after.conditions).toEqual(state.conditions);
+    expect(after.isSolved()).toBe(true);
+  });
+});
+
+describe("fromLevel", () => {
+  it("载入地图、实体与通关条件", () => {
+    const state = GameState.fromLevel({
+      maps: [mapOf("1", ["WWWWW", "W...W", "W...W", "WWWWW"])],
+      objects: [
+        { type: "player", id: "A", position: { x: 1, y: 1 } },
+        { type: "box", id: "c", position: { x: 2, y: 1 } },
+        { type: "flag", id: "f", position: { x: 3, y: 1 } },
+        {
+          type: "door",
+          id: "d",
+          position: { x: 1, y: 2 },
+          signals: ["A"],
+          open: true,
+        },
+      ],
+      conditions: [{ type: "match", player: "A", flag: "f" }],
+    });
+
+    expect([...state.entities.keys()]).toEqual(["A", "c", "f", "d"]);
+    expect(state.entities.get("d")).toEqual({
+      id: "d",
+      type: "door",
+      position: { x: 1, y: 2 },
+      mapId: "1",
+      orientation: IDENTITY_ORIENTATION,
+      open: true,
+    });
+    expect(state.maps.get("1")?.height).toBe(4);
+    expect(state.isSolved()).toBe(false);
+  });
+
+  it("未建模的对象被跳过", () => {
+    const state = GameState.fromLevel({
+      maps: [mapOf("1", ["WWWWW", "W...W", "WWWWW"])],
+      objects: [
+        { type: "player", id: "A", position: { x: 1, y: 1 } },
+        { type: "portal", id: "p1", position: { x: 2, y: 1 }, pair: "p2" },
+        { type: "portal", id: "p2", position: { x: 3, y: 1 }, pair: "p1" },
+      ],
+      conditions: [],
+    });
+    expect([...state.entities.keys()]).toEqual(["A"]);
+  });
+
+  it("未写 map 的对象落在第一张地图", () => {
+    const state = GameState.fromLevel({
+      maps: [
+        mapOf("1", ["WWW", "W.W", "WWW"]),
+        mapOf("2", ["WWWW", "W..W", "WWWW"]),
+      ],
+      objects: [
+        { type: "player", id: "A", position: { x: 1, y: 1 } },
+        { type: "player", id: "B", position: { x: 1, y: 1 }, map: "2" },
+      ],
+      conditions: [],
+    });
+    expect(state.entities.get("A")?.mapId).toBe("1");
+    expect(state.entities.get("B")?.mapId).toBe("2");
+  });
+
+  it("orientation 归一化：rotation 取模、缺省为恒等", () => {
+    const state = GameState.fromLevel({
+      maps: [mapOf("1", ["WWWWW", "W...W", "WWWWW"])],
+      objects: [
+        {
+          type: "player",
+          id: "A",
+          position: { x: 1, y: 1 },
+          orientation: { rotation: 5, mirrored: true },
+        },
+        { type: "player", id: "B", position: { x: 3, y: 1 } },
+      ],
+      conditions: [],
+    });
+    expect(state.entities.get("A")?.orientation).toEqual({
+      rotation: 1,
+      mirrored: true,
+    });
+    expect(state.entities.get("B")?.orientation).toEqual(IDENTITY_ORIENTATION);
+  });
+
+  it("关卡 JSON 经 parseLevel 后可直接载入", () => {
+    const state = GameState.fromLevel(
+      parseLevel({
+        maps: [{ id: "1", tiles: ["WWWWW", "W...W", "WWWWW"] }],
+        objects: [
+          { type: "player", id: "A", position: { x: 1, y: 1 } },
+          { type: "box", id: "c", position: { x: 2, y: 1 } },
+        ],
+        conditions: [],
+      }),
+    );
+    expect(state.maps.get("1")).toMatchObject({ width: 5, height: 3 });
+    const after = step(state, Direction.East);
+    expect(positionOf(after, "c")).toEqual({ x: 3, y: 1 });
+  });
+
+  it("载入真实的 1-1 关卡", () => {
+    const level = parseLevel(
+      JSON.parse(
+        readFileSync(
+          join(import.meta.dirname, "../../levels/1-1.json"),
+          "utf-8",
+        ),
+      ),
+    );
+    const state = GameState.fromLevel(level);
+    expect([...state.entities.keys()]).toEqual(["A", "B", "a", "b"]);
+
+    const after = step(state, Direction.South);
+    expect(positionOf(after, "A")).toEqual({ x: 1, y: 2 });
+    expect(positionOf(after, "B")).toEqual({ x: 3, y: 2 });
+    expect(after.isSolved()).toBe(false);
+  });
+});
+
+describe("传送带", () => {
+  /** `entrance` 是入口所在的一侧，`exit` 是出口所在的一侧。 */
+  const conveyor = (
+    x: number,
+    y: number,
+    entrance: Direction,
+    exit: Direction,
+    id = "cv",
+  ): Spec => ({ id, x, y, type: "conveyor", entrance, exit });
+
+  it("从关卡载入时把方向名转成 Direction", () => {
+    const state = GameState.fromLevel({
+      maps: [mapOf("1", ["WWWWW", "W...W", "WWWWW"])],
+      objects: [
+        {
+          type: "conveyor",
+          id: "cv",
+          position: { x: 2, y: 1 },
+          entrance: "west",
+          exit: "north",
+        },
+      ],
+      conditions: [],
+    });
+    expect(state.entities.get("cv")).toMatchObject({
+      type: "conveyor",
+      entrance: Direction.West,
+      exit: Direction.North,
+    });
+  });
+
+  it("把传送带上的物体从出口方向送出去", () => {
+    const state = step(
+      make(
+        ["WWWWW", "W...W", "WWWWW"],
+        [
+          conveyor(2, 1, Direction.West, Direction.East),
+          { id: "c", x: 2, y: 1, type: "box" },
+        ],
+      ),
+      Direction.North,
+    );
+    expect(positionOf(state, "c")).toEqual({ x: 3, y: 1 });
+  });
+
+  it("传送带上的动量沿接触链推走前面的箱子", () => {
+    const state = step(
+      make(
+        ["WWWWWW", "W....W", "WWWWWW"],
+        [
+          conveyor(2, 1, Direction.West, Direction.East),
+          { id: "c1", x: 2, y: 1, type: "box" },
+          { id: "c2", x: 3, y: 1, type: "box" },
+        ],
+      ),
+      Direction.North,
+    );
+    expect(positionOf(state, "c1")).toEqual({ x: 3, y: 1 });
+    expect(positionOf(state, "c2")).toEqual({ x: 4, y: 1 });
+  });
+
+  it("传送带上的角色忽略输入，只能被动离开", () => {
+    const state = step(
+      make(
+        ["WWWWW", "W...W", "WWWWW"],
+        [
+          { id: "A", x: 2, y: 1 },
+          conveyor(2, 1, Direction.West, Direction.East),
+        ],
+      ),
+      Direction.North,
+    );
+    expect(positionOf(state, "A")).toEqual({ x: 3, y: 1 });
+  });
+
+  it("主入口方向进来的物体赢得落点冲突", () => {
+    const state = step(
+      make(
+        ["WWWWW", "W...W", "W...W", "WWWWW"],
+        [
+          { id: "A", x: 1, y: 1 }, // 向东，从主入口（西侧）进入
+          {
+            id: "B",
+            x: 2,
+            y: 2,
+            orientation: { rotation: 3, mirrored: false },
+          }, // 向北，侧向进入
+          conveyor(2, 1, Direction.West, Direction.North),
+        ],
+      ),
+      Direction.East,
+    );
+    expect(positionOf(state, "A")).toEqual({ x: 2, y: 1 });
+    expect(positionOf(state, "B")).toEqual({ x: 2, y: 2 });
+  });
+
+  it("侧向进入没有竞争者时也能进传送带", () => {
+    const state = step(
+      make(
+        ["WWWWW", "W...W", "W...W", "WWWWW"],
+        [
+          {
+            id: "A",
+            x: 2,
+            y: 2,
+            orientation: { rotation: 3, mirrored: false },
+          },
+          conveyor(2, 1, Direction.West, Direction.North),
+        ],
+      ),
+      Direction.East,
+    );
+    expect(positionOf(state, "A")).toEqual({ x: 2, y: 1 });
+  });
+
+  it("传送带上的物体不再接受新动量", () => {
+    const state = step(
+      make(
+        ["WWWWW", "W...W", "W...W", "WWWWW"],
+        [
+          { id: "A", x: 1, y: 1 },
+          conveyor(2, 1, Direction.West, Direction.North), // 出口朝墙，箱子出不去
+          { id: "c", x: 2, y: 1, type: "box" },
+        ],
+      ),
+      Direction.East,
+    );
+    expect(positionOf(state, "A")).toEqual({ x: 1, y: 1 });
+    expect(positionOf(state, "c")).toEqual({ x: 2, y: 1 });
+  });
+
+  it("装置持续产出的动量被挡住时报告循环", () => {
+    const state = make(
+      ["WWWWW", "W...W", "WWWWW"],
+      [
+        conveyor(2, 1, Direction.West, Direction.North),
+        { id: "c", x: 2, y: 1, type: "box" },
+      ],
+    );
+    const { states, loopFrom } = state.applyMovement(Direction.East);
+    expect(loopFrom).toBe(0);
+    expect(states.length).toBe(1); // 回到旧状态的那一帧不再入列
+  });
+
+  it("没有装置反复产出时不算循环", () => {
+    const state = make(["WWWWW", "W...W", "WWWWW"], [{ id: "A", x: 1, y: 1 }]);
+    expect(state.applyMovement(Direction.West).loopFrom).toBeUndefined();
+  });
+
+  it("走若干帧才进入循环时，loopFrom 指向环的第一帧", () => {
+    const state = make(
+      ["WWWWWWWW", "W......W", "W......W", "WWWWWWWW"],
+      [
+        // 走廊：把箱子往东送两格
+        conveyor(1, 1, Direction.West, Direction.East, "c0"),
+        conveyor(2, 1, Direction.West, Direction.East, "c1"),
+        // 2×2 的环：(3,1) → (4,1) → (4,2) → (3,2) → 回到 (3,1)
+        conveyor(3, 1, Direction.West, Direction.East, "a"),
+        conveyor(4, 1, Direction.West, Direction.South, "b"),
+        conveyor(4, 2, Direction.North, Direction.West, "c"),
+        conveyor(3, 2, Direction.East, Direction.North, "d"),
+        { id: "x", x: 1, y: 1, type: "box" },
+      ],
+    );
+
+    const { states, loopFrom } = state.applyMovement(Direction.North);
+
+    // 第 1 帧还在走廊上,从第 2 帧起进入环
+    expect(states.map((frame) => positionOf(frame, "x"))).toEqual([
+      { x: 2, y: 1 },
+      { x: 3, y: 1 },
+      { x: 4, y: 1 },
+      { x: 4, y: 2 },
+      { x: 3, y: 2 },
+    ]);
+    expect(loopFrom).toBe(1);
+    expect(states.length - loopFrom!).toBe(4); // 环长 4
+  });
+
+  it("绕过一圈回到起点时报告循环，环长为 4", () => {
+    const state = make(
+      ["WWWWW", "W...W", "W...W", "WWWWW"],
+      [
+        // (1,1) → (2,1) → (2,2) → (1,2) → 回到 (1,1)
+        conveyor(1, 1, Direction.West, Direction.East, "a"),
+        conveyor(2, 1, Direction.North, Direction.South, "b"),
+        conveyor(2, 2, Direction.East, Direction.West, "c"),
+        conveyor(1, 2, Direction.South, Direction.North, "d"),
+        { id: "x", x: 1, y: 1, type: "box" },
+      ],
+    );
+
+    const { states, loopFrom } = state.applyMovement(Direction.North);
+
+    expect(states.map((frame) => positionOf(frame, "x"))).toEqual([
+      { x: 2, y: 1 },
+      { x: 2, y: 2 },
+      { x: 1, y: 2 },
+      { x: 1, y: 1 },
+    ]);
+    expect(loopFrom).toBe(0);
+    expect(states.length).toBe(4);
+  });
+
+  it("不能从出口那一侧逆着进入传送带", () => {
+    const state = step(
+      make(
+        ["WWWWWW", "W....W", "WWWWWW"],
+        [
+          { id: "A", x: 1, y: 1 },
+          { id: "c", x: 2, y: 1, type: "box" },
+          conveyor(3, 1, Direction.East, Direction.West), // 出口在西侧，从西边进不去
+        ],
+      ),
+      Direction.East,
+    );
+    expect(positionOf(state, "A")).toEqual({ x: 1, y: 1 });
+    expect(positionOf(state, "c")).toEqual({ x: 2, y: 1 });
   });
 });
 
 describe("角色朝向", () => {
-  const orientedLevel = (orientation: LevelData["objects"][number]["orientation"]): LevelData => ({
-    maps: [{ id: "1", tiles: ["WWWWW", "W...W", "W...W", "W...W", "WWWWW"] }],
-    objects: [{ type: "player", id: "A", position: { x: 2, y: 2 }, orientation }],
-    conditions: [],
-  });
+  const oriented = (orientation: OrientationSpec): GameState =>
+    GameState.fromLevel({
+      maps: [mapOf("1", ["WWWWW", "W...W", "W...W", "W...W", "WWWWW"])],
+      objects: [
+        { type: "player", id: "A", position: { x: 2, y: 2 }, orientation },
+      ],
+      conditions: [],
+    });
 
   it("旋转 90° 的角色把「上」走成「右」", () => {
-    const state = GameState.fromLevel(orientedLevel({ rotation: 1 })).step(Direction.North);
-    expect(state.entity("A")?.position).toEqual({ x: 3, y: 2 });
+    const state = step(oriented({ rotation: 1 }), Direction.North);
+    expect(positionOf(state, "A")).toEqual({ x: 3, y: 2 });
   });
 
   it("镜像角色左右互换", () => {
-    const state = GameState.fromLevel(orientedLevel({ mirrored: true })).step(Direction.East);
-    expect(state.entity("A")?.position).toEqual({ x: 1, y: 2 });
+    const state = step(oriented({ mirrored: true }), Direction.East);
+    expect(positionOf(state, "A")).toEqual({ x: 1, y: 2 });
   });
 
   it("先旋转后镜像：旋转 90° 的镜像角色把「上」走成「左」", () => {
-    const state = GameState.fromLevel(orientedLevel({ rotation: 1, mirrored: true })).step(
-      Direction.North,
-    );
-    expect(state.entity("A")?.position).toEqual({ x: 1, y: 2 });
+    const state = step(oriented({ rotation: 1, mirrored: true }), Direction.North);
+    expect(positionOf(state, "A")).toEqual({ x: 1, y: 2 });
   });
 
   it("朝向不同的角色对同一输入各走各的方向", () => {
-    const level: LevelData = {
-      maps: [{ id: "1", tiles: ["WWWWW", "W...W", "W...W", "W...W", "WWWWW"] }],
-      objects: [
-        { type: "player", id: "A", position: { x: 1, y: 2 } },
-        { type: "player", id: "B", position: { x: 3, y: 2 }, orientation: { rotation: 2 } },
-      ],
-      conditions: [],
-    };
-    const state = GameState.fromLevel(level).step(Direction.North);
-    expect(state.entity("A")?.position).toEqual({ x: 1, y: 1 });
-    expect(state.entity("B")?.position).toEqual({ x: 3, y: 3 });
+    const state = step(
+      GameState.fromLevel({
+        maps: [mapOf("1", ["WWWWW", "W...W", "W...W", "W...W", "WWWWW"])],
+        objects: [
+          { type: "player", id: "A", position: { x: 1, y: 2 } },
+          {
+            type: "player",
+            id: "B",
+            position: { x: 3, y: 2 },
+            orientation: { rotation: 2 },
+          },
+        ],
+        conditions: [],
+      }),
+      Direction.North,
+    );
+    expect(positionOf(state, "A")).toEqual({ x: 1, y: 1 });
+    expect(positionOf(state, "B")).toEqual({ x: 3, y: 3 });
   });
 
   it("朝向不影响推箱子", () => {
-    const level: LevelData = {
-      maps: [{ id: "1", tiles: ["WWWWW", "W...W", "WWWWW"] }],
-      objects: [
-        { type: "player", id: "A", position: { x: 1, y: 1 }, orientation: { rotation: 1 } },
-        { type: "box", id: "c", position: { x: 2, y: 1 } },
-      ],
-      conditions: [],
-    };
     // A 的「上」实际是「右」，向右推动箱子
-    const state = GameState.fromLevel(level).step(Direction.North);
-    expect(state.entity("A")?.position).toEqual({ x: 2, y: 1 });
-    expect(state.entity("c")?.position).toEqual({ x: 3, y: 1 });
-  });
-});
-
-describe("阻塞传播", () => {
-  it("链条末端被挡时整链不动", () => {
-    const level: LevelData = {
-      maps: [{ id: "1", tiles: ["WWWWW", "W...W", "WWWWW"] }],
-      objects: [
-        { type: "player", id: "A", position: { x: 1, y: 1 } },
-        { type: "player", id: "B", position: { x: 3, y: 1 } },
-        { type: "box", id: "c", position: { x: 2, y: 1 } },
-      ],
-      conditions: [],
-    };
-    // B 向东撞墙不动 → 箱子的末位置 (3,1) 被不动的 B 占据 → 阻塞沿链条
-    // 反向传播，A 和箱子都不移动。
-    const state = GameState.fromLevel(level).step(Direction.East);
-    expect(state.entity("A")?.position).toEqual({ x: 1, y: 1 });
-    expect(state.entity("B")?.position).toEqual({ x: 3, y: 1 });
-    expect(state.entity("c")?.position).toEqual({ x: 2, y: 1 });
+    const state = step(
+      GameState.fromLevel({
+        maps: [mapOf("1", ["WWWWW", "W...W", "WWWWW"])],
+        objects: [
+          {
+            type: "player",
+            id: "A",
+            position: { x: 1, y: 1 },
+            orientation: { rotation: 1 },
+          },
+          { type: "box", id: "c", position: { x: 2, y: 1 } },
+        ],
+        conditions: [],
+      }),
+      Direction.North,
+    );
+    expect(positionOf(state, "A")).toEqual({ x: 2, y: 1 });
+    expect(positionOf(state, "c")).toEqual({ x: 3, y: 1 });
   });
 });

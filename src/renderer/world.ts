@@ -315,7 +315,7 @@ export class WorldRenderer {
 
   /** 状态变化后调用，网格位置会平滑过渡到新状态，朝向/镜像同步更新。 */
   sync(state: GameState): void {
-    for (const entity of state.entities) {
+    for (const entity of state.entities.values()) {
       const mesh = this.entityMeshes.get(entity.id);
       const previous = (mesh?.userData.target ?? mesh?.userData.pos) as
         | { x: number; y: number }
