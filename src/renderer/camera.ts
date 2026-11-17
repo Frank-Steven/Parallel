@@ -1,0 +1,198 @@
+import * as THREE from "three";
+import type { Rect } from "./geometry";
+
+/**
+ * 镜头：本质只有一件事——追踪一个矩形，让它合适地位于画面中央。
+ *
+ * 追踪目标是一个每帧求值的矩形提供者（TrackTarget），因此：
+ * - 菜单/关卡适配整张地图：追踪地图边界的矩形；
+ * - 跟随所有角色：追踪所有角色包围盒的矩形；
+ * - 聚焦某个角色附近：追踪以该角色为中心的小矩形；
+ * 三者对镜头而言完全同构，只是矩形来源不同。
+ *
+ * 镜头运动始终缓慢平滑：趋近速度 + 平移/变焦限速（转场时 SceneManager
+ * 会临时调慢，见 ui/scene.ts）。
+ */
+export type TrackTarget = () => Rect;
+
+export interface CameraMotion {
+  /** 趋近速度（指数趋近系数，越大越快） */
+  focusSpeed: number;
+  /** 平移限速（格/秒） */
+  maxPanSpeed: number;
+  /** 变焦限速（半高格/秒） */
+  maxZoomSpeed: number;
+}
+
+export const DEFAULT_MOTION: CameraMotion = { focusSpeed: 3.5, maxPanSpeed: 18, maxZoomSpeed: 14 };
+/** 转场时镜头缓慢运动 */
+export const TRAVEL_MOTION: CameraMotion = { focusSpeed: 2.4, maxPanSpeed: 10, maxZoomSpeed: 8 };
+
+export class Camera {
+  /** 追踪矩形边缘的留白（格） */
+  padding = 1;
+  motion: CameraMotion = { ...DEFAULT_MOTION };
+  /** 当前视野：中心格子坐标 + 半高（格） */
+  private view = { cx: 0, cy: 0, h: 8 };
+  private target: TrackTarget = () => ({ minX: 0, minY: 0, maxX: 10, maxY: 10 });
+
+  /** 更换追踪目标；immediate 立即就位（启动直落用，画面尚未呈现）。 */
+  setTarget(target: TrackTarget, immediate = false, aspect = 1): void {
+    this.target = target;
+    if (immediate) this.view = this.fit(target(), aspect);
+  }
+
+  /** 由追踪矩形计算取景：矩形居中、完整可见（含留白）。 */
+  private fit(target: Rect, aspect: number): { cx: number; cy: number; h: number } {
+    const w = target.maxX - target.minX + 1;
+    const h = target.maxY - target.minY + 1;
+    return {
+      cx: (target.minX + target.maxX) / 2,
+      cy: (target.minY + target.maxY) / 2,
+      h: Math.max(h, w / Math.max(aspect, 1e-4)) / 2 + this.padding,
+    };
+  }
+
+  /** 每帧推进：向目标取景平滑趋近，平移/变焦限速。 */
+  update(dt: number, aspect: number): void {
+    const tv = this.fit(this.target(), aspect);
+    const v = this.view;
+    const k = 1 - Math.exp(-this.motion.focusSpeed * dt);
+    let dcx = (tv.cx - v.cx) * k;
+    let dcy = (tv.cy - v.cy) * k;
+    let dh = (tv.h - v.h) * k;
+    const pan = Math.hypot(dcx, dcy);
+    const maxPan = this.motion.maxPanSpeed * dt;
+    if (pan > maxPan && pan > 0) {
+      dcx *= maxPan / pan;
+      dcy *= maxPan / pan;
+    }
+    const maxZoom = this.motion.maxZoomSpeed * dt;
+    if (Math.abs(dh) > maxZoom) dh = Math.sign(dh) * maxZoom;
+    v.cx += dcx;
+    v.cy += dcy;
+    v.h += dh;
+    if (Math.abs(tv.cx - v.cx) + Math.abs(tv.cy - v.cy) + Math.abs(tv.h - v.h) < 0.001) {
+      Object.assign(v, tv);
+    }
+  }
+
+  /** 当前视野覆盖的世界矩形（黑场遮罩跟随用）。 */
+  viewRect(aspect: number): Rect {
+    const v = this.view;
+    const hw = v.h * aspect;
+    return { minX: v.cx - hw, minY: v.cy - v.h, maxX: v.cx + hw, maxY: v.cy + v.h };
+  }
+
+  /** 把当前取景应用到正交相机。 */
+  applyTo(camera: THREE.OrthographicCamera, aspect: number): void {
+    const v = this.view;
+    camera.position.set(v.cx, 10, v.cy);
+    camera.up.set(0, 0, -1);
+    camera.lookAt(v.cx, 0, v.cy);
+    camera.top = v.h;
+    camera.bottom = -v.h;
+    camera.left = -v.h * aspect;
+    camera.right = v.h * aspect;
+    camera.updateProjectionMatrix();
+  }
+}
+
+/** 视口：镜头在画布上占据的归一化矩形（y 自底向上，与 WebGL 一致）。 */
+export interface ViewportRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+const FULL_VIEWPORT: ViewportRect = { x: 0, y: 0, w: 1, h: 1 };
+
+/**
+ * 镜头组：把若干镜头排列在画布上。当前游戏只有单镜头全屏；
+ * 需要针对角色的分屏视图时，用 arrange 排列多个镜头、各自追踪
+ * 不同的矩形（如各自的玩家包围盒），渲染与投影随之分视口进行。
+ */
+export class CameraRig {
+  private readonly slots: { camera: Camera; three: THREE.OrthographicCamera; viewport: ViewportRect }[] =
+    [];
+
+  constructor() {
+    this.slots.push({ camera: new Camera(), three: new THREE.OrthographicCamera(), viewport: FULL_VIEWPORT });
+  }
+
+  /** 主镜头（单镜头时期的一切操作都落在它上面）。 */
+  get primary(): Camera {
+    return this.slots[0].camera;
+  }
+
+  /** 排列镜头：按给定的视口列表裁增镜头（分屏后手）。 */
+  arrange(viewports: ViewportRect[]): void {
+    while (this.slots.length < viewports.length) {
+      this.slots.push({ camera: new Camera(), three: new THREE.OrthographicCamera(), viewport: FULL_VIEWPORT });
+    }
+    this.slots.length = Math.max(viewports.length, 1);
+    viewports.forEach((viewport, i) => {
+      this.slots[i].viewport = viewport;
+    });
+  }
+
+  /** 每帧推进所有镜头。canvasW/H 为画布像素尺寸。 */
+  update(dt: number, canvasW: number, canvasH: number): void {
+    for (const slot of this.slots) {
+      slot.camera.update(dt, this.aspectOf(slot.viewport, canvasW, canvasH));
+    }
+  }
+
+  /** 逐视口渲染场景。 */
+  render(renderer: THREE.WebGLRenderer, scene: THREE.Scene, canvasW: number, canvasH: number): void {
+    renderer.setScissorTest(this.slots.length > 1);
+    for (const slot of this.slots) {
+      const aspect = this.aspectOf(slot.viewport, canvasW, canvasH);
+      slot.camera.applyTo(slot.three, aspect);
+      const px = this.pixelsOf(slot.viewport, canvasW, canvasH);
+      renderer.setViewport(px.x, px.y, px.w, px.h);
+      renderer.setScissor(px.x, px.y, px.w, px.h);
+      renderer.render(scene, slot.three);
+    }
+  }
+
+  /** 所有镜头视野的并集（黑场遮罩跟随用）。 */
+  viewRect(canvasW: number, canvasH: number): Rect {
+    const rects = this.slots.map((slot) =>
+      slot.camera.viewRect(this.aspectOf(slot.viewport, canvasW, canvasH)),
+    );
+    return rects.reduce((a, b) => ({
+      minX: Math.min(a.minX, b.minX),
+      minY: Math.min(a.minY, b.minY),
+      maxX: Math.max(a.maxX, b.maxX),
+      maxY: Math.max(a.maxY, b.maxY),
+    }));
+  }
+
+  /** 把格子坐标投影为画布内像素坐标（DOM 投影用；slot 默认主镜头）。 */
+  project(position: { x: number; y: number }, canvasW: number, canvasH: number, slotIndex = 0): { x: number; y: number } {
+    const slot = this.slots[Math.min(slotIndex, this.slots.length - 1)];
+    const v = new THREE.Vector3(position.x, 0, position.y).project(slot.three);
+    const px = this.pixelsOf(slot.viewport, canvasW, canvasH);
+    return {
+      x: px.x + ((v.x + 1) / 2) * px.w,
+      // 视口 y 自底向上，屏幕 y 自顶向下
+      y: canvasH - px.y - px.h + ((1 - v.y) / 2) * px.h,
+    };
+  }
+
+  private aspectOf(viewport: ViewportRect, canvasW: number, canvasH: number): number {
+    return (viewport.w * canvasW) / Math.max(viewport.h * canvasH, 1e-4);
+  }
+
+  /** 视口的画布像素矩形（y 自底向上，供 setViewport/setScissor）。 */
+  private pixelsOf(viewport: ViewportRect, canvasW: number, canvasH: number) {
+    return {
+      x: viewport.x * canvasW,
+      y: viewport.y * canvasH,
+      w: viewport.w * canvasW,
+      h: viewport.h * canvasH,
+    };
+  }
+}

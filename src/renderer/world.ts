@@ -2,20 +2,20 @@ import * as THREE from "three";
 import { DIRECTION_DELTAS } from "../core/direction";
 import type { Direction, Orientation, Vec2 } from "../core/direction";
 import type { GameState } from "../core/state";
-
-const COLORS = {
-  background: 0x0b0e1a,
-  floor: 0x161a2e,
-  wall: 0x2a3052,
-  box: 0x8b93b8,
-  flag: 0xf4f1de,
-  eye: 0xf8f8ff,
-  pupil: 0x0b0e1a,
-  players: [0xffd166, 0x64dfdf], // 角色 A / B 的一对互补色，见 docs/vision.md
-};
-
-/** 视野边缘留出的格数 */
-const VIEW_PADDING = 1;
+import { Blackout } from "./blackout";
+import { CameraRig } from "./camera";
+import { Effects } from "./effects";
+import type { Rect } from "./geometry";
+import {
+  BACKGROUND_COLOR,
+  BOX_COLOR,
+  EYE_COLOR,
+  FLAG_COLOR,
+  LAYER,
+  PLAYER_COLORS,
+  PUPIL_COLOR,
+  roundedRectGeometry,
+} from "./theme";
 
 // 运动手感（Q 弹，见 docs/vision.md 角色造型）
 const TWEEN_SPEED = 20; // 位移趋近速度，越大越利落
@@ -34,27 +34,6 @@ const GLANCE_SPAN = 1.6; // 间隔的随机部分
 const GLANCE_FORWARD_CHANCE = 0.35; // 闲置瞥视时正视前方（眼睛回中）的概率
 const SHINE_PERIOD = 3.2; // 镜像反光扫过一遍的时长（秒）
 const SHINE_RANGE = 0.24;
-
-export function roundedRectGeometry(
-  width: number,
-  height: number,
-  corner: number,
-): THREE.ShapeGeometry {
-  const hw = width / 2;
-  const hh = height / 2;
-  const shape = new THREE.Shape();
-  shape.moveTo(-hw + corner, -hh);
-  shape.lineTo(hw - corner, -hh);
-  shape.absarc(hw - corner, -hh + corner, corner, -Math.PI / 2, 0, false);
-  shape.lineTo(hw, hh - corner);
-  shape.absarc(hw - corner, hh - corner, corner, 0, Math.PI / 2, false);
-  shape.lineTo(-hw + corner, hh);
-  shape.absarc(-hw + corner, hh - corner, corner, Math.PI / 2, Math.PI, false);
-  shape.lineTo(-hw, -hh + corner);
-  shape.absarc(-hw + corner, -hh + corner, corner, Math.PI, Math.PI * 1.5, false);
-  shape.closePath();
-  return new THREE.ShapeGeometry(shape);
-}
 
 const PLAYER_BODY_GEOMETRY = roundedRectGeometry(0.72, 0.72, 0.12);
 const EYE_GEOMETRY = new THREE.CircleGeometry(0.085, 20);
@@ -93,89 +72,110 @@ interface PlayerRig {
   blinkT: number;
 }
 
-/** 2D 俯视渲染：正交相机 + 平面图形。常驻实例：角色 A/B 永不销毁，
- *  场景（菜单岛/关卡岛）切换时实体可增删、世界尺寸可换、旗帜按需重建。 */
-export class LevelRenderer {
+/**
+ * 常驻世界渲染器：2D 俯视（正交相机 + 平面图形）。整个游戏只有一个世界，
+ * 场景切换时地形整组换入换出、实体按需增删；角色与镜头常驻。
+ * 镜头追踪与多视口排列见 camera.ts；显示特效见 effects.ts；黑场见 blackout.ts。
+ */
+export class WorldRenderer {
   private readonly renderer: THREE.WebGLRenderer;
-  /** 公开场景以便界面层添加装饰（如菜单选项块），游戏逻辑不要往这里放东西 */
   readonly scene = new THREE.Scene();
-  private readonly camera: THREE.OrthographicCamera;
+  readonly rig = new CameraRig();
+  readonly effects: Effects;
+  readonly blackout: Blackout;
   private readonly entityMeshes = new Map<string, THREE.Object3D>();
   private readonly facingGroups = new Map<string, THREE.Group>();
   private readonly playerRigs = new Map<string, PlayerRig>();
-  /** 角色颜色：按加入顺序分配（A/B 互补色，见 docs/vision.md） */
+  /** 角色颜色：按加入顺序从配色表取（A/B 互补色，见 docs/vision.md） */
   private readonly playerColors = new Map<string, number>();
   /** 目标点圆环组（随场景重建） */
   private flagsGroup: THREE.Group | null = null;
+  private terrain: THREE.Group | null = null;
   private readonly clock = new THREE.Clock();
-  private cols: number;
-  private rows: number;
-  private aspect = 1;
-  /** 摄像机视野：中心格子坐标 + 半高（格）。autoFit 时自动适配整张地图 */
-  private viewCurrent = { cx: 0, cy: 0, h: 8 };
-  private viewTarget = { cx: 0, cy: 0, h: 8 };
-  private autoFit = true;
   private readonly frameListeners = new Set<() => void>();
-  /** 摄像机运动手感：聚焦趋近速度（越大越快）与平移/缩放限速（格/秒）。
-   *  转场时调慢可让镜头始终缓慢运动（见 ui/scene.ts）。 */
-  focusSpeed = 3.5;
-  maxPanSpeed = 18;
-  maxZoomSpeed = 14;
 
-  constructor(container: HTMLElement, cols: number, rows: number) {
-    this.cols = cols;
-    this.rows = rows;
+  constructor(container: HTMLElement) {
     this.renderer = new THREE.WebGLRenderer({ antialias: true });
     this.renderer.setPixelRatio(window.devicePixelRatio);
     container.appendChild(this.renderer.domElement);
 
-    this.scene.background = new THREE.Color(COLORS.background);
-
-    this.camera = new THREE.OrthographicCamera();
-    // 正俯视：x 向右、网格 y 向下，对准地图中心
-    this.camera.position.set(this.cols / 2 - 0.5, 10, this.rows / 2 - 0.5);
-    this.camera.up.set(0, 0, -1);
-    this.camera.lookAt(this.cols / 2 - 0.5, 0, this.rows / 2 - 0.5);
+    this.scene.background = new THREE.Color(BACKGROUND_COLOR);
+    this.blackout = new Blackout(this.scene);
+    this.effects = new Effects({
+      scene: this.scene,
+      entityMaterials: (id) => this.entityMaterials(id),
+      setEntityVisible: (id, visible) => this.setEntityVisible(id, visible),
+    });
 
     const resize = () => {
-      const width = container.clientWidth;
-      const height = container.clientHeight;
-      this.renderer.setSize(width, height);
-      this.aspect = width / height;
-      if (this.autoFit) this.viewTarget = this.fitView();
+      this.renderer.setSize(container.clientWidth, container.clientHeight);
     };
     window.addEventListener("resize", resize);
-    this.viewCurrent = this.viewTarget = this.fitView();
     resize();
 
     this.renderer.setAnimationLoop(() => this.animate());
   }
 
-  /** 切换世界尺寸（进入关卡时换成关卡地图大小，autoFit 据此取景）。 */
-  setWorld(cols: number, rows: number): void {
-    this.cols = cols;
-    this.rows = rows;
-    if (this.autoFit) this.viewTarget = this.fitView();
+  dispose(): void {
+    this.renderer.setAnimationLoop(null);
+    this.frameListeners.clear();
+    this.renderer.dispose();
+    this.renderer.domElement.remove();
   }
 
-  /** 给定地图尺寸的适配取景（纯计算，不改变当前视野）。 */
-  fitFor(cols: number, rows: number): { cx: number; cy: number; h: number } {
-    return {
-      cx: cols / 2 - 0.5,
-      cy: rows / 2 - 0.5,
-      h: (Math.max(rows, cols / this.aspect) + VIEW_PADDING * 2) / 2,
-    };
+  // ---------- 地形与镜头 ----------
+
+  /** 换入新地形（黑场掩护下调用，旧地形整组移除销毁）。 */
+  setTerrain(group: THREE.Group | null): void {
+    if (this.terrain) {
+      this.scene.remove(this.terrain);
+      this.terrain.traverse((obj) => {
+        (obj as THREE.Mesh).geometry?.dispose();
+        ((obj as THREE.Mesh).material as THREE.Material | undefined)?.dispose();
+      });
+    }
+    this.terrain = group;
+    if (group) this.scene.add(group);
   }
+
+  /** 镜头追踪目标（矩形提供者），见 camera.ts。 */
+  setCameraTarget(target: () => Rect, immediate = false): void {
+    this.rig.primary.setTarget(target, immediate, this.aspect());
+  }
+
+  private aspect(): number {
+    const { width, height } = this.renderer.domElement;
+    return width / Math.max(height, 1);
+  }
+
+  /** 把格子坐标投影到屏幕像素坐标（DOM 元素对齐网格用）。 */
+  cellToScreen(position: Vec2): { x: number; y: number } {
+    const canvas = this.renderer.domElement;
+    const rect = canvas.getBoundingClientRect();
+    const point = this.rig.project(position, canvas.width / this.renderer.getPixelRatio(), canvas.height / this.renderer.getPixelRatio());
+    return { x: rect.left + point.x, y: rect.top + point.y };
+  }
+
+  /** 每帧渲染后回调（界面层用它让 DOM 与镜头严格同步）。 */
+  addFrameListener(callback: () => void): void {
+    this.frameListeners.add(callback);
+  }
+
+  removeFrameListener(callback: () => void): void {
+    this.frameListeners.delete(callback);
+  }
+
+  // ---------- 实体 ----------
 
   /** 角色颜色（目标圆环按绑定角色分段用）。 */
   playerColor(id: string): number {
-    return this.playerColors.get(id) ?? COLORS.flag;
+    return this.playerColors.get(id) ?? FLAG_COLOR;
   }
 
-  /** 添加常驻角色（游戏全程不销毁，跨场景连续存在）。 */
+  /** 添加常驻角色（存在则不动，避免可见瞬移）。 */
   addPlayer(id: string, position: Vec2): void {
     if (this.entityMeshes.has(id)) return;
-    const color = COLORS.players[this.playerColors.size % COLORS.players.length];
+    const color = PLAYER_COLORS[this.playerColors.size % PLAYER_COLORS.length];
     this.playerColors.set(id, color);
     // 结构：root 定位/补间 → tilt 放平到地面 → squash 挤压拉伸 → facing 朝向/镜像
     // scale.x = -1 会翻转绕序，角色相关材质都需要双面渲染
@@ -196,9 +196,9 @@ export class LevelRenderer {
     const eyes = new THREE.Group();
     eyes.position.set(0, 0.12, 0.01); // 中间偏上
     for (const side of [-1, 1]) {
-      const white = new THREE.Mesh(EYE_GEOMETRY, doubleSided(COLORS.eye));
+      const white = new THREE.Mesh(EYE_GEOMETRY, doubleSided(EYE_COLOR));
       white.position.set(side * 0.135, 0, 0);
-      const pupil = new THREE.Mesh(PUPIL_GEOMETRY, doubleSided(COLORS.pupil));
+      const pupil = new THREE.Mesh(PUPIL_GEOMETRY, doubleSided(PUPIL_COLOR));
       pupil.position.z = 0.005;
       white.add(pupil);
       eyeWhites.push(white);
@@ -216,8 +216,8 @@ export class LevelRenderer {
     tilt.add(squash);
     const root = new THREE.Group();
     root.add(tilt);
-    // 角色高于黑场遮罩（y=0.04），场景变暗时保持常亮（见 ui/transition.ts）
-    root.position.set(position.x, 0.05, position.y);
+    // 角色高于黑场遮罩，场景变暗时保持常亮（见 blackout.ts）
+    root.position.set(position.x, LAYER.player, position.y);
     root.userData.pos = { x: position.x, y: position.y };
     this.entityMeshes.set(id, root);
     this.facingGroups.set(id, facing);
@@ -239,21 +239,37 @@ export class LevelRenderer {
     this.scene.add(root);
   }
 
+  /** 移除不在保留列表中的角色（场景编制变化时，黑场掩护下调用）。 */
+  removePlayersExcept(keep: ReadonlySet<string>): void {
+    for (const [id, mesh] of this.entityMeshes) {
+      if (!this.playerRigs.has(id) || keep.has(id)) continue;
+      // 角色几何体是共享的模块级常量，不能销毁；只销毁各自的材质
+      this.scene.remove(mesh);
+      mesh.traverse((obj) => {
+        ((obj as THREE.Mesh).material as THREE.Material | undefined)?.dispose?.();
+      });
+      this.entityMeshes.delete(id);
+      this.playerRigs.delete(id);
+      this.facingGroups.delete(id);
+      this.playerColors.delete(id);
+    }
+  }
+
   /** 确保箱子实体存在（不存在则创建在指定格；已存在则不动，避免可见瞬移）。 */
   ensureBox(id: string, position: Vec2): void {
     if (this.entityMeshes.has(id)) return;
     const mesh = new THREE.Mesh(
       new THREE.PlaneGeometry(0.7, 0.7),
-      new THREE.MeshBasicMaterial({ color: COLORS.box, transparent: true }),
+      new THREE.MeshBasicMaterial({ color: BOX_COLOR, transparent: true }),
     );
     mesh.rotation.x = -Math.PI / 2;
-    mesh.position.set(position.x, 0.03, position.y);
+    mesh.position.set(position.x, LAYER.device, position.y);
     mesh.userData.pos = { x: position.x, y: position.y };
     this.entityMeshes.set(id, mesh);
     this.scene.add(mesh);
   }
 
-  /** 移除不在保留列表中的箱子（角色常驻永不移除；黑场掩护下调用）。 */
+  /** 移除不在保留列表中的箱子（角色常驻不由这里移除；黑场掩护下调用）。 */
   removeBoxesExcept(keep: ReadonlySet<string>): void {
     for (const [id, mesh] of this.entityMeshes) {
       if (this.playerRigs.has(id) || keep.has(id)) continue;
@@ -280,39 +296,15 @@ export class LevelRenderer {
       for (let i = 0; i < segments; i++) {
         const arc = new THREE.Mesh(
           new THREE.RingGeometry(0.24, 0.34, 24, 1, Math.PI / 2 - (i + 0.925) * seg, seg * 0.85),
-          new THREE.MeshBasicMaterial({ color: flag.colors[i] ?? COLORS.flag }),
+          new THREE.MeshBasicMaterial({ color: flag.colors[i] ?? FLAG_COLOR }),
         );
         arc.rotation.x = -Math.PI / 2;
-        arc.position.set(flag.position.x, 0.02, flag.position.y);
+        arc.position.set(flag.position.x, LAYER.body, flag.position.y);
         group.add(arc);
       }
     }
     this.flagsGroup = group;
     this.scene.add(group);
-  }
-
-  private fitView(): { cx: number; cy: number; h: number } {
-    // 保证整张地图始终完整可见
-    return this.fitFor(this.cols, this.rows);
-  }
-
-  /**
-   * 摄像机聚焦到某个区域：中心格子坐标 + 视野半高（格），平滑平移/缩放过去。
-   * immediate 立即到位（初始化用）。界面/关卡过渡使用。
-   */
-  focus(center: Vec2, halfHeight: number, immediate = false): void {
-    this.autoFit = false;
-    this.viewTarget = { cx: center.x, cy: center.y, h: halfHeight };
-    if (immediate) {
-      this.viewCurrent = { ...this.viewTarget };
-      // 立即应用相机，使 cellToScreen 在下一帧前即可用（启动直落依赖）
-      this.applyView();
-    }
-  }
-
-  /** 交还镜头控制权：恢复自动适配整张地图（关卡亮起后镜头缓慢就位）。 */
-  releaseView(): void {
-    this.autoFit = true;
   }
 
   /** 显式改变角色的注视方向（移动或挤压时），并重置闲置计时。 */
@@ -363,7 +355,7 @@ export class LevelRenderer {
     if (rig && (dx !== 0 || dy !== 0)) this.setLook(rig, dx, -dy);
   }
 
-  /** 立即把实体放到某格（无补间），用于跨区域瞬移。 */
+  /** 立即把实体放到某格（无补间），用于黑场掩护下的就位。 */
   teleportEntity(id: string, position: Vec2): void {
     const mesh = this.entityMeshes.get(id);
     if (!mesh) return;
@@ -371,17 +363,7 @@ export class LevelRenderer {
     mesh.userData.target = { x: position.x, y: position.y };
   }
 
-  /** 把格子坐标投影到屏幕像素坐标（用于把 DOM 元素对齐到网格）。 */
-  cellToScreen(position: Vec2): { x: number; y: number } {
-    const v = new THREE.Vector3(position.x, 0, position.y).project(this.camera);
-    const rect = this.renderer.domElement.getBoundingClientRect();
-    return {
-      x: rect.left + ((v.x + 1) / 2) * rect.width,
-      y: rect.top + ((1 - v.y) / 2) * rect.height,
-    };
-  }
-
-  /** 实体的所有基础材质（界面层用来做淡入淡出）。 */
+  /** 实体的所有基础材质（特效层做淡入淡出用）。 */
   entityMaterials(id: string): THREE.MeshBasicMaterial[] {
     const mesh = this.entityMeshes.get(id);
     if (!mesh) return [];
@@ -405,54 +387,19 @@ export class LevelRenderer {
     return mesh ? (mesh.userData.pos as Vec2) : undefined;
   }
 
-  /** 每帧渲染后回调（界面层用它让 DOM 与摄像机严格同步）。 */
-  addFrameListener(callback: () => void): void {
-    this.frameListeners.add(callback);
-  }
-
-  removeFrameListener(callback: () => void): void {
-    this.frameListeners.delete(callback);
-  }
-
-  /** 把当前取景应用到相机（animate 每帧调用；focus immediate 时同步调用）。 */
-  private applyView(): void {
-    const v = this.viewCurrent;
-    this.camera.position.set(v.cx, 10, v.cy);
-    this.camera.lookAt(v.cx, 0, v.cy);
-    this.camera.top = v.h;
-    this.camera.bottom = -v.h;
-    this.camera.left = -v.h * this.aspect;
-    this.camera.right = v.h * this.aspect;
-    this.camera.updateProjectionMatrix();
-  }
+  // ---------- 渲染循环 ----------
 
   private animate(): void {
-    const delta = Math.min(this.clock.getDelta(), 0.05);
+    const dt = Math.min(this.clock.getDelta(), 0.05);
     const now = this.clock.elapsedTime;
+    const canvas = this.renderer.domElement;
+    const w = canvas.width / this.renderer.getPixelRatio();
+    const h = canvas.height / this.renderer.getPixelRatio();
 
-    // 摄像机平滑聚焦（平移 + 缩放），位移/缩放速率受限，镜头始终缓慢运动
-    if (this.autoFit) this.viewTarget = this.fitView();
-    const v = this.viewCurrent;
-    const tv = this.viewTarget;
-    const vk = 1 - Math.exp(-this.focusSpeed * delta);
-    let dcx = (tv.cx - v.cx) * vk;
-    let dcy = (tv.cy - v.cy) * vk;
-    let dh = (tv.h - v.h) * vk;
-    const pan = Math.hypot(dcx, dcy);
-    const maxPan = this.maxPanSpeed * delta;
-    if (pan > maxPan && pan > 0) {
-      dcx *= maxPan / pan;
-      dcy *= maxPan / pan;
-    }
-    const maxZoom = this.maxZoomSpeed * delta;
-    if (Math.abs(dh) > maxZoom) dh = Math.sign(dh) * maxZoom;
-    v.cx += dcx;
-    v.cy += dcy;
-    v.h += dh;
-    if (Math.abs(tv.cx - v.cx) + Math.abs(tv.cy - v.cy) + Math.abs(tv.h - v.h) < 0.001) {
-      Object.assign(v, tv);
-    }
-    this.applyView();
+    // 镜头：追踪矩形平滑就位，逐视口渲染
+    this.rig.update(dt, w, h);
+    this.blackout.tick(dt, this.rig.viewRect(w, h));
+    this.effects.tick(dt);
 
     for (const [id, root] of this.entityMeshes) {
       const pos = root.userData.pos as { x: number; y: number };
@@ -461,11 +408,11 @@ export class LevelRenderer {
       let vy = 0;
       if (target) {
         // 帧率无关的指数趋近补间
-        const t = 1 - Math.exp(-TWEEN_SPEED * delta);
+        const t = 1 - Math.exp(-TWEEN_SPEED * dt);
         const nx = pos.x + (target.x - pos.x) * t;
         const ny = pos.y + (target.y - pos.y) * t;
-        vx = (nx - pos.x) / Math.max(delta, 1e-4);
-        vy = (ny - pos.y) / Math.max(delta, 1e-4);
+        vx = (nx - pos.x) / Math.max(dt, 1e-4);
+        vy = (ny - pos.y) / Math.max(dt, 1e-4);
         pos.x = nx;
         pos.y = ny;
       }
@@ -481,7 +428,7 @@ export class LevelRenderer {
       let ox = 0;
       let oy = 0;
       if (rig.squeeze) {
-        rig.squeeze.t += delta / SQUEEZE_DURATION;
+        rig.squeeze.t += dt / SQUEEZE_DURATION;
         if (rig.squeeze.t >= 1) {
           rig.squeeze = null;
         } else {
@@ -524,7 +471,7 @@ export class LevelRenderer {
       }
 
       // 眼睛：缓动到注视方向，瞳孔偏移更多
-      const et = 1 - Math.exp(-EYE_EASE * delta);
+      const et = 1 - Math.exp(-EYE_EASE * dt);
       rig.look.x += (rig.lookTarget.x - rig.look.x) * et;
       rig.look.y += (rig.lookTarget.y - rig.look.y) * et;
       rig.eyes.position.x = rig.look.x * EYE_LOOK_OFFSET;
@@ -540,7 +487,7 @@ export class LevelRenderer {
         rig.nextBlink = now + 2 + Math.random() * 4;
       }
       if (rig.blinkT >= 0) {
-        rig.blinkT += delta / BLINK_DURATION;
+        rig.blinkT += dt / BLINK_DURATION;
         let scaleY = 1;
         if (rig.blinkT >= 1) {
           rig.blinkT = -1;
@@ -556,14 +503,8 @@ export class LevelRenderer {
         rig.shine.position.x = -SHINE_RANGE + phase * SHINE_RANGE * 2;
       }
     }
-    this.renderer.render(this.scene, this.camera);
-    for (const callback of this.frameListeners) callback();
-  }
 
-  dispose(): void {
-    this.renderer.setAnimationLoop(null);
-    this.frameListeners.clear();
-    this.renderer.dispose();
-    this.renderer.domElement.remove();
+    this.rig.render(this.renderer, this.scene, w, h);
+    for (const callback of this.frameListeners) callback();
   }
 }
