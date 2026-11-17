@@ -76,7 +76,7 @@ parallel/
 | --- | --- |
 | `player` | `orientation`（唯一真正生效的类型，见下） |
 | `box`、`flag`、`plate`、`switch`、`key` | 无 |
-| `conveyor`、`elevator` | `entrance`、`exit`（必填，取值 `north`/`south`/`east`/`west`） |
+| `conveyor`、`elevator` | `entrance`、`exit`（必填，取值 `north`/`south`/`east`/`west`，指入口/出口所在的那一侧，如 `{"entrance": "west", "exit": "east"}` 是西进东出） |
 | `door` | `signals`（必填）、`signalMode`、`open`（缺省为关着） |
 | `lamp` | `signals`（必填）、`signalMode` |
 | `portal` | `pair`（配对的另一扇传送门的 id） |
@@ -115,7 +115,7 @@ profile.md 中的动量处理循环在 `core/state.ts` 中实现，`GameState.st
 
 1. **预处理**：动量沿接触链与特殊链条（电梯）传递；
 2. **抵消和仲裁**：反向动量抵消，主动/非主动物体按规则取舍；
-3. **应用动量**：计算末位置、处理落点冲突（含传送带入口优先规则）；
+3. **应用动量**：计算末位置、处理落点冲突（含传送带进入规则：从主入口那一侧进来记为 `passive`，其余方向记为 `insert`，出口那一侧进不去）；
 4. **新动量产生**：传送带上的物体获得出口方向动量。
 
 循环终止条件与文档一致：无动量残留，或状态出现循环（循环状态会被记录，供「构造无限循环」类通关条件判定）。信号在每次进入稳定状态时统一结算。

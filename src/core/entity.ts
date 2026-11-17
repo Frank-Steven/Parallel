@@ -24,6 +24,12 @@ export function isMovableEntity(entity: Entity) {
   return entity.type === "player" || entity.type === "box";
 }
 
+export function isConveyor(
+  entity: Entity,
+): entity is Extract<Entity, { type: "conveyor" }> {
+  return entity.type === "conveyor";
+}
+
 export function canOccupiedCell(entity: Entity): boolean {
   switch (entity.type) {
     case "flag":

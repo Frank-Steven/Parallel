@@ -249,7 +249,7 @@ describe("颜色", () => {
       moveTypePriority("passive"),
     );
     expect(moveTypePriority("passive")).toBeGreaterThan(
-      moveTypePriority("in/out"),
+      moveTypePriority("insert"),
     );
   });
 
@@ -432,7 +432,10 @@ describe("fromLevel", () => {
   it("载入真实的 intro/1 关卡", () => {
     const level = parseLevel(
       JSON.parse(
-        readFileSync(join(import.meta.dirname, "../../levels/intro/1.json"), "utf-8"),
+        readFileSync(
+          join(import.meta.dirname, "../../levels/intro/1.json"),
+          "utf-8",
+        ),
       ),
     );
     const state = GameState.fromLevel(level);
@@ -446,14 +449,14 @@ describe("fromLevel", () => {
 });
 
 describe("传送带", () => {
-  const conveyor = (x: number, y: number): Spec => ({
-    id: "cv",
-    x,
-    y,
-    type: "conveyor",
-    entrance: Direction.West,
-    exit: Direction.East,
-  });
+  /** `entrance` 是入口所在的一侧，`exit` 是出口所在的一侧。 */
+  const conveyor = (
+    x: number,
+    y: number,
+    entrance: Direction,
+    exit: Direction,
+    id = "cv",
+  ): Spec => ({ id, x, y, type: "conveyor", entrance, exit });
 
   it("从关卡载入时把方向名转成 Direction", () => {
     const state = GameState.fromLevel({
@@ -476,11 +479,84 @@ describe("传送带", () => {
     });
   });
 
-  it("角色可以走进传送带所在的格", () => {
+  it("把传送带上的物体从出口方向送出去", () => {
     const state = step(
       make(
         ["WWWWW", "W...W", "WWWWW"],
-        [{ id: "A", x: 1, y: 1 }, conveyor(2, 1)],
+        [
+          conveyor(2, 1, Direction.West, Direction.East),
+          { id: "c", x: 2, y: 1, type: "box" },
+        ],
+      ),
+      Direction.North,
+    );
+    expect(positionOf(state, "c")).toEqual({ x: 3, y: 1 });
+  });
+
+  it("传送带上的动量沿接触链推走前面的箱子", () => {
+    const state = step(
+      make(
+        ["WWWWWW", "W....W", "WWWWWW"],
+        [
+          conveyor(2, 1, Direction.West, Direction.East),
+          { id: "c1", x: 2, y: 1, type: "box" },
+          { id: "c2", x: 3, y: 1, type: "box" },
+        ],
+      ),
+      Direction.North,
+    );
+    expect(positionOf(state, "c1")).toEqual({ x: 3, y: 1 });
+    expect(positionOf(state, "c2")).toEqual({ x: 4, y: 1 });
+  });
+
+  it("传送带上的角色忽略输入，只能被动离开", () => {
+    const state = step(
+      make(
+        ["WWWWW", "W...W", "WWWWW"],
+        [
+          { id: "A", x: 2, y: 1 },
+          conveyor(2, 1, Direction.West, Direction.East),
+        ],
+      ),
+      Direction.North,
+    );
+    expect(positionOf(state, "A")).toEqual({ x: 3, y: 1 });
+  });
+
+  it("主入口方向进来的物体赢得落点冲突", () => {
+    const state = step(
+      make(
+        ["WWWWW", "W...W", "W...W", "WWWWW"],
+        [
+          { id: "A", x: 1, y: 1 }, // 向东，从主入口（西侧）进入
+          {
+            id: "B",
+            x: 2,
+            y: 2,
+            orientation: { rotation: 3, mirrored: false },
+          }, // 向北，侧向进入
+          conveyor(2, 1, Direction.West, Direction.North),
+        ],
+      ),
+      Direction.East,
+    );
+    expect(positionOf(state, "A")).toEqual({ x: 2, y: 1 });
+    expect(positionOf(state, "B")).toEqual({ x: 2, y: 2 });
+  });
+
+  it("侧向进入没有竞争者时也能进传送带", () => {
+    const state = step(
+      make(
+        ["WWWWW", "W...W", "W...W", "WWWWW"],
+        [
+          {
+            id: "A",
+            x: 2,
+            y: 2,
+            orientation: { rotation: 3, mirrored: false },
+          },
+          conveyor(2, 1, Direction.West, Direction.North),
+        ],
       ),
       Direction.East,
     );
@@ -490,11 +566,100 @@ describe("传送带", () => {
   it("传送带上的物体不再接受新动量", () => {
     const state = step(
       make(
+        ["WWWWW", "W...W", "W...W", "WWWWW"],
+        [
+          { id: "A", x: 1, y: 1 },
+          conveyor(2, 1, Direction.West, Direction.North), // 出口朝墙，箱子出不去
+          { id: "c", x: 2, y: 1, type: "box" },
+        ],
+      ),
+      Direction.East,
+    );
+    expect(positionOf(state, "A")).toEqual({ x: 1, y: 1 });
+    expect(positionOf(state, "c")).toEqual({ x: 2, y: 1 });
+  });
+
+  it("装置持续产出的动量被挡住时报告循环", () => {
+    const state = make(
+      ["WWWWW", "W...W", "WWWWW"],
+      [
+        conveyor(2, 1, Direction.West, Direction.North),
+        { id: "c", x: 2, y: 1, type: "box" },
+      ],
+    );
+    const { states, loopFrom } = state.applyMovement(Direction.East);
+    expect(loopFrom).toBe(0);
+    expect(states.length).toBe(1); // 回到旧状态的那一帧不再入列
+  });
+
+  it("没有装置反复产出时不算循环", () => {
+    const state = make(["WWWWW", "W...W", "WWWWW"], [{ id: "A", x: 1, y: 1 }]);
+    expect(state.applyMovement(Direction.West).loopFrom).toBeUndefined();
+  });
+
+  it("走若干帧才进入循环时，loopFrom 指向环的第一帧", () => {
+    const state = make(
+      ["WWWWWWWW", "W......W", "W......W", "WWWWWWWW"],
+      [
+        // 走廊：把箱子往东送两格
+        conveyor(1, 1, Direction.West, Direction.East, "c0"),
+        conveyor(2, 1, Direction.West, Direction.East, "c1"),
+        // 2×2 的环：(3,1) → (4,1) → (4,2) → (3,2) → 回到 (3,1)
+        conveyor(3, 1, Direction.West, Direction.East, "a"),
+        conveyor(4, 1, Direction.West, Direction.South, "b"),
+        conveyor(4, 2, Direction.North, Direction.West, "c"),
+        conveyor(3, 2, Direction.East, Direction.North, "d"),
+        { id: "x", x: 1, y: 1, type: "box" },
+      ],
+    );
+
+    const { states, loopFrom } = state.applyMovement(Direction.North);
+
+    // 第 1 帧还在走廊上,从第 2 帧起进入环
+    expect(states.map((frame) => positionOf(frame, "x"))).toEqual([
+      { x: 2, y: 1 },
+      { x: 3, y: 1 },
+      { x: 4, y: 1 },
+      { x: 4, y: 2 },
+      { x: 3, y: 2 },
+    ]);
+    expect(loopFrom).toBe(1);
+    expect(states.length - loopFrom!).toBe(4); // 环长 4
+  });
+
+  it("绕过一圈回到起点时报告循环，环长为 4", () => {
+    const state = make(
+      ["WWWWW", "W...W", "W...W", "WWWWW"],
+      [
+        // (1,1) → (2,1) → (2,2) → (1,2) → 回到 (1,1)
+        conveyor(1, 1, Direction.West, Direction.East, "a"),
+        conveyor(2, 1, Direction.North, Direction.South, "b"),
+        conveyor(2, 2, Direction.East, Direction.West, "c"),
+        conveyor(1, 2, Direction.South, Direction.North, "d"),
+        { id: "x", x: 1, y: 1, type: "box" },
+      ],
+    );
+
+    const { states, loopFrom } = state.applyMovement(Direction.North);
+
+    expect(states.map((frame) => positionOf(frame, "x"))).toEqual([
+      { x: 2, y: 1 },
+      { x: 2, y: 2 },
+      { x: 1, y: 2 },
+      { x: 1, y: 1 },
+    ]);
+    expect(loopFrom).toBe(0);
+    expect(states.length).toBe(4);
+  });
+
+  it("不能从出口那一侧逆着进入传送带", () => {
+    const state = step(
+      make(
         ["WWWWWW", "W....W", "WWWWWW"],
         [
           { id: "A", x: 1, y: 1 },
-          conveyor(2, 1),
           { id: "c", x: 2, y: 1, type: "box" },
+          conveyor(3, 1, Direction.East, Direction.West), // 出口在西侧，从西边进不去
         ],
       ),
       Direction.East,

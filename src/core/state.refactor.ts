@@ -5,13 +5,15 @@ import {
   DIRECTION_BY_NAME,
   applyOrientation,
   sameCell,
+  opposite,
   step,
   rotateDirectionCW,
   rotateDirectionCCW,
 } from "./direction";
 
-import { Entity, isMovableEntity, canOccupiedCell } from "./entity";
+import { Entity, isMovableEntity, canOccupiedCell, isConveyor } from "./entity";
 import { Momentum, MoveType, moveTypePriority, addMomentum } from "./momentum";
+
 import type {
   LevelData,
   LevelObject,
@@ -34,6 +36,17 @@ export interface Cell {
 
 const cellKey = (cell: Cell): string =>
   `${cell.mapId}|${cell.position.x},${cell.position.y}`;
+
+function stateHash(state: GameState): string {
+  const parts: string[] = [];
+  for (const entity of state.entities.values()) {
+    if (!isMovableEntity(entity)) continue;
+    parts.push(
+      `${entity.id}@${entity.mapId}:${entity.position.x},${entity.position.y}`,
+    );
+  }
+  return parts.join("|");
+}
 
 function normalizeOrientation(spec: OrientationSpec | undefined): Orientation {
   const rotation = (((spec?.rotation ?? 0) % 4) + 4) % 4;
@@ -115,6 +128,10 @@ export class GameState {
     );
   }
 
+  conveyorAt(cell: Cell) {
+    return this.getEntityAt(cell.position, cell.mapId).find(isConveyor);
+  }
+
   isSolved(): boolean {
     return this.conditions.every((condition): boolean => {
       switch (condition.type) {
@@ -145,6 +162,11 @@ export class GameState {
     return false;
   }
 
+  /**
+   * @returns `states`：每轮循环后的帧，不含起始帧，也不含「回到旧状态」的那一帧；
+   * `loopFrom`：出现循环时，环在 `states` 里的起始下标（`states[loopFrom..]` 首尾相接），
+   * 没有循环则为 `undefined`。
+   */
   applyMovement(direction: Direction): {
     states: GameState[];
     loopFrom: number | undefined;
@@ -164,9 +186,22 @@ export class GameState {
       ]),
     );
     const result: GameState[] = [];
+    const seen = new Map<string, number>();
 
     // 动量处理循环
     while (true) {
+      // 新动量产生：传送带上的物体获得指向出口方向的被动动量
+      for (const conveyor of state.entities.values()) {
+        if (!isConveyor(conveyor)) continue;
+        for (const entity of state.getEntityAt(
+          conveyor.position,
+          conveyor.mapId,
+        )) {
+          if (!isMovableEntity(entity)) continue;
+          addMomentum(momentums.get(entity)!, conveyor.exit, "passive");
+        }
+      }
+
       if (
         [...momentums.values()].every(
           (momentum) => momentum.given === undefined && momentum.on.size === 0,
@@ -180,7 +215,26 @@ export class GameState {
           .getEntityAt(entity.position, entity.mapId)
           .some((other) => other.type === "conveyor");
 
-      // 预处理：沿接触链传递起始动量
+      // 预处理：装置产出的动量沿接触链传递
+      const pushNeighbors = (entity: Entity, direction: Direction): void => {
+        for (const neighbor of state.getEntityAt(
+          step(entity.position, direction),
+          entity.mapId,
+        )) {
+          if (!isMovableEntity(neighbor) || !acceptsMomentum(neighbor))
+            continue;
+          addMomentum(momentums.get(neighbor)!, direction, "passive");
+          pushNeighbors(neighbor, direction);
+        }
+      };
+
+      for (const [entity, momentum] of momentums) {
+        for (const [direction] of [...momentum.on]) {
+          pushNeighbors(entity, direction);
+        }
+      }
+
+      // 预处理：玩家输入的动量沿接触链传递
       const passMomentum = (
         momentums: Map<Entity, Momentum>,
         entity: Entity,
@@ -236,17 +290,29 @@ export class GameState {
         momentum: Momentum,
       ): { cell: Cell; type: MoveType } => {
         const [entry] = [...momentum.on];
-        if (momentum.on.size === 1 && entry !== undefined) {
-          const [direction, type] = entry;
-          // 以后要在这里看它前面是不是传送带之类的，然后给它不同的 type，cell 也要算成末位置。
-          return {
-            cell: {
-              mapId: from.mapId,
-              position: step(from.position, direction),
-            },
-            type,
-          };
-        } else return { cell: from, type: "blocked" };
+        if (momentum.on.size !== 1 || entry === undefined) {
+          return { cell: from, type: "blocked" };
+        }
+
+        const [direction, type] = entry;
+        const cell: Cell = {
+          mapId: from.mapId,
+          position: step(from.position, direction),
+        };
+
+        const conveyor = state.conveyorAt(cell);
+        if (!conveyor) return { cell, type };
+
+        if (direction === opposite(conveyor.exit)) {
+          return { cell: from, type: "blocked" };
+        }
+
+        // 进入传送带：从主入口那一侧进来是被动移动，其余方向只是挤进去
+        return {
+          cell,
+          type:
+            direction === opposite(conveyor.entrance) ? "passive" : "insert",
+        };
       };
 
       const final = new Map<Entity, { cell: Cell; type: MoveType }>(
@@ -319,17 +385,18 @@ export class GameState {
             : entity,
         ]),
       );
+      const hash = stateHash(nextState);
+      const loopFrom = seen.get(hash);
+      if (loopFrom !== undefined) return { states: result, loopFrom };
+
       result.push(nextState);
+      seen.set(hash, result.length - 1);
       state = nextState;
 
-      const produced = new Map<Entity, Momentum>(); // 被动动量移动装置待实现
       momentums = new Map(
         [...nextState.entities.values()].map((entity): [Entity, Momentum] => [
           entity,
-          produced.get(entity) ?? {
-            given: undefined,
-            on: new Map<Direction, MoveType>(),
-          },
+          { given: undefined, on: new Map<Direction, MoveType>() },
         ]),
       );
     }

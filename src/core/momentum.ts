@@ -5,7 +5,7 @@ import { Direction } from "./direction";
  *
  * @description
  * 赢面：
- * blocked > operated = pushed > passive > in/out；
+ * blocked > operated = pushed > passive > insert；
  * parabox 特殊处理。
  */
 export type MoveType =
@@ -14,7 +14,7 @@ export type MoveType =
   | "passive"
   | "blocked"
   | "parabox"
-  | "in/out";
+  | "insert";
 
 export function moveTypePriority(type: MoveType) {
   switch (type) {
@@ -25,7 +25,7 @@ export function moveTypePriority(type: MoveType) {
       return 3;
     case "passive":
       return 2;
-    case "in/out":
+    case "insert":
       return 1;
     default:
       return -1;
