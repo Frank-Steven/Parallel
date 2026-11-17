@@ -7,10 +7,10 @@ import { GameState } from "./state";
 import type { LevelData } from "./level";
 
 const intro1: LevelData = parseLevel(
-  JSON.parse(readFileSync(join(import.meta.dirname, "../../levels/intro/1.json"), "utf-8")),
+  JSON.parse(readFileSync(join(import.meta.dirname, "../../levels/1-1.json"), "utf-8")),
 );
 
-describe("intro/1", () => {
+describe("1-1", () => {
   it("两名角色同步移动", () => {
     const state = GameState.fromLevel(intro1).step(Direction.South);
     expect(state.entity("A")?.position).toEqual({ x: 1, y: 2 });
