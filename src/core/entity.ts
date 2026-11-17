@@ -1,4 +1,4 @@
-import type { Vec2, Orientation } from "./direction";
+import type { Direction, Vec2, Orientation } from "./direction";
 
 export interface BaseEntity {
   /** 该实体的 id，需保证所有 id 各不相同 */
@@ -15,7 +15,7 @@ export type Entity =
   | (BaseEntity & { type: "player" })
   | (BaseEntity & { type: "box" })
   | (BaseEntity & { type: "flag" })
-  | (BaseEntity & { type: "conveyor" })
+  | (BaseEntity & { type: "conveyor"; entrance: Direction; exit: Direction })
   | (BaseEntity & { type: "door"; open: boolean });
 
 export type EntityType = Entity["type"];

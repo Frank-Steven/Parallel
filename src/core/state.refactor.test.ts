@@ -1,29 +1,36 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { Direction, IDENTITY_ORIENTATION } from "./direction";
 import type { Orientation } from "./direction";
 import { GameState } from "./state.refactor";
 import { addMomentum, moveTypePriority, type MoveType } from "./momentum";
 import type { Entity } from "./entity";
-import type { WinCondition } from "./level";
+import type { MapData, WinCondition } from "./level";
+import { parseLevel } from "./level";
 
-interface Spec {
+interface BaseSpec {
   id: string;
   x: number;
   y: number;
-  type?: Entity["type"];
   orientation?: Orientation;
-  open?: boolean;
+}
+
+/** 一个实体的简写描述，`type` 缺省为 player。 */
+type Spec =
+  | (BaseSpec & { type?: "player" | "box" | "flag" })
+  | (BaseSpec & { type: "door"; open?: boolean })
+  | (BaseSpec & { type: "conveyor"; entrance: Direction; exit: Direction });
+
+/** 手写地图字面量：宽高由 tiles 推导，与 parseLevel 的做法一致。 */
+function mapOf(id: string, tiles: string[]): MapData {
+  return { id, tiles, width: tiles[0].length, height: tiles.length };
 }
 
 /** 单地图关卡：`tiles` 的字符即格子，实体坐标即格子坐标。 */
 function make(tiles: string[], objects: Spec[]): GameState {
   const state = new GameState();
-  state.maps.set("1", {
-    id: "1",
-    tiles,
-    height: tiles.length,
-    width: tiles[0].length,
-  });
+  state.maps.set("1", mapOf("1", tiles));
   for (const object of objects) {
     state.entities.set(object.id, buildEntity(object));
   }
@@ -37,15 +44,18 @@ function buildEntity(spec: Spec): Entity {
     mapId: "1",
     orientation: spec.orientation ?? IDENTITY_ORIENTATION,
   };
-  const type = spec.type ?? "player";
-  switch (type) {
+  switch (spec.type) {
     case "door":
       return { ...base, type: "door", open: spec.open ?? false };
-    case "player":
-    case "box":
-    case "flag":
     case "conveyor":
-      return { ...base, type };
+      return {
+        ...base,
+        type: "conveyor",
+        entrance: spec.entrance,
+        exit: spec.exit,
+      };
+    default:
+      return { ...base, type: spec.type ?? "player" };
   }
 }
 
@@ -318,5 +328,178 @@ describe("通关条件", () => {
     const after = step(step(state, Direction.East), Direction.East);
     expect(after.conditions).toEqual(state.conditions);
     expect(after.isSolved()).toBe(true);
+  });
+});
+
+describe("fromLevel", () => {
+  it("载入地图、实体与通关条件", () => {
+    const state = GameState.fromLevel({
+      maps: [mapOf("1", ["WWWWW", "W...W", "W...W", "WWWWW"])],
+      objects: [
+        { type: "player", id: "A", position: { x: 1, y: 1 } },
+        { type: "box", id: "c", position: { x: 2, y: 1 } },
+        { type: "flag", id: "f", position: { x: 3, y: 1 } },
+        {
+          type: "door",
+          id: "d",
+          position: { x: 1, y: 2 },
+          signals: ["A"],
+          open: true,
+        },
+      ],
+      conditions: [{ type: "match", player: "A", flag: "f" }],
+    });
+
+    expect([...state.entities.keys()]).toEqual(["A", "c", "f", "d"]);
+    expect(state.entities.get("d")).toEqual({
+      id: "d",
+      type: "door",
+      position: { x: 1, y: 2 },
+      mapId: "1",
+      orientation: IDENTITY_ORIENTATION,
+      open: true,
+    });
+    expect(state.maps.get("1")?.height).toBe(4);
+    expect(state.isSolved()).toBe(false);
+  });
+
+  it("未建模的对象被跳过", () => {
+    const state = GameState.fromLevel({
+      maps: [mapOf("1", ["WWWWW", "W...W", "WWWWW"])],
+      objects: [
+        { type: "player", id: "A", position: { x: 1, y: 1 } },
+        { type: "portal", id: "p1", position: { x: 2, y: 1 }, pair: "p2" },
+        { type: "portal", id: "p2", position: { x: 3, y: 1 }, pair: "p1" },
+      ],
+      conditions: [],
+    });
+    expect([...state.entities.keys()]).toEqual(["A"]);
+  });
+
+  it("未写 map 的对象落在第一张地图", () => {
+    const state = GameState.fromLevel({
+      maps: [
+        mapOf("1", ["WWW", "W.W", "WWW"]),
+        mapOf("2", ["WWWW", "W..W", "WWWW"]),
+      ],
+      objects: [
+        { type: "player", id: "A", position: { x: 1, y: 1 } },
+        { type: "player", id: "B", position: { x: 1, y: 1 }, map: "2" },
+      ],
+      conditions: [],
+    });
+    expect(state.entities.get("A")?.mapId).toBe("1");
+    expect(state.entities.get("B")?.mapId).toBe("2");
+  });
+
+  it("orientation 归一化：rotation 取模、缺省为恒等", () => {
+    const state = GameState.fromLevel({
+      maps: [mapOf("1", ["WWWWW", "W...W", "WWWWW"])],
+      objects: [
+        {
+          type: "player",
+          id: "A",
+          position: { x: 1, y: 1 },
+          orientation: { rotation: 5, mirrored: true },
+        },
+        { type: "player", id: "B", position: { x: 3, y: 1 } },
+      ],
+      conditions: [],
+    });
+    expect(state.entities.get("A")?.orientation).toEqual({
+      rotation: 1,
+      mirrored: true,
+    });
+    expect(state.entities.get("B")?.orientation).toEqual(IDENTITY_ORIENTATION);
+  });
+
+  it("关卡 JSON 经 parseLevel 后可直接载入", () => {
+    const state = GameState.fromLevel(
+      parseLevel({
+        maps: [{ id: "1", tiles: ["WWWWW", "W...W", "WWWWW"] }],
+        objects: [
+          { type: "player", id: "A", position: { x: 1, y: 1 } },
+          { type: "box", id: "c", position: { x: 2, y: 1 } },
+        ],
+        conditions: [],
+      }),
+    );
+    expect(state.maps.get("1")).toMatchObject({ width: 5, height: 3 });
+    const after = step(state, Direction.East);
+    expect(positionOf(after, "c")).toEqual({ x: 3, y: 1 });
+  });
+
+  it("载入真实的 intro/1 关卡", () => {
+    const level = parseLevel(
+      JSON.parse(
+        readFileSync(join(import.meta.dirname, "../../levels/intro/1.json"), "utf-8"),
+      ),
+    );
+    const state = GameState.fromLevel(level);
+    expect([...state.entities.keys()]).toEqual(["A", "B", "a", "b"]);
+
+    const after = step(state, Direction.South);
+    expect(positionOf(after, "A")).toEqual({ x: 1, y: 2 });
+    expect(positionOf(after, "B")).toEqual({ x: 3, y: 2 });
+    expect(after.isSolved()).toBe(false);
+  });
+});
+
+describe("传送带", () => {
+  const conveyor = (x: number, y: number): Spec => ({
+    id: "cv",
+    x,
+    y,
+    type: "conveyor",
+    entrance: Direction.West,
+    exit: Direction.East,
+  });
+
+  it("从关卡载入时把方向名转成 Direction", () => {
+    const state = GameState.fromLevel({
+      maps: [mapOf("1", ["WWWWW", "W...W", "WWWWW"])],
+      objects: [
+        {
+          type: "conveyor",
+          id: "cv",
+          position: { x: 2, y: 1 },
+          entrance: "west",
+          exit: "north",
+        },
+      ],
+      conditions: [],
+    });
+    expect(state.entities.get("cv")).toMatchObject({
+      type: "conveyor",
+      entrance: Direction.West,
+      exit: Direction.North,
+    });
+  });
+
+  it("角色可以走进传送带所在的格", () => {
+    const state = step(
+      make(
+        ["WWWWW", "W...W", "WWWWW"],
+        [{ id: "A", x: 1, y: 1 }, conveyor(2, 1)],
+      ),
+      Direction.East,
+    );
+    expect(positionOf(state, "A")).toEqual({ x: 2, y: 1 });
+  });
+
+  it("传送带上的物体不再接受新动量", () => {
+    const state = step(
+      make(
+        ["WWWWWW", "W....W", "WWWWWW"],
+        [
+          { id: "A", x: 1, y: 1 },
+          conveyor(2, 1),
+          { id: "c", x: 2, y: 1, type: "box" },
+        ],
+      ),
+      Direction.East,
+    );
+    expect(positionOf(state, "A")).toEqual({ x: 1, y: 1 });
+    expect(positionOf(state, "c")).toEqual({ x: 2, y: 1 });
   });
 });

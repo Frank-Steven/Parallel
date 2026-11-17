@@ -12,6 +12,19 @@ export const DIRECTIONS: readonly Direction[] = [
   Direction.East,
 ];
 
+/** 关卡 JSON 里书写方向用的名字，与 `Direction` 一一对应。 */
+export type DirectionName = (typeof DIRECTION_NAMES)[number];
+
+export const DIRECTION_NAMES = ["north", "south", "east", "west"] as const;
+
+/** 方向名 → `Direction`，加载关卡时把 JSON 里的方向转成运行时方向。 */
+export const DIRECTION_BY_NAME: Record<DirectionName, Direction> = {
+  north: Direction.North,
+  south: Direction.South,
+  east: Direction.East,
+  west: Direction.West,
+};
+
 export interface Vec2 {
   x: number;
   y: number;

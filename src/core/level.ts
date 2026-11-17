@@ -1,4 +1,5 @@
-import type { Vec2 } from "./direction";
+import { DIRECTION_BY_NAME } from "./direction";
+import type { DirectionName, Vec2 } from "./direction";
 
 /**
  * 关卡 JSON 的数据结构，格式见 docs/architecture.md 的「关卡格式」一节。
@@ -8,14 +9,16 @@ export interface MapData {
   id: string;
   /** 按行的字符画，W = 墙，. = 空地 */
   tiles: string[];
+  /** 列数，由 `tiles` 推导，不写在 JSON 里 */
+  width: number;
+  /** 行数，由 `tiles` 推导，不写在 JSON 里 */
+  height: number;
 }
 
 /** 信号组合模式：any = 或模式，all = 且模式，见 docs/profile.md 信号系统 */
 export type SignalMode = "any" | "all";
 
 /** 关卡里书写的方向名，与 core/direction.ts 的 `Direction` 一一对应。 */
-export type DirectionName = "north" | "south" | "east" | "west";
-
 /**
  * 朝向/镜像声明：rotation 为顺时针 90° 的次数（0–3），
  * mirrored 为是否沿竖直轴镜像，先旋转后镜像。缺省不旋转不镜像。
@@ -117,10 +120,8 @@ function requirePosition(value: unknown, where: string): Vec2 {
   return { x: value.x, y: value.y };
 }
 
-const DIRECTION_NAMES = new Set<string>(["north", "south", "east", "west"]);
-
 function requireDirectionName(value: unknown, where: string): DirectionName {
-  if (typeof value !== "string" || !DIRECTION_NAMES.has(value)) {
+  if (typeof value !== "string" || !Object.hasOwn(DIRECTION_BY_NAME, value)) {
     fail(`${where} 必须是 north / south / east / west`);
   }
   return value as DirectionName;
@@ -179,7 +180,7 @@ function parseMap(raw: unknown, index: number): MapData {
   if (!tiles.every((row) => row.length === width)) {
     fail(`地图 ${id} 的 tiles 不是等宽字符画`);
   }
-  return { id, tiles };
+  return { id, tiles, width, height: tiles.length };
 }
 
 function parseObject(raw: unknown, index: number): LevelObject {

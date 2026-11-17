@@ -1,6 +1,8 @@
 import {
   Vec2,
   Direction,
+  Orientation,
+  DIRECTION_BY_NAME,
   applyOrientation,
   sameCell,
   step,
@@ -10,21 +12,19 @@ import {
 
 import { Entity, isMovableEntity, canOccupiedCell } from "./entity";
 import { Momentum, MoveType, moveTypePriority, addMomentum } from "./momentum";
-import type { WinCondition } from "./level";
+import type {
+  LevelData,
+  LevelObject,
+  MapData,
+  OrientationSpec,
+  WinCondition,
+} from "./level";
 
 export function entityCell(entity: Entity): Cell {
   return {
     mapId: entity.mapId,
     position: entity.position,
   };
-}
-
-export interface MapData {
-  id: string;
-  /** `W` is wall, `.` is air. */
-  tiles: string[];
-  height: number;
-  width: number;
 }
 
 export interface Cell {
@@ -35,6 +35,50 @@ export interface Cell {
 const cellKey = (cell: Cell): string =>
   `${cell.mapId}|${cell.position.x},${cell.position.y}`;
 
+function normalizeOrientation(spec: OrientationSpec | undefined): Orientation {
+  const rotation = (((spec?.rotation ?? 0) % 4) + 4) % 4;
+  return {
+    rotation: rotation as Orientation["rotation"],
+    mirrored: spec?.mirrored ?? false,
+  };
+}
+
+function buildEntity(
+  object: LevelObject,
+  defaultMap: string,
+): Entity | undefined {
+  const base = {
+    id: object.id,
+    position: object.position,
+    mapId: object.map ?? defaultMap,
+    orientation: normalizeOrientation(object.orientation),
+  };
+  switch (object.type) {
+    case "player":
+    case "box":
+    case "flag":
+      return { ...base, type: object.type };
+    case "conveyor":
+      return {
+        ...base,
+        type: "conveyor",
+        entrance: DIRECTION_BY_NAME[object.entrance],
+        exit: DIRECTION_BY_NAME[object.exit],
+      };
+    case "door":
+      return { ...base, type: "door", open: object.open };
+    case "elevator":
+    case "portal":
+    case "parabox":
+    case "lamp":
+    case "plate":
+    case "switch":
+    case "key":
+    case "keyhole":
+      return undefined;
+  }
+}
+
 export class GameState {
   maps: Map<string, MapData>;
   entities: Map<string, Entity>;
@@ -43,6 +87,23 @@ export class GameState {
   constructor() {
     this.maps = new Map<string, MapData>();
     this.entities = new Map<string, Entity>();
+  }
+
+  /**
+   * 从关卡数据构建初始状态。关卡里尚未建模的对象类型
+   * （`elevator`/`portal`/`parabox`/`lamp`/`plate`/`switch`/`key`/`keyhole`）会被跳过。
+   */
+  static fromLevel(level: LevelData): GameState {
+    const state = new GameState();
+    state.maps = new Map(level.maps.map((map) => [map.id, map]));
+    state.conditions = [...level.conditions];
+
+    const defaultMap = level.maps[0].id;
+    for (const object of level.objects) {
+      const entity = buildEntity(object, defaultMap);
+      if (entity) state.entities.set(entity.id, entity);
+    }
+    return state;
   }
 
   getEntityAt(pos: Vec2, mapId: string): Entity[] {

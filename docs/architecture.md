@@ -66,6 +66,8 @@ parallel/
 }
 ```
 
+地图的 `width`/`height` 不写在 JSON 里，由 `tiles` 的列数/行数推导（`MapData` 上有这两个字段，供核心逻辑做边界判断）。
+
 `objects[].type` 与 profile.md 中的机关一一对应：`player`、`box`、`flag`（目标）、`conveyor`（传送带）、`elevator`（电梯）、`door`、`portal`、`plate`（压力板）、`switch`、`keyhole`、`key`、`lamp`、`parabox`。
 
 每种对象只带自己该有的字段：

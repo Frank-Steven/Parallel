@@ -4,7 +4,15 @@ import { describe, expect, it } from "vitest";
 import { Direction } from "./direction";
 import { parseLevel } from "./level";
 import { GameState } from "./state";
-import type { LevelData } from "./level";
+import type { LevelData, MapData } from "./level";
+
+/** 手写地图字面量时宽高也得给，这里按 tiles 推导，与 parseLevel 的做法一致。 */
+const mapOf = (id: string, tiles: string[]): MapData => ({
+  id,
+  tiles,
+  width: tiles[0].length,
+  height: tiles.length,
+});
 
 const intro1: LevelData = parseLevel(
   JSON.parse(readFileSync(join(import.meta.dirname, "../../levels/intro/1.json"), "utf-8")),
@@ -25,7 +33,7 @@ describe("intro/1", () => {
 
   it("墙只挡住被挡的角色，其他角色照常移动", () => {
     const level: LevelData = {
-      maps: [{ id: "1", tiles: ["WWWW", "W..W", "W.WW", "WWWW"] }],
+      maps: [mapOf("1", ["WWWW", "W..W", "W.WW", "WWWW"])],
       objects: [
         { type: "player", id: "A", position: { x: 1, y: 1 } },
         { type: "player", id: "B", position: { x: 1, y: 2 } },
@@ -48,7 +56,7 @@ describe("intro/1", () => {
 
 describe("箱子", () => {
   const level: LevelData = {
-    maps: [{ id: "1", tiles: ["WWWWW", "W...W", "WWWWW"] }],
+    maps: [mapOf("1", ["WWWWW", "W...W", "WWWWW"])],
     objects: [
       { type: "player", id: "A", position: { x: 1, y: 1 } },
       { type: "box", id: "c", position: { x: 2, y: 1 } },
@@ -71,7 +79,7 @@ describe("箱子", () => {
 
 describe("角色朝向", () => {
   const orientedLevel = (orientation: LevelData["objects"][number]["orientation"]): LevelData => ({
-    maps: [{ id: "1", tiles: ["WWWWW", "W...W", "W...W", "W...W", "WWWWW"] }],
+    maps: [mapOf("1", ["WWWWW", "W...W", "W...W", "W...W", "WWWWW"])],
     objects: [{ type: "player", id: "A", position: { x: 2, y: 2 }, orientation }],
     conditions: [],
   });
@@ -95,7 +103,7 @@ describe("角色朝向", () => {
 
   it("朝向不同的角色对同一输入各走各的方向", () => {
     const level: LevelData = {
-      maps: [{ id: "1", tiles: ["WWWWW", "W...W", "W...W", "W...W", "WWWWW"] }],
+      maps: [mapOf("1", ["WWWWW", "W...W", "W...W", "W...W", "WWWWW"])],
       objects: [
         { type: "player", id: "A", position: { x: 1, y: 2 } },
         { type: "player", id: "B", position: { x: 3, y: 2 }, orientation: { rotation: 2 } },
@@ -109,7 +117,7 @@ describe("角色朝向", () => {
 
   it("朝向不影响推箱子", () => {
     const level: LevelData = {
-      maps: [{ id: "1", tiles: ["WWWWW", "W...W", "WWWWW"] }],
+      maps: [mapOf("1", ["WWWWW", "W...W", "WWWWW"])],
       objects: [
         { type: "player", id: "A", position: { x: 1, y: 1 }, orientation: { rotation: 1 } },
         { type: "box", id: "c", position: { x: 2, y: 1 } },
@@ -126,7 +134,7 @@ describe("角色朝向", () => {
 describe("阻塞传播", () => {
   it("链条末端被挡时整链不动", () => {
     const level: LevelData = {
-      maps: [{ id: "1", tiles: ["WWWWW", "W...W", "WWWWW"] }],
+      maps: [mapOf("1", ["WWWWW", "W...W", "WWWWW"])],
       objects: [
         { type: "player", id: "A", position: { x: 1, y: 1 } },
         { type: "player", id: "B", position: { x: 3, y: 1 } },
