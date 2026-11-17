@@ -37,6 +37,32 @@ export function opposite(direction: Direction): Direction {
   }
 }
 
+export function rotateDirectionCW(direction: Direction): Direction {
+  switch (direction) {
+    case Direction.North:
+      return Direction.East;
+    case Direction.East:
+      return Direction.South;
+    case Direction.South:
+      return Direction.West;
+    case Direction.West:
+      return Direction.North;
+  }
+}
+
+export function rotateDirectionCCW(direction: Direction): Direction {
+  switch (direction) {
+    case Direction.North:
+      return Direction.West;
+    case Direction.West:
+      return Direction.South;
+    case Direction.South:
+      return Direction.East;
+    case Direction.East:
+      return Direction.North;
+  }
+}
+
 export function step(position: Vec2, direction: Direction): Vec2 {
   const delta = DIRECTION_DELTAS[direction];
   return { x: position.x + delta.x, y: position.y + delta.y };
