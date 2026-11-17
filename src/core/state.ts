@@ -22,7 +22,7 @@ export interface Flag {
 /**
  * 游戏状态。不可变：step() 返回新状态。
  * 动量处理循环的四个阶段与 docs/profile.md「动量的应用」一一对应。
- * M0 范围：角色、箱子、墙、目标点；传送带/电梯/信号等在后续里程碑加入。
+ * M0 范围：角色、箱子、墙、目标点；传送带/信号等在后续里程碑加入。
  */
 export class GameState {
   private constructor(

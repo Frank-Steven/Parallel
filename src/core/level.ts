@@ -15,7 +15,6 @@ export type ObjectType =
   | "box"
   | "flag"
   | "conveyor"
-  | "elevator"
   | "door"
   | "portal"
   | "plate"
