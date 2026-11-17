@@ -3,12 +3,15 @@
     {
       "id": "1",
       "tiles": [
-        "WWWWW",
-        "W.W.W",
-        "W.W.W",
-        "W.W.W",
-        "W.W.W",
-        "WWWWW"
+        "WWWWWWWWWWWWW",
+        "W....WWWW.W.W",
+        "W....WWWW...W",
+        "W...........W",
+        "W....WWWW...W",
+        "W....WWWW...W",
+        "W....WWWW...W",
+        "W....WWWW...W",
+        "WWWWWWWWWWWWW"
       ]
     }
   ],
@@ -27,22 +30,49 @@
       "position": {
         "x": 3,
         "y": 1
+      },
+      "orientation": {
+        "mirrored": true
+      }
+    },
+    {
+      "type": "box",
+      "id": "O1",
+      "position": {
+        "x": 2,
+        "y": 3
+      }
+    },
+    {
+      "type": "box",
+      "id": "O2",
+      "position": {
+        "x": 6,
+        "y": 3
+      }
+    },
+    {
+      "type": "box",
+      "id": "O3",
+      "position": {
+        "x": 7,
+        "y": 3
       }
     },
     {
       "type": "flag",
       "id": "a",
       "position": {
-        "x": 1,
-        "y": 4
+        "x": 11,
+        "y": 7
       }
     },
     {
       "type": "flag",
       "id": "b",
       "position": {
-        "x": 3,
-        "y": 4
+        "x": 9,
+        "y": 7
       }
     }
   ],

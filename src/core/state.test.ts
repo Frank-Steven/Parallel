@@ -439,7 +439,15 @@ describe("fromLevel", () => {
       ),
     );
     const state = GameState.fromLevel(level);
-    expect([...state.entities.keys()]).toEqual(["A", "B", "a", "b"]);
+    expect([...state.entities.keys()]).toEqual([
+      "A",
+      "B",
+      "O1",
+      "O2",
+      "O3",
+      "a",
+      "b",
+    ]);
 
     const after = step(state, Direction.South);
     expect(positionOf(after, "A")).toEqual({ x: 1, y: 2 });

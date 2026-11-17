@@ -32,13 +32,13 @@ const IDLE_LOOK_DELAY = 3; // 静止多久后眼睛开始随机游移（秒）
 const GLANCE_MIN = 0.6; // 两次随机瞥视的最短间隔（秒）
 const GLANCE_SPAN = 1.6; // 间隔的随机部分
 const GLANCE_FORWARD_CHANCE = 0.35; // 闲置瞥视时正视前方（眼睛回中）的概率
-const SHINE_PERIOD = 3.2; // 镜像反光扫过一遍的时长（秒）
+const SHINE_PERIOD = 2.6; // 镜像反光扫过一遍的时长（秒）
 const SHINE_RANGE = 0.24;
 
 const PLAYER_BODY_GEOMETRY = roundedRectGeometry(0.72, 0.72, 0.12);
 const EYE_GEOMETRY = new THREE.CircleGeometry(0.085, 20);
 const PUPIL_GEOMETRY = new THREE.CircleGeometry(0.04, 16);
-const SHINE_GEOMETRY = new THREE.PlaneGeometry(0.14, 0.56);
+const SHINE_GEOMETRY = new THREE.PlaneGeometry(0.2, 0.62);
 
 /**
  * 按朝向/镜像设置 facing 组的变换。tilt 组已把 local +x/+y 映射为东/北，
@@ -53,6 +53,7 @@ function setFacing(group: THREE.Group, orientation: Orientation): void {
 /** 角色的动画状态。坐标均在 tilt 系（x 向东、y 向北）。 */
 interface PlayerRig {
   squash: THREE.Group;
+  facing: THREE.Group;
   eyes: THREE.Group;
   eyeWhites: THREE.Mesh[];
   pupils: THREE.Mesh[];
@@ -86,6 +87,8 @@ export class WorldRenderer {
   private readonly entityMeshes = new Map<string, THREE.Object3D>();
   private readonly facingGroups = new Map<string, THREE.Group>();
   private readonly playerRigs = new Map<string, PlayerRig>();
+  /** 各实体当前应用的朝向/镜像（sync/setOrientation 时更新；转场判定角色是否为同一个用） */
+  private readonly orientations = new Map<string, Orientation>();
   /** 角色颜色：按加入顺序从配色表取（A/B 互补色，见 docs/vision.md） */
   private readonly playerColors = new Map<string, number>();
   /** 目标点圆环组（随场景重建） */
@@ -148,6 +151,15 @@ export class WorldRenderer {
     return width / Math.max(height, 1);
   }
 
+  /** 当前镜头视野覆盖的世界矩形（转场时角色退场/进场取画面外位置用）。 */
+  currentViewRect(): Rect {
+    const canvas = this.renderer.domElement;
+    return this.rig.viewRect(
+      canvas.width / this.renderer.getPixelRatio(),
+      canvas.height / this.renderer.getPixelRatio(),
+    );
+  }
+
   /** 把格子坐标投影到屏幕像素坐标（DOM 元素对齐网格用）。 */
   cellToScreen(position: Vec2): { x: number; y: number } {
     const canvas = this.renderer.domElement;
@@ -172,11 +184,12 @@ export class WorldRenderer {
     return this.playerColors.get(id) ?? FLAG_COLOR;
   }
 
-  /** 添加常驻角色（存在则不动，避免可见瞬移）。 */
-  addPlayer(id: string, position: Vec2): void {
+  /** 添加常驻角色（存在则不动，避免可见瞬移）；color 缺省按加入顺序从配色表取。 */
+  addPlayer(id: string, position: Vec2, color?: number): void {
     if (this.entityMeshes.has(id)) return;
-    const color = PLAYER_COLORS[this.playerColors.size % PLAYER_COLORS.length];
-    this.playerColors.set(id, color);
+    const playerColor =
+      color ?? this.playerColors.get(id) ?? PLAYER_COLORS[this.playerColors.size % PLAYER_COLORS.length];
+    this.playerColors.set(id, playerColor);
     // 结构：root 定位/补间 → tilt 放平到地面 → squash 挤压拉伸 → facing 朝向/镜像
     // scale.x = -1 会翻转绕序，角色相关材质都需要双面渲染
     const doubleSided = (c: number, opacity = 1) =>
@@ -186,8 +199,8 @@ export class WorldRenderer {
         transparent: opacity < 1,
         opacity,
       });
-    const body = new THREE.Mesh(PLAYER_BODY_GEOMETRY, doubleSided(color));
-    const shine = new THREE.Mesh(SHINE_GEOMETRY, doubleSided(0xffffff, 0.22));
+    const body = new THREE.Mesh(PLAYER_BODY_GEOMETRY, doubleSided(playerColor));
+    const shine = new THREE.Mesh(SHINE_GEOMETRY, doubleSided(0xffffff, 0.45));
     shine.position.z = 0.006;
     shine.visible = false;
 
@@ -223,6 +236,7 @@ export class WorldRenderer {
     this.facingGroups.set(id, facing);
     this.playerRigs.set(id, {
       squash,
+      facing,
       eyes,
       eyeWhites,
       pupils,
@@ -239,19 +253,49 @@ export class WorldRenderer {
     this.scene.add(root);
   }
 
-  /** 移除不在保留列表中的角色（场景编制变化时，黑场掩护下调用）。 */
+  /** 移除不在保留列表中的角色（启动直落就位用，画面尚未呈现）。 */
   removePlayersExcept(keep: ReadonlySet<string>): void {
-    for (const [id, mesh] of this.entityMeshes) {
-      if (!this.playerRigs.has(id) || keep.has(id)) continue;
-      // 角色几何体是共享的模块级常量，不能销毁；只销毁各自的材质
-      this.scene.remove(mesh);
-      mesh.traverse((obj) => {
-        ((obj as THREE.Mesh).material as THREE.Material | undefined)?.dispose?.();
-      });
-      this.entityMeshes.delete(id);
-      this.playerRigs.delete(id);
-      this.facingGroups.delete(id);
-      this.playerColors.delete(id);
+    for (const id of [...this.entityMeshes.keys()]) {
+      if (this.playerRigs.has(id) && !keep.has(id)) this.removePlayer(id);
+    }
+  }
+
+  /** 立即移除单个角色（角色走出画面后调用；几何体是共享的模块级常量，只销毁材质）。 */
+  removePlayer(id: string): void {
+    const mesh = this.entityMeshes.get(id);
+    if (!mesh || !this.playerRigs.has(id)) return;
+    this.scene.remove(mesh);
+    mesh.traverse((obj) => {
+      ((obj as THREE.Mesh).material as THREE.Material | undefined)?.dispose?.();
+    });
+    this.entityMeshes.delete(id);
+    this.playerRigs.delete(id);
+    this.facingGroups.delete(id);
+    this.playerColors.delete(id);
+    this.orientations.delete(id);
+  }
+
+  /** 实体当前应用的朝向/镜像（未同步过的角色视为不旋转不镜像）。 */
+  orientationOf(id: string): Orientation | undefined {
+    return this.orientations.get(id);
+  }
+
+  /** 应用朝向/镜像：facing 组变换 + 镜像特征（眼睛反色、扫过身体的反光条）。 */
+  setOrientation(id: string, orientation: Orientation): void {
+    this.orientations.set(id, orientation);
+    const facing = this.facingGroups.get(id);
+    if (facing) setFacing(facing, orientation);
+    const rig = this.playerRigs.get(id);
+    if (!rig) return;
+    rig.shine.visible = orientation.mirrored;
+    // 镜像角色是「镜中的另一个角色」：眼睛反色（深色眼白 + 亮色瞳孔）
+    const eyeColor = orientation.mirrored ? PUPIL_COLOR : EYE_COLOR;
+    const pupilColor = orientation.mirrored ? EYE_COLOR : PUPIL_COLOR;
+    for (const white of rig.eyeWhites) {
+      (white.material as THREE.MeshBasicMaterial).color.set(eyeColor);
+    }
+    for (const pupil of rig.pupils) {
+      (pupil.material as THREE.MeshBasicMaterial).color.set(pupilColor);
     }
   }
 
@@ -309,7 +353,10 @@ export class WorldRenderer {
 
   /** 显式改变角色的注视方向（移动或挤压时），并重置闲置计时。 */
   private setLook(rig: PlayerRig, dx: number, dy: number): void {
-    rig.lookTarget = { x: dx, y: dy };
+    const length = Math.hypot(dx, dy);
+    if (length < 1e-6) return;
+    // 只取方向：重置/撤销时位置可能跨多格，不归一化眼睛会飞出身体
+    rig.lookTarget = { x: dx / length, y: dy / length };
     rig.lastLookSet = this.clock.elapsedTime;
   }
 
@@ -321,8 +368,7 @@ export class WorldRenderer {
         | { x: number; y: number }
         | undefined;
       if (mesh) mesh.userData.target = entity.position;
-      const facing = this.facingGroups.get(entity.id);
-      if (facing) setFacing(facing, entity.orientation);
+      this.setOrientation(entity.id, entity.orientation);
       const rig = this.playerRigs.get(entity.id);
       // 眼睛看向实际移动方向并保持
       if (rig && previous) {
@@ -330,7 +376,6 @@ export class WorldRenderer {
         const dy = entity.position.y - previous.y;
         if (dx !== 0 || dy !== 0) this.setLook(rig, dx, -dy);
       }
-      if (rig) rig.shine.visible = entity.type === "player" && entity.orientation.mirrored;
     }
   }
 
@@ -470,15 +515,22 @@ export class WorldRenderer {
         rig.nextGlance = now + GLANCE_MIN + Math.random() * GLANCE_SPAN;
       }
 
-      // 眼睛：缓动到注视方向，瞳孔偏移更多
+      // 眼睛：缓动到注视方向（tilt 系），瞳孔偏移更多
       const et = 1 - Math.exp(-EYE_EASE * dt);
       rig.look.x += (rig.lookTarget.x - rig.look.x) * et;
       rig.look.y += (rig.lookTarget.y - rig.look.y) * et;
-      rig.eyes.position.x = rig.look.x * EYE_LOOK_OFFSET;
-      rig.eyes.position.y = 0.12 + rig.look.y * EYE_LOOK_OFFSET;
+      // 注视方向定义在 tilt 系，而眼睛在 facing 组（带朝向旋转/镜像翻转）内：
+      // 直接写局部坐标会让镜像角色的眼睛偏向与行走方向相反，需变换到 facing 局部系
+      const theta = rig.facing.rotation.z;
+      const cos = Math.cos(theta);
+      const sin = Math.sin(theta);
+      const lookX = rig.facing.scale.x * (rig.look.x * cos + rig.look.y * sin);
+      const lookY = rig.look.y * cos - rig.look.x * sin;
+      rig.eyes.position.x = lookX * EYE_LOOK_OFFSET;
+      rig.eyes.position.y = 0.12 + lookY * EYE_LOOK_OFFSET;
       for (const pupil of rig.pupils) {
-        pupil.position.x = rig.look.x * PUPIL_LOOK_OFFSET;
-        pupil.position.y = rig.look.y * PUPIL_LOOK_OFFSET;
+        pupil.position.x = lookX * PUPIL_LOOK_OFFSET;
+        pupil.position.y = lookY * PUPIL_LOOK_OFFSET;
       }
 
       // 眨眼

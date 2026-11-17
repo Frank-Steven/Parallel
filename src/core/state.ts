@@ -48,7 +48,8 @@ function stateHash(state: GameState): string {
   return parts.join("|");
 }
 
-function normalizeOrientation(spec: OrientationSpec | undefined): Orientation {
+/** 把关卡 JSON 的朝向声明规范化为运行时朝向（rotation 取 0–3，缺省不旋转不镜像）。 */
+export function normalizeOrientation(spec: OrientationSpec | undefined): Orientation {
   const rotation = (((spec?.rotation ?? 0) % 4) + 4) % 4;
   return {
     rotation: rotation as Orientation["rotation"],

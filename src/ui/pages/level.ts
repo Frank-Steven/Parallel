@@ -3,7 +3,7 @@ import { applyOrientation, sameCell } from "../../core/direction";
 import { Direction } from "../../core/direction";
 import type { Vec2 } from "../../core/direction";
 import type { LevelData } from "../../core/level";
-import { GameState } from "../../core/state";
+import { GameState, normalizeOrientation } from "../../core/state";
 import { boundsOfTiles, solidCellsOfTiles } from "../tiles";
 import type { Rect } from "../../renderer/geometry";
 import { makeTerrain } from "../../renderer/theme";
@@ -113,7 +113,7 @@ export class LevelPage extends Page {
     return () => boundsOfTiles(this.tiles);
   }
 
-  /** 关卡玩家编制：出生点即转场站位（单格范围），数量为关卡玩家数。 */
+  /** 关卡玩家编制：出生点即转场站位（单格范围），数量为关卡玩家数；朝向/镜像随关卡数据。 */
   characters(): CharacterSpec[] {
     const interior = this.bounds();
     return this.level.objects
@@ -123,6 +123,7 @@ export class LevelPage extends Page {
         spawn: o.position,
         target: { minX: o.position.x, minY: o.position.y, maxX: o.position.x, maxY: o.position.y },
         region: interior,
+        orientation: normalizeOrientation(o.orientation),
       }));
   }
 

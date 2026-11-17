@@ -122,6 +122,7 @@ export class MainMenuPage extends Page {
 
   onArrive(): void {
     this.kbIndex = null;
+    this.syncKbdMode();
     this.kbContexts = [this.buttons.map((button) => button.kbItem())];
   }
 

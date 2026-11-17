@@ -104,6 +104,19 @@ export abstract class Page implements Scene {
     this.blurKb();
     this.kbIndex = null;
     this.kbContext = 0;
+    this.syncKbdMode();
+  }
+
+  /** 键盘导航模式标记（CSS 借此抑制鼠标 :hover 文字高亮，保证同一时刻只有一个高亮项）。 */
+  protected syncKbdMode(): void {
+    this.layer.classList.toggle("kbd-mode", this.kbIndex !== null);
+  }
+
+  /** 清掉所有项的悬停残留（进入键盘导航时调用：鼠标悬停与键盘焦点不同时存在）。 */
+  private clearMouseHovers(): void {
+    for (const context of this.kbContexts) {
+      for (const item of context) item.leave?.();
+    }
   }
 
   /** 控件挂 DOM 监听用的中断信号（随页面销毁）。 */
@@ -234,16 +247,20 @@ export abstract class Page implements Scene {
     const item = this.currentKbItem();
     item?.el?.classList.add("kb-focus");
     item?.hover();
+    this.syncKbdMode();
   }
 
   private moveKb(delta: number): void {
     const items = this.kbContexts[this.kbContext] ?? [];
     if (items.length === 0) return;
-    this.blurKb();
     if (this.kbIndex === null) {
+      // 首次进入键盘导航：鼠标可能还悬停在某项上（起点不一定是它），
+      // 清掉一切残留悬停，保证同一时刻只有一个高亮项
+      this.clearMouseHovers();
       // 第一次按键：定位到起点（主菜单为记住的位置），不算移动
       this.kbIndex = Math.max(0, Math.min(this.kbStartIndex(), items.length - 1));
     } else {
+      this.blurKb();
       this.kbIndex = (this.kbIndex + delta + items.length) % items.length;
     }
     this.focusKb();
@@ -266,7 +283,9 @@ export abstract class Page implements Scene {
       event.preventDefault();
       const dir = event.shiftKey ? -1 : 1;
       if (contexts.length > 1) {
-        this.blurKb();
+        // 与 moveKb 相同：首次进入键盘导航时清掉鼠标残留的悬停态
+        if (this.kbIndex === null) this.clearMouseHovers();
+        else this.blurKb();
         this.kbContext = (this.kbContext + dir + contexts.length) % contexts.length;
         this.kbIndex = 0;
         this.focusKb();

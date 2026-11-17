@@ -400,6 +400,7 @@ export class SettingsPage extends Page {
     this.blurKb();
     this.kbIndex = null;
     this.kbContext = 0;
+    this.syncKbdMode();
     const sidebarItems: KbItem[] = this.sidebar.map((entry) => entry.block.kbItem());
     const contentItems: KbItem[] = [];
     if (this.subPage === "volume") {

@@ -37,6 +37,12 @@ export class Effects {
     this.flashes.push({ mat, base: mat.color.clone(), t: 0 });
   }
 
+  /** 取消材质上进行中的闪烁（状态刷新覆盖颜色时调用，避免闪烁结束后把颜色恢复成过期状态）。 */
+  cancelFlash(mat: THREE.MeshBasicMaterial): void {
+    const index = this.flashes.findIndex((f) => f.mat === mat);
+    if (index >= 0) this.flashes.splice(index, 1);
+  }
+
   /** 待交互状态：材质在基础色与强调色之间脉冲，直到 stopPulse。 */
   startPulse(mat: THREE.MeshBasicMaterial): void {
     if (this.pulses.some((p) => p.mat === mat)) return;

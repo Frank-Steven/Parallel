@@ -127,6 +127,8 @@ class PlateBlock extends Block {
 
   /** 按下高亮 > 悬停淡高亮 > 当前值常亮 > 组焦点浅高亮 > 普通。 */
   refresh(): void {
+    // 状态覆盖颜色时取消进行中的闪烁，避免闪烁结束把过期颜色写回（残留高亮）
+    this.page.stage.effects.cancelFlash(this.mats.padMat);
     this.mats.padMat.color.copy(
       this.pressed
         ? PLATE_PAD_PRESS

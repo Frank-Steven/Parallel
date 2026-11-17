@@ -119,6 +119,11 @@ export function applyOrientation(orientation: Orientation, direction: Direction)
   return VECTOR_TO_DIRECTION.get(cellKey(v))!;
 }
 
+/** 两个朝向是否完全相同（旋转次数与镜像都一致）。 */
+export function sameOrientation(a: Orientation, b: Orientation): boolean {
+  return a.rotation === b.rotation && a.mirrored === b.mirrored;
+}
+
 /** 组合两个朝向：先应用 a 再应用 b，即 apply(compose(a, b), d) === apply(b, apply(a, d))。 */
 export function composeOrientation(a: Orientation, b: Orientation): Orientation {
   const rotation = (((a.rotation + (a.mirrored ? -b.rotation : b.rotation)) % 4) + 4) % 4;

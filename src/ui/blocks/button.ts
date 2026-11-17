@@ -152,6 +152,9 @@ export class ButtonBlock extends Block {
 
   /** 状态刷新：点亮（带框）> 按下（高亮）> 悬停（淡高亮）> 普通。 */
   refresh(): void {
+    // 状态刷新覆盖颜色：取消进行中的闪烁，否则闪烁结束后会把底色恢复成过期状态
+    // （如点击后转场，resetHover 已刷回正常色，闪烁又把悬停色写回来，造成残留高亮）
+    this.page.stage.effects.cancelFlash(this.mats.bgMat);
     const lit = this.def.lit?.() ?? false;
     this.mats.borderMat.color.copy(lit ? ACCENT : BLOCK_BORDER);
     this.mats.bgMat.color.copy(this.pressed ? PRESS_BG : this.hovered ? HOVER_BG : BLOCK_BG);
@@ -256,6 +259,8 @@ export class SwitchBlock extends Block {
 
   /** 悬停淡高亮 / 按下高亮 / 普通。 */
   private refreshHover(): void {
+    // 同 ButtonBlock.refresh：状态覆盖颜色时取消进行中的闪烁，避免闪烁结束把过期颜色写回
+    this.page.stage.effects.cancelFlash(this.mats.baseMat);
     this.mats.baseMat.color.copy(this.pressed ? PRESS_BG : this.hovered ? HOVER_BG : BLOCK_BG);
   }
 

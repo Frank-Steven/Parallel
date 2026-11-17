@@ -141,6 +141,7 @@ export class SavesPage extends Page {
     this.slotButtons.forEach((button, i) => button.setText(this.slotText(i)));
     for (const button of [...this.slotButtons, this.backButton]) button.refresh();
     this.kbIndex = null;
+    this.syncKbdMode();
     this.kbContexts = [[...this.slotButtons, this.backButton].map((button) => button.kbItem())];
   }
 

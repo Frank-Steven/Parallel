@@ -56,6 +56,9 @@ export interface Scene {
 /** 转场时角色的脚步加快比例（走位不宜拖沓） */
 const TRAVEL_SPEED_SCALE = 0.55;
 
+/** 有新角色进场时，到位后停留片刻亮相（黑场掩护下），再拉远揭示 */
+const ENTRANCE_REVEAL_MS = 700;
+
 export class SceneManager {
   readonly root = document.createElement("div");
   private readonly scenes = new Map<string, Scene>();
@@ -184,21 +187,25 @@ export class SceneManager {
       this.stage.setNoWander(scene.noWanderCells?.() ?? []);
       this.stage.walkToTargets(specs);
       this.stage.whenIdle(() => {
-        // 三、全员到位：镜头转向新岛取景（变焦拉远揭示），黑场同步淡出
-        this.stage.setTraveling(false);
-        this.stage.setBounds(scene.bounds());
-        this.stage.world.setCameraTarget(scene.cameraTarget());
-        scene.layer.classList.remove("hidden");
-        this.stage.world.blackout.set(0, () => {
-          camera.motion = { ...DEFAULT_MOTION };
-          this.stage.setSpeedScale(1);
-          this.stage.setStaticWalls(scene.solidCells());
-          if (scene.gameplay) this.stage.setCharsActive(false);
-          scene.onArrive();
-          this.current = scene;
-          this.transitioning = false;
-          if (from?.ephemeral) this.unregister(from);
-        });
+        // 有新角色进场时停留片刻亮相（角色高于黑场遮罩、常亮可见），再拉远揭示
+        const pause = this.stage.consumeEntrance() ? ENTRANCE_REVEAL_MS : 0;
+        this.later(() => {
+          // 三、全员到位：镜头转向新岛取景（变焦拉远揭示），黑场同步淡出
+          this.stage.setTraveling(false);
+          this.stage.setBounds(scene.bounds());
+          this.stage.world.setCameraTarget(scene.cameraTarget());
+          scene.layer.classList.remove("hidden");
+          this.stage.world.blackout.set(0, () => {
+            camera.motion = { ...DEFAULT_MOTION };
+            this.stage.setSpeedScale(1);
+            this.stage.setStaticWalls(scene.solidCells());
+            if (scene.gameplay) this.stage.setCharsActive(false);
+            scene.onArrive();
+            this.current = scene;
+            this.transitioning = false;
+            if (from?.ephemeral) this.unregister(from);
+          });
+        }, pause);
       });
     });
   }

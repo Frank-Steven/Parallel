@@ -23,6 +23,20 @@
   visibility: visible;
 }
 
+/* 游戏自绘悬停/焦点样式，不使用浏览器默认的焦点框（点击后残留的 outline） */
+.menu-ui button {
+  outline: none;
+}
+
+/* 键盘导航中：鼠标停留不再点亮文字，保证同一时刻只有一个高亮项（见 page.kbd-mode） */
+.page-layer.kbd-mode .menu-option:hover,
+.page-layer.kbd-mode .key-binding:hover:not(:disabled) {
+  color: inherit;
+  text-shadow: none;
+  border-color: #2a3052;
+  box-shadow: none;
+}
+
 .page-layer.hidden {
   opacity: 0;
   visibility: hidden;
@@ -112,7 +126,6 @@
 .menu-option.kb-focus {
   color: #ffd166;
   text-shadow: 0 0 14px rgba(255, 209, 102, 0.55);
-  outline: none;
 }
 
 .menu-hint {
