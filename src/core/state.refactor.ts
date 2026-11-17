@@ -1,35 +1,16 @@
 import {
+  Vec2,
   Direction,
   applyOrientation,
+  sameCell,
   step,
   rotateDirectionCW,
   rotateDirectionCCW,
 } from "./direction";
 
-import type { Vec2, Orientation } from "./direction";
-
-export type EntityType = "player" | "box" | "flag" | "esclator" | "elevator";
-
-export interface Entity {
-  /** 该实体的 id，需保证所有 id 各不相同 */
-  id: string;
-  /** 该实体所在的位置（相对空间） */
-  position: Vec2;
-  /** 该实体所在的空间的 id */
-  mapId: string;
-  /** 朝向/镜像，仅玩家输入按它变换；对箱子的接触传递无影响 */
-  orientation: Orientation;
-  /** 实体的类型 */
-  type: EntityType;
-}
-
-export function isMovableEntity(entity: Entity) {
-  return entity.type === "player" || entity.type === "box";
-}
-
-export function canOccupiedCell(entity: Entity): boolean {
-  return entity.type !== "flag";
-}
+import { Entity, isMovableEntity, canOccupiedCell } from "./entity";
+import { Momentum, MoveType, moveTypePriority, addMomentum } from "./momentum";
+import type { WinCondition } from "./level";
 
 export function entityCell(entity: Entity): Cell {
   return {
@@ -54,62 +35,10 @@ export interface Cell {
 const cellKey = (cell: Cell): string =>
   `${cell.mapId}|${cell.position.x},${cell.position.y}`;
 
-/**
- * 移动的类型，颜色仲裁系统中的颜色
- *
- * @description
- * 赢面：
- * blocked > operated = pushed > passive > in/out；
- * parabox 特殊处理。
- */
-export type MoveType =
-  | "operated"
-  | "pushed"
-  | "passive"
-  | "blocked"
-  | "parabox"
-  | "in/out";
-
-export function moveTypePriority(type: MoveType) {
-  switch (type) {
-    case "blocked":
-      return 4;
-    case "pushed":
-    case "operated":
-      return 3;
-    case "passive":
-      return 2;
-    case "in/out":
-      return 1;
-    default:
-      return -1;
-  }
-}
-
-export interface Momentum {
-  given: Direction | undefined;
-  on: Map<Direction, MoveType>;
-}
-
-export function addMomentum(
-  momentum: Momentum,
-  direction: Direction,
-  type: MoveType,
-): boolean {
-  const current = momentum.on.get(direction);
-  if (
-    current !== undefined &&
-    moveTypePriority(current) >= moveTypePriority(type)
-  ) {
-    return false;
-  }
-  momentum.on.set(direction, type);
-  return true;
-}
-
 export class GameState {
   maps: Map<string, MapData>;
   entities: Map<string, Entity>;
+  conditions: WinCondition[] = [];
 
   constructor() {
     this.maps = new Map<string, MapData>();
@@ -123,6 +52,23 @@ export class GameState {
         entity.position.y === pos.y &&
         entity.mapId === mapId,
     );
+  }
+
+  isSolved(): boolean {
+    return this.conditions.every((condition): boolean => {
+      switch (condition.type) {
+        case "match": {
+          const subject = this.entities.get(condition.player);
+          const flag = this.entities.get(condition.flag);
+          return (
+            subject !== undefined &&
+            flag !== undefined &&
+            subject.mapId === flag.mapId &&
+            sameCell(subject.position, flag.position)
+          );
+        }
+      }
+    });
   }
 
   /**
@@ -171,7 +117,7 @@ export class GameState {
       const acceptsMomentum = (entity: Entity): boolean =>
         !state
           .getEntityAt(entity.position, entity.mapId)
-          .some((other) => other.type === "esclator");
+          .some((other) => other.type === "conveyor");
 
       // 预处理：沿接触链传递起始动量
       const passMomentum = (
@@ -303,6 +249,7 @@ export class GameState {
       // 构建新 state
       const nextState = new GameState();
       nextState.maps = state.maps;
+      nextState.conditions = state.conditions;
       nextState.entities = new Map(
         [...state.entities].map(([id, entity]) => [
           id,

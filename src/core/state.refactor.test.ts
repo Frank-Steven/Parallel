@@ -1,13 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { Direction, IDENTITY_ORIENTATION } from "./direction";
 import type { Orientation } from "./direction";
-import {
-  GameState,
-  addMomentum,
-  moveTypePriority,
-  type Entity,
-  type MoveType,
-} from "./state.refactor";
+import { GameState } from "./state.refactor";
+import { addMomentum, moveTypePriority, type MoveType } from "./momentum";
+import type { Entity } from "./entity";
+import type { WinCondition } from "./level";
 
 interface Spec {
   id: string;
@@ -15,6 +12,7 @@ interface Spec {
   y: number;
   type?: Entity["type"];
   orientation?: Orientation;
+  open?: boolean;
 }
 
 /** 单地图关卡：`tiles` 的字符即格子，实体坐标即格子坐标。 */
@@ -27,15 +25,28 @@ function make(tiles: string[], objects: Spec[]): GameState {
     width: tiles[0].length,
   });
   for (const object of objects) {
-    state.entities.set(object.id, {
-      id: object.id,
-      position: { x: object.x, y: object.y },
-      mapId: "1",
-      orientation: object.orientation ?? IDENTITY_ORIENTATION,
-      type: object.type ?? "player",
-    });
+    state.entities.set(object.id, buildEntity(object));
   }
   return state;
+}
+
+function buildEntity(spec: Spec): Entity {
+  const base = {
+    id: spec.id,
+    position: { x: spec.x, y: spec.y },
+    mapId: "1",
+    orientation: spec.orientation ?? IDENTITY_ORIENTATION,
+  };
+  const type = spec.type ?? "player";
+  switch (type) {
+    case "door":
+      return { ...base, type: "door", open: spec.open ?? false };
+    case "player":
+    case "box":
+    case "flag":
+    case "conveyor":
+      return { ...base, type };
+  }
 }
 
 /** 走一步并取最后一帧。`states` 不含起始帧，没有动量时为空。 */
@@ -138,6 +149,34 @@ describe("阻塞", () => {
     expect(positionOf(state, "f")).toEqual({ x: 2, y: 1 });
   });
 
+  it("关着的门挡住角色", () => {
+    const state = step(
+      make(
+        ["WWWW", "W..W", "WWWW"],
+        [
+          { id: "A", x: 1, y: 1 },
+          { id: "d", x: 2, y: 1, type: "door", open: false },
+        ],
+      ),
+      Direction.East,
+    );
+    expect(positionOf(state, "A")).toEqual({ x: 1, y: 1 });
+  });
+
+  it("开着的门等同空气", () => {
+    const state = step(
+      make(
+        ["WWWW", "W..W", "WWWW"],
+        [
+          { id: "A", x: 1, y: 1 },
+          { id: "d", x: 2, y: 1, type: "door", open: true },
+        ],
+      ),
+      Direction.East,
+    );
+    expect(positionOf(state, "A")).toEqual({ x: 2, y: 1 });
+  });
+
   it("撞墙也会留下一帧，供前端判断挤压", () => {
     const start = make(["WWWW", "W.WW", "WWWW"], [{ id: "A", x: 1, y: 1 }]);
     const { states } = start.applyMovement(Direction.East);
@@ -213,5 +252,71 @@ describe("颜色", () => {
 
     expect(addMomentum(momentum, Direction.East, "passive")).toBe(false);
     expect(momentum.on.get(Direction.East)).toBe("pushed");
+  });
+});
+
+describe("通关条件", () => {
+  const match = (subject: string, flag: string): WinCondition => ({
+    type: "match",
+    player: subject,
+    flag,
+  });
+
+  it("角色站上目标点才通关", () => {
+    const state = make(
+      ["WWWWW", "W...W", "WWWWW"],
+      [
+        { id: "A", x: 1, y: 1 },
+        { id: "f", x: 3, y: 1, type: "flag" },
+      ],
+    );
+    state.conditions = [match("A", "f")];
+    expect(state.isSolved()).toBe(false);
+
+    const after = step(step(state, Direction.East), Direction.East);
+    expect(positionOf(after, "A")).toEqual({ x: 3, y: 1 });
+    expect(after.isSolved()).toBe(true);
+  });
+
+  it("多个条件全部满足才通关", () => {
+    const state = make(
+      ["WWWWW", "W...W", "W...W", "WWWWW"],
+      [
+        { id: "A", x: 1, y: 1 },
+        { id: "f1", x: 2, y: 1, type: "flag" },
+        { id: "B", x: 1, y: 2 },
+        { id: "f2", x: 2, y: 2, type: "flag" },
+      ],
+    );
+    state.conditions = [match("A", "f1"), match("B", "f2")];
+    expect(state.isSolved()).toBe(false);
+    expect(step(state, Direction.East).isSolved()).toBe(true);
+  });
+
+  it("箱子也能作为条件的目标", () => {
+    const state = make(
+      ["WWWWW", "W...W", "WWWWW"],
+      [
+        { id: "A", x: 1, y: 1 },
+        { id: "c", x: 2, y: 1, type: "box" },
+        { id: "f", x: 3, y: 1, type: "flag" },
+      ],
+    );
+    state.conditions = [match("c", "f")];
+    expect(step(state, Direction.East).isSolved()).toBe(true);
+  });
+
+  it("条件在回合之间不会丢", () => {
+    const state = make(
+      ["WWWWW", "W...W", "WWWWW"],
+      [
+        { id: "A", x: 1, y: 1 },
+        { id: "f", x: 3, y: 1, type: "flag" },
+      ],
+    );
+    state.conditions = [match("A", "f")];
+    const after = step(step(state, Direction.East), Direction.East);
+    expect(after.conditions).toEqual(state.conditions);
+    expect(after.isSolved()).toBe(true);
   });
 });
