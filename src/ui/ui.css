@@ -1,4 +1,6 @@
-/* 主菜单与设置：极简线框风格，文字悬浮于场景之上（见 docs/vision.md） */
+/* 界面样式：极简线框风格，文字悬浮于场景之上（见 docs/vision.md）。
+   所有场景（菜单/设置/存档/关卡 HUD）共用；字号随格子大小缩放
+  （--cell 由 SceneManager 逐帧投影时更新）。 */
 
 .menu-ui {
   position: fixed;
@@ -9,83 +11,7 @@
   user-select: none;
 }
 
-.menu-title {
-  position: absolute;
-  top: 10%;
-  width: 100%;
-  text-align: center;
-  font-size: clamp(20px, 5.5vmin, 44px);
-  font-weight: 200;
-  letter-spacing: 0.5em;
-  /* 末字符的字间距会把视觉中心左移半个间距，缩进一半补偿居中 */
-  text-indent: 0.25em;
-}
-
-.menu-subtitle {
-  display: block;
-  margin-top: 10px;
-  font-size: 13px;
-  letter-spacing: 0.6em;
-  text-indent: 0.3em;
-  opacity: 0.45;
-}
-
-.menu-options {
-  position: fixed;
-  inset: 0;
-  pointer-events: none;
-}
-
-/* 选项文字：放在场景中的块内，本身透明无边框；字号随格子大小缩放（--cell 由布局逐帧更新）。
-   点击区覆盖整个块（宽度由投影布局按块宽设置），与其他页面的按钮同一套逻辑。
-   注意侧栏/存档页的标签是 div（不是 button），没有 UA 的居中行为，
-   统一用 flex 双向居中；末字符字间距造成的视觉左偏用左内边距补偿。 */
-.menu-option {
-  position: absolute;
-  transform: translate(-50%, -50%);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  pointer-events: auto;
-  height: calc(var(--cell, 48px) * 0.8);
-  padding: 4px 8px 4px calc(8px + 0.4em);
-  background: transparent;
-  border: none;
-  color: #e8ecff;
-  font-size: clamp(10px, calc(var(--cell, 48px) * 0.32), 18px);
-  font-weight: 300;
-  letter-spacing: 0.4em;
-  white-space: nowrap;
-  cursor: pointer;
-  transition:
-    color 0.15s,
-    text-shadow 0.15s;
-}
-
-/* 隐藏层的控件一律不接收指针事件（双保险：visibility 之外再断掉 hit test） */
-.page-layer.hidden button {
-  pointer-events: none;
-}
-
-.menu-option:hover,
-.menu-option.kb-focus {
-  color: #ffd166;
-  text-shadow: 0 0 14px rgba(255, 209, 102, 0.55);
-  outline: none;
-}
-
-.menu-hint {
-  position: absolute;
-  bottom: 6%;
-  width: 100%;
-  text-align: center;
-  font-size: 12px;
-  letter-spacing: 0.3em;
-  text-indent: 0.15em;
-  opacity: 0.35;
-}
-
-/* 设置场景：页面层与场景内控件（转场时淡出而非突兀消失） */
+/* 场景层：转场时淡出而非突兀消失 */
 .page-layer {
   position: fixed;
   inset: 0;
@@ -106,21 +32,98 @@
     visibility 0s 0.25s;
 }
 
-/* 悬浮在场景格子上的文字标签（字号随格子缩放，与选项文字一致）。
-   居中标签补偿末字符字间距造成的视觉偏移；左对齐标签从格子处起排。 */
-.scene-label {
+/* 隐藏层的控件一律不接收指针事件（双保险：visibility 之外再断掉 hit test） */
+.page-layer.hidden button {
+  pointer-events: none;
+}
+
+/* ---- 文本块：标题 / 普通 / 次要（见 ui/blocks/text.ts） ---- */
+.text-block {
   position: absolute;
   pointer-events: none;
   color: #e8ecff;
-  font-size: clamp(10px, calc(var(--cell, 48px) * 0.32), 15px);
   font-weight: 300;
   letter-spacing: 0.35em;
   white-space: nowrap;
+  overflow: hidden;
+  text-align: center;
 }
 
-.scene-label.align-center {
+.text-title {
+  font-size: clamp(10px, calc(var(--cell, 48px) * 0.5), 40px);
+  font-weight: 200;
+  letter-spacing: 0.5em;
+  /* 末字符的字间距会把视觉中心左移半个间距，缩进一半补偿居中；
+     PARALLEL 以两个 L 结尾、L 右侧留白大，再额外右移补偿字形重心 */
+  text-indent: 0.4em;
+}
+
+.text-normal {
+  font-size: clamp(7px, calc(var(--cell, 48px) * 0.32), 15px);
+}
+
+.text-secondary {
+  font-size: clamp(6px, calc(var(--cell, 48px) * 0.22), 12px);
+  letter-spacing: 0.15em;
+  opacity: 0.45;
+}
+
+/* ---- 按钮块文字（见 ui/blocks/button.ts） ----
+   放在场景中的块内，本身透明无边框；点击区覆盖整个块（块有多大，点哪里都行）。
+   统一用 flex 双向居中；末字符字间距造成的视觉左偏用左内边距补偿。 */
+.menu-option {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: auto;
+  height: calc(var(--cell, 48px) * 0.8);
+  padding: 4px 8px 4px calc(8px + 0.4em);
+  background: transparent;
+  border: none;
+  color: #e8ecff;
+  /* 字号随格子缩放，小窗口下不得溢出块范围（超出裁切） */
+  font-size: clamp(7px, calc(var(--cell, 48px) * 0.3), 18px);
+  overflow: hidden;
+  font-weight: 300;
+  letter-spacing: 0.4em;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    color 0.15s,
+    text-shadow 0.15s;
+}
+
+/* 带次要行的按钮（存档槽：名称 + 进度两行） */
+.menu-option.has-detail {
+  flex-direction: column;
+  height: auto;
+  gap: 2px;
+}
+
+.option-detail {
+  font-size: clamp(6px, calc(var(--cell, 48px) * 0.18), 12px);
+  letter-spacing: 0.1em;
+  opacity: 0.5;
+}
+
+.menu-option:hover,
+.menu-option.kb-focus {
+  color: #ffd166;
+  text-shadow: 0 0 14px rgba(255, 209, 102, 0.55);
+  outline: none;
+}
+
+.menu-hint {
+  position: absolute;
+  bottom: 6%;
+  width: 100%;
   text-align: center;
-  text-indent: 0.175em;
+  font-size: 12px;
+  letter-spacing: 0.3em;
+  text-indent: 0.15em;
+  opacity: 0.35;
 }
 
 /* 覆盖在场景块/踏板/开关上的透明点击区 */
@@ -134,47 +137,7 @@
   pointer-events: auto;
 }
 
-/* 存档选择岛的标题 */
-.load-title {
-  font-size: 18px;
-  letter-spacing: 0.5em;
-  text-indent: 0.25em;
-  opacity: 0.75;
-}
-
-/* 存档槽块上的两行文字（名称 + 关卡/时间） */
-.slot-label {
-  position: absolute;
-  transform: translate(-50%, -50%);
-  pointer-events: none;
-  text-align: center;
-  line-height: 1.6;
-  white-space: nowrap;
-  transition:
-    color 0.15s,
-    text-shadow 0.15s;
-}
-
-.slot-name {
-  font-size: clamp(10px, calc(var(--cell, 48px) * 0.3), 17px);
-  font-weight: 300;
-  letter-spacing: 0.3em;
-  text-indent: 0.15em;
-}
-
-.slot-info {
-  font-size: clamp(8px, calc(var(--cell, 48px) * 0.18), 12px);
-  letter-spacing: 0.1em;
-  text-indent: 0.05em;
-  opacity: 0.5;
-}
-
-.slot-label.kb-focus .slot-name {
-  color: #ffd166;
-  text-shadow: 0 0 14px rgba(255, 209, 102, 0.55);
-}
-
-/* 键位指示：键名外套一个小方块 */
+/* 键位指示：键名外套一个小方块，特殊键用图标表示 */
 .kbd {
   display: inline-block;
   min-width: 1.6em;
@@ -191,20 +154,6 @@
   vertical-align: baseline;
 }
 
-.setting-note {
-  margin-bottom: 14px;
-  font-size: 12px;
-  letter-spacing: 0.15em;
-  opacity: 0.45;
-}
-
-/* 多行说明文字（存档信息），避免长文溢出块 */
-.multiline {
-  white-space: pre-line;
-  text-align: center;
-  line-height: 1.8;
-}
-
 /* 键位绑定按钮：行内小块样式，三态区分（悬停/捕获中/普通） */
 .key-binding {
   position: absolute;
@@ -215,7 +164,9 @@
   border: 1px solid #2a3052;
   border-radius: 6px;
   color: #e8ecff;
-  font-size: 13px;
+  /* 字号随格子缩放，小窗口下不得溢出 */
+  font-size: clamp(7px, calc(var(--cell, 48px) * 0.26), 13px);
+  overflow: hidden;
   font-weight: 300;
   letter-spacing: 0.2em;
   text-indent: 0.1em;

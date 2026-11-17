@@ -1,6 +1,6 @@
 /** 设置与进度的 localStorage 持久化。 */
 
-export const FIRST_LEVEL = "/intro/1.json";
+export const FIRST_LEVEL = "/1-1.json";
 
 /** 可重绑定的动作。方向键永远是移动的备选键，不占用绑定槽。 */
 export type KeyAction =

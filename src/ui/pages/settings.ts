@@ -1,0 +1,502 @@
+import * as THREE from "three";
+import type { Vec2 } from "../../core/direction";
+import { boundsOfTiles, islandTiles, solidCellsOfTiles } from "../tiles";
+import { cellsOfRectSnapped, containsCell, rectAround } from "../../renderer/geometry";
+import type { Rect } from "../../renderer/geometry";
+import { makeTerrain } from "../../renderer/theme";
+import type { CharacterSpec } from "../character";
+import { Page, kbd } from "../page";
+import type { KbItem } from "../page";
+import type { SceneManager } from "../scene";
+import type { Stage } from "../stage";
+import { KEY_ACTION_LABELS, keyName, saveSettings } from "../store";
+import type { KeyAction, Settings } from "../store";
+import { ButtonBlock, SwitchBlock } from "../blocks/button";
+import { ButtonGroup, SliderGroup } from "../blocks/group";
+import { TextBlock } from "../blocks/text";
+
+/**
+ * 设置岛：左侧栏走廊与右侧内容区之间是实墙，互不连通——角色 A 住侧栏区、
+ * B 住内容区（B 的脚步更快），各自区域内的机关由本区角色过去交互。
+ * 设置项用游戏机关呈现：音量是控件组（踏板 + 箱子滑条），开关是 1×1 铡刀。
+ * 页内内容变化不涉及地形，不黑场：旧元素淡出 → 站位冲突的角色让位 →
+ * 新元素淡入。进度管理在存档页，不在设置里。
+ */
+
+type SubPage = "volume" | "display" | "keys";
+
+// 岛屿 16×11：侧栏走廊 x1–5，隔墙 x=6，内容区 x7–14
+const DIVIDER: Rect = { minX: 6, minY: 1, maxX: 6, maxY: 9 };
+
+// 侧栏：按钮居中于宽 5 的走廊，按钮之间没有间隔
+const SIDEBAR_ITEMS: { page: SubPage; label: string; y: number }[] = [
+  { page: "volume", label: "音量", y: 4 },
+  { page: "display", label: "画面", y: 5 },
+  { page: "keys", label: "键位", y: 6 },
+];
+const SIDEBAR_BACK_Y = 7;
+const sidebarRect = (y: number): Rect => ({ minX: 2, minY: y, maxX: 4, maxY: y });
+
+// 内容区：设置项文字左对齐于同一列，控件右对齐于同一列（右缘 x13；
+// x14 整列留作推箱通道——箱子在右缘时角色要站到它右侧才能往左推）
+const VOLUME_ROWS: { key: keyof Settings["volumes"]; label: string; y: number }[] = [
+  { key: "music", label: "音乐", y: 2 },
+  { key: "sfx", label: "音效", y: 5 },
+  { key: "ui", label: "界面", y: 8 },
+];
+const PLATE_XS = [8, 9, 10, 11, 12, 13]; // 0/20/40/60/80/100，右对齐
+const SWITCH_CELL: Vec2 = { x: 13, y: 5 };
+const CONTENT_LABEL_X = 7.4;
+
+const SPECS: CharacterSpec[] = [
+  {
+    id: "A",
+    spawn: { x: 1, y: 9 },
+    target: { minX: 1, minY: 8, maxX: 5, maxY: 9 },
+    region: { minX: 1, minY: 8, maxX: 5, maxY: 9 },
+  },
+  {
+    id: "B",
+    spawn: { x: 12, y: 9 },
+    target: { minX: 7, minY: 9, maxX: 14, maxY: 9 },
+    region: { minX: 7, minY: 9, maxX: 14, maxY: 9 },
+    // 设置岛的 B 脚步更快
+    stepInterval: 145,
+  },
+];
+
+export class SettingsPage extends Page {
+  private readonly tiles: string[];
+  private readonly sidebar: { block: ButtonBlock; page: SubPage | "back" }[];
+  private readonly sidebarGroup = new ButtonGroup(this);
+  private readonly sliders: Record<keyof Settings["volumes"], SliderGroup>;
+  private readonly switchBlock: SwitchBlock;
+  private readonly subRoots: Record<SubPage, HTMLElement>;
+  private subPage: SubPage = "volume";
+  private pageBusy = false;
+  private readonly keyRows: { action: KeyAction; button: HTMLButtonElement }[] = [];
+  private capturing: KeyAction | null = null;
+  /** 各子页面的文本/设置器占据的格子（内容切换前角色要提前避开） */
+  private readonly subTextCells: Record<SubPage, Vec2[]> = { volume: [], display: [], keys: [] };
+  /** 构造期：当前在为哪个子页面摆放文本块 */
+  private building: SubPage | null = null;
+
+  /** 文本块登记覆盖范围（基类登记 + 按子页面归档）。 */
+  override registerTextRect(rect: Rect): void {
+    super.registerTextRect(rect);
+    if (this.building) this.subTextCells[this.building].push(...cellsOfRectSnapped(rect));
+  }
+
+  constructor(stage: Stage, manager: SceneManager) {
+    super(stage, manager, "settings");
+    this.tiles = islandTiles(16, 11, (x, y) => {
+      if (containsCell(DIVIDER, { x, y })) return true;
+      return [...SIDEBAR_ITEMS.map((i) => i.y), SIDEBAR_BACK_Y].some((row) =>
+        containsCell(sidebarRect(row), { x, y }),
+      );
+    });
+
+    // 侧栏：页面块（点亮 = 当前页）
+    const sidebarEntries: { page: SubPage | "back"; label: string; y: number }[] = [
+      ...SIDEBAR_ITEMS,
+      { page: "back", label: "返回", y: SIDEBAR_BACK_Y },
+    ];
+    this.sidebar = sidebarEntries.map((entry) => ({
+      page: entry.page,
+      block: new ButtonBlock(this, {
+        id: `sidebar:${entry.page}`,
+        rect: sidebarRect(entry.y),
+        text: entry.label,
+        group: this.sidebarGroup,
+        lit: () => entry.page === this.subPage,
+        action: () => this.clickSidebar(entry.page),
+      }),
+    }));
+
+    // 音量页：标签 + 踏板滑条组（箱子由角色推动）
+    this.building = "volume";
+    const volumeRoot = this.pageDiv();
+    this.sliders = Object.fromEntries(
+      VOLUME_ROWS.map((row) => {
+        // 标签放在踏板行的上方、与踏板左缘对齐
+        new TextBlock(
+          this,
+          `volume-label:${row.key}`,
+          { minX: PLATE_XS[0] - 0.4, minY: row.y - 0.72, maxX: PLATE_XS[PLATE_XS.length - 1], maxY: row.y - 0.72 },
+          row.label,
+          "secondary",
+          "left",
+          volumeRoot,
+        );
+        const group = new SliderGroup(
+          this,
+          {
+            id: `volume:${row.key}`,
+            row: row.y,
+            xs: PLATE_XS,
+            boxId: `vol-${row.key}`,
+            value: () => Math.round(this.settings.volumes[row.key] / 20),
+            onChange: (index) => {
+              this.settings.volumes[row.key] = index * 20;
+              saveSettings(this.settings);
+            },
+          },
+          volumeRoot,
+        );
+        return [row.key, group];
+      }),
+    ) as Record<keyof Settings["volumes"], SliderGroup>;
+
+    // 画面页：全屏开关（1×1 铡刀，任意方向推动都切换）
+    this.building = "display";
+    const displayRoot = this.pageDiv();
+    new TextBlock(
+      this,
+      "display-label",
+      { minX: CONTENT_LABEL_X, minY: SWITCH_CELL.y, maxX: SWITCH_CELL.x, maxY: SWITCH_CELL.y },
+      "全屏",
+      "normal",
+      "left",
+      displayRoot,
+    );
+    this.switchBlock = new SwitchBlock(
+      this,
+      "fullscreen",
+      SWITCH_CELL,
+      () => this.settings.fullscreen,
+      () => this.applyFullscreen(),
+      displayRoot,
+    );
+
+    // 键位页：动作与绑定的列表（点击或确认后按新键绑定，方向键是移动的备选）
+    this.building = "keys";
+    const keysRoot = this.pageDiv();
+    new TextBlock(
+      this,
+      "keys-note",
+      { minX: 7, minY: 1, maxX: 14, maxY: 1 },
+      "点击后按新键绑定 · 方向键始终是移动备选",
+      "secondary",
+      "center",
+      keysRoot,
+    );
+    const { signal } = this.abort;
+    (Object.keys(KEY_ACTION_LABELS) as KeyAction[]).forEach((action, i) => {
+      const y = 2 + i * 0.85;
+      new TextBlock(
+        this,
+        `key-label:${action}`,
+        { minX: CONTENT_LABEL_X, minY: y, maxX: 12, maxY: y },
+        KEY_ACTION_LABELS[action],
+        "normal",
+        "left",
+        keysRoot,
+      );
+      const button = document.createElement("button");
+      button.className = "key-binding";
+      button.textContent = keyName(this.settings.keymap[action]);
+      button.addEventListener(
+        "click",
+        () => {
+          if (this.active() && !this.pageBusy) this.captureKey(action);
+        },
+        { signal },
+      );
+      keysRoot.appendChild(button);
+      this.project(button, { x: 13.2, y }, 1.8, "center");
+      this.keyRows.push({ action, button });
+      // 键位设置器也是文字区：角色要提前避开
+      this.subTextCells.keys.push(...cellsOfRectSnapped({ minX: 12.3, minY: y, maxX: 14.1, maxY: y }));
+    });
+    this.building = null;
+    this.subRoots = { volume: volumeRoot, display: displayRoot, keys: keysRoot };
+
+    // 系统级退出全屏（如按 Esc）时回同步开关状态
+    document.addEventListener(
+      "fullscreenchange",
+      () => {
+        this.settings.fullscreen = !!document.fullscreenElement;
+        saveSettings(this.settings);
+        this.switchBlock.refresh();
+      },
+      { signal: this.abort.signal },
+    );
+
+    const km = this.settings.keymap;
+    this.addHint([
+      kbd(keyName("tab")),
+      " 切换区域 · ",
+      kbd(keyName(km.up)),
+      kbd(keyName(km.down)),
+      " 选择 · ",
+      kbd(keyName(km.left)),
+      kbd(keyName(km.right)),
+      " 调整 · ",
+      kbd(keyName(km.confirm)),
+      " 确认 · ",
+      kbd(keyName(km.back)),
+      " 返回",
+    ]);
+  }
+
+  protected busy(): boolean {
+    return this.pageBusy;
+  }
+
+  private pageDiv(): HTMLElement {
+    const div = document.createElement("div");
+    div.className = "page-layer hidden";
+    this.layer.appendChild(div);
+    return div;
+  }
+
+  cameraTarget() {
+    return () => boundsOfTiles(this.tiles);
+  }
+
+  characters(): CharacterSpec[] {
+    return SPECS;
+  }
+
+  bounds(): Rect {
+    return boundsOfTiles(this.tiles);
+  }
+
+  solidCells() {
+    return solidCellsOfTiles(this.tiles);
+  }
+
+  terrain(): THREE.Group {
+    const group = makeTerrain(this.tiles);
+    for (const entry of this.sidebar) group.add(entry.block.object);
+    for (const group_ of Object.values(this.sliders)) {
+      for (const block of group_.blocks) group.add(block.object);
+    }
+    group.add(this.switchBlock.object);
+    return group;
+  }
+
+  /** 黑场盖满后换入本岛：音量箱就位（位置即当前值），应用当前页面状态。 */
+  onSwapIn(stage: Stage): void {
+    stage.world.setFlags([]);
+    const keep = new Set<string>();
+    for (const row of VOLUME_ROWS) {
+      const boxId = `vol-${row.key}`;
+      const pos = stage.boxCell(boxId) ?? {
+        x: PLATE_XS[Math.round(this.settings.volumes[row.key] / 20)],
+        y: row.y,
+      };
+      stage.trackBox(boxId, pos);
+      stage.world.ensureBox(boxId, pos);
+      keep.add(boxId);
+    }
+    stage.world.removeBoxesExcept(keep);
+    for (const slider of Object.values(this.sliders)) slider.refresh();
+    this.applyPage(this.subPage, true);
+  }
+
+  /** 闲置游走不停留的格子：当前子页面的文本/设置器 + 踏板行（可行走但不停留）。 */
+  override noWanderCells(): Vec2[] {
+    return [
+      ...this.subTextCells[this.subPage],
+      ...VOLUME_ROWS.flatMap((row) => PLATE_XS.map((x) => ({ x, y: row.y }))),
+    ];
+  }
+
+  onArrive(): void {
+    this.switchBlock.refresh();
+    this.kbIndex = null;
+    this.refreshKb();
+  }
+
+  onDepart(): void {
+    this.clearPending();
+    this.resetControlHovers();
+  }
+
+  // ---------- 子页面切换（岛内容变化，不黑场） ----------
+
+  /** 各子页面的实心机关格（内容变化时角色需要让位的格子）。 */
+  private pageSolidCells(page: SubPage): Vec2[] {
+    if (page === "display") return [SWITCH_CELL];
+    if (page === "volume") {
+      return VOLUME_ROWS.map(
+        (row) =>
+          this.stage.boxCell(`vol-${row.key}`) ?? {
+            x: PLATE_XS[Math.round(this.settings.volumes[row.key] / 20)],
+            y: row.y,
+          },
+      );
+    }
+    return [];
+  }
+
+  /** 子页面的淡入淡出目标：音量页包含踏板与箱子，画面页是开关。 */
+  private pageFadeTargets(page: SubPage): { objects: THREE.Object3D[]; entityIds: string[] } {
+    if (page === "volume") {
+      const objects = Object.values(this.sliders).flatMap((slider) =>
+        slider.fadeTargets().objects,
+      );
+      return { objects, entityIds: VOLUME_ROWS.map((row) => `vol-${row.key}`) };
+    }
+    if (page === "display") return { objects: [this.switchBlock.object], entityIds: [] };
+    return { objects: [], entityIds: [] };
+  }
+
+  /** 应用子页面障碍（实心机关 + 箱子是否为障碍）。 */
+  private applyPageObstacles(page: SubPage): void {
+    this.stage.setDynamicWalls(page === "display" ? [SWITCH_CELL] : []);
+    this.stage.setBoxesActive(page === "volume");
+  }
+
+  /** 立即切到某子页面（转场到达用，岛屿刚亮起，不做内容动画）。 */
+  private applyPage(page: SubPage, instant: boolean): void {
+    this.subPage = page;
+    this.applyPageObstacles(page);
+    for (const p of ["volume", "display", "keys"] as const) {
+      const visible = p === page;
+      this.subRoots[p].classList.toggle("hidden", !visible);
+      if (instant) {
+        this.stage.effects.setFadeNow(this.pageFadeTargets(p).objects, visible ? 1 : 0);
+        for (const row of VOLUME_ROWS) {
+          this.stage.world.setEntityVisible(`vol-${row.key}`, page === "volume");
+        }
+      }
+    }
+    for (const entry of this.sidebar) entry.block.refresh();
+  }
+
+  /**
+   * 子页面切换（不涉及地形，不黑场）：旧元素淡出 → 站位冲突的角色
+   * 移动到安全位置让位（含新页面的文本/设置器格子，提前避开文字）→
+   * 应用新障碍 → 新元素淡入。
+   */
+  private changeSubPage(page: SubPage): void {
+    if (page === this.subPage || this.pageBusy) return;
+    this.pageBusy = true;
+    this.clearPending();
+    this.resetControlHovers();
+    const oldPage = this.subPage;
+    this.subPage = page;
+    for (const entry of this.sidebar) entry.block.refresh();
+    this.subRoots[oldPage].classList.add("hidden");
+    // 淡出与让位同时开始，都完成后新元素淡入
+    const ready = this.afterAll(2, () => {
+      this.applyPageObstacles(page);
+      this.stage.setNoWander(this.noWanderCells());
+      this.subRoots[page].classList.remove("hidden");
+      this.refreshKb();
+      this.stage.effects.fade(this.pageFadeTargets(page), 1, () => {
+        this.pageBusy = false;
+      });
+    });
+    this.stage.effects.fade(this.pageFadeTargets(oldPage), 0, ready);
+    const incoming = [...this.pageSolidCells(page), ...this.subTextCells[page]];
+    this.stage.evacuate(new Set(incoming.map((c) => `${c.x},${c.y}`)));
+    this.stage.whenIdle(ready);
+  }
+
+  private refreshKb(): void {
+    this.blurKb();
+    this.kbIndex = null;
+    this.kbContext = 0;
+    const sidebarItems: KbItem[] = this.sidebar.map((entry) => entry.block.kbItem());
+    const contentItems: KbItem[] = [];
+    if (this.subPage === "volume") {
+      for (const key of ["music", "sfx", "ui"] as const) contentItems.push(this.sliders[key].kbItem());
+    } else if (this.subPage === "display") {
+      contentItems.push(this.switchBlock.kbItem());
+    } else {
+      for (const [rowIndex, row] of this.keyRows.entries()) {
+        contentItems.push({
+          hover: () => {
+            row.button.classList.add("kb-focus");
+            this.stage.walkAround(rectAround({ x: 13, y: Math.round(2 + rowIndex * 0.85) }, 0));
+          },
+          leave: () => row.button.classList.remove("kb-focus"),
+          click: () => this.captureKey(row.action),
+        });
+      }
+    }
+    // 两个键盘上下文：Tab 在侧栏与内容区之间切换（见 page.kbNavigate）
+    this.kbContexts = [sidebarItems, contentItems];
+  }
+
+  private clickSidebar(page: SubPage | "back"): void {
+    if (page === "back") {
+      this.manager.goTo("menu");
+    } else if (page !== this.subPage) {
+      this.changeSubPage(page);
+    }
+  }
+
+  /** 离开子页面/转场时丢弃排队的推箱与目标样式。 */
+  private clearPending(): void {
+    this.stage.clearJobs();
+    this.sidebarGroup.clearPending();
+    for (const slider of Object.values(this.sliders)) slider.clearPending();
+  }
+
+  /** 层隐藏时指针可能收不到 mouseleave：统一恢复悬停/按下态。 */
+  private resetControlHovers(): void {
+    for (const entry of this.sidebar) entry.block.resetHover();
+    for (const slider of Object.values(this.sliders)) {
+      slider.resetHovers();
+      slider.refresh();
+    }
+    this.switchBlock.resetHover();
+  }
+
+  /** 全屏在角色挤压开关后生效（乐观更新；系统级退出由 fullscreenchange 回同步）。 */
+  private applyFullscreen(): void {
+    const target = !document.fullscreenElement;
+    this.settings.fullscreen = target;
+    saveSettings(this.settings);
+    if (target) void document.documentElement.requestFullscreen().catch(() => {});
+    else void document.exitFullscreen().catch(() => {});
+  }
+
+  // ---------- 键位捕获 ----------
+
+  private captureKey(action: KeyAction): void {
+    if (this.capturing) return;
+    this.capturing = action;
+    for (const row of this.keyRows) {
+      const active = row.action === action;
+      row.button.classList.toggle("capturing", active);
+      row.button.disabled = !active;
+      if (active) row.button.textContent = "按键…";
+    }
+  }
+
+  private finishCapture(key: string | null): void {
+    const action = this.capturing;
+    this.capturing = null;
+    if (action && key) {
+      this.settings.keymap[action] = key;
+      saveSettings(this.settings);
+    }
+    for (const row of this.keyRows) {
+      row.button.classList.remove("capturing");
+      row.button.disabled = false;
+      row.button.textContent = keyName(this.settings.keymap[row.action]);
+    }
+  }
+
+  onKey(event: KeyboardEvent): void {
+    const key = event.key.toLowerCase();
+    // 键位捕获中：下一次按键成为新绑定（Escape 取消）
+    if (this.capturing) {
+      event.preventDefault();
+      this.finishCapture(event.key === "Escape" ? null : key);
+      return;
+    }
+    // Escape 始终是返回（如同方向键始终是移动备选）
+    if (event.key === "Escape" || key === this.settings.keymap.back.toLowerCase()) {
+      const back = this.sidebar.find((entry) => entry.page === "back");
+      back?.block.click();
+      return;
+    }
+    this.kbNavigate(event);
+  }
+}

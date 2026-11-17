@@ -1,63 +1,49 @@
-import * as THREE from "three";
 import type { Vec2 } from "../core/direction";
-import { loadLevel } from "../core/level";
 import type { LevelData } from "../core/level";
-import { Stage } from "./stage";
-import type { Region } from "./stage";
-import { DEFAULT_STEP_INTERVALS } from "./stage";
-import { loadSettings, recordLevelStarted } from "./store";
-import type { KeyAction, Settings } from "./store";
+import { loadLevel } from "../core/level";
+import { TRAVEL_MOTION, DEFAULT_MOTION } from "../renderer/camera";
+import type { TrackTarget } from "../renderer/camera";
+import type { Rect } from "../renderer/geometry";
+import type { Stage } from "./stage";
+import type { CharacterSpec } from "./character";
+import { recordLevelStarted } from "./store";
 
 /**
- * 场景与场景管理器：主菜单/设置/存档/关卡都是「场景」——一座岛（地形 +
- * 实心格）+ 一层 DOM + 输入处理。任何 tiles 变化的切换（菜单↔菜单、
- * 菜单↔关卡、关卡↔关卡）统一走 SceneManager.go 的同一套转场：
- * 黑场淡入（角色在遮罩之上保持常亮）→ 旧岛隐去、新岛在原地就位 →
- * 角色在黑场中走位到新站位（范围而非点）→ 全员到位后黑场淡出、
- * 新场景亮起。角色常驻同一舞台，永不瞬移、不凭空消失或出现。
+ * 场景与场景管理器：主菜单/设置/存档/关卡都是「场景」——一座岛（字符画
+ * 地形 + 实心格）+ 一层 DOM + 角色编制 + 镜头追踪目标。任何 tiles 变化
+ * 的切换（菜单↔菜单、菜单↔关卡、关卡↔关卡）统一走 SceneManager.go 的
+ * 同一套变焦转场：
+ * 一、变焦拉近——镜头从整岛取景收到角色们的包围盒上（角色是画面唯一
+ *   的线索），世界同时淡入黑场；
+ * 二、黑场盖满——旧岛撤下、新岛原地就位（交换不可见），角色在黑场中
+ *   走位到新站位（转场中无遮拦：边界不构成阻挡，位置始终连续）；
+ * 三、全员到位——镜头转向新岛的取景矩形（变焦拉远揭示新岛），黑场同步
+ *   淡出，场景亮起。
+ * 角色常驻同一舞台，永不瞬移、不凭空消失或出现。
  */
-
-/** 键盘/悬停统一的可操作项。 */
-export interface KbItem {
-  hover(): void;
-  click(): void;
-  left?(): void;
-  right?(): void;
-  el?: HTMLElement;
-}
-
-/** 需要投影到格子的 DOM 元素。 */
-export interface Projected {
-  el: HTMLElement;
-  cell: Vec2;
-  /** 宽度（格），0 = 自适应 */
-  w: number;
-  align: "center" | "right" | "left";
-}
-
 export interface Scene {
   readonly name: string;
-  /** DOM 层（page-layer），转场时随黑场隐藏/显示 */
+  /** DOM 层，转场时随黑场隐藏/显示 */
   readonly layer: HTMLElement;
-  /** 初始落点（仅启动直落用，画面尚未呈现） */
-  readonly spawns: [Vec2, Vec2];
-  /** 转场站位：两个角色各自的目标区域（是范围而非点，走到最近格即可） */
-  readonly targets: [Region, Region];
-  /** 闲置游走的活动范围 */
-  readonly regions: [Region, Region];
-  /** 转场时镜头聚焦（中心格子 + 视野半高） */
-  readonly view: { center: Vec2; h: number };
+  /** 镜头默认追踪目标（矩形提供者；菜单/关卡均为整岛适配） */
+  cameraTarget(): TrackTarget;
+  /** 角色编制：常驻角色的 id、出生点、转场站位范围与游走范围（1 个或更多） */
+  characters(): CharacterSpec[];
+  /** 场景边界（之外一律阻挡；转场走位中豁免，见 Stage.setTraveling） */
+  bounds(): Rect;
+  /** 实心格（地形 + 实心块），场景亮起后设防 */
+  solidCells(): Vec2[];
+  /** 闲置游走不停留的格子（文本块覆盖范围等），换入后生效 */
+  noWanderCells?(): Vec2[];
+  /** 地形分组（每次换入前建造，黑场掩护下整组换上） */
+  terrain(): import("three").Group;
   /** 玩法场景（关卡）：到达后角色由游戏规则驱动，舞台游走/交互停摆 */
   readonly gameplay?: boolean;
   /** 临时场景（关卡）：离开后销毁 */
   readonly ephemeral?: boolean;
-  /** 实心格（周界围墙 + 岛上实心块），随场景设防/撤防 */
-  solidCells(): Vec2[];
-  /** 地形分组（建造一次，同址重叠，随场景显隐） */
-  terrain(): THREE.Group;
   /** 转场开始（黑场开始淡入）时收尾：清悬停、丢排队请求等 */
   onDepart?(): void;
-  /** 黑场盖满、旧岛隐去后：换上本场景的实体/世界尺寸/机关状态 */
+  /** 黑场盖满、旧岛撤下后：换上本场景的实体/机关状态 */
   onSwapIn(stage: Stage): void;
   /** 黑场淡出完成、场景亮起后：装配键盘导航等 */
   onArrive(): void;
@@ -73,7 +59,6 @@ const TRAVEL_SPEED_SCALE = 0.55;
 export class SceneManager {
   readonly root = document.createElement("div");
   private readonly scenes = new Map<string, Scene>();
-  private readonly terrainGroups = new Map<string, THREE.Group>();
   private current: Scene | null = null;
   private transitioning = false;
   private readonly timeouts = new Set<number>();
@@ -81,7 +66,7 @@ export class SceneManager {
   constructor(
     container: HTMLElement,
     readonly stage: Stage,
-    /** 关卡场景工厂（由 main.ts 注入，避免与 scenes/levelScene.ts 循环引用） */
+    /** 关卡场景工厂（由 main.ts 注入，避免与 pages/level.ts 循环引用） */
     private readonly createLevelScene: (
       level: LevelData,
       url: string,
@@ -92,14 +77,20 @@ export class SceneManager {
     this.root.className = "menu-ui";
     container.appendChild(this.root);
     window.addEventListener("keydown", (event) => {
+      // 游戏接管一切 DOM 键盘操作（滚动/焦点跳转等默认行为一律拦截；
+      // 浏览器级快捷键如刷新/开发者工具不受影响）
+      event.preventDefault();
       if (!this.transitioning) this.current?.onKey?.(event);
     });
-    // DOM 逐帧跟随摄像机投影；场景内文字随格子大小缩放
-    this.stage.view.addFrameListener(() => {
-      const a = this.stage.cellToScreen({ x: 0, y: 0 });
-      const b = this.stage.cellToScreen({ x: 1, y: 0 });
+    // DOM 逐帧跟随镜头投影；场景内文字随格子大小缩放。
+    // 所有可见层都投影：转场中新层在镜头变焦就位前已显示，投影不能落下。
+    this.stage.world.addFrameListener(() => {
+      const a = this.stage.world.cellToScreen({ x: 0, y: 0 });
+      const b = this.stage.world.cellToScreen({ x: 1, y: 0 });
       this.root.style.setProperty("--cell", `${b.x - a.x}px`);
-      this.current?.layout();
+      for (const scene of this.scenes.values()) {
+        if (!scene.layer.classList.contains("hidden")) scene.layout();
+      }
     });
   }
 
@@ -130,25 +121,13 @@ export class SceneManager {
     }, 2500);
   }
 
-  /** 登记场景：地形分组加入舞台（隐去），实心格登记为撤防。 */
   register(scene: Scene): void {
     this.scenes.set(scene.name, scene);
-    const group = scene.terrain();
-    group.visible = false;
-    this.terrainGroups.set(scene.name, group);
-    this.stage.scene.add(group);
-    this.stage.registerIsland(scene.name, scene.solidCells(), true);
     this.root.appendChild(scene.layer);
   }
 
   private unregister(scene: Scene): void {
     this.scenes.delete(scene.name);
-    const group = this.terrainGroups.get(scene.name);
-    if (group) {
-      this.stage.scene.remove(group);
-      this.terrainGroups.delete(scene.name);
-    }
-    this.stage.unregisterIsland(scene.name);
     scene.layer.remove();
     scene.dispose?.();
   }
@@ -156,12 +135,15 @@ export class SceneManager {
   /** 启动直落（无转场，画面尚未呈现；开发深链用）。 */
   start(name: string): void {
     const scene = this.scenes.get(name)!;
-    for (const [island, group] of this.terrainGroups) group.visible = island === name;
-    this.stage.setIslandOpen(name, false);
-    this.stage.placeChars(scene.spawns, scene.regions);
-    this.stage.view.focus(scene.view.center, scene.view.h, true);
-    this.stage.setStepIntervals(...DEFAULT_STEP_INTERVALS);
+    const specs = scene.characters();
+    this.stage.setBounds(scene.bounds());
+    this.stage.clearWalls();
+    this.stage.setStaticWalls(scene.solidCells());
+    this.stage.placeCharacters(specs);
+    this.stage.world.setTerrain(scene.terrain());
+    this.stage.world.setCameraTarget(scene.cameraTarget(), true);
     scene.onSwapIn(this.stage);
+    this.stage.setNoWander(scene.noWanderCells?.() ?? []);
     if (scene.gameplay) this.stage.setCharsActive(false);
     scene.layer.classList.remove("hidden");
     scene.onArrive();
@@ -169,8 +151,9 @@ export class SceneManager {
   }
 
   /**
-   * 全局唯一的场景切换（任何 tiles 变化都走这里）：黑场淡入 → 旧岛隐去、
-   * 新岛原地就位 → 角色走位到新站位 → 全员到位后黑场淡出、场景亮起。
+   * 全局唯一的场景切换（任何 tiles 变化都走这里）：变焦拉近收到角色们
+   * 身上 + 黑场淡入 → 黑场中换岛、角色走位到新站位 → 变焦拉远揭示新岛 +
+   * 黑场淡出。
    */
   go(scene: Scene): void {
     if (this.transitioning || this.current === scene) return;
@@ -178,38 +161,39 @@ export class SceneManager {
     const from = this.current;
     this.transitioning = true;
     from?.onDepart?.();
+    // 清理未完成的交互与排队任务（onCancel 平息控件的目标样式）
+    this.stage.cancelInteraction();
+    this.stage.clearJobs();
     // 角色在黑场中走位：舞台角色逻辑恢复（关卡内它处于停摆状态）
     this.stage.setCharsActive(true);
-    // 镜头缓慢滑向新取景
-    const view = this.stage.view;
-    view.focusSpeed = 2.4;
-    view.maxPanSpeed = 10;
-    view.maxZoomSpeed = 8;
+    const camera = this.stage.world.rig.primary;
+    camera.motion = { ...TRAVEL_MOTION };
     this.stage.setSpeedScale(TRAVEL_SPEED_SCALE);
+    // 转场走位无遮拦：旧岛已撤、新岛未亮起，边界不构成阻挡
+    this.stage.setTraveling(true);
+    // 一、变焦拉近：镜头收到角色们的包围盒上，世界同时淡入黑场
+    this.stage.world.setCameraTarget(() => this.stage.charactersRect());
     from?.layer.classList.add("hidden");
-    view.focus(scene.view.center, scene.view.h);
-    this.stage.setBlackout(1, () => {
-      // 彻底黑场后换岛：旧岛隐去、新岛就位（仍罩在黑场下，交换不可见）
-      for (const [island, group] of this.terrainGroups) group.visible = island === scene.name;
-      this.stage.openAllIslands();
-      // 场景机关状态复位，由新场景按需设置
-      this.stage.setPageWalls([]);
-      this.stage.setBoxesActive(false);
-      this.stage.setNoWander([]);
-      // 脚步间隔恢复默认，场景可在 onSwapIn 里覆盖（如设置岛的 B 更快）
-      this.stage.setStepIntervals(...DEFAULT_STEP_INTERVALS);
+    this.stage.world.blackout.set(1, () => {
+      // 二、彻底黑场后换岛：旧岛撤下、新岛就位（交换不可见），角色走位
+      this.stage.world.setTerrain(scene.terrain());
+      this.stage.clearWalls();
+      const specs = scene.characters();
+      this.stage.ensureCharacters(specs);
       scene.onSwapIn(this.stage);
-      this.stage.walkToRegions(scene.targets, scene.regions);
+      this.stage.setNoWander(scene.noWanderCells?.() ?? []);
+      this.stage.walkToTargets(specs);
       this.stage.whenIdle(() => {
-        // 全员到位后新岛才亮起出现
-        this.stage.setBlackout(0, () => {
+        // 三、全员到位：镜头转向新岛取景（变焦拉远揭示），黑场同步淡出
+        this.stage.setTraveling(false);
+        this.stage.setBounds(scene.bounds());
+        this.stage.world.setCameraTarget(scene.cameraTarget());
+        scene.layer.classList.remove("hidden");
+        this.stage.world.blackout.set(0, () => {
+          camera.motion = { ...DEFAULT_MOTION };
           this.stage.setSpeedScale(1);
-          view.focusSpeed = 3.5;
-          view.maxPanSpeed = 18;
-          view.maxZoomSpeed = 14;
-          this.stage.setIslandOpen(scene.name, false);
+          this.stage.setStaticWalls(scene.solidCells());
           if (scene.gameplay) this.stage.setCharsActive(false);
-          scene.layer.classList.remove("hidden");
           scene.onArrive();
           this.current = scene;
           this.transitioning = false;
@@ -238,176 +222,5 @@ export class SceneManager {
       return;
     }
     this.go(this.createLevelScene(level, url, this.stage, this));
-  }
-}
-
-/** 键位指示的小方块（HUD、菜单提示里框住键名）。 */
-export function kbd(label: string): HTMLElement {
-  const el = document.createElement("kbd");
-  el.className = "kbd";
-  el.textContent = label;
-  return el;
-}
-
-/** 场景基类：DOM 工具（标签/点击区/投影布局）与键盘导航。 */
-export abstract class UiScene implements Scene {
-  readonly layer = document.createElement("div");
-  protected readonly projected: Projected[] = [];
-  protected kbItems: KbItem[] = [];
-  protected kbIndex: number | null = null;
-  protected settings: Settings = loadSettings();
-  protected readonly abort = new AbortController();
-  private readonly timeouts = new Set<number>();
-
-  constructor(
-    protected readonly stage: Stage,
-    protected readonly manager: SceneManager,
-    readonly name: string,
-  ) {
-    this.layer.className = "page-layer hidden";
-  }
-
-  abstract readonly spawns: [Vec2, Vec2];
-  abstract readonly targets: [Region, Region];
-  abstract readonly regions: [Region, Region];
-  abstract readonly view: { center: Vec2; h: number };
-  abstract solidCells(): Vec2[];
-  abstract terrain(): THREE.Group;
-  abstract onSwapIn(stage: Stage): void;
-  abstract onArrive(): void;
-
-  /** 场景内的忙状态（如设置页内容切换中），阻断悬停/点击但不等于转场。 */
-  protected busy(): boolean {
-    return false;
-  }
-
-  dispose(): void {
-    this.abort.abort();
-    for (const id of this.timeouts) window.clearTimeout(id);
-  }
-
-  protected later(fn: () => void, ms: number): void {
-    const id = window.setTimeout(() => {
-      this.timeouts.delete(id);
-      fn();
-    }, ms);
-    this.timeouts.add(id);
-  }
-
-  /** 两个前置条件都完成后再执行（淡出完成 + 角色让位完成）。 */
-  protected afterAll(count: number, then: () => void): () => void {
-    let done = 0;
-    return () => {
-      if (++done === count) then();
-    };
-  }
-
-  protected label(
-    text: string,
-    cell: Vec2,
-    align: "center" | "right" | "left",
-    parent: HTMLElement = this.layer,
-  ): HTMLElement {
-    const el = document.createElement("div");
-    el.className = `scene-label align-${align}`;
-    el.textContent = text;
-    parent.appendChild(el);
-    this.projected.push({ el, cell, w: 0, align });
-    return el;
-  }
-
-  /** 覆盖在场景块/踏板/开关上的透明点击区（转场/忙时不响应）。 */
-  protected catcher(
-    cell: Vec2,
-    w: number,
-    handlers: { hover: () => void; click: () => void; leave?: () => void },
-    parent: HTMLElement = this.layer,
-  ): HTMLButtonElement {
-    const button = document.createElement("button");
-    button.className = "cell-catcher";
-    const { signal } = this.abort;
-    button.addEventListener(
-      "mouseenter",
-      () => {
-        if (!this.manager.locked() && !this.busy()) handlers.hover();
-      },
-      { signal },
-    );
-    button.addEventListener("mouseleave", () => handlers.leave?.(), { signal });
-    button.addEventListener(
-      "click",
-      () => {
-        if (!this.manager.locked() && !this.busy()) handlers.click();
-      },
-      { signal },
-    );
-    parent.appendChild(button);
-    this.projected.push({ el: button, cell, w, align: "center" });
-    return button;
-  }
-
-  /** DOM 逐帧跟随摄像机投影（仅活跃场景被管理器调用）。 */
-  layout(): void {
-    const a = this.stage.cellToScreen({ x: 0, y: 0 });
-    const b = this.stage.cellToScreen({ x: 1, y: 0 });
-    const cellPx = b.x - a.x;
-    for (const p of this.projected) {
-      const screen = this.stage.cellToScreen(p.cell);
-      p.el.style.left = `${screen.x}px`;
-      p.el.style.top = `${screen.y}px`;
-      if (p.w > 0) p.el.style.width = `${p.w * cellPx}px`;
-      p.el.style.transform =
-        p.align === "right"
-          ? "translate(-105%, -50%)"
-          : p.align === "left"
-            ? "translate(5%, -50%)"
-            : "translate(-50%, -50%)";
-    }
-  }
-
-  /** 键盘导航起点（主菜单覆盖为记住的最后悬停位置）。 */
-  protected kbStartIndex(): number {
-    return 0;
-  }
-
-  /** 键盘导航：上下移动、左右调整、确认点击；返回 true = 已处理。 */
-  protected kbNavigate(event: KeyboardEvent): boolean {
-    const key = event.key.toLowerCase();
-    const km = this.settings.keymap;
-    const is = (action: KeyAction): boolean => key === km[action].toLowerCase();
-    const items = this.kbItems;
-    if (items.length === 0) return false;
-    const delta =
-      key === "arrowup" || is("up") ? -1 : key === "arrowdown" || is("down") ? 1 : 0;
-    if (delta !== 0) {
-      event.preventDefault();
-      if (this.kbIndex === null) {
-        // 第一次按键：定位到起点（主菜单为记住的位置），不算移动
-        this.kbIndex = this.kbStartIndex();
-      } else {
-        this.kbIndex = (this.kbIndex + delta + items.length) % items.length;
-      }
-      items.forEach((item, i) => item.el?.classList.toggle("kb-focus", i === this.kbIndex));
-      items[this.kbIndex].hover();
-      return true;
-    }
-    if (this.kbIndex === null) return false;
-    const item = items[this.kbIndex];
-    if (key === "arrowleft" || is("left")) {
-      event.preventDefault();
-      item.left?.();
-      return true;
-    }
-    if (key === "arrowright" || is("right")) {
-      event.preventDefault();
-      item.right?.();
-      return true;
-    }
-    if (is("confirm") || event.key === "Enter") {
-      event.preventDefault();
-      item.click();
-      return true;
-    }
-    return false;
   }
 }
