@@ -27,6 +27,13 @@ export function isMovableEntity(entity: Entity) {
   return entity.type === "player" || entity.type === "box";
 }
 
+export function entityCell(entity: Entity): Cell {
+  return {
+    mapId: entity.mapId,
+    position: entity.position,
+  };
+}
+
 export interface MapData {
   id: string;
   /** `W` is wall, `.` is air. */
@@ -43,17 +50,57 @@ export interface Cell {
 const cellKey = (cell: Cell): string =>
   `${cell.mapId}|${cell.position.x},${cell.position.y}`;
 
-export enum MoveType {
-  Operated,
-  Pushed,
-  Passive,
-  Blocked,
-  Parabox,
+/**
+ * 移动的类型，颜色仲裁系统中的颜色
+ *
+ * @description
+ * 赢面：
+ * blocked > operated = pushed > passive > in/out；
+ * parabox 特殊处理。
+ */
+export type MoveType =
+  | "operated"
+  | "pushed"
+  | "passive"
+  | "blocked"
+  | "parabox"
+  | "in/out";
+
+export function moveTypePriority(type: MoveType) {
+  switch (type) {
+    case "blocked":
+      return 4;
+    case "pushed":
+    case "operated":
+      return 3;
+    case "passive":
+      return 2;
+    case "in/out":
+      return 1;
+    default:
+      return -1;
+  }
 }
 
 export interface Momentum {
   given: Direction | undefined;
-  on: Set<Direction>;
+  on: Map<Direction, MoveType>;
+}
+
+export function addMomentum(
+  momentum: Momentum,
+  direction: Direction,
+  type: MoveType,
+): boolean {
+  const current = momentum.on.get(direction);
+  if (
+    current !== undefined &&
+    moveTypePriority(current) >= moveTypePriority(type)
+  ) {
+    return false;
+  }
+  momentum.on.set(direction, type);
+  return true;
 }
 
 export class GameState {
@@ -101,7 +148,7 @@ export class GameState {
             entity.type === "player"
               ? applyOrientation(entity.orientation, direction)
               : undefined,
-          on: new Set<Direction>(),
+          on: new Map<Direction, MoveType>(),
         },
       ]),
     );
@@ -117,28 +164,36 @@ export class GameState {
         return { states: result, loopFrom: undefined };
       }
 
+      const acceptsMomentum = (entity: Entity): boolean =>
+        !state
+          .getEntityAt(entity.position, entity.mapId)
+          .some((other) => other.type === "esclator");
+
       // 预处理：沿接触链传递起始动量
       const passMomentum = (
         momentums: Map<Entity, Momentum>,
         entity: Entity,
         direction: Direction,
+        type: MoveType,
       ): void => {
         const momentum = momentums.get(entity);
-        if (!momentum || momentum.on.has(direction)) return;
-        momentum.on.add(direction); // `given` would transfer to `on` here.
+        if (!momentum) return;
+
+        if (!addMomentum(momentum, direction, type)) return;
+
         for (const neighbor of state.getEntityAt(
           step(entity.position, direction),
           entity.mapId,
         )) {
-          if (isMovableEntity(neighbor)) {
-            passMomentum(momentums, neighbor, direction);
-          }
+          if (!isMovableEntity(neighbor) || !acceptsMomentum(neighbor))
+            continue;
+          passMomentum(momentums, neighbor, direction, "pushed");
         }
       };
 
       for (const [entity, momentum] of momentums) {
-        if (momentum.given !== undefined) {
-          passMomentum(momentums, entity, momentum.given);
+        if (momentum.given !== undefined && acceptsMomentum(entity)) {
+          passMomentum(momentums, entity, momentum.given, "operated");
         }
       }
 
@@ -165,17 +220,28 @@ export class GameState {
       }
 
       // 单独应用每个动量，求出末位置
-      const applyMomentum = (from: Cell, momentum: Momentum): Cell => {
-        const [direction] = [...momentum.on];
-        return momentum.on.size === 1 && direction !== undefined
-          ? { mapId: from.mapId, position: step(from.position, direction) }
-          : from;
+      const applyMomentum = (
+        from: Cell,
+        momentum: Momentum,
+      ): { cell: Cell; type: MoveType } => {
+        const [entry] = [...momentum.on];
+        if (momentum.on.size === 1 && entry !== undefined) {
+          const [direction, type] = entry;
+          // 以后要在这里看它前面是不是传送带之类的，然后给它不同的 type，cell 也要算成末位置。
+          return {
+            cell: {
+              mapId: from.mapId,
+              position: step(from.position, direction),
+            },
+            type,
+          };
+        } else return { cell: from, type: "blocked" };
       };
 
-      const final = new Map<Entity, Cell>(
+      const final = new Map<Entity, { cell: Cell; type: MoveType }>(
         [...momentums.entries()].map(([entity, momentum]) => [
           entity,
-          applyMomentum(entity, momentum),
+          applyMomentum(entityCell(entity), momentum),
         ]),
       );
 
@@ -190,21 +256,41 @@ export class GameState {
       while (changed) {
         changed = false;
 
-        const arrivals = new Map<string, number>();
-        for (const [, destination] of final) {
-          const key = cellKey(destination);
-          arrivals.set(key, (arrivals.get(key) ?? 0) + 1);
+        const arrivals = new Map<
+          string,
+          { entity: Entity; type: MoveType }[]
+        >();
+
+        for (const [entity, { cell, type }] of final) {
+          const key = cellKey(cell);
+          const list = arrivals.get(key);
+          if (list) list.push({ entity, type });
+          else arrivals.set(key, [{ entity, type }]);
         }
 
         for (const entity of [...moved]) {
-          const destination = final.get(entity)!;
-          const blocked =
-            state.isBlocked(destination) !== false ||
-            (arrivals.get(cellKey(destination)) ?? 0) > 1;
+          const { cell } = final.get(entity)!;
+          const candidates = arrivals.get(cellKey(cell)) ?? [];
 
-          if (!blocked) continue;
+          const topPriority = Math.max(
+            ...candidates.map((c) => moveTypePriority(c.type)),
+          );
+
+          const winners = candidates.filter(
+            (c) => moveTypePriority(c.type) === topPriority,
+          );
+
+          const isLoser =
+            state.isBlocked(cell) !== false ||
+            winners.length !== 1 ||
+            winners[0].entity !== entity;
+
+          if (!isLoser) continue;
           moved.delete(entity);
-          final.set(entity, { mapId: entity.mapId, position: entity.position });
+          final.set(entity, {
+            cell: entityCell(entity),
+            type: "blocked",
+          });
           changed = true;
         }
       }
@@ -215,7 +301,9 @@ export class GameState {
       nextState.entities = new Map(
         [...state.entities].map(([id, entity]) => [
           id,
-          moved.has(entity) ? { ...entity, ...final.get(entity)! } : entity,
+          moved.has(entity)
+            ? { ...entity, ...final.get(entity)!.cell }
+            : entity,
         ]),
       );
       result.push(nextState);
@@ -225,7 +313,10 @@ export class GameState {
       momentums = new Map(
         [...nextState.entities.values()].map((entity): [Entity, Momentum] => [
           entity,
-          produced.get(entity) ?? { given: undefined, on: new Set<Direction>() },
+          produced.get(entity) ?? {
+            given: undefined,
+            on: new Map<Direction, MoveType>(),
+          },
         ]),
       );
     }
