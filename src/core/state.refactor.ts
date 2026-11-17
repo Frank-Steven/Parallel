@@ -27,6 +27,10 @@ export function isMovableEntity(entity: Entity) {
   return entity.type === "player" || entity.type === "box";
 }
 
+export function canOccupiedCell(entity: Entity): boolean {
+  return entity.type !== "flag";
+}
+
 export function entityCell(entity: Entity): Cell {
   return {
     mapId: entity.mapId,
@@ -262,6 +266,7 @@ export class GameState {
         >();
 
         for (const [entity, { cell, type }] of final) {
+          if (!canOccupiedCell(entity)) continue;
           const key = cellKey(cell);
           const list = arrivals.get(key);
           if (list) list.push({ entity, type });
