@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { DIRECTION_DELTAS, Direction, opposite } from "../core/direction";
 
 /**
  * 主题：整套显示的配色与网格造型（地形/块/踏板/铡刀开关/角色）。
@@ -31,13 +32,17 @@ export const PLATE_PAD_PRESS = PLATE_PAD.clone().lerp(ACCENT, 0.42);
 /** 目标圆环的基础色（脉冲在它与强调色之间往复） */
 export const RING_DIM = ACCENT.clone().lerp(BLOCK_BG, 0.45);
 
-/** 控件块的层叠高度：地板 0 → 机关 ≤0.03 → 黑场 0.04 → 角色 0.05 */
+/** 控件块的层叠高度：地板 0 → 机关 ≤0.03 → 护栏 0.035 → 黑场 0.04 → 角色 0.05 */
 export const LAYER = {
   floor: 0,
   wall: 0.01,
   border: 0.015,
   body: 0.02,
+  /** 传送带条纹/转弯环：带面之上、箱子之下（皮带被物体压在下方） */
+  beltStripe: 0.025,
   device: 0.03,
+  /** 传送带护栏：高于条纹，与箱体重叠区不交界（护栏在格缘） */
+  rail: 0.035,
   blackout: 0.04,
   player: 0.05,
 } as const;
@@ -128,6 +133,224 @@ export function makePlate(): PlateMats & { group: THREE.Group } {
   const group = new THREE.Group();
   group.add(ring, pad);
   return { ringMat, padMat, group };
+}
+
+/**
+ * 传送带：满格带面（无边框，相邻带自然连成一片）+ 两侧护栏 + 指向行进方向的
+ * 人字条纹。条纹在带面与箱体之间（皮带被物体压在下方），以整格为周期滚动，
+ * 同向相邻的带条纹相位一致、跨格连续。入口与出口垂直的转角带：转弯中心在
+ * C = R·(出口轴+入口轴)，走廊中线（半径 R）与外护栏（半径 R+0.44）都是绕 C 的
+ * 同心圆弧，与两条直道的走廊/护栏相切连接；内角是带圆弧倒角的实心导块，
+ * 两条内直栏收进导块、端帽隐藏。人字以与直道
+ * 相同的恒速沿「入口直道→圆弧→出口直道」的整条转角路径滚动，方向沿路径切线。
+ */
+const CONVEYOR_BELT = new THREE.Color(0x11152a);
+const CONVEYOR_STRIPE = ACCENT.clone().lerp(BLOCK_BG, 0.45);
+const CONVEYOR_RAIL = new THREE.Color(0x3a4270);
+/**
+ * 条纹滚动范围（格）：整格周期。所有带共享全局相位，周期整除格宽，
+ * 因此同向相邻带的条纹跨格衔接连续；条纹超出本格边缘少许属正常（皮带延续感）。
+ */
+export const CONVEYOR_WRAP = 1.0;
+/** 转角带转弯中线半径（绕转弯中心的四分之一圆弧；外护栏半径 R+切向对齐直道护栏） */
+export const CONVEYOR_ARC_R = 0.32;
+
+/**
+ * 转角带人字路径总长（格）：入口直道 + 四分之一圆弧 + 出口直道。
+ * 人字以与直道条纹相同的恒速（每回绕周期行进 1 格）沿转角路径行进，过弯不减速；
+ * 路径不足 1 格，走出出口格缘后隐藏待命，由下游带的人字接管。
+ */
+export const CONVEYOR_CORNER_PATH =
+  2 * (0.5 - CONVEYOR_ARC_R) + (CONVEYOR_ARC_R * Math.PI) / 2;
+
+/** 转角带的转弯参数：转角（±π/2）与转弯中心（带面局部坐标）。 */
+export interface ConveyorArc {
+  theta: number;
+  cx: number;
+  cy: number;
+}
+
+/** 转角带人字的沿程位姿。 */
+export interface ConveyorArcPose {
+  x: number;
+  y: number;
+  rot: number;
+  /** 沿路径已行进的距离（格），端头淡入淡出用 */
+  d: number;
+  /** 是否仍在转角路径上（走出出口格缘后为 false，隐藏待命） */
+  onPath: boolean;
+}
+
+/**
+ * 转角带人字在相位 frac（0–1，与直道条纹同相、每周期恒速行进 1 格）处的位姿：
+ * 入口直道（自入口格缘走向切点）→ 绕 C 的四分之一圆弧 → 出口直道（切向 +x）。
+ * 三段衔接处位置与朝向均连续。
+ */
+export function conveyorArcPose(arc: ConveyorArc, frac: number): ConveyorArcPose {
+  const stub = 0.5 - CONVEYOR_ARC_R;
+  const arcLen = (CONVEYOR_ARC_R * Math.PI) / 2;
+  const d = frac;
+  if (d < stub) {
+    // 入口直道：从入口格缘（0.5·êent）走向切点（R·êent）
+    const dist = 0.5 - d;
+    return {
+      x: Math.cos(arc.theta) * dist,
+      y: Math.sin(arc.theta) * dist,
+      rot: arc.theta + Math.PI,
+      d,
+      onPath: true,
+    };
+  }
+  if (d < stub + arcLen) {
+    const angle = Math.PI + (arc.theta * (d - stub)) / arcLen;
+    return {
+      x: arc.cx + Math.cos(angle) * CONVEYOR_ARC_R,
+      y: arc.cy + Math.sin(angle) * CONVEYOR_ARC_R,
+      rot: angle + (Math.sign(arc.theta) * Math.PI) / 2,
+      d,
+      onPath: true,
+    };
+  }
+  const exitD = d - stub - arcLen;
+  return {
+    x: CONVEYOR_ARC_R + exitD,
+    y: 0,
+    rot: 0,
+    d,
+    onPath: exitD <= stub,
+  };
+}
+
+/** 方向在带面局部坐标中的角度（局部 +x 即出口方向），归一化到 (−π, π]。 */
+function conveyorAngle(direction: Direction, exit: Direction): number {
+  const angleOf = (d: Direction) => {
+    const delta = DIRECTION_DELTAS[d];
+    return Math.atan2(-delta.y, delta.x);
+  };
+  const raw = angleOf(direction) - angleOf(exit);
+  return Math.atan2(Math.sin(raw), Math.cos(raw));
+}
+
+/** 一条护栏（形状平面内：长沿 +x、宽 0.12 的条），可绕平面法线旋转。 */
+function makeRail(length: number, offsetX: number, offsetY: number, rotate: number): THREE.Mesh {
+  const mat = new THREE.MeshBasicMaterial({
+    color: CONVEYOR_RAIL.clone(),
+    transparent: true,
+    side: THREE.DoubleSide,
+  });
+  const rail = new THREE.Mesh(new THREE.PlaneGeometry(length, 0.12), mat);
+  rail.rotation.z = rotate;
+  rail.rotation.x = -Math.PI / 2;
+  rail.position.set(offsetX, LAYER.rail, -offsetY);
+  return rail;
+}
+
+export function makeConveyor(
+  entrance: Direction,
+  exit: Direction,
+): { group: THREE.Group; stripes: THREE.Mesh[] } {
+  const baseMat = new THREE.MeshBasicMaterial({
+    color: CONVEYOR_BELT.clone(),
+    transparent: true,
+    side: THREE.DoubleSide,
+  });
+  const base = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), baseMat);
+  base.rotation.x = -Math.PI / 2;
+  base.position.y = LAYER.body;
+  // 粗人字条纹指向局部 +x（整组按出口方向旋转），均布在回绕周期上
+  const chevron = new THREE.Shape();
+  chevron.moveTo(-0.08, -0.12);
+  chevron.lineTo(0.02, 0);
+  chevron.lineTo(-0.08, 0.12);
+  chevron.lineTo(0.04, 0.12);
+  chevron.lineTo(0.14, 0);
+  chevron.lineTo(0.04, -0.12);
+  chevron.closePath();
+  const chevronGeo = new THREE.ShapeGeometry(chevron);
+  const corner = entrance !== opposite(exit);
+  const theta = corner ? conveyorAngle(entrance, exit) : 0;
+  // 转弯中心（局部坐标）：出口轴 + 入口轴方向的角内侧点，转弯弧线绕它且与两条直道相切
+  const arcCx = CONVEYOR_ARC_R * (1 + Math.cos(theta));
+  const arcCy = CONVEYOR_ARC_R * Math.sin(theta);
+  const count = 3;
+  const stripes: THREE.Mesh[] = [];
+  for (let i = 0; i < count; i++) {
+    const stripeMat = new THREE.MeshBasicMaterial({
+      color: CONVEYOR_STRIPE.clone(),
+      transparent: true,
+      side: THREE.DoubleSide,
+    });
+    const stripe = new THREE.Mesh(chevronGeo, stripeMat);
+    stripe.rotation.x = -Math.PI / 2;
+    stripe.userData.baseX = -CONVEYOR_WRAP / 2 + (i * CONVEYOR_WRAP) / count;
+    if (corner) {
+      // 转角带：人字沿整条转角路径（入口直道→圆弧→出口直道）恒速滚动
+      stripe.userData.arc = { theta, cx: arcCx, cy: arcCy };
+      const frac = (stripe.userData.baseX + CONVEYOR_WRAP / 2) / CONVEYOR_WRAP;
+      const pose = conveyorArcPose(stripe.userData.arc as ConveyorArc, frac);
+      stripe.position.set(pose.x, LAYER.beltStripe, -pose.y);
+      stripe.rotation.z = pose.rot;
+      stripe.visible = pose.onPath;
+    } else {
+      stripe.position.set(stripe.userData.baseX, LAYER.beltStripe, 0);
+    }
+    stripes.push(stripe);
+  }
+  const group = new THREE.Group();
+  group.add(base, ...stripes);
+  if (corner) {
+    const ey = Math.sin(theta);
+    // 外护栏与人字同心（绕转弯中心 C，半径 R+0.44），两端与直道外栏相切；
+    // 内角是实心圆角导块：两条内直栏在格缘前收进导块，导块朝走道的内角用
+    // 圆弧倒角，避免两条内直栏交叉顶出方块
+    const arcRail = (inner: number, outer: number, start: number) => {
+      const mat = new THREE.MeshBasicMaterial({
+        color: CONVEYOR_RAIL.clone(),
+        transparent: true,
+        side: THREE.DoubleSide,
+      });
+      const rail = new THREE.Mesh(
+        new THREE.RingGeometry(inner, outer, 16, 1, start, Math.PI / 2),
+        mat,
+      );
+      rail.rotation.x = -Math.PI / 2;
+      rail.position.set(arcCx, LAYER.rail, -arcCy);
+      return rail;
+    };
+    group.add(arcRail(CONVEYOR_ARC_R + 0.38, CONVEYOR_ARC_R + 0.5, Math.PI + Math.min(0, theta)));
+    // 内角导块：覆盖转角内侧 [护栏内缘, 格缘]² 的方形区，朝走道的一角用
+    // 半径 INNER_FILLET 的圆弧倒角；转角内侧不再铺直栏（两条内直栏会交叉
+    // 顶出方块），导块的两条直边与相邻带的内栏线对齐衔接
+    const INNER_EDGE = 0.38; // 护栏内缘（走道一侧）
+    const INNER_FILLET = 0.08;
+    const tang = INNER_EDGE + INNER_FILLET; // 直栏与导块的衔接点（倒角切点）
+    const blockShape = new THREE.Shape();
+    blockShape.moveTo(0.5, INNER_EDGE * ey);
+    blockShape.lineTo(tang, INNER_EDGE * ey);
+    blockShape.absarc(tang, tang * ey, INNER_FILLET, (-ey * Math.PI) / 2, -ey * Math.PI, ey > 0);
+    blockShape.lineTo(INNER_EDGE, 0.5 * ey);
+    blockShape.lineTo(0.5, 0.5 * ey);
+    blockShape.closePath();
+    const blockMat = new THREE.MeshBasicMaterial({
+      color: CONVEYOR_RAIL.clone(),
+      transparent: true,
+      side: THREE.DoubleSide,
+    });
+    const guideBlock = new THREE.Mesh(new THREE.ShapeGeometry(blockShape), blockMat);
+    guideBlock.rotation.x = -Math.PI / 2;
+    guideBlock.position.y = LAYER.rail;
+    group.add(guideBlock);
+    const stub = 0.5 - CONVEYOR_ARC_R; // 外直栏长度：格缘到切点
+    const mid = (0.5 + CONVEYOR_ARC_R) / 2; // 外直栏中心沿走廊方向的位置
+    group.add(
+      makeRail(stub, mid, -0.44 * ey, 0), // 出口道外栏
+      makeRail(stub, -0.44, mid * ey, theta), // 入口道外栏
+    );
+  } else {
+    // 直带：两侧通长护栏（沿行进方向的格缘，相邻带的护栏自然接续）
+    group.add(makeRail(1, 0, 0.44, 0), makeRail(1, 0, -0.44, 0));
+  }
+  return { group, stripes };
 }
 
 /** 铡刀开关：边框 + 底座中上下滑动的刀闸（推上 = 合闸 = 开）。 */

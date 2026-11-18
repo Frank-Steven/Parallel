@@ -278,6 +278,7 @@ export class SettingsPage extends Page {
 
   /** 黑场盖满后换入本岛：音量箱就位（位置即当前值），应用当前页面状态。 */
   onSwapIn(stage: Stage): void {
+    stage.world.setConveyors([]);
     stage.world.setFlags([]);
     const keep = new Set<string>();
     for (const row of VOLUME_ROWS) {

@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { DIRECTION_DELTAS } from "../core/direction";
+import { DIRECTION_DELTAS, opposite } from "../core/direction";
 import type { Direction, Orientation, Vec2 } from "../core/direction";
 import type { GameState } from "../core/state";
 import { Blackout } from "./blackout";
@@ -9,13 +9,18 @@ import type { Rect } from "./geometry";
 import {
   BACKGROUND_COLOR,
   BOX_COLOR,
+  CONVEYOR_WRAP,
+  CONVEYOR_CORNER_PATH,
   EYE_COLOR,
   FLAG_COLOR,
   LAYER,
   PLAYER_COLORS,
   PUPIL_COLOR,
+  conveyorArcPose,
+  makeConveyor,
   roundedRectGeometry,
 } from "./theme";
+import type { ConveyorArc } from "./theme";
 
 // 运动手感（Q 弹，见 docs/vision.md 角色造型）
 const TWEEN_SPEED = 20; // 位移趋近速度，越大越利落
@@ -34,6 +39,8 @@ const GLANCE_SPAN = 1.6; // 间隔的随机部分
 const GLANCE_FORWARD_CHANCE = 0.35; // 闲置瞥视时正视前方（眼睛回中）的概率
 const SHINE_PERIOD = 2.6; // 镜像反光扫过一遍的时长（秒）
 const SHINE_RANGE = 0.24;
+const CONVEYOR_SPEED = 1.2; // 传送带条纹滚动速度（格/秒）
+const CONVEYOR_END_FADE = 0.16; // 皮带断头处条纹淡入淡出的宽度（格）
 
 const PLAYER_BODY_GEOMETRY = roundedRectGeometry(0.72, 0.72, 0.12);
 const EYE_GEOMETRY = new THREE.CircleGeometry(0.085, 20);
@@ -93,6 +100,9 @@ export class WorldRenderer {
   private readonly playerColors = new Map<string, number>();
   /** 目标点圆环组（随场景重建） */
   private flagsGroup: THREE.Group | null = null;
+  private conveyorsGroup: THREE.Group | null = null;
+  /** 各传送带的条纹（滚动动画每帧逐根回绕推进） */
+  private conveyorBelts: THREE.Mesh[] = [];
   private terrain: THREE.Group | null = null;
   private readonly clock = new THREE.Clock();
   private readonly frameListeners = new Set<() => void>();
@@ -151,13 +161,18 @@ export class WorldRenderer {
     return width / Math.max(height, 1);
   }
 
-  /** 当前镜头视野覆盖的世界矩形（转场时角色退场/进场取画面外位置用）。 */
+  /** 当前镜头视野覆盖的世界矩形（黑场遮罩跟随用）。 */
   currentViewRect(): Rect {
     const canvas = this.renderer.domElement;
     return this.rig.viewRect(
       canvas.width / this.renderer.getPixelRatio(),
       canvas.height / this.renderer.getPixelRatio(),
     );
+  }
+
+  /** 镜头就位到给定矩形后的视野（转场编排预先确定「画面外」：揭示完成时超出它的角色不可见）。 */
+  previewViewRect(target: Rect): Rect {
+    return this.rig.primary.previewRect(target, this.aspect());
   }
 
   /** 把格子坐标投影到屏幕像素坐标（DOM 元素对齐网格用）。 */
@@ -322,6 +337,82 @@ export class WorldRenderer {
       ((mesh as THREE.Mesh).material as THREE.Material | undefined)?.dispose();
       this.entityMeshes.delete(id);
     }
+  }
+
+  /** 重建传送带视觉：带面按出口方向定向（转角带按入口加转弯环），滚动动画在渲染循环中统一推进。 */
+  setConveyors(conveyors: { position: Vec2; entrance: Direction; exit: Direction }[]): void {
+    if (this.conveyorsGroup) {
+      this.scene.remove(this.conveyorsGroup);
+      this.conveyorsGroup.traverse((obj) => {
+        (obj as THREE.Mesh).geometry?.dispose();
+        ((obj as THREE.Mesh).material as THREE.Material | undefined)?.dispose();
+      });
+    }
+    const group = new THREE.Group();
+    this.conveyorBelts = [];
+    const at = new Map(conveyors.map((c) => [`${c.position.x},${c.position.y}`, c]));
+    const keyOf = (c: { position: Vec2 }) => `${c.position.x},${c.position.y}`;
+    const lengthOf = (c: { entrance: Direction; exit: Direction }) =>
+      c.entrance !== opposite(c.exit) ? CONVEYOR_CORNER_PATH : 1;
+    const continuing = (
+      c: { position: Vec2; entrance: Direction; exit: Direction },
+      direction: Direction,
+      match: (other: { entrance: Direction; exit: Direction }) => boolean,
+    ) => {
+      const delta = DIRECTION_DELTAS[direction];
+      const other = at.get(`${c.position.x + delta.x},${c.position.y + delta.y}`);
+      return other && match(other) ? other : undefined;
+    };
+    const upstream = (c: { position: Vec2; entrance: Direction; exit: Direction }) =>
+      continuing(c, c.entrance, (other) => other.exit === opposite(c.entrance));
+    const downstream = (c: { position: Vec2; entrance: Direction; exit: Direction }) =>
+      continuing(c, c.exit, (other) => other.entrance === opposite(c.exit));
+    // 沿传送链累计路径长度 S（转角路径约 0.86 格 < 1 格周期）：条纹相位取 −S，
+    // 全链条的人字严格保持 1/3 格均匀间距，转角出口与下游带的衔接不错位
+    const chainStart = new Map<string, number>();
+    for (const c of conveyors) {
+      if (chainStart.has(keyOf(c))) continue;
+      let head = c;
+      const seen = new Set<string>([keyOf(c)]);
+      for (;;) {
+        const up = upstream(head);
+        if (!up || chainStart.has(keyOf(up)) || seen.has(keyOf(up))) break;
+        seen.add(keyOf(up));
+        head = up;
+      }
+      let s = 0;
+      let cur: { position: Vec2; entrance: Direction; exit: Direction } | undefined = head;
+      if (chainStart.has(keyOf(head))) {
+        s = chainStart.get(keyOf(head))! + lengthOf(head);
+        cur = downstream(head);
+      }
+      while (cur && !chainStart.has(keyOf(cur))) {
+        chainStart.set(keyOf(cur), s);
+        s += lengthOf(cur);
+        cur = downstream(cur);
+      }
+    }
+    for (const conveyor of conveyors) {
+      const made = makeConveyor(conveyor.entrance, conveyor.exit);
+      const delta = DIRECTION_DELTAS[conveyor.exit];
+      // 局部 +x 旋转到出口方向（世界 z 即格子 y）
+      made.group.rotation.y = Math.atan2(-delta.y, delta.x);
+      made.group.position.set(conveyor.position.x, 0, conveyor.position.y);
+      // 端头衔接：上游/下游仍是接续的传送带时条纹连续滚过；到头的端点
+      // 条纹淡入淡出（不再突兀地消失/出现）
+      const fadeIn = !upstream(conveyor);
+      const fadeOut = !downstream(conveyor);
+      const phase = ((-chainStart.get(keyOf(conveyor))!) % 1 + 1) % 1;
+      for (const stripe of made.stripes) {
+        stripe.userData.fadeIn = fadeIn;
+        stripe.userData.fadeOut = fadeOut;
+        stripe.userData.phase = phase;
+      }
+      this.conveyorBelts.push(...made.stripes);
+      group.add(made.group);
+    }
+    this.conveyorsGroup = group;
+    this.scene.add(group);
   }
 
   /** 重建目标点圆环：按绑定角色的颜色分段，未绑定的目标为中性色。 */
@@ -554,6 +645,38 @@ export class WorldRenderer {
         const phase = ((now + rig.shinePhase) % SHINE_PERIOD) / SHINE_PERIOD;
         rig.shine.position.x = -SHINE_RANGE + phase * SHINE_RANGE * 2;
       }
+    }
+
+    // 传送带条纹滚动：整格周期回绕，同向相邻带相位一致、跨格连续（条纹可略微探出格缘）；
+    // 皮带断头的端点处条纹淡入淡出，不突兀地凭空出现/消失。
+    // 转角带的人字沿整条转角路径（入口直道→圆弧→出口直道）恒速推进，
+    // 走出出口格缘后隐藏待命，由下游带的人字接管。
+    const beltOffset = now * CONVEYOR_SPEED;
+    for (const stripe of this.conveyorBelts) {
+      const phase = (stripe.userData.phase as number | undefined) ?? 0;
+      const raw = (stripe.userData.baseX as number) + beltOffset + phase + CONVEYOR_WRAP / 2;
+      const x = ((raw % CONVEYOR_WRAP) + CONVEYOR_WRAP) % CONVEYOR_WRAP - CONVEYOR_WRAP / 2;
+      const arc = stripe.userData.arc as ConveyorArc | undefined;
+      if (arc) {
+        const pose = conveyorArcPose(arc, x + CONVEYOR_WRAP / 2);
+        stripe.position.set(pose.x, stripe.position.y, -pose.y);
+        stripe.rotation.z = pose.rot;
+        stripe.visible = pose.onPath;
+        let alpha = pose.onPath ? 1 : 0;
+        if (pose.onPath) {
+          if (stripe.userData.fadeOut) {
+            alpha = Math.min(alpha, (CONVEYOR_CORNER_PATH - pose.d) / CONVEYOR_END_FADE);
+          }
+          if (stripe.userData.fadeIn) alpha = Math.min(alpha, pose.d / CONVEYOR_END_FADE);
+        }
+        (stripe.material as THREE.MeshBasicMaterial).opacity = Math.max(0, Math.min(1, alpha));
+        continue;
+      }
+      stripe.position.x = x;
+      let alpha = 1;
+      if (stripe.userData.fadeOut) alpha = Math.min(alpha, (CONVEYOR_WRAP / 2 - x) / CONVEYOR_END_FADE);
+      if (stripe.userData.fadeIn) alpha = Math.min(alpha, (x + CONVEYOR_WRAP / 2) / CONVEYOR_END_FADE);
+      (stripe.material as THREE.MeshBasicMaterial).opacity = Math.max(0, Math.min(1, alpha));
     }
 
     this.rig.render(this.renderer, this.scene, w, h);
