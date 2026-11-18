@@ -27,6 +27,8 @@ export interface CameraMotion {
 export const DEFAULT_MOTION: CameraMotion = { focusSpeed: 3.5, maxPanSpeed: 18, maxZoomSpeed: 14 };
 /** 转场时镜头缓慢运动 */
 export const TRAVEL_MOTION: CameraMotion = { focusSpeed: 2.4, maxPanSpeed: 10, maxZoomSpeed: 8 };
+/** 最小追踪范围（格）：目标矩形不足 3×3 时放大到 3×3，避免变焦过猛、画面过大 */
+const MIN_TRACK = 3;
 
 export class Camera {
   /** 追踪矩形边缘的留白（格） */
@@ -42,10 +44,10 @@ export class Camera {
     if (immediate) this.view = this.fit(target(), aspect);
   }
 
-  /** 由追踪矩形计算取景：矩形居中、完整可见（含留白）。 */
+  /** 由追踪矩形计算取景：矩形居中、完整可见（含留白）；追踪范围不小于 3×3。 */
   private fit(target: Rect, aspect: number): { cx: number; cy: number; h: number } {
-    const w = target.maxX - target.minX + 1;
-    const h = target.maxY - target.minY + 1;
+    const w = Math.max(target.maxX - target.minX + 1, MIN_TRACK);
+    const h = Math.max(target.maxY - target.minY + 1, MIN_TRACK);
     return {
       cx: (target.minX + target.maxX) / 2,
       cy: (target.minY + target.maxY) / 2,
@@ -80,6 +82,13 @@ export class Camera {
   /** 当前视野覆盖的世界矩形（黑场遮罩跟随用）。 */
   viewRect(aspect: number): Rect {
     const v = this.view;
+    const hw = v.h * aspect;
+    return { minX: v.cx - hw, minY: v.cy - v.h, maxX: v.cx + hw, maxY: v.cy + v.h };
+  }
+
+  /** 镜头就位到给定矩形后的视野（转场预先确定揭示后的画面范围，进出场取「画面外」用）。 */
+  previewRect(target: Rect, aspect: number): Rect {
+    const v = this.fit(target, aspect);
     const hw = v.h * aspect;
     return { minX: v.cx - hw, minY: v.cy - v.h, maxX: v.cx + hw, maxY: v.cy + v.h };
   }

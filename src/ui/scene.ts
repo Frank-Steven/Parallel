@@ -4,6 +4,7 @@ import { loadLevel } from "../core/level";
 import { TRAVEL_MOTION, DEFAULT_MOTION } from "../renderer/camera";
 import type { TrackTarget } from "../renderer/camera";
 import type { Rect } from "../renderer/geometry";
+import { unionRects } from "../renderer/geometry";
 import type { Stage } from "./stage";
 import type { CharacterSpec } from "./character";
 import { recordLevelStarted } from "./store";
@@ -13,13 +14,15 @@ import { recordLevelStarted } from "./store";
  * 地形 + 实心格）+ 一层 DOM + 角色编制 + 镜头追踪目标。任何 tiles 变化
  * 的切换（菜单↔菜单、菜单↔关卡、关卡↔关卡）统一走 SceneManager.go 的
  * 同一套变焦转场：
- * 一、变焦拉近——镜头从整岛取景收到角色们的包围盒上（角色是画面唯一
- *   的线索），世界同时淡入黑场；
- * 二、黑场盖满——旧岛撤下、新岛原地就位（交换不可见），角色在黑场中
- *   走位到新站位（转场中无遮拦：边界不构成阻挡，位置始终连续）；
- * 三、全员到位——镜头转向新岛的取景矩形（变焦拉远揭示新岛），黑场同步
- *   淡出，场景亮起。
- * 角色常驻同一舞台，永不瞬移、不凭空消失或出现。
+ * 一、变焦拉近——不再留任的角色立即走向画面外（世界仍可见，观众看着它
+ *   走出屏幕），镜头收到留任角色的包围盒上，世界同时淡入黑场；
+ * 二、黑场盖满——旧岛撤下、新岛原地就位（交换不可见），留任角色走位
+ *   到新站位，新角色也从画面外径直走进来（黑场中走位可见，转场中无遮拦）；
+ * 三、全员到位（退场走出画面、进场到站）——镜头转向新岛的取景矩形
+ *   （变焦拉远揭示新岛），黑场同步淡出，场景亮起；
+ * 四、进场亮相——新角色已随揭示就位，停留片刻亮相，随后恢复交互。
+ * 角色常驻同一舞台，永不瞬移、不凭空消失或出现：进出场都以「当前视野 ∪
+ * 揭示视野」之外为画面外基准，不随变焦缩回屏幕内。
  */
 export interface Scene {
   readonly name: string;
@@ -56,7 +59,7 @@ export interface Scene {
 /** 转场时角色的脚步加快比例（走位不宜拖沓） */
 const TRAVEL_SPEED_SCALE = 0.55;
 
-/** 有新角色进场时，到位后停留片刻亮相（黑场掩护下），再拉远揭示 */
+/** 有新角色进场时，到位后停留片刻亮相（揭示后、恢复交互前） */
 const ENTRANCE_REVEAL_MS = 700;
 
 export class SceneManager {
@@ -154,9 +157,9 @@ export class SceneManager {
   }
 
   /**
-   * 全局唯一的场景切换（任何 tiles 变化都走这里）：变焦拉近收到角色们
-   * 身上 + 黑场淡入 → 黑场中换岛、角色走位到新站位 → 变焦拉远揭示新岛 +
-   * 黑场淡出。
+   * 全局唯一的场景切换（任何 tiles 变化都走这里）：变焦拉近 + 旧角色走出
+   * 画面 → 黑场中换岛、留任角色走位、新角色从画面外走进来 → 全员到位后
+   * 变焦拉远揭示新岛 → 亮相后恢复交互。
    */
   go(scene: Scene): void {
     if (this.transitioning || this.current === scene) return;
@@ -174,11 +177,17 @@ export class SceneManager {
     this.stage.setSpeedScale(TRAVEL_SPEED_SCALE);
     // 转场走位无遮拦：旧岛已撤、新岛未亮起，边界不构成阻挡
     this.stage.setTraveling(true);
-    // 一、变焦拉近：镜头收到角色们的包围盒上，世界同时淡入黑场
+    // 进出场的「画面外」基准：揭示后的视野预先算好（变焦中的当前视野会缩回
+    // 屏幕内，不能按它取进出场点）；出场要走出两者并集，转场全程都在屏幕外
+    const revealView = this.stage.world.previewViewRect(scene.cameraTarget()());
+    const exitView = unionRects(this.stage.world.currentViewRect(), revealView);
+    // 一、变焦拉近：不再留任的角色立即走向画面外（世界仍可见），镜头收到
+    // 框住所有场上角色（留任 + 即将进场的站位）的矩形上，世界同时淡入黑场
+    this.stage.beginRosterExit(scene.characters(), exitView);
     this.stage.world.setCameraTarget(() => this.stage.charactersRect());
     from?.layer.classList.add("hidden");
     this.stage.world.blackout.set(1, () => {
-      // 二、彻底黑场后换岛：旧岛撤下、新岛就位（交换不可见），角色走位
+      // 二、彻底黑场后换岛：旧岛撤下、新岛就位（交换不可见），留任角色走位
       this.stage.world.setTerrain(scene.terrain());
       this.stage.clearWalls();
       const specs = scene.characters();
@@ -186,26 +195,29 @@ export class SceneManager {
       scene.onSwapIn(this.stage);
       this.stage.setNoWander(scene.noWanderCells?.() ?? []);
       this.stage.walkToTargets(specs);
+      // 新角色也在黑场中进场：从画面外走进来，揭示前到位（揭示时与新岛一起出现）
+      this.stage.releaseEntrances(exitView);
       this.stage.whenIdle(() => {
-        // 有新角色进场时停留片刻亮相（角色高于黑场遮罩、常亮可见），再拉远揭示
-        const pause = this.stage.consumeEntrance() ? ENTRANCE_REVEAL_MS : 0;
-        this.later(() => {
-          // 三、全员到位：镜头转向新岛取景（变焦拉远揭示），黑场同步淡出
-          this.stage.setTraveling(false);
-          this.stage.setBounds(scene.bounds());
-          this.stage.world.setCameraTarget(scene.cameraTarget());
-          scene.layer.classList.remove("hidden");
-          this.stage.world.blackout.set(0, () => {
+        // 三、全员到位（旧角色走出画面、新角色到站）：镜头转向新岛取景，黑场同步淡出
+        this.stage.setBounds(scene.bounds());
+        this.stage.world.setCameraTarget(scene.cameraTarget());
+        scene.layer.classList.remove("hidden");
+        this.stage.world.blackout.set(0, () => {
+          // 四、黑场褪尽：角色已随揭示就位，有新角色进场则停留片刻亮相
+          const pause = this.stage.consumeEntrance() ? ENTRANCE_REVEAL_MS : 0;
+          this.later(() => {
+            // 收尾：实心格恢复设防（转场全程无墙——走位/绕行不受新岛地形阻挡）
+            this.stage.setStaticWalls(scene.solidCells());
+            this.stage.setTraveling(false);
             camera.motion = { ...DEFAULT_MOTION };
             this.stage.setSpeedScale(1);
-            this.stage.setStaticWalls(scene.solidCells());
             if (scene.gameplay) this.stage.setCharsActive(false);
             scene.onArrive();
             this.current = scene;
             this.transitioning = false;
             if (from?.ephemeral) this.unregister(from);
-          });
-        }, pause);
+          }, pause);
+        });
       });
     });
   }
@@ -216,18 +228,25 @@ export class SceneManager {
     if (scene) this.go(scene);
   }
 
+  /** 取常驻场景（页面间协调用，如主菜单通知存档页进入新游戏选槽模式）。 */
+  sceneNamed<T extends Scene>(name: string): T | undefined {
+    return this.scenes.get(name) as T | undefined;
+  }
+
   /** 加载并进入关卡（临时场景，与菜单切换同一套转场）。 */
   async startLevel(url: string): Promise<void> {
     if (this.transitioning) return;
-    recordLevelStarted(url);
+    // 旧存档可能存的是不带斜杠的文件名：统一补成 URL 形式（清单匹配依赖它）
+    const normalized = url.startsWith("/") ? url : `/${url}`;
+    recordLevelStarted(normalized);
     let level;
     try {
-      level = await loadLevel(url);
+      level = await loadLevel(normalized);
     } catch (error) {
       console.error(error);
       this.toast("关卡加载失败");
       return;
     }
-    this.go(this.createLevelScene(level, url, this.stage, this));
+    this.go(this.createLevelScene(level, normalized, this.stage, this));
   }
 }

@@ -45,7 +45,7 @@ export class Character {
   onPushDone: (() => void) | null = null;
   /** 等待进场（旧角色走出画面后才从画面外走进来）；等待中不走位 */
   held = false;
-  /** 尚未进场到站（等退场/走进来途中），转场变焦的镜头不追踪 */
+  /** 尚未进场到站（等退场/走进来途中）；转场变焦的镜头追踪其站位而非实时位置 */
   offstage = false;
 
   constructor(
