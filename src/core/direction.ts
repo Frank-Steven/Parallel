@@ -25,6 +25,10 @@ export const DIRECTION_BY_NAME: Record<DirectionName, Direction> = {
   west: Direction.West,
 };
 
+const NAME_BY_DIRECTION = Object.fromEntries(
+  Object.entries(DIRECTION_BY_NAME).map(([name, direction]) => [direction, name]),
+) as Record<Direction, DirectionName>;
+
 export interface Vec2 {
   x: number;
   y: number;
@@ -48,6 +52,10 @@ export function opposite(direction: Direction): Direction {
     case Direction.East:
       return Direction.West;
   }
+}
+
+export function oppositeName(name: DirectionName): DirectionName {
+  return NAME_BY_DIRECTION[opposite(DIRECTION_BY_NAME[name])];
 }
 
 export function rotateDirectionCW(direction: Direction): Direction {

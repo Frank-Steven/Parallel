@@ -49,7 +49,9 @@ function stateHash(state: GameState): string {
 }
 
 /** 把关卡 JSON 的朝向声明规范化为运行时朝向（rotation 取 0–3，缺省不旋转不镜像）。 */
-export function normalizeOrientation(spec: OrientationSpec | undefined): Orientation {
+export function normalizeOrientation(
+  spec: OrientationSpec | undefined,
+): Orientation {
   const rotation = (((spec?.rotation ?? 0) % 4) + 4) % 4;
   return {
     rotation: rotation as Orientation["rotation"],
@@ -61,6 +63,9 @@ function buildEntity(
   object: LevelObject,
   defaultMap: string,
 ): Entity | undefined {
+  // 传送门单元由两端的表面定位，不占格，因此不会成为实体
+  if (object.type === "portalUnit") return undefined;
+
   const base = {
     id: object.id,
     position: object.position,
@@ -104,7 +109,7 @@ export class GameState {
 
   /**
    * 从关卡数据构建初始状态。关卡里尚未建模的对象类型
-   * （`portal`/`parabox`/`lamp`/`plate`/`switch`/`key`/`keyhole`）会被跳过。
+   * （`portal`/`portalUnit`/`parabox`/`lamp`/`plate`/`switch`/`key`/`keyhole`）会被跳过。
    */
   static fromLevel(level: LevelData): GameState {
     const state = new GameState();
@@ -119,17 +124,17 @@ export class GameState {
     return state;
   }
 
-  getEntityAt(pos: Vec2, mapId: string): Entity[] {
+  getEntityAt(cell: Cell): Entity[] {
     return [...this.entities.values()].filter(
       (entity) =>
-        entity.position.x === pos.x &&
-        entity.position.y === pos.y &&
-        entity.mapId === mapId,
+        entity.position.x === cell.position.x &&
+        entity.position.y === cell.position.y &&
+        entity.mapId === cell.mapId,
     );
   }
 
   conveyorAt(cell: Cell) {
-    return this.getEntityAt(cell.position, cell.mapId).find(isConveyor);
+    return this.getEntityAt(cell).find(isConveyor);
   }
 
   isSolved(): boolean {
@@ -193,10 +198,7 @@ export class GameState {
       // 新动量产生：传送带上的物体获得指向出口方向的被动动量
       for (const conveyor of state.entities.values()) {
         if (!isConveyor(conveyor)) continue;
-        for (const entity of state.getEntityAt(
-          conveyor.position,
-          conveyor.mapId,
-        )) {
+        for (const entity of state.getEntityAt(entityCell(conveyor))) {
           if (!isMovableEntity(entity)) continue;
           addMomentum(momentums.get(entity)!, conveyor.exit, "passive");
         }
@@ -212,15 +214,15 @@ export class GameState {
 
       const acceptsMomentum = (entity: Entity): boolean =>
         !state
-          .getEntityAt(entity.position, entity.mapId)
+          .getEntityAt(entityCell(entity))
           .some((other) => other.type === "conveyor");
 
       // 预处理：装置产出的动量沿接触链传递
       const pushNeighbors = (entity: Entity, direction: Direction): void => {
-        for (const neighbor of state.getEntityAt(
-          step(entity.position, direction),
-          entity.mapId,
-        )) {
+        for (const neighbor of state.getEntityAt({
+          position: step(entity.position, direction),
+          mapId: entity.mapId,
+        })) {
           if (!isMovableEntity(neighbor) || !acceptsMomentum(neighbor))
             continue;
           addMomentum(momentums.get(neighbor)!, direction, "passive");
@@ -246,10 +248,10 @@ export class GameState {
 
         if (!addMomentum(momentum, direction, type)) return;
 
-        for (const neighbor of state.getEntityAt(
-          step(entity.position, direction),
-          entity.mapId,
-        )) {
+        for (const neighbor of state.getEntityAt({
+          position: step(entity.position, direction),
+          mapId: entity.mapId,
+        })) {
           if (!isMovableEntity(neighbor) || !acceptsMomentum(neighbor))
             continue;
           passMomentum(momentums, neighbor, direction, "pushed");
