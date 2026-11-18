@@ -1,21 +1,25 @@
 import { WorldRenderer } from "./renderer/world";
 import { Stage } from "./ui/stage";
 import { SceneManager } from "./ui/scene";
+import { loadLevelIndex } from "./ui/levels";
 import { MainMenuPage } from "./ui/pages/main-menu";
 import { SettingsPage } from "./ui/pages/settings";
 import { SavesPage } from "./ui/pages/saves";
+import { LevelSelectPage } from "./ui/pages/level-select";
 import { LevelPage } from "./ui/pages/level";
 import "./ui/ui.css";
 
 /**
  * 启动：一个常驻世界（WorldRenderer：镜头/实体/特效/黑场）+ 一个常驻舞台
  * （Stage：角色们全程连续存在）+ 场景管理器（SceneManager：主菜单/设置/
- * 存档/关卡都是场景——一座岛 + 一层 DOM，任何 tiles 变化的切换统一走
+ * 存档/选关/关卡都是场景——一座岛 + 一层 DOM，任何 tiles 变化的切换统一走
  * 同一套黑场转场，见 ui/scene.ts）。
- * 开发深链：#settings / #saves 直达对应界面（启动直落，无转场）；
+ * 开发深链：#settings / #saves / #levels 直达对应界面（启动直落，无转场）；
  * #level:/1-1.json 直达关卡（经同一套转场进入）。
  */
-function main(): void {
+async function main(): Promise<void> {
+  // 关卡清单（章节/流程顺序）先就位，选关页与进度链都依赖它
+  await loadLevelIndex();
   const container = document.getElementById("app")!;
 
   const world = new WorldRenderer(container);
@@ -28,6 +32,7 @@ function main(): void {
   manager.register(new MainMenuPage(stage, manager));
   manager.register(new SettingsPage(stage, manager));
   manager.register(new SavesPage(stage, manager));
+  manager.register(new LevelSelectPage(stage, manager));
 
   const hash = location.hash.slice(1);
   if (hash.startsWith("level:")) {
@@ -36,7 +41,7 @@ function main(): void {
     return;
   }
   const start = hash === "load" ? "saves" : hash;
-  manager.start(start === "settings" || start === "saves" ? start : "menu");
+  manager.start(start === "settings" || start === "saves" || start === "levels" ? start : "menu");
 }
 
-main();
+void main();

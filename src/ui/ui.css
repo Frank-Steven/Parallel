@@ -122,6 +122,17 @@
   opacity: 0.5;
 }
 
+/* 占位按钮（选关网格的空槽位）：置灰且不再有悬停高亮 */
+.menu-option.dimmed {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.menu-option.dimmed:hover {
+  color: #e8ecff;
+  text-shadow: none;
+}
+
 .menu-option:hover,
 .menu-option.kb-focus {
   color: #ffd166;

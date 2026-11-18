@@ -266,6 +266,17 @@ export abstract class Page implements Scene {
     this.focusKb();
   }
 
+  /** 把键盘焦点移动到指定上下文的指定项（二维网格导航用，如选关页的左右换列）。 */
+  protected kbFocus(context: number, index: number): void {
+    const items = this.kbContexts[context] ?? [];
+    if (index < 0 || index >= items.length) return;
+    if (this.kbIndex === null) this.clearMouseHovers();
+    else this.blurKb();
+    this.kbContext = context;
+    this.kbIndex = index;
+    this.focusKb();
+  }
+
   /**
    * 键盘导航：Tab 切换上下文（Shift+Tab 反向；只有一个上下文时充当上下移动）、
    * 上下在上下文内移动、左右调整、确认点击；返回 true = 已处理。

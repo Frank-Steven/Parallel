@@ -150,6 +150,11 @@ export class ButtonBlock extends Block {
     this.textSpan.textContent = text;
   }
 
+  /** 占位/禁用态：文字置灰（如选关网格的空槽位）。 */
+  setDimmed(dimmed: boolean): void {
+    this.textEl.classList.toggle("dimmed", dimmed);
+  }
+
   /** 状态刷新：点亮（带框）> 按下（高亮）> 悬停（淡高亮）> 普通。 */
   refresh(): void {
     // 状态刷新覆盖颜色：取消进行中的闪烁，否则闪烁结束后会把底色恢复成过期状态
