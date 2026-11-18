@@ -23,8 +23,8 @@ parallel/
 │   │   ├── direction.ts   # 方向枚举与向量运算、角色朝向/镜像（Orientation）
 │   │   ├── entity.ts      # 实体联合类型（角色/箱子/目标/传送带/门）与占用规则
 │   │   ├── momentum.ts    # 动量与颜色仲裁（MoveType 的赢面优先级）
-│   │   ├── level.ts       # 关卡数据类型与加载/校验
-│   │   └── state.ts       # GameState：动量处理循环、状态转移、通关判定、循环检测
+│   │   ├── level.ts       # 关卡数据类型与加载/校验（含传送门单元展开）
+│   │   └── state.ts       # GameState：动量处理循环、状态转移、传送门重定向、通关判定、循环检测
 │   ├── renderer/          # three.js 显示层：统一的世界渲染与镜头
 │   │   ├── geometry.ts    # Rect：格子空间的矩形——镜头追踪、块覆盖、走位范围的统一表达
 │   │   ├── camera.ts      # 镜头：追踪一个矩形让它合适居中（整图/角色包围盒/角色附近同构）；
@@ -96,7 +96,7 @@ parallel/
 
 地图的 `width`/`height` 不写在 JSON 里，由 `tiles` 的列数/行数推导（`MapData` 上有这两个字段，供核心逻辑做边界判断）。
 
-`objects[].type` 与 profile.md 中的机关一一对应：`player`、`box`、`flag`（目标）、`conveyor`（传送带）、`door`、`portal`、`plate`（压力板）、`switch`、`keyhole`、`key`、`lamp`、`parabox`。
+`objects[].type` 与 profile.md 中的机关一一对应：`player`、`box`、`flag`（目标）、`conveyor`（传送带）、`door`、`portal`（传送门块，糖）、`portalUnit`（传送门单元）、`plate`（压力板）、`switch`、`keyhole`、`key`、`lamp`、`parabox`。
 
 每种对象只带自己该有的字段：
 
@@ -107,11 +107,27 @@ parallel/
 | `conveyor` | `entrance`、`exit`（必填，取值 `north`/`south`/`east`/`west`，指入口/出口所在的那一侧，如 `{"entrance": "west", "exit": "east"}` 是西进东出） |
 | `door` | `signals`（必填）、`signalMode`、`open`（缺省为关着） |
 | `lamp` | `signals`（必填）、`signalMode` |
-| `portal` | `pair`（配对的另一扇传送门的 id） |
+| `portal` | `pair` 或 `routes`（二选一，必填其一）：前者是与它直线对穿的传送门块 id，后者是逐面的出口 `{ "面名": { "block": 块 id, "face": 面名 } }` |
+| `portalUnit` | `from`、`to`（必填）：一条单向通道的两端，各写作 `{ "mapId", "position", "direction" }`。没有 `position`，因为它不占格 |
 | `keyhole` | `key`（配对钥匙的 id） |
 | `parabox` | `target`（它指向的空间 id） |
 
-`core/level.ts` 的 `parseLevel` 会在加载阶段拒绝这些错误：对象 id 重复、引用了不存在的地图、`conveyor` 缺少入口或出口、`door`/`lamp` 的 `signals` 为空、`match` 条件引用了不存在的实体、`match` 的 `flag` 指向的不是目标点。
+传送门有两层写法：`portal` 是按格书写的**糖**，解析时展开成该格 4 个面的单向通道；`portalUnit` 是通道本体，自己写端点。端点的 `position` 是表面附着的那一格（通常是一堵墙），`direction` 是这一面的外法线（指向相邻的空地），工作格就是 `position` 沿 `direction` 的相邻格。`mapId` 缺省为对象自身的地图（再缺省为第一张地图）。两者都**不会变成实体**——它们不占格、不参与位置竞争，`parseLevel` 展开后放进 `LevelData.portalUnits`，`GameState` 再把它建成一张静态的 `units` 表。
+
+```jsonc
+// 一对直线对穿的传送门块：(2,2) 的西面进 → (6,2) 的东面出
+{ "type": "portal", "id": "p1", "position": { "x": 2, "y": 2 }, "pair": "p2" }
+{ "type": "portal", "id": "p2", "position": { "x": 6, "y": 2 }, "pair": "p1" }
+
+// 显式单元：从 (2,2) 的西面进（即站在 (1,2) 往东走），从 (6,2) 的北面出（落在 (6,1)，朝北）
+{ "type": "portalUnit", "id": "u1",
+  "from": { "position": { "x": 2, "y": 2 }, "direction": "west" },
+  "to":   { "position": { "x": 6, "y": 2 }, "direction": "north" } }
+```
+
+`core/level.ts` 的 `parseLevel` 会在加载阶段拒绝这些错误：对象 id 重复、引用了不存在的地图、`conveyor` 缺少入口或出口、`door`/`lamp` 的 `signals` 为空、`match` 条件引用了不存在的实体、`match` 的 `flag` 指向的不是目标点、`portal` 同时给出或同时缺少 `pair` 与 `routes`、`routes` 的键不是方向名或为空、`routes`/`pair` 指向的不是已存在的传送门块、展开出的传送门单元 id 与显式 id 撞名。
+
+传送门的几何校验（表面是否附在墙上这一约定、工作格是否在图内且非墙、同一表面的入口是否唯一、是否跨图）**尚未实现**：写错的通道只会静默失效（落点越界或撞墙时整步不动），不会让加载失败。
 
 信号绑定通过 `signals` 和 `signalMode` 字段表达（见 profile.md 的信号系统，自由绑定 + 或/且模式）：
 
@@ -143,7 +159,7 @@ profile.md 中的动量处理循环在 `core/state.ts` 中实现，`GameState.ap
 
 1. **预处理**：动量沿接触链与特殊链条传递；
 2. **抵消和仲裁**：反向动量抵消，主动/非主动物体按规则取舍；
-3. **应用动量**：计算末位置、处理落点冲突（含传送带进入规则：从主入口那一侧进来记为 `passive`，其余方向记为 `insert`，出口那一侧进不去）；
+3. **应用动量**：计算末位置、处理落点冲突（含传送带进入规则：从主入口那一侧进来记为 `passive`，其余方向记为 `insert`，出口那一侧进不去；若目标格上有一扇正对着来处的传送门表面，末位置换成配对出口的工作格、类型记为 `passive`，不降级为 `insert`，落点撞墙则整步作废）；
 4. **新动量产生**：传送带上的物体获得出口方向动量。
 
 循环终止条件与文档一致：无动量残留，或状态出现循环（循环状态会被记录，供「构造无限循环」类通关条件判定）。信号在每次进入稳定状态时统一结算。
@@ -155,8 +171,8 @@ profile.md 中的动量处理循环在 `core/state.ts` 中实现，`GameState.ap
 进度标记：✅ 已完成 · 🔶 部分完成 · ⬜ 未开始。
 
 1. **M0 框架** ✅：Vite + TS + three 工程；渲染层、动量核心、WASD 同步移动与通关判定。
-2. **M1 核心规则** 🔶：动量循环四阶段、颜色仲裁、箱子、循环检测已完成；**压力板、门、信号系统未做**（门只有实体与阻挡，`state.ts` 会跳过 `plate`/`switch`/`key`/`keyhole`/`lamp`/`portal`/`parabox`）。朝向/镜像系统（Orientation，输入变换 + 相对组合）已完成。
-3. **M2 机关扩展** 🔶：传送带已完成（核心 + 测试）；传送门、开关、钥匙/钥匙孔、灯未做；已建模的传送带和门在关卡里尚无视觉（关卡只渲染箱子与目标圆环）。
+2. **M1 核心规则** 🔶：动量循环四阶段、颜色仲裁、箱子、循环检测已完成；**压力板、门、信号系统未做**（门只有实体与阻挡，`state.ts` 会跳过 `plate`/`switch`/`key`/`keyhole`/`lamp`/`parabox`）。朝向/镜像系统（Orientation，输入变换 + 相对组合）已完成。
+3. **M2 机关扩展** 🔶：传送带已完成（核心 + 测试）；传送门核心行为已完成（单元建模、出口法向、被动、原子跳跃），**几何校验与视觉未做**，跨图暂未限制；开关、钥匙/钥匙孔、灯未做；已建模的传送带和门在关卡里尚无视觉（关卡只渲染箱子与目标圆环）。
 4. **M3 元游戏** 🔶：主菜单、设置界面（音量/画面/键位重绑）、存档界面与多槽位存档已完成；**关卡选择待做**；通关后只有回主菜单，尚无通关进度链（解锁/进入下一关）。
 5. **M4 视效与音频** ⬜：粒子、泛光、分层音乐、全套音效均未开始（`src/audio/` 尚不存在，设置页的三路音量已持久化但暂无音频系统消费）。
 6. **M5 Parabox** ⬜：多维空间与神谕空间未开始（`MoveType` 已预留 `"parabox"`，关卡数据已支持多地图 `maps[]`）。
@@ -169,7 +185,7 @@ profile.md 中的动量处理循环在 `core/state.ts` 中实现，`GameState.ap
 1. 信号系统 + 压力板/门/开关（core，测试驱动；含稳定态统一结算、或/且模式绑定）；
 2. 钥匙/钥匙孔 + 灯（信号消费端，顺带「灯组合」类通关条件）；
 3. 机关视觉补齐（门开关、压力板、灯发光、传送带滚动等）；
-4. 传送门（含动量传递）；
+4. 传送门：核心已完成（数据建模 + 重定向 + 测试），剩几何校验与视觉；
 5. 关卡选择岛 + 通关进度链（通关写入存档、解锁下一关）——M3 闭环；
 6. 关卡内容批量制作（配合已实现的机关设计章节）；
 7. M4 音频与视效（粒子/泛光/分层音乐，可与 6 并行）；

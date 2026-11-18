@@ -19,6 +19,7 @@ import type {
   LevelObject,
   MapData,
   OrientationSpec,
+  PortalUnitData,
   WinCondition,
 } from "./level";
 
@@ -36,6 +37,10 @@ export interface Cell {
 
 const cellKey = (cell: Cell): string =>
   `${cell.mapId}|${cell.position.x},${cell.position.y}`;
+
+/** 表面索引键。表面的身份就是「附在哪一格的哪个面」，即所在格 + 外法线。 */
+const surfaceKey = (mapId: string, position: Vec2, normal: Direction): string =>
+  `${mapId}|${position.x},${position.y}|${normal}`;
 
 function stateHash(state: GameState): string {
   const parts: string[] = [];
@@ -101,6 +106,10 @@ export class GameState {
   maps: Map<string, MapData>;
   entities: Map<string, Entity>;
   conditions: WinCondition[] = [];
+  /** 传送门单元：静态数据，不参与状态哈希 */
+  units: Map<string, PortalUnitData> = new Map();
+  /** 表面 → 以它为入口的单元；一个表面最多一条，见关卡校验 */
+  private unitFrom = new Map<string, PortalUnitData>();
 
   constructor() {
     this.maps = new Map<string, MapData>();
@@ -109,7 +118,8 @@ export class GameState {
 
   /**
    * 从关卡数据构建初始状态。关卡里尚未建模的对象类型
-   * （`portal`/`portalUnit`/`parabox`/`lamp`/`plate`/`switch`/`key`/`keyhole`）会被跳过。
+   * （`parabox`/`lamp`/`plate`/`switch`/`key`/`keyhole`）会被跳过；
+   * 传送门不占格，只进入 `units` 表。
    */
   static fromLevel(level: LevelData): GameState {
     const state = new GameState();
@@ -121,6 +131,18 @@ export class GameState {
       const entity = buildEntity(object, defaultMap);
       if (entity) state.entities.set(entity.id, entity);
     }
+
+    state.units = new Map(level.portalUnits.map((unit) => [unit.id, unit]));
+    state.unitFrom = new Map(
+      level.portalUnits.map((unit) => [
+        surfaceKey(
+          unit.from.mapId,
+          unit.from.position,
+          DIRECTION_BY_NAME[unit.from.direction],
+        ),
+        unit,
+      ]),
+    );
     return state;
   }
 
@@ -135,6 +157,16 @@ export class GameState {
 
   conveyorAt(cell: Cell) {
     return this.getEntityAt(cell).find(isConveyor);
+  }
+
+  /**
+   * 走进 `cell`（朝 `direction`）时会命中的传送门单元。
+   * 表面附着在 `cell` 上，外法线指回来处，所以查表的法线是 `opposite(direction)`。
+   */
+  unitEntering(cell: Cell, direction: Direction): PortalUnitData | undefined {
+    return this.unitFrom.get(
+      surfaceKey(cell.mapId, cell.position, opposite(direction)),
+    );
   }
 
   isSolved(): boolean {
@@ -286,6 +318,21 @@ export class GameState {
         if (on.size >= 2) on.clear();
       }
 
+      /**
+       * 落到 `cell`、朝 `direction` 时的传送带规则：从出口那一侧进不去，
+       * 从主入口那一侧进来算被动，其余方向只是挤进去。
+       * 返回 `undefined` 表示落点不是传送带。
+       */
+      const conveyorEntry = (
+        cell: Cell,
+        direction: Direction,
+      ): "blocked" | "passive" | "insert" | undefined => {
+        const conveyor = state.conveyorAt(cell);
+        if (!conveyor) return undefined;
+        if (direction === opposite(conveyor.exit)) return "blocked";
+        return direction === opposite(conveyor.entrance) ? "passive" : "insert";
+      };
+
       // 单独应用每个动量，求出末位置
       const applyMomentum = (
         from: Cell,
@@ -297,24 +344,29 @@ export class GameState {
         }
 
         const [direction, type] = entry;
-        const cell: Cell = {
+        const target: Cell = {
           mapId: from.mapId,
           position: step(from.position, direction),
         };
 
-        const conveyor = state.conveyorAt(cell);
-        if (!conveyor) return { cell, type };
-
-        if (direction === opposite(conveyor.exit)) {
-          return { cell: from, type: "blocked" };
+        // 传送门：目标格上有正对着来处的表面，就把落点换成配对出口的工作格
+        const unit = state.unitEntering(target, direction);
+        if (unit) {
+          const exitDirection = DIRECTION_BY_NAME[unit.to.direction];
+          const landing: Cell = {
+            mapId: unit.to.mapId,
+            position: step(unit.to.position, exitDirection),
+          };
+          // 经过传送门的移动一律算被动，不会因为落点是传送带而变成「挤进去」
+          if (conveyorEntry(landing, exitDirection) === "blocked") {
+            return { cell: from, type: "blocked" };
+          }
+          return { cell: landing, type: "passive" };
         }
 
-        // 进入传送带：从主入口那一侧进来是被动移动，其余方向只是挤进去
-        return {
-          cell,
-          type:
-            direction === opposite(conveyor.entrance) ? "passive" : "insert",
-        };
+        const entering = conveyorEntry(target, direction);
+        if (entering === "blocked") return { cell: from, type: "blocked" };
+        return { cell: target, type: entering ?? type };
       };
 
       const final = new Map<Entity, { cell: Cell; type: MoveType }>(
@@ -379,6 +431,8 @@ export class GameState {
       const nextState = new GameState();
       nextState.maps = state.maps;
       nextState.conditions = state.conditions;
+      nextState.units = state.units;
+      nextState.unitFrom = state.unitFrom;
       nextState.entities = new Map(
         [...state.entities].map(([id, entity]) => [
           id,
