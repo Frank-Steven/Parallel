@@ -11,7 +11,14 @@ import {
   rotateDirectionCCW,
 } from "./direction";
 
-import { Entity, isMovableEntity, canOccupiedCell, isConveyor } from "./entity";
+import {
+  Entity,
+  isMovableEntity,
+  canOccupiedCell,
+  isConveyor,
+  isDoor,
+  isSignalSource,
+} from "./entity";
 import { Momentum, MoveType, moveTypePriority, addMomentum } from "./momentum";
 
 import type {
@@ -20,6 +27,7 @@ import type {
   MapData,
   OrientationSpec,
   PortalUnitData,
+  SignalMode,
   WinCondition,
 } from "./level";
 
@@ -38,10 +46,17 @@ export interface Cell {
 const cellKey = (cell: Cell): string =>
   `${cell.mapId}|${cell.position.x},${cell.position.y}`;
 
-/** 表面索引键。表面的身份就是「附在哪一格的哪个面」，即所在格 + 外法线。 */
 const surfaceKey = (mapId: string, position: Vec2, normal: Direction): string =>
   `${mapId}|${position.x},${position.y}|${normal}`;
 
+/**
+ * 状态哈希，只含**本源状态**：可移动实体的位置。
+ *
+ * 压力板激活、门开合、灯亮灭都是**关联状态**——由本源推导出来的值（见
+ * `settleSignals`），同一个本源不会推出两个不同的关联状态，所以它们不进哈希，
+ * 循环检测比较的也正是本源状态。锁存型信号源（开关的开关态、钥匙孔的激活态）
+ * 推不出来，属于本源，以后加在这里。
+ */
 function stateHash(state: GameState): string {
   const parts: string[] = [];
   for (const entity of state.entities.values()) {
@@ -51,6 +66,17 @@ function stateHash(state: GameState): string {
     );
   }
   return parts.join("|");
+}
+
+function resolveSignals(
+  signals: string[],
+  mode: SignalMode,
+  active: ReadonlySet<string>,
+): boolean {
+  if (signals.length === 0) return false;
+  return mode === "all"
+    ? signals.every((signal) => active.has(signal))
+    : signals.some((signal) => active.has(signal));
 }
 
 /** 把关卡 JSON 的朝向声明规范化为运行时朝向（rotation 取 0–3，缺省不旋转不镜像）。 */
@@ -90,11 +116,23 @@ function buildEntity(
         exit: DIRECTION_BY_NAME[object.exit],
       };
     case "door":
-      return { ...base, type: "door", open: object.open };
+      return {
+        ...base,
+        type: "door",
+        signals: object.signals,
+        signalMode: object.signalMode ?? "any",
+      };
+    case "plate":
+      return { ...base, type: "plate" };
+    case "lamp":
+      return {
+        ...base,
+        type: "lamp",
+        signals: object.signals,
+        signalMode: object.signalMode ?? "any",
+      };
     case "portal":
     case "parabox":
-    case "lamp":
-    case "plate":
     case "switch":
     case "key":
     case "keyhole":
@@ -118,8 +156,8 @@ export class GameState {
 
   /**
    * 从关卡数据构建初始状态。关卡里尚未建模的对象类型
-   * （`parabox`/`lamp`/`plate`/`switch`/`key`/`keyhole`）会被跳过；
-   * 传送门不占格，只进入 `units` 表。
+   * （`parabox`/`switch`/`key`/`keyhole`）会被跳过；
+   * 传送门不占格，只进入 `units` 表。初始状态按关卡声明，信号在第一次移动的稳定态才结算。
    */
   static fromLevel(level: LevelData): GameState {
     const state = new GameState();
@@ -186,6 +224,72 @@ export class GameState {
     });
   }
 
+  /** 共用同一份静态数据，只换实体表。 */
+  private withEntities(entities: Map<string, Entity>): GameState {
+    const next = new GameState();
+    next.maps = this.maps;
+    next.conditions = this.conditions;
+    next.units = this.units;
+    next.unitFrom = this.unitFrom;
+    next.entities = entities;
+    return next;
+  }
+
+  /** 当前处于「激活」的信号源：压力板被可移动物体占住即激活。 */
+  private activeSignals(): Set<string> {
+    const active = new Set<string>();
+    for (const entity of this.entities.values()) {
+      if (!isSignalSource(entity)) continue;
+      const occupied = this.getEntityAt(entityCell(entity)).some(
+        isMovableEntity,
+      );
+      if (occupied) active.add(entity.id);
+    }
+    return active;
+  }
+
+  /**
+   * 按当前本源推导「现在开着」的门（关联状态，不存储）。
+   *
+   * 没有绑定信号的门视为常开；绑定信号的门按或/且模式判定。
+   */
+  openDoors(): ReadonlySet<string> {
+    const active = this.activeSignals();
+    const open = new Set<string>();
+    for (const entity of this.entities.values()) {
+      if (!isDoor(entity)) continue;
+      if (
+        entity.signals.length === 0 ||
+        resolveSignals(entity.signals, entity.signalMode, active)
+      ) {
+        open.add(entity.id);
+      }
+    }
+    return open;
+  }
+
+  /**
+   * 把「落在关门格里」的可移动实体切开。门的开合按当前本源推导，所以这一步同样是
+   * 纯函数：只要门是关的，里面就不该有东西。没有实体被切开时返回 `this`。
+   *
+   * 切开可能让别的信号源失效、进而关掉别的门，所以调用方要循环到不再变化。
+   */
+  private cutClosedDoors(): GameState {
+    const open = this.openDoors();
+    const cut: string[] = [];
+    for (const entity of this.entities.values()) {
+      if (!isDoor(entity) || open.has(entity.id)) continue;
+      for (const other of this.getEntityAt(entityCell(entity))) {
+        if (isMovableEntity(other)) cut.push(other.id);
+      }
+    }
+    if (cut.length === 0) return this;
+
+    const entities = new Map(this.entities);
+    for (const id of cut) entities.delete(id);
+    return this.withEntities(entities);
+  }
+
   /**
    * @returns `ture` = blocked, `false` = not blocked, `undefined` = don't know
    */
@@ -227,6 +331,21 @@ export class GameState {
 
     // 动量处理循环
     while (true) {
+      // 推导关联状态
+      while (true) {
+        const cut = state.cutClosedDoors();
+        if (cut === state) break;
+        for (const entity of momentums.keys()) {
+          if (!cut.entities.has(entity.id)) momentums.delete(entity);
+        }
+        result.push(cut);
+        state = cut;
+      }
+
+      const doors = state.openDoors();
+      const occupiesCell = (entity: Entity): boolean =>
+        isDoor(entity) ? !doors.has(entity.id) : canOccupiedCell(entity);
+
       // 新动量产生：传送带上的物体获得指向出口方向的被动动量
       for (const conveyor of state.entities.values()) {
         if (!isConveyor(conveyor)) continue;
@@ -393,7 +512,7 @@ export class GameState {
         >();
 
         for (const [entity, { cell, type }] of final) {
-          if (!canOccupiedCell(entity)) continue;
+          if (!occupiesCell(entity)) continue;
           const key = cellKey(cell);
           const list = arrivals.get(key);
           if (list) list.push({ entity, type });
@@ -428,18 +547,15 @@ export class GameState {
       }
 
       // 构建新 state
-      const nextState = new GameState();
-      nextState.maps = state.maps;
-      nextState.conditions = state.conditions;
-      nextState.units = state.units;
-      nextState.unitFrom = state.unitFrom;
-      nextState.entities = new Map(
-        [...state.entities].map(([id, entity]) => [
-          id,
-          moved.has(entity)
-            ? { ...entity, ...final.get(entity)!.cell }
-            : entity,
-        ]),
+      const nextState = state.withEntities(
+        new Map(
+          [...state.entities].map(([id, entity]) => [
+            id,
+            moved.has(entity)
+              ? { ...entity, ...final.get(entity)!.cell }
+              : entity,
+          ]),
+        ),
       );
       const hash = stateHash(nextState);
       const loopFrom = seen.get(hash);

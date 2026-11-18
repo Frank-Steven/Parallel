@@ -6,7 +6,13 @@ import type { Orientation } from "./direction";
 import { GameState } from "./state";
 import { addMomentum, moveTypePriority, type MoveType } from "./momentum";
 import type { Entity } from "./entity";
-import type { LevelData, MapData, OrientationSpec, WinCondition } from "./level";
+import type {
+  LevelData,
+  MapData,
+  OrientationSpec,
+  SignalMode,
+  WinCondition,
+} from "./level";
 import { parseLevel } from "./level";
 
 interface BaseSpec {
@@ -18,8 +24,17 @@ interface BaseSpec {
 
 /** 一个实体的简写描述，`type` 缺省为 player。 */
 type Spec =
-  | (BaseSpec & { type?: "player" | "box" | "flag" })
-  | (BaseSpec & { type: "door"; open?: boolean })
+  | (BaseSpec & { type?: "player" | "box" | "flag" | "plate" })
+  | ((
+      | {
+          type: "door";
+          open?: boolean;
+          signals?: string[];
+          signalMode?: SignalMode;
+        }
+      | { type: "lamp"; signals?: string[]; signalMode?: SignalMode }
+    ) &
+      BaseSpec)
   | (BaseSpec & { type: "conveyor"; entrance: Direction; exit: Direction });
 
 /** 手写地图字面量：宽高由 tiles 推导，与 parseLevel 的做法一致。 */
@@ -46,7 +61,19 @@ function buildEntity(spec: Spec): Entity {
   };
   switch (spec.type) {
     case "door":
-      return { ...base, type: "door", open: spec.open ?? false };
+      return {
+        ...base,
+        type: "door",
+        signals: spec.signals ?? [],
+        signalMode: spec.signalMode ?? "any",
+      };
+    case "lamp":
+      return {
+        ...base,
+        type: "lamp",
+        signals: spec.signals ?? [],
+        signalMode: spec.signalMode ?? "any",
+      };
     case "conveyor":
       return {
         ...base,
@@ -160,12 +187,14 @@ describe("阻塞", () => {
   });
 
   it("关着的门挡住角色", () => {
+    // 绑定了信号、但信号源没被踩住 → 门是关的
     const state = step(
       make(
-        ["WWWW", "W..W", "WWWW"],
+        ["WWWWW", "W...W", "WWWWW"],
         [
           { id: "A", x: 1, y: 1 },
-          { id: "d", x: 2, y: 1, type: "door", open: false },
+          { id: "d", x: 2, y: 1, type: "door", signals: ["p"] },
+          { id: "p", x: 3, y: 1, type: "plate" },
         ],
       ),
       Direction.East,
@@ -173,13 +202,13 @@ describe("阻塞", () => {
     expect(positionOf(state, "A")).toEqual({ x: 1, y: 1 });
   });
 
-  it("开着的门等同空气", () => {
+  it("没有绑定信号的门视为常开", () => {
     const state = step(
       make(
         ["WWWW", "W..W", "WWWW"],
         [
           { id: "A", x: 1, y: 1 },
-          { id: "d", x: 2, y: 1, type: "door", open: true },
+          { id: "d", x: 2, y: 1, type: "door" },
         ],
       ),
       Direction.East,
@@ -344,7 +373,6 @@ describe("fromLevel", () => {
           id: "d",
           position: { x: 1, y: 2 },
           signals: ["A"],
-          open: true,
         },
       ],
       conditions: [{ type: "match", player: "A", flag: "f" }],
@@ -358,7 +386,8 @@ describe("fromLevel", () => {
       position: { x: 1, y: 2 },
       mapId: "1",
       orientation: IDENTITY_ORIENTATION,
-      open: true,
+      signals: ["A"],
+      signalMode: "any",
     });
     expect(state.maps.get("1")?.height).toBe(4);
     expect(state.isSolved()).toBe(false);
@@ -705,7 +734,10 @@ describe("角色朝向", () => {
   });
 
   it("先旋转后镜像：旋转 90° 的镜像角色把「上」走成「左」", () => {
-    const state = step(oriented({ rotation: 1, mirrored: true }), Direction.North);
+    const state = step(
+      oriented({ rotation: 1, mirrored: true }),
+      Direction.North,
+    );
     expect(positionOf(state, "A")).toEqual({ x: 1, y: 2 });
   });
 
@@ -1088,5 +1120,126 @@ describe("传送门", () => {
     );
     expect(positionOf(state, "c")).toEqual({ x: 7, y: 3 });
     expect(positionOf(state, "A")).toEqual({ x: 2, y: 1 });
+  });
+});
+
+describe("信号系统", () => {
+  it("箱子压上压力板时门打开", () => {
+    const state = step(
+      make(
+        ["WWWWWWWW", "W......W", "WWWWWWWW"],
+        [
+          { id: "A", x: 1, y: 1 },
+          { id: "c", x: 2, y: 1, type: "box" },
+          { id: "p", x: 3, y: 1, type: "plate" },
+          { id: "d", x: 4, y: 1, type: "door", signals: ["p"] },
+        ],
+      ),
+      Direction.East,
+    );
+    expect(positionOf(state, "c")).toEqual({ x: 3, y: 1 });
+    expect(state.openDoors().has("d")).toBe(true);
+  });
+
+  it("离开压力板后门重新关上", () => {
+    const opened = step(
+      make(
+        ["WWWWWWWW", "W......W", "WWWWWWWW"],
+        [
+          { id: "A", x: 1, y: 1 },
+          { id: "p", x: 2, y: 1, type: "plate" },
+          { id: "d", x: 4, y: 1, type: "door", signals: ["p"] },
+        ],
+      ),
+      Direction.East,
+    );
+    expect(opened.openDoors().has("d")).toBe(true);
+
+    const closed = step(opened, Direction.East);
+    expect(closed.openDoors().has("d")).toBe(false);
+  });
+
+  it("任何模式只要一个信号源激活，且模式要求全部激活", () => {
+    const onPlate = (mode: "any" | "all") =>
+      step(
+        make(
+          ["WWWWWWWWW", "W.......W", "WWWWWWWWW"],
+          [
+            { id: "A", x: 1, y: 1 },
+            { id: "p1", x: 2, y: 1, type: "plate" },
+            { id: "p2", x: 5, y: 1, type: "plate" },
+            {
+              id: "d",
+              x: 7,
+              y: 1,
+              type: "door",
+              signals: ["p1", "p2"],
+              signalMode: mode,
+            },
+          ],
+        ),
+        Direction.East,
+      );
+
+    expect(onPlate("any").openDoors().has("d")).toBe(true);
+    expect(onPlate("all").openDoors().has("d")).toBe(false);
+  });
+
+  it("门关上时切开里面的物体", () => {
+    const state = step(
+      make(
+        ["WWWWWW", "W....W", "W....W", "WWWWWW"],
+        [
+          { id: "A", x: 3, y: 1 },
+          { id: "p", x: 3, y: 1, type: "plate" },
+          { id: "c", x: 2, y: 1, type: "box" },
+          { id: "d", x: 2, y: 1, type: "door", signals: ["p"] },
+        ],
+      ),
+      Direction.South,
+    );
+    expect(positionOf(state, "A")).toEqual({ x: 3, y: 2 });
+    expect(state.openDoors().has("d")).toBe(false);
+    expect(state.entities.has("c")).toBe(false);
+  });
+
+  it("开局箱子就压在板上时，门一开始就是开的（开合是推导出来的）", () => {
+    const state = make(["WWWWWW", "W....W", "WWWWWW"], [
+      { id: "c", x: 2, y: 1, type: "box" },
+      { id: "p", x: 2, y: 1, type: "plate" },
+      { id: "d", x: 3, y: 1, type: "door", signals: ["p"] },
+    ]);
+    expect(state.openDoors().has("d")).toBe(true);
+  });
+
+  it("门的开合每轮循环按当前状态重算", () => {
+    // 箱子被传送带两步推上压力板、再推进门：门在第二轮循环依新的位置打开，
+    // 箱子因此进得了门；第三轮它离开压力板，门关上，当场把它切开。
+    const state = step(
+      make(["WWWWWWW", "W.....W", "WWWWWWW"], [
+        { id: "cv1", x: 1, y: 1, type: "conveyor", entrance: Direction.West, exit: Direction.East },
+        { id: "c", x: 1, y: 1, type: "box" },
+        { id: "p", x: 2, y: 1, type: "plate" },
+        { id: "cv2", x: 2, y: 1, type: "conveyor", entrance: Direction.West, exit: Direction.East },
+        { id: "d", x: 3, y: 1, type: "door", signals: ["p"] },
+      ]),
+      Direction.East,
+    );
+    expect(state.entities.has("c")).toBe(false);
+    expect(state.openDoors().has("d")).toBe(false);
+  });
+
+  it("灯等同墙", () => {
+    const state = step(
+      make(
+        ["WWWWW", "W...W", "WWWWW"],
+        [
+          { id: "A", x: 1, y: 1 },
+          { id: "l", x: 2, y: 1, type: "lamp" },
+        ],
+      ),
+      Direction.East,
+    );
+    expect(positionOf(state, "A")).toEqual({ x: 1, y: 1 });
   });
 });

@@ -89,7 +89,7 @@ export type LevelObject =
   | (BaseObject & { type: "box" })
   | (BaseObject & { type: "flag" })
   | (BaseObject & { type: "conveyor"; entrance: DirectionName; exit: DirectionName })
-  | (BaseObject & Signalled & { type: "door"; open: boolean })
+  | (BaseObject & Signalled & { type: "door" })
   | (BaseObject & Signalled & { type: "lamp" })
   | (BaseObject & {
       type: "portal";
@@ -143,11 +143,6 @@ function requireString(value: unknown, where: string): string {
   if (typeof value !== "string" || value.length === 0) {
     fail(`${where} 必须是非空字符串`);
   }
-  return value;
-}
-
-function requireBoolean(value: unknown, where: string): boolean {
-  if (typeof value !== "boolean") fail(`${where} 必须是布尔值`);
   return value;
 }
 
@@ -306,10 +301,6 @@ function parseObject(raw: unknown, index: number): LevelObject {
         type,
         signals: parseSignals(raw.signals, where),
         signalMode: parseSignalMode(raw.signalMode, where),
-        open:
-          raw.open === undefined
-            ? false
-            : requireBoolean(raw.open, `${where}.open`),
       };
     case "lamp":
       return {
