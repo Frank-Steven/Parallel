@@ -7,7 +7,8 @@ import type { CharacterSpec } from "../character";
 import { Page, kbd } from "../page";
 import type { SceneManager } from "../scene";
 import type { Stage } from "../stage";
-import { FIRST_LEVEL, SAVE_SLOT_COUNT, keyName, loadSaves, setActiveSlot } from "../store";
+import { SAVE_SLOT_COUNT, activeSlot, keyName, loadSaves, recordLevelStarted, setActiveSlot, startNewGame } from "../store";
+import { firstLevelUrl, levelName } from "../levels";
 import { ButtonBlock } from "../blocks/button";
 import { ButtonGroup } from "../blocks/group";
 import { TextBlock } from "../blocks/text";
@@ -15,8 +16,11 @@ import { TextBlock } from "../blocks/text";
 /**
  * 存档岛（与主菜单同为 11×11，同址换岛）：多个存档槽位块，槽块显示
  * 槽名与进度（关卡名 · 最后更新时间），空槽显示「空存档 / 开始新游戏」。
- * 点击槽块后角色挤压、块闪一下，该槽成为活动存档并进入关卡
- * （空槽从第一关开始新游戏）；返回块走回主菜单岛。
+ * 点击槽块后角色挤压、块闪一下，该槽成为活动存档——停留在存档页，
+ * 变化的只是活动槽（空槽在此初始化为新游戏：解锁第一关）；
+ * 直到手动退出（返回块）走回主菜单岛。
+ * 主菜单「新游戏」路由过来时进入选槽模式：选槽后覆盖该槽为全新进度，
+ * 直接进第一关。
  */
 
 /** 槽块与返回块：居中占岛内侧 4–6 列 */
@@ -44,10 +48,6 @@ const SPECS: CharacterSpec[] = [
   },
 ];
 
-function levelName(url: string): string {
-  return decodeURIComponent(url.split("/").pop() ?? url).replace(/\.json$/, "");
-}
-
 function formatTime(ts: number): string {
   const d = new Date(ts);
   const pad = (n: number) => String(n).padStart(2, "0");
@@ -59,6 +59,8 @@ export class SavesPage extends Page {
   private readonly slotButtons: ButtonBlock[];
   private readonly backButton: ButtonBlock;
   private readonly buttonGroup = new ButtonGroup(this);
+  /** 新游戏选槽模式（主菜单「新游戏」进入）：选槽后覆盖该槽并直接进第一关 */
+  private pickingNewGame = false;
 
   constructor(stage: Stage, manager: SceneManager) {
     super(stage, manager, "saves");
@@ -76,6 +78,8 @@ export class SavesPage extends Page {
           text: "",
           group: this.buttonGroup,
           detail: () => this.slotDetail(i),
+          // 点亮 = 当前活动存档槽
+          lit: () => activeSlot()?.index === i,
           action: () => this.clickSlot(i),
         }),
     );
@@ -131,32 +135,52 @@ export class SavesPage extends Page {
     return group;
   }
 
+  /** 进入新游戏选槽模式（主菜单「新游戏」路由过来时调用）。 */
+  beginNewGamePick(): void {
+    this.pickingNewGame = true;
+    this.manager.toast("选择一个槽位存放新游戏");
+  }
+
   onSwapIn(stage: Stage): void {
     stage.world.removeBoxesExcept(new Set());
+    stage.world.setConveyors([]);
     stage.world.setFlags([]);
+    // 黑场掩护下刷新存档文字（可能刚打完一关回来）：揭示时内容已就位，
+    // 不能等亮起后再刷——那会让槽位文字在揭示后空窗一拍才出现
+    this.slotButtons.forEach((button, i) => button.setText(this.slotText(i)));
+    for (const button of [...this.slotButtons, this.backButton]) button.refresh();
   }
 
   onArrive(): void {
-    // 每次亮起都重新读取存档（可能刚打完一关回来）
-    this.slotButtons.forEach((button, i) => button.setText(this.slotText(i)));
-    for (const button of [...this.slotButtons, this.backButton]) button.refresh();
     this.kbIndex = null;
     this.syncKbdMode();
     this.kbContexts = [[...this.slotButtons, this.backButton].map((button) => button.kbItem())];
   }
 
   onDepart(): void {
+    this.pickingNewGame = false;
     this.buttonGroup.clearPending();
     for (const button of [...this.slotButtons, this.backButton]) button.resetHover();
   }
 
-  /** 点击槽位：该槽成为活动存档；空槽在此开始新游戏。 */
+  /**
+   * 点击槽位：新游戏选槽模式下覆盖该槽为全新进度并直接进第一关；
+   * 否则该槽成为活动存档并停留在本页（空槽在此初始化为新游戏）。
+   */
   private clickSlot(index: number): void {
+    if (this.pickingNewGame) {
+      this.pickingNewGame = false;
+      startNewGame(index, firstLevelUrl());
+      this.later(() => void this.manager.startLevel(firstLevelUrl()), 150);
+      return;
+    }
     const slot = loadSaves()[index];
-    this.later(() => {
-      setActiveSlot(index);
-      void this.manager.startLevel(slot?.current ?? FIRST_LEVEL);
-    }, 150);
+    setActiveSlot(index);
+    if (!slot) recordLevelStarted(firstLevelUrl());
+    // 停留本页：刷新槽名/进度行与点亮态
+    this.slotButtons.forEach((button, i) => button.setText(this.slotText(i)));
+    for (const button of [...this.slotButtons, this.backButton]) button.refresh();
+    this.manager.toast(slot ? `已选择存档 ${index + 1}` : `存档 ${index + 1}：新游戏已开始`);
   }
 
   onKey(event: KeyboardEvent): void {

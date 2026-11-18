@@ -1,7 +1,5 @@
 /** 设置与进度的 localStorage 持久化。 */
 
-export const FIRST_LEVEL = "/1-1.json";
-
 /** 可重绑定的动作。方向键永远是移动的备选键，不占用绑定槽。 */
 export type KeyAction =
   | "up"
@@ -69,10 +67,11 @@ export interface Settings {
   keymap: Keymap;
 }
 
-/** 一个存档槽：当前进行到的关卡 + 已解锁列表 + 最后更新时间。 */
+/** 一个存档槽：当前进行到的关卡 + 已解锁列表 + 已通关列表 + 最后更新时间。 */
 export interface SaveSlot {
   current: string;
   unlocked: string[];
+  cleared: string[];
   updatedAt: number;
 }
 
@@ -124,8 +123,14 @@ function normalizeSlots(raw: unknown): (SaveSlot | null)[] {
     const slot = list[i];
     return slot && typeof slot.current === "string"
       ? {
-          current: slot.current,
-          unlocked: Array.isArray(slot.unlocked) ? slot.unlocked : [slot.current],
+          // 旧档可能存的是不带斜杠的文件名：统一补成 URL 形式
+          current: slot.current.startsWith("/") ? slot.current : `/${slot.current}`,
+          unlocked: Array.isArray(slot.unlocked)
+            ? slot.unlocked.map((u) => (u.startsWith("/") ? u : `/${u}`))
+            : [slot.current],
+          cleared: Array.isArray(slot.cleared)
+            ? slot.cleared.map((u) => (u.startsWith("/") ? u : `/${u}`))
+            : [],
           updatedAt: typeof slot.updatedAt === "number" ? slot.updatedAt : 0,
         }
       : null;
@@ -184,37 +189,77 @@ export function latestSave(): { index: number; slot: SaveSlot } | null {
   return best;
 }
 
-/** 「新游戏」使用的槽位：第一个空槽；没有空槽则用活动槽（兜底 1 号槽）。 */
-export function pickNewGameSlot(): number {
-  const data = loadData();
-  const empty = data.slots.findIndex((slot) => slot === null);
-  if (empty >= 0) return empty;
-  return data.active ?? 0;
+/** 写入进度的槽位：活动槽（未指定则最近的槽，兜底 1 号槽）。 */
+function pickWriteIndex(data: SavesData): number {
+  if (data.active !== null) return data.active;
+  let bestIndex = -1;
+  let bestTime = -1;
+  data.slots.forEach((slot, i) => {
+    if (slot && slot.updatedAt > bestTime) {
+      bestTime = slot.updatedAt;
+      bestIndex = i;
+    }
+  });
+  return bestIndex >= 0 ? bestIndex : 0;
 }
 
 /** 进入关卡时记录：写入活动槽（未指定则写入最近的槽，兜底 1 号槽）。 */
 export function recordLevelStarted(url: string): void {
   const data = loadData();
-  let index = data.active;
-  if (index === null) {
-    let bestIndex = -1;
-    let bestTime = -1;
-    data.slots.forEach((slot, i) => {
-      if (slot && slot.updatedAt > bestTime) {
-        bestTime = slot.updatedAt;
-        bestIndex = i;
-      }
-    });
-    index = bestIndex >= 0 ? bestIndex : 0;
-  }
-  const unlocked = new Set(data.slots[index]?.unlocked ?? []);
+  const index = pickWriteIndex(data);
+  const slot = data.slots[index];
+  const unlocked = new Set(slot?.unlocked ?? []);
   unlocked.add(url);
-  data.slots[index] = { current: url, unlocked: [...unlocked], updatedAt: Date.now() };
+  data.slots[index] = {
+    current: url,
+    unlocked: [...unlocked],
+    cleared: slot?.cleared ?? [],
+    updatedAt: Date.now(),
+  };
   data.active = index;
   saveData(data);
 }
 
-/** 通关时记录（当前与 recordLevelStarted 相同；解锁后续关卡的逻辑随关卡选择加入）。 */
-export function recordLevelCleared(url: string): void {
-  recordLevelStarted(url);
+/**
+ * 通关时记录：标记已通关并解锁下一关（流程顺序由关卡清单决定，
+ * 见 ui/levels.ts），当前进度推进到下一关；已是最后一关则停在原关。
+ */
+export function recordLevelCleared(url: string, next: string | null): void {
+  const data = loadData();
+  const index = pickWriteIndex(data);
+  const slot = data.slots[index];
+  const unlocked = new Set(slot?.unlocked ?? []);
+  unlocked.add(url);
+  if (next) unlocked.add(next);
+  const cleared = new Set(slot?.cleared ?? []);
+  cleared.add(url);
+  data.slots[index] = {
+    current: next ?? url,
+    unlocked: [...unlocked],
+    cleared: [...cleared],
+    updatedAt: Date.now(),
+  };
+  data.active = index;
+  saveData(data);
+}
+
+/** 活动存档（关卡选择页展示进度用）。 */
+export function activeSlot(): { index: number; slot: SaveSlot } | null {
+  const data = loadData();
+  if (data.active === null) return null;
+  const slot = data.slots[data.active];
+  return slot ? { index: data.active, slot } : null;
+}
+
+/** 在指定槽位开始全新游戏：覆盖该槽为初始进度（只解锁起始关）并设为活动槽。 */
+export function startNewGame(index: number, firstUrl: string): void {
+  const data = loadData();
+  data.slots[index] = {
+    current: firstUrl,
+    unlocked: [firstUrl],
+    cleared: [],
+    updatedAt: Date.now(),
+  };
+  data.active = index;
+  saveData(data);
 }

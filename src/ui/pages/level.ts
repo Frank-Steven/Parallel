@@ -4,6 +4,7 @@ import { Direction } from "../../core/direction";
 import type { Vec2 } from "../../core/direction";
 import type { LevelData } from "../../core/level";
 import { GameState, normalizeOrientation } from "../../core/state";
+import { isConveyor } from "../../core/entity";
 import { boundsOfTiles, solidCellsOfTiles } from "../tiles";
 import type { Rect } from "../../renderer/geometry";
 import { makeTerrain } from "../../renderer/theme";
@@ -11,7 +12,8 @@ import type { CharacterSpec } from "../character";
 import { Page, kbd } from "../page";
 import type { SceneManager } from "../scene";
 import type { Stage } from "../stage";
-import { keyName, loadSettings, recordLevelCleared } from "../store";
+import { keyName, loadSettings, recordLevelCleared, activeSlot } from "../store";
+import { nextLevel, sameChapter } from "../levels";
 import type { KeyAction } from "../store";
 
 /**
@@ -20,7 +22,9 @@ import type { KeyAction } from "../store";
  * 缓慢就位到整图适配。到达后角色由游戏规则驱动（舞台游走/交互停摆），
  * 每步移动同步回舞台角色，退出转场从实际位置出发。
  * 关卡的玩家数量不限（一个或更多），舞台角色编制随之增减。
- * 顶部 HUD：关卡名 + 可直接点击的撤销/重置/菜单按钮（标注快捷键）。
+ * 顶部 HUD：关卡名 + 可直接点击的撤销/重置/选关按钮（标注快捷键）。
+ * 有机械（传送带等）时，一次输入会经过动量循环的多个中间状态：逐帧播放
+ * 呈现，播放期间不介入操作；状态进入无限循环时给出提示。
  */
 
 const ARROW_TO_DIRECTION: Record<string, Direction> = {
@@ -29,6 +33,9 @@ const ARROW_TO_DIRECTION: Record<string, Direction> = {
   arrowleft: Direction.West,
   arrowright: Direction.East,
 };
+
+/** 中间状态的播放间隔（毫秒）：动量循环的每一帧都是一个合法的中间状态，逐帧呈现 */
+const FRAME_MS = 140;
 
 const ACTION_TO_DIRECTION: Partial<Record<KeyAction, Direction>> = {
   up: Direction.North,
@@ -43,6 +50,13 @@ export class LevelPage extends Page {
 
   private state: GameState;
   private history: GameState[] = [];
+  /** 中间状态播放中（逐帧呈现动量循环）；播放期间不介入操作 */
+  private playing = false;
+  /** 本次尝试的统计：成功移动的步数与撤销次数（重置清零），通关时展示 */
+  private steps = 0;
+  private undos = 0;
+  /** 通关结算后点击画面的去向：清单中的下一关（连跳），null = 返回选关 */
+  private clearedNext: string | null = null;
   private readonly tiles: string[];
   private readonly hud: HTMLElement;
 
@@ -56,19 +70,30 @@ export class LevelPage extends Page {
     this.tiles = level.maps[0].tiles;
     this.state = GameState.fromLevel(level);
 
-    // HUD：关卡名 + 可点击按钮（标注快捷键）
+    // HUD：关卡名 + 通关条件提示 + 可点击按钮（标注快捷键）
     const hud = document.createElement("div");
     hud.className = "level-hud";
+    const center = document.createElement("div");
+    center.className = "level-center";
     const name = document.createElement("span");
     name.className = "level-name";
     name.textContent = decodeURIComponent(url.split("/").pop() ?? url).replace(/\.json$/, "");
+    center.appendChild(name);
+    if (level.conditions.length > 0) {
+      const conds = document.createElement("span");
+      conds.className = "level-conds";
+      conds.textContent = level.conditions
+        .map((c) => `${c.player} → ${c.flag}`)
+        .join("　·　");
+      center.appendChild(conds);
+    }
     const buttons = document.createElement("div");
     buttons.className = "level-buttons";
     const keymap = loadSettings().keymap;
     const actions: { label: string; action: KeyAction; run: () => void }[] = [
       { label: "撤销", action: "undo", run: () => this.undo() },
       { label: "重置", action: "reset", run: () => this.reset() },
-      { label: "菜单", action: "back", run: () => this.exit() },
+      { label: "选关", action: "back", run: () => this.exit() },
     ];
     for (const { label, action, run } of actions) {
       const button = document.createElement("button");
@@ -77,8 +102,8 @@ export class LevelPage extends Page {
       button.addEventListener("click", run, { signal: this.abort.signal });
       buttons.appendChild(button);
     }
-    hud.append(name, buttons);
-    // 与转场一致：场景亮起后界面文字才淡入
+    hud.append(center, buttons);
+    // 黑场掩护下淡入（onSwapIn 时置回 1），不等角色进场走完
     hud.style.transition = "opacity 0.3s";
     hud.style.opacity = "0";
     this.hud = hud;
@@ -95,14 +120,15 @@ export class LevelPage extends Page {
       kbd(keyName(keymap.reset)),
       " 重置 · ",
       kbd(keyName(keymap.back)),
-      " 菜单",
+      " 选关",
     ]);
 
-    // 通关后点击画面返回菜单（#overlay 本身不接收指针事件）
+    // 通关后点击画面：同章连跳下一关，跨章或没有下一关则返回选关
+    // （#overlay 本身不接收指针事件）
     window.addEventListener(
       "click",
       () => {
-        if (this.manager.isActive(this) && this.state.isSolved()) this.exit();
+        if (this.manager.isActive(this) && this.state.isSolved()) this.proceedAfterClear();
       },
       { signal: this.abort.signal },
     );
@@ -139,7 +165,7 @@ export class LevelPage extends Page {
     return makeTerrain(this.tiles, "W");
   }
 
-  /** 黑场盖满后换入关卡岛：实体换为关卡实体，目标圆环按绑定角色分段。 */
+  /** 黑场盖满后换入关卡岛：实体换为关卡实体，传送带按出口定向，目标圆环按绑定角色分段。 */
   onSwapIn(stage: Stage): void {
     const boxIds = new Set(
       [...this.state.entities.values()]
@@ -148,8 +174,17 @@ export class LevelPage extends Page {
     );
     stage.world.removeBoxesExcept(boxIds);
     for (const entity of this.state.entities.values()) {
-      if (entity.type === "box") stage.world.ensureBox(entity.id, entity.position);
+      if (entity.type !== "box") continue;
+      stage.world.ensureBox(entity.id, entity.position);
+      // 同 id 箱子可能从上关保留在旧位置（连跳）：黑场掩护下立即就位，
+      // 避免揭示后可见地滑向新位置（箱子应随地图一起出现，相对地图位置不变）
+      stage.world.teleportEntity(entity.id, entity.position);
     }
+    stage.world.setConveyors(
+      [...this.state.entities.values()]
+        .filter(isConveyor)
+        .map((e) => ({ position: e.position, entrance: e.entrance, exit: e.exit })),
+    );
     const flags = [...this.state.entities.values()].filter(
       (entity) => entity.type === "flag",
     );
@@ -161,13 +196,14 @@ export class LevelPage extends Page {
           .map((c) => stage.world.playerColor(c.player)),
       })),
     );
+    // HUD 随揭示就位（黑场掩护下淡入，不等角色进场走完——否则揭示后长时间没有关卡名）
+    this.hud.style.opacity = "1";
   }
 
   /** 亮起后：角色位置同步回舞台（走位终点即出生点），朝向/镜像就位。 */
   onArrive(): void {
     this.stage.syncCharPositions(this.playerPositions());
     this.stage.world.sync(this.state);
-    this.hud.style.opacity = "1";
   }
 
   onDepart(): void {
@@ -185,9 +221,9 @@ export class LevelPage extends Page {
 
   onKey(event: KeyboardEvent): void {
     if (!this.manager.isActive(this)) return;
-    // 通关后按任意键返回菜单
+    // 通关后按任意键继续：同章连跳下一关（跨章或没有下一关则返回选关）
     if (this.state.isSolved()) {
-      this.exit();
+      this.proceedAfterClear();
       return;
     }
     if (event.key === "Escape") {
@@ -226,13 +262,66 @@ export class LevelPage extends Page {
   }
 
   private move(direction: Direction): void {
+    // 中间状态播放中：不能介入操作（动量循环的每帧都是合法中间状态，必须呈现完）
+    if (this.playing) return;
     const previous = this.state;
+    const { states, loopFrom } = previous.applyMovement(direction);
+    if (states.length === 0) {
+      // 一步都没动（含被装置顶住的原地循环）：主动操作也要有挤压反馈
+      this.nudgeUnmoved(previous, direction);
+      return;
+    }
     this.history.push(previous);
-    // 一次输入可能推进多帧（装置在稳定前会继续产出动量），取最后一帧作为新的稳定状态
-    this.state = previous.applyMovement(direction).states.at(-1) ?? previous;
-    this.stage.world.sync(this.state);
-    this.stage.syncCharPositions(this.playerPositions());
+    this.steps++;
+    this.playStates(states, previous, direction, loopFrom !== undefined);
+  }
+
+  /** 逐帧播放中间状态，最后一帧落定后做反馈与通关判定。 */
+  private playStates(
+    states: GameState[],
+    previous: GameState,
+    direction: Direction,
+    looped: boolean,
+  ): void {
+    this.playing = true;
+    states.forEach((state, index) => {
+      this.later(() => {
+        this.state = state;
+        this.stage.world.sync(state);
+        this.stage.syncCharPositions(this.playerPositions());
+        if (index === states.length - 1) {
+          this.playing = false;
+          this.finishMove(previous, direction, looped);
+        }
+      }, FRAME_MS * (index + 1));
+    });
+  }
+
+  private finishMove(previous: GameState, direction: Direction, looped: boolean): void {
     // 即使移动被挡住，主动操作也要有反馈：朝尝试方向挤一下
+    this.nudgeUnmoved(previous, direction);
+    // 状态进入无限循环（loopFrom 给出环的起点；「构造无限循环」类通关条件将消费它）
+    if (looped) this.manager.toast("进入无限循环");
+    if (this.state.isSolved()) {
+      // 通关：写入进度并解锁清单中的下一关，结算展示本次尝试的统计。
+      // 连跳只限「首次通关（解锁新关）且下一关同章」：重复通关已通关的关、
+      // 跨章（或已是最后一关）都返回选关页
+      const firstClear = !(activeSlot()?.slot.cleared.includes(this.url) ?? false);
+      const next = nextLevel(this.url);
+      recordLevelCleared(this.url, next);
+      this.clearedNext = firstClear && next && sameChapter(this.url, next) ? next : null;
+      const stats = document.getElementById("overlay-stats");
+      if (stats) stats.textContent = `${this.steps} 步 · ${this.undos} 次撤销`;
+      const hint = document.getElementById("overlay-hint");
+      if (hint) {
+        hint.textContent = this.clearedNext ? "点击或按任意键进入下一关" : "点击或按任意键返回选关";
+      }
+      document.getElementById("overlay")!.classList.add("show");
+    }
+  }
+
+  /** 被挡住的玩家朝尝试方向挤一下（对比输入前后的位置）。 */
+  private nudgeUnmoved(previous: GameState, direction: Direction): void {
     for (const entity of previous.entities.values()) {
       if (entity.type !== "player") continue;
       const after = this.state.entities.get(entity.id)!;
@@ -240,29 +329,40 @@ export class LevelPage extends Page {
         this.stage.world.nudge(entity.id, applyOrientation(entity.orientation, direction));
       }
     }
-    if (this.state.isSolved()) {
-      recordLevelCleared(this.url);
-      document.getElementById("overlay")!.classList.add("show");
-    }
   }
 
   private undo(): void {
+    if (this.playing) return;
     const previous = this.history.pop();
     if (!previous) return;
+    this.undos++;
     this.state = previous;
+    this.clearedNext = null;
+    document.getElementById("overlay")!.classList.remove("show");
     this.stage.world.sync(this.state);
     this.stage.syncCharPositions(this.playerPositions());
   }
 
   private reset(): void {
+    if (this.playing) return;
     this.history.push(this.state);
     this.state = GameState.fromLevel(this.level);
+    this.steps = 0;
+    this.undos = 0;
+    this.clearedNext = null;
+    document.getElementById("overlay")!.classList.remove("show");
     this.stage.world.sync(this.state);
     this.stage.syncCharPositions(this.playerPositions());
   }
 
-  /** 退出关卡：与菜单切换完全同一套转场（黑场 → 换岛 → 走位 → 亮起）。 */
+  /** 通关结算后的去向：同章还有下一关则连跳进入（不回选关页），否则返回选关。 */
+  private proceedAfterClear(): void {
+    if (this.clearedNext) void this.manager.startLevel(this.clearedNext);
+    else this.exit();
+  }
+
+  /** 退出关卡回选关：与菜单切换完全同一套转场（黑场 → 换岛 → 走位 → 亮起）。 */
   private exit(): void {
-    this.manager.goTo("menu");
+    this.manager.goTo("levels");
   }
 }

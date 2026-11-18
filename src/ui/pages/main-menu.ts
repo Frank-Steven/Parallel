@@ -7,29 +7,31 @@ import type { CharacterSpec } from "../character";
 import { Page, kbd } from "../page";
 import type { SceneManager } from "../scene";
 import type { Stage } from "../stage";
-import { FIRST_LEVEL, keyName, latestSave, pickNewGameSlot, setActiveSlot } from "../store";
+import { keyName, latestSave, setActiveSlot } from "../store";
+import type { SavesPage } from "./saves";
 import { ButtonBlock } from "../blocks/button";
 import { ButtonGroup } from "../blocks/group";
 import { TextBlock } from "../blocks/text";
 
 /**
- * 主菜单岛（11×11 带框正方形）：标题文本块 + 五个文字按钮块。
+ * 主菜单岛（11×11 带框正方形）：标题文本块 + 六个文字按钮块。
  * 悬停（或键盘导航）时角色走到块的两侧但不挤；点击时角色到位后往中间
  * 挤一下 → 块闪一下 → 生效（转场/进关卡/提示）。「继续」进最近更新的
  * 存档，没有存档时挤压照常、生效时提示「暂无存档」。
  */
 
-type MenuAction = "new" | "continue" | "load" | "settings" | "exit";
+type MenuAction = "new" | "continue" | "levels" | "load" | "settings" | "exit";
 
 const OPTIONS: { label: string; action: MenuAction }[] = [
-  { label: "新游戏", action: "new" },
   { label: "继续", action: "continue" },
+  { label: "关卡进度", action: "levels" },
   { label: "存档", action: "load" },
+  { label: "新游戏", action: "new" },
   { label: "设置", action: "settings" },
   { label: "退出游戏", action: "exit" },
 ];
 
-/** 按钮块：居中占岛内侧 4–6 列、3–7 行 */
+/** 按钮块：居中占岛内侧 4–6 列、3–8 行 */
 const OPTION_RECTS: Rect[] = OPTIONS.map((_, i) => ({ minX: 4, minY: 3 + i, maxX: 6, maxY: 3 + i }));
 
 /** 无操作多久后把记住的悬停位置重置为初始位置（毫秒） */
@@ -39,13 +41,14 @@ const SPECS: CharacterSpec[] = [
   {
     id: "A",
     spawn: { x: 2, y: 9 },
-    target: { minX: 1, minY: 8, maxX: 4, maxY: 9 },
+    // 转场站位只在最底行：按钮区已到 y8，不能站上按钮
+    target: { minX: 1, minY: 9, maxX: 3, maxY: 9 },
     region: { minX: 1, minY: 1, maxX: 9, maxY: 9 },
   },
   {
     id: "B",
     spawn: { x: 8, y: 9 },
-    target: { minX: 6, minY: 8, maxX: 9, maxY: 9 },
+    target: { minX: 7, minY: 9, maxX: 9, maxY: 9 },
     region: { minX: 1, minY: 1, maxX: 9, maxY: 9 },
   },
 ];
@@ -117,6 +120,7 @@ export class MainMenuPage extends Page {
 
   onSwapIn(stage: Stage): void {
     stage.world.removeBoxesExcept(new Set());
+    stage.world.setConveyors([]);
     stage.world.setFlags([]);
   }
 
@@ -141,10 +145,14 @@ export class MainMenuPage extends Page {
         // 存档页总是可用：空槽位可以直接开始新游戏
         this.later(() => this.manager.goTo("saves"), 150);
         break;
+      case "levels":
+        this.later(() => this.manager.goTo("levels"), 150);
+        break;
       case "new":
+        // 新游戏路由到存档页选择槽位（选槽模式：选完直接进第一关）
         this.later(() => {
-          setActiveSlot(pickNewGameSlot());
-          void this.manager.startLevel(FIRST_LEVEL);
+          this.manager.sceneNamed<SavesPage>("saves")?.beginNewGamePick();
+          this.manager.goTo("saves");
         }, 150);
         break;
       case "continue": {

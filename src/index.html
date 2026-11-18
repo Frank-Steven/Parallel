@@ -28,6 +28,7 @@
         display: none;
         align-items: center;
         justify-content: center;
+        flex-direction: column;
         color: #e8ecff;
         font: 300 32px/1.5 system-ui, sans-serif;
         letter-spacing: 0.3em;
@@ -37,11 +38,28 @@
       #overlay.show {
         display: flex;
       }
+      /* 通关统计（步数 · 撤销次数）与去向提示 */
+      #overlay-stats {
+        margin-top: 14px;
+        font-size: 13px;
+        letter-spacing: 0.2em;
+        opacity: 0.65;
+      }
+      #overlay-hint {
+        margin-top: 26px;
+        font-size: 12px;
+        letter-spacing: 0.3em;
+        opacity: 0.45;
+      }
     </style>
   </head>
   <body>
     <div id="app"></div>
-    <div id="overlay">LEVEL CLEAR</div>
+    <div id="overlay">
+      <div>LEVEL CLEAR</div>
+      <div id="overlay-stats"></div>
+      <div id="overlay-hint"></div>
+    </div>
     <script type="module" src="/main.ts"></script>
   </body>
 </html>
