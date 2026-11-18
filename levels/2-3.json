@@ -1,0 +1,41 @@
+{
+  "maps": [
+    {
+      "id": "1",
+      "tiles": [
+        "WWWWWWWWWWWWW",
+        "W...........W",
+        "W...........W",
+        "W...........W",
+        "W...........W",
+        "W...........W",
+        "W...........W",
+        "W...........W",
+        "WWWWWWWWWWWWW"
+      ]
+    }
+  ],
+  "objects": [
+    { "type": "player", "id": "A", "position": { "x": 6, "y": 7 } },
+    { "type": "box", "id": "O1", "position": { "x": 3, "y": 3 } },
+    { "type": "conveyor", "id": "C1", "position": { "x": 4, "y": 2 }, "entrance": "west", "exit": "east" },
+    { "type": "conveyor", "id": "C2", "position": { "x": 5, "y": 2 }, "entrance": "west", "exit": "east" },
+    { "type": "conveyor", "id": "C3", "position": { "x": 6, "y": 2 }, "entrance": "west", "exit": "east" },
+    { "type": "conveyor", "id": "C4", "position": { "x": 7, "y": 2 }, "entrance": "west", "exit": "south" },
+    { "type": "conveyor", "id": "C5", "position": { "x": 7, "y": 3 }, "entrance": "north", "exit": "south" },
+    { "type": "conveyor", "id": "C6", "position": { "x": 7, "y": 4 }, "entrance": "north", "exit": "west" },
+    { "type": "conveyor", "id": "C7", "position": { "x": 6, "y": 4 }, "entrance": "east", "exit": "west" },
+    { "type": "conveyor", "id": "C8", "position": { "x": 5, "y": 4 }, "entrance": "east", "exit": "west" },
+    { "type": "conveyor", "id": "C9", "position": { "x": 4, "y": 4 }, "entrance": "east", "exit": "south" },
+    { "type": "conveyor", "id": "C10", "position": { "x": 4, "y": 5 }, "entrance": "north", "exit": "south" },
+    { "type": "conveyor", "id": "C11", "position": { "x": 4, "y": 6 }, "entrance": "north", "exit": "east" },
+    { "type": "conveyor", "id": "C12", "position": { "x": 5, "y": 6 }, "entrance": "west", "exit": "east" },
+    { "type": "conveyor", "id": "C13", "position": { "x": 6, "y": 6 }, "entrance": "west", "exit": "east" },
+    { "type": "conveyor", "id": "C14", "position": { "x": 7, "y": 6 }, "entrance": "west", "exit": "east" },
+    { "type": "conveyor", "id": "C15", "position": { "x": 8, "y": 6 }, "entrance": "west", "exit": "east" },
+    { "type": "flag", "id": "a", "position": { "x": 9, "y": 6 } }
+  ],
+  "conditions": [
+    { "type": "match", "player": "O1", "flag": "a" }
+  ]
+}
