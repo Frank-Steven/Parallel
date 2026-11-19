@@ -101,6 +101,26 @@ export function isMovableEntity(
   return entity.type === "player" || entity.type === "box";
 }
 
+/**
+ * 实体是否没有本源状态
+ * @description 位置与身份固定，派生状态由信号或占用推导；可移动实体的位置是本源状态。
+ */
+export function isStaticEntity(entity: Entity): boolean {
+  switch (entity.type) {
+    case "flag":
+    case "conveyor":
+    case "door":
+    case "plate":
+    case "lamp":
+      return true;
+    case "player":
+    case "box":
+      return false;
+    default:
+      return assertNever(entity);
+  }
+}
+
 export function isConveyor(
   entity: Entity,
 ): entity is Extract<Entity, { type: "conveyor" }> {

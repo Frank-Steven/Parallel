@@ -21,7 +21,7 @@ export function resolveSignals(
 /** 当前处于「激活」的信号源：压力板被可移动物体占住即激活 */
 export function activeSignals(state: GameState): Set<string> {
   const active = new Set<string>();
-  for (const entity of state.entities.values()) {
+  for (const entity of state.rules.staticEntities.values()) {
     if (!isSignalSource(entity)) continue;
     const occupied = state
       .getEntityAt(entityCell(entity))
@@ -39,7 +39,7 @@ export function activeSignals(state: GameState): Set<string> {
 export function openDoors(state: GameState): ReadonlySet<string> {
   const active = activeSignals(state);
   const open = new Set<string>();
-  for (const entity of state.entities.values()) {
+  for (const entity of state.rules.staticEntities.values()) {
     if (!isDoor(entity)) continue;
     if (
       entity.signals.length === 0 ||
@@ -60,7 +60,7 @@ export function openDoors(state: GameState): ReadonlySet<string> {
 export function cutClosedDoors(state: GameState): GameState {
   const open = openDoors(state);
   const cut = new Set<string>();
-  for (const entity of state.entities.values()) {
+  for (const entity of state.rules.staticEntities.values()) {
     if (!isDoor(entity) || open.has(entity.id)) continue;
     for (const other of state.getEntityAt(entityCell(entity))) {
       if (isMovableEntity(other)) cut.add(other.id);
@@ -68,7 +68,7 @@ export function cutClosedDoors(state: GameState): GameState {
   }
   if (cut.size === 0) return state;
 
-  const entities = new Map(state.entities);
+  const entities = new Map(state.movableEntities());
   for (const id of cut) entities.delete(id);
   return state.withEntities(entities);
 }

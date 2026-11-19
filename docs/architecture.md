@@ -22,12 +22,14 @@ parallel/
 │   ├── core/              # 游戏核心，纯 TypeScript，不依赖渲染
 │   │   ├── direction.ts   # 方向枚举与向量运算、角色朝向/镜像（Orientation）
 │   │   ├── cell.ts        # 格子寻址（Cell/cellKey/surfaceKey）与地形阻挡判断
-│   │   ├── entity.ts      # 实体联合类型、占用规则与关卡对象到实体的构建
+│   │   ├── entity.ts      # 实体联合类型、占用规则、静态分类与关卡对象构建
+│   │   ├── rules.ts       # GameRules：关卡静态数据与静态实体，fromLevel 构建一次
+│   │   ├── entity-view.ts # GameState.entities 的只读合并视图（静态 + 动态）
 │   │   ├── momentum.ts    # 动量与颜色仲裁（MoveType 的赢面优先级）
 │   │   ├── level.ts       # 关卡数据类型、朝向规范化与加载/校验（含传送门单元展开）
 │   │   ├── signals.ts     # 关联状态推导：信号源激活、门开合、关门切开
 │   │   ├── turn.ts        # 一轮输入的四阶段推进、末位置仲裁与循环检测
-│   │   └── state.ts       # GameState：状态容器、实体查询、通关判定与对外入口
+│   │   └── state.ts       # GameState：每帧动态实体表、实体查询、通关判定与对外入口
 │   ├── renderer/          # three.js 显示层：统一的世界渲染与镜头
 │   │   ├── geometry.ts    # Rect：格子空间的矩形——镜头追踪、块覆盖、走位范围的统一表达
 │   │   ├── camera.ts      # 镜头：追踪一个矩形让它合适居中（整图/角色包围盒/角色附近同构）；
@@ -168,6 +170,8 @@ profile.md 中的动量处理循环在 `core/turn.ts` 的 `runTurn` 中实现，
 4. **新动量产生**：传送带上的物体获得出口方向动量。
 
 四个阶段在 `turn.ts` 中分别由这些函数实现：`propagateDeviceMomentum` / `transmitInputMomentum` 负责预处理，`cancelMomentum` 负责抵消，`planMoves` / `arbitrateArrivals` 负责应用动量与落点仲裁，`addConveyorMomentum` 负责新动量产生，`commit` 提交新状态；`stateHash` 与 `seen` 表负责循环检测。
+
+静态数据与无本源状态的实体集中在 `GameRules`：`GameState.fromLevel` 构建一次，之后每个 `GameState` 只引用同一份 `rules`，`withEntities` 只替换可移动实体表；`state.entities` 是静态与动态实体的只读合并视图，前端仍按全实体遍历。
 
 循环终止条件与文档一致：无动量残留，或状态出现循环（循环状态会被记录，供「构造无限循环」类通关条件判定）。
 

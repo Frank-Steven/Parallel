@@ -4,7 +4,9 @@ import { describe, expect, it } from "vitest";
 import { Direction, IDENTITY_ORIENTATION } from "./direction";
 import type { Orientation } from "./direction";
 import { GameState } from "./state";
+import { GameRules } from "./rules";
 import { addMomentum, moveTypePriority, type MoveType } from "./momentum";
+import { isStaticEntity } from "./entity";
 import type { Entity } from "./entity";
 import type {
   LevelData,
@@ -43,13 +45,30 @@ function mapOf(id: string, tiles: string[]): MapData {
 }
 
 /** 单地图关卡：`tiles` 的字符即格子，实体坐标即格子坐标。 */
-function make(tiles: string[], objects: Spec[]): GameState {
-  const state = new GameState();
-  state.maps.set("1", mapOf("1", tiles));
+function make(
+  tiles: string[],
+  objects: Spec[],
+  conditions: WinCondition[] = [],
+): GameState {
+  const staticEntities = new Map<string, Entity>();
+  const dynamicEntities = new Map<string, Entity>();
+  const order: string[] = [];
+
   for (const object of objects) {
-    state.entities.set(object.id, buildEntity(object));
+    const entity = buildEntity(object);
+    order.push(entity.id);
+    if (isStaticEntity(entity)) staticEntities.set(entity.id, entity);
+    else dynamicEntities.set(entity.id, entity);
   }
-  return state;
+
+  const rules = new GameRules({
+    maps: new Map([["1", mapOf("1", tiles)]]),
+    conditions,
+    units: new Map(),
+    staticEntities,
+    order,
+  });
+  return new GameState(rules, dynamicEntities);
 }
 
 function buildEntity(spec: Spec): Entity {
@@ -308,8 +327,8 @@ describe("通关条件", () => {
         { id: "A", x: 1, y: 1 },
         { id: "f", x: 3, y: 1, type: "flag" },
       ],
+      [match("A", "f")],
     );
-    state.conditions = [match("A", "f")];
     expect(state.isSolved()).toBe(false);
 
     const after = step(step(state, Direction.East), Direction.East);
@@ -326,8 +345,8 @@ describe("通关条件", () => {
         { id: "B", x: 1, y: 2 },
         { id: "f2", x: 2, y: 2, type: "flag" },
       ],
+      [match("A", "f1"), match("B", "f2")],
     );
-    state.conditions = [match("A", "f1"), match("B", "f2")];
     expect(state.isSolved()).toBe(false);
     expect(step(state, Direction.East).isSolved()).toBe(true);
   });
@@ -340,8 +359,8 @@ describe("通关条件", () => {
         { id: "c", x: 2, y: 1, type: "box" },
         { id: "f", x: 3, y: 1, type: "flag" },
       ],
+      [match("c", "f")],
     );
-    state.conditions = [match("c", "f")];
     expect(step(state, Direction.East).isSolved()).toBe(true);
   });
 
@@ -352,8 +371,8 @@ describe("通关条件", () => {
         { id: "A", x: 1, y: 1 },
         { id: "f", x: 3, y: 1, type: "flag" },
       ],
+      [match("A", "f")],
     );
-    state.conditions = [match("A", "f")];
     const after = step(step(state, Direction.East), Direction.East);
     expect(after.conditions).toEqual(state.conditions);
     expect(after.isSolved()).toBe(true);
@@ -487,6 +506,31 @@ describe("fromLevel", () => {
     expect(positionOf(after, "A")).toEqual({ x: 1, y: 2 });
     expect(positionOf(after, "B")).toEqual({ x: 3, y: 2 });
     expect(after.isSolved()).toBe(false);
+  });
+});
+
+describe("规则与实体分层", () => {
+  it("每一帧共享同一份 GameRules", () => {
+    const state = make(["WWWWW", "W...W", "WWWWW"], [{ id: "A", x: 1, y: 1 }]);
+    const after = step(state, Direction.East);
+    expect(after.rules).toBe(state.rules);
+  });
+
+  it("静态实体在合并视图中可见，但不进入动态表", () => {
+    const state = make(
+      ["WWWWW", "W...W", "WWWWW"],
+      [
+        { id: "A", x: 1, y: 1 },
+        { id: "f", x: 3, y: 1, type: "flag" },
+        { id: "d", x: 2, y: 1, type: "door" },
+      ],
+    );
+    expect(state.entities.has("f")).toBe(true);
+    expect(state.entities.has("d")).toBe(true);
+    expect(state.movableEntities().has("f")).toBe(false);
+    expect(state.movableEntities().has("d")).toBe(false);
+    expect(state.movableEntities().has("A")).toBe(true);
+    expect(state.entities.size).toBe(3);
   });
 });
 
@@ -1201,14 +1245,18 @@ describe("信号系统", () => {
     expect(positionOf(state, "A")).toEqual({ x: 3, y: 2 });
     expect(state.openDoors().has("d")).toBe(false);
     expect(state.entities.has("c")).toBe(false);
+    expect(state.entities.has("d")).toBe(true);
   });
 
   it("开局箱子就压在板上时，门一开始就是开的（开合是推导出来的）", () => {
-    const state = make(["WWWWWW", "W....W", "WWWWWW"], [
-      { id: "c", x: 2, y: 1, type: "box" },
-      { id: "p", x: 2, y: 1, type: "plate" },
-      { id: "d", x: 3, y: 1, type: "door", signals: ["p"] },
-    ]);
+    const state = make(
+      ["WWWWWW", "W....W", "WWWWWW"],
+      [
+        { id: "c", x: 2, y: 1, type: "box" },
+        { id: "p", x: 2, y: 1, type: "plate" },
+        { id: "d", x: 3, y: 1, type: "door", signals: ["p"] },
+      ],
+    );
     expect(state.openDoors().has("d")).toBe(true);
   });
 
@@ -1216,13 +1264,30 @@ describe("信号系统", () => {
     // 箱子被传送带两步推上压力板、再推进门：门在第二轮循环依新的位置打开，
     // 箱子因此进得了门；第三轮它离开压力板，门关上，当场把它切开。
     const state = step(
-      make(["WWWWWWW", "W.....W", "WWWWWWW"], [
-        { id: "cv1", x: 1, y: 1, type: "conveyor", entrance: Direction.West, exit: Direction.East },
-        { id: "c", x: 1, y: 1, type: "box" },
-        { id: "p", x: 2, y: 1, type: "plate" },
-        { id: "cv2", x: 2, y: 1, type: "conveyor", entrance: Direction.West, exit: Direction.East },
-        { id: "d", x: 3, y: 1, type: "door", signals: ["p"] },
-      ]),
+      make(
+        ["WWWWWWW", "W.....W", "WWWWWWW"],
+        [
+          {
+            id: "cv1",
+            x: 1,
+            y: 1,
+            type: "conveyor",
+            entrance: Direction.West,
+            exit: Direction.East,
+          },
+          { id: "c", x: 1, y: 1, type: "box" },
+          { id: "p", x: 2, y: 1, type: "plate" },
+          {
+            id: "cv2",
+            x: 2,
+            y: 1,
+            type: "conveyor",
+            entrance: Direction.West,
+            exit: Direction.East,
+          },
+          { id: "d", x: 3, y: 1, type: "door", signals: ["p"] },
+        ],
+      ),
       Direction.East,
     );
     expect(state.entities.has("c")).toBe(false);

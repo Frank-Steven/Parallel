@@ -77,9 +77,9 @@ function acceptsMomentum(state: GameState, entity: Entity): boolean {
   return !state.getEntityAt(entityCell(entity)).some(isConveyor);
 }
 
-/** 新动量产生：传送带上的物体获得指向出口方向的被动动量。*/
+/** 新动量产生：传送带上的物体获得指向出口方向的被动动量 */
 function addConveyorMomentum(state: GameState, momentums: Momentums): void {
-  for (const conveyor of state.entities.values()) {
+  for (const conveyor of state.rules.staticEntities.values()) {
     if (!isConveyor(conveyor)) continue;
     for (const entity of state.getEntityAt(entityCell(conveyor))) {
       if (!isMovableEntity(entity)) continue;
@@ -88,7 +88,7 @@ function addConveyorMomentum(state: GameState, momentums: Momentums): void {
   }
 }
 
-/** 把 `entity` 的动量沿接触链传给同方向相邻的可移动实体（装置产出的动量）。 */
+/** 把 `entity` 的动量沿接触链传给同方向相邻的可移动实体（装置产出的动量） */
 function pushNeighbors(
   state: GameState,
   momentums: Momentums,
@@ -225,13 +225,21 @@ function planMove(state: GameState, from: Cell, momentum: Momentum): MovePlan {
   return { cell: target, type: entering ?? type };
 }
 
-/** 应用动量：为每个实体求出末位置，并记下真正带着单一动量的实体 */
+/**
+ * 应用动量，为每个实体求出末位置
+ * @description 记下真正带着单一动量的实体；静态实体没有动量，用自己的位置占位，继续参与落点仲裁。
+ */
 function planMoves(state: GameState, momentums: Momentums): PlannedTurn {
   const final = new Map<Entity, MovePlan>();
   const moved = new Set<Entity>();
-  for (const [entity, momentum] of momentums) {
-    final.set(entity, planMove(state, entityCell(entity), momentum));
-    if (momentum.on.size === 1) moved.add(entity);
+  for (const entity of state.entities.values()) {
+    const momentum = momentums.get(entity);
+    if (momentum) {
+      final.set(entity, planMove(state, entityCell(entity), momentum));
+      if (momentum.on.size === 1) moved.add(entity);
+    } else {
+      final.set(entity, { cell: entityCell(entity), type: "blocked" });
+    }
   }
   return { final, moved };
 }
@@ -287,18 +295,15 @@ function arbitrateArrivals(
   }
 }
 
-/** 把仲裁后的末位置提交为新状态；只有仍在 `moved` 里的实体才换位置 */
+/** 把仲裁后的末位置提交为新状态；只复制本帧的可移动实体 */
 function commit(
   state: GameState,
   final: Map<Entity, MovePlan>,
   moved: Set<Entity>,
 ): GameState {
-  const entities = new Map<string, Entity>();
-  for (const [id, entity] of state.entities) {
-    if (!moved.has(entity)) {
-      entities.set(id, entity);
-      continue;
-    }
+  const entities = new Map(state.movableEntities());
+  for (const [id, entity] of entities) {
+    if (!moved.has(entity)) continue;
     const { cell } = final.get(entity)!;
     entities.set(id, { ...entity, mapId: cell.mapId, position: cell.position });
   }
@@ -306,7 +311,7 @@ function commit(
 }
 
 /**
- * 状态哈希，只含**本源状态**：可移动实体的位置。
+ * 状态哈希，只含**本源状态**：可移动实体的位置
  *
  * 压力板激活、门开合、灯亮灭都是**关联状态**——由本源推导出来的值（见
  * `openDoors`），同一个本源不会推出两个不同的关联状态，所以它们不进哈希，
@@ -317,7 +322,7 @@ function commit(
  */
 function stateHash(state: GameState): string {
   const parts: string[] = [];
-  for (const entity of state.entities.values()) {
+  for (const entity of state.movableEntities().values()) {
     if (!isMovableEntity(entity)) continue;
     parts.push(
       `${entity.id}@${entity.mapId}:${entity.position.x},${entity.position.y}`,
@@ -357,7 +362,7 @@ function settleClosedDoors(
  */
 export function runTurn(start: GameState, direction: Direction): TurnResult {
   let state = start;
-  let momentums = seedMomentums(state.entities.values(), direction);
+  let momentums = seedMomentums(state.movableEntities().values(), direction);
   const states: GameState[] = [];
   const seen = new Map<string, number>();
 
@@ -391,6 +396,6 @@ export function runTurn(start: GameState, direction: Direction): TurnResult {
     states.push(next);
     seen.set(hash, states.length - 1);
     state = next;
-    momentums = resetMomentums(state.entities.values());
+    momentums = resetMomentums(state.movableEntities().values());
   }
 }
