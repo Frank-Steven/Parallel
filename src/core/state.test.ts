@@ -8,6 +8,7 @@ import { GameRules } from "./rules";
 import { addMomentum, moveTypePriority, type MoveType } from "./momentum";
 import { isStaticEntity, isSwitch } from "./entity";
 import type { Entity } from "./entity";
+import { blocksCell } from "./queries";
 import type {
   LevelData,
   MapData,
@@ -76,7 +77,7 @@ function make(
     staticEntities,
     order,
   });
-  return new GameState(rules, dynamicEntities, latchStates);
+  return GameState.fromParts(rules, dynamicEntities, latchStates);
 }
 
 function buildEntity(spec: Spec): Entity {
@@ -384,7 +385,7 @@ describe("通关条件", () => {
       [match("A", "f")],
     );
     const after = step(step(state, Direction.East), Direction.East);
-    expect(after.conditions).toEqual(state.conditions);
+    expect(after.rules.conditions).toEqual(state.rules.conditions);
     expect(after.isSolved()).toBe(true);
   });
 });
@@ -418,7 +419,7 @@ describe("fromLevel", () => {
       signals: ["A"],
       signalMode: "any",
     });
-    expect(state.maps.get("1")?.height).toBe(4);
+    expect(state.rules.maps.get("1")?.height).toBe(4);
     expect(state.isSolved()).toBe(false);
   });
 
@@ -486,7 +487,7 @@ describe("fromLevel", () => {
         conditions: [],
       }),
     );
-    expect(state.maps.get("1")).toMatchObject({ width: 5, height: 3 });
+    expect(state.rules.maps.get("1")).toMatchObject({ width: 5, height: 3 });
     const after = step(state, Direction.East);
     expect(positionOf(after, "c")).toEqual({ x: 3, y: 1 });
   });
@@ -554,7 +555,7 @@ describe("开关", () => {
     });
     expect(state.entities.has("s")).toBe(true);
     expect(state.statefulEntities().has("s")).toBe(false);
-    expect(state.latch("s")).toBe(false);
+    expect(state.switchActive("s")).toBe(false);
   });
 
   it("一次挤压切换开关", () => {
@@ -569,7 +570,7 @@ describe("开关", () => {
       Direction.East,
     );
     expect(positionOf(state, "A")).toEqual({ x: 1, y: 1 });
-    expect(state.latch("s")).toBe(true);
+    expect(state.switchActive("s")).toBe(true);
     expect(state.entities.has("s")).toBe(true);
     expect(state.statefulEntities().has("s")).toBe(false);
   });
@@ -593,7 +594,7 @@ describe("开关", () => {
     );
     expect(positionOf(state, "A")).toEqual({ x: 1, y: 1 });
     expect(positionOf(state, "B")).toEqual({ x: 3, y: 1 });
-    expect(state.latch("s")).toBe(false);
+    expect(state.switchActive("s")).toBe(false);
   });
 
   it("三次挤压切换", () => {
@@ -619,7 +620,7 @@ describe("开关", () => {
       ),
       Direction.East,
     );
-    expect(state.latch("s")).toBe(true);
+    expect(state.switchActive("s")).toBe(true);
   });
 
   it("开关挡路且不传递动量", () => {
@@ -636,7 +637,7 @@ describe("开关", () => {
     );
     expect(positionOf(state, "A")).toEqual({ x: 1, y: 1 });
     expect(positionOf(state, "c")).toEqual({ x: 2, y: 1 });
-    expect(state.latch("s")).toBe(true);
+    expect(state.switchActive("s")).toBe(true);
   });
 
   it("开关作为信号源控制门", () => {
@@ -654,7 +655,7 @@ describe("开关", () => {
     expect(state.openDoors().has("d")).toBe(true);
 
     const off = step(state, Direction.East);
-    expect(off.latch("s")).toBe(false);
+    expect(off.switchActive("s")).toBe(false);
     expect(off.openDoors().has("d")).toBe(false);
   });
 });
@@ -714,13 +715,16 @@ describe("钥匙与钥匙孔", () => {
   });
 
   it("未配对钥匙不激活钥匙孔", () => {
-    const state = make(["WWWWW", "W...W", "WWWWW"], [
-      { id: "h", x: 2, y: 1, type: "keyhole", key: "other" },
-      { id: "k", x: 2, y: 1, type: "key" },
-    ]);
+    const state = make(
+      ["WWWWW", "W...W", "WWWWW"],
+      [
+        { id: "h", x: 2, y: 1, type: "keyhole", key: "other" },
+        { id: "k", x: 2, y: 1, type: "key" },
+      ],
+    );
     expect(state.keyholeActive("h")).toBe(false);
     expect(state.isKeyLatched("k")).toBe(false);
-    expect(state.blocksCell(state.entities.get("k")!)).toBe(true);
+    expect(blocksCell(state, state.entities.get("k")!)).toBe(true);
   });
 
   it("钥匙孔作为信号源控制门", () => {
@@ -741,13 +745,16 @@ describe("钥匙与钥匙孔", () => {
   });
 
   it("初始重合时直接锁存", () => {
-    const state = make(["WWWWW", "W...W", "WWWWW"], [
-      { id: "k", x: 2, y: 1, type: "key" },
-      { id: "h", x: 2, y: 1, type: "keyhole", key: "k" },
-    ]);
+    const state = make(
+      ["WWWWW", "W...W", "WWWWW"],
+      [
+        { id: "k", x: 2, y: 1, type: "key" },
+        { id: "h", x: 2, y: 1, type: "keyhole", key: "k" },
+      ],
+    );
     expect(state.isKeyLatched("k")).toBe(true);
     expect(state.keyholeActive("h")).toBe(true);
-    expect(state.blocksCell(state.entities.get("k")!)).toBe(false);
+    expect(blocksCell(state, state.entities.get("k")!)).toBe(false);
   });
 });
 
@@ -761,7 +768,9 @@ describe("钥匙孔配对校验", () => {
 
   it("钥匙孔必须引用钥匙", () => {
     expect(() =>
-      parse([{ type: "keyhole", id: "h", position: { x: 2, y: 1 }, key: "missing" }]),
+      parse([
+        { type: "keyhole", id: "h", position: { x: 2, y: 1 }, key: "missing" },
+      ]),
     ).toThrow(/不是钥匙/);
   });
 

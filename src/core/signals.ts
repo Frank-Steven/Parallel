@@ -1,5 +1,6 @@
 import { entityCell } from "./cell";
 import { isDoor, isKeyhole, isSignalSource, isSwitch } from "./entity";
+import { canMove, getEntityAt } from "./queries";
 import type { GameState } from "./state";
 import type { SignalMode } from "./level";
 
@@ -24,16 +25,16 @@ export function activeSignals(state: GameState): Set<string> {
   for (const entity of state.rules.staticEntities.values()) {
     if (!isSignalSource(entity)) continue;
     if (isSwitch(entity)) {
-      if (state.latch(entity.id)) active.add(entity.id);
+      if (state.switchActive(entity.id)) active.add(entity.id);
       continue;
     }
     if (isKeyhole(entity)) {
       if (state.keyholeActive(entity.id)) active.add(entity.id);
       continue;
     }
-    const occupied = state
-      .getEntityAt(entityCell(entity))
-      .some((other) => state.canMove(other));
+    const occupied = getEntityAt(state, entityCell(entity)).some((other) =>
+      canMove(state, other),
+    );
     if (occupied) active.add(entity.id);
   }
   return active;
@@ -70,8 +71,8 @@ export function cutClosedDoors(state: GameState): GameState {
   const cut = new Set<string>();
   for (const entity of state.rules.staticEntities.values()) {
     if (!isDoor(entity) || open.has(entity.id)) continue;
-    for (const other of state.getEntityAt(entityCell(entity))) {
-      if (state.canMove(other)) cut.add(other.id);
+    for (const other of getEntityAt(state, entityCell(entity))) {
+      if (canMove(state, other)) cut.add(other.id);
     }
   }
   if (cut.size === 0) return state;

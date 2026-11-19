@@ -3,7 +3,8 @@ import { applyOrientation, sameCell } from "../../core/direction";
 import { Direction } from "../../core/direction";
 import type { Vec2 } from "../../core/direction";
 import type { LevelData } from "../../core/level";
-import { GameState, normalizeOrientation } from "../../core/state";
+import { normalizeOrientation } from "../../core/level";
+import { GameState } from "../../core/state";
 import { boundsOfTiles, solidCellsOfTiles } from "../tiles";
 import type { Rect } from "../../renderer/geometry";
 import { makeTerrain } from "../../renderer/theme";
@@ -61,7 +62,10 @@ export class LevelPage extends Page {
     hud.className = "level-hud";
     const name = document.createElement("span");
     name.className = "level-name";
-    name.textContent = decodeURIComponent(url.split("/").pop() ?? url).replace(/\.json$/, "");
+    name.textContent = decodeURIComponent(url.split("/").pop() ?? url).replace(
+      /\.json$/,
+      "",
+    );
     const buttons = document.createElement("div");
     buttons.className = "level-buttons";
     const keymap = loadSettings().keymap;
@@ -73,7 +77,10 @@ export class LevelPage extends Page {
     for (const { label, action, run } of actions) {
       const button = document.createElement("button");
       button.className = "level-button";
-      button.append(document.createTextNode(label), kbd(keyName(keymap[action])));
+      button.append(
+        document.createTextNode(label),
+        kbd(keyName(keymap[action])),
+      );
       button.addEventListener("click", run, { signal: this.abort.signal });
       buttons.appendChild(button);
     }
@@ -121,7 +128,12 @@ export class LevelPage extends Page {
       .map((o) => ({
         id: o.id,
         spawn: o.position,
-        target: { minX: o.position.x, minY: o.position.y, maxX: o.position.x, maxY: o.position.y },
+        target: {
+          minX: o.position.x,
+          minY: o.position.y,
+          maxX: o.position.x,
+          maxY: o.position.y,
+        },
         region: interior,
         orientation: normalizeOrientation(o.orientation),
       }));
@@ -148,7 +160,8 @@ export class LevelPage extends Page {
     );
     stage.world.removeBoxesExcept(boxIds);
     for (const entity of this.state.entities.values()) {
-      if (entity.type === "box") stage.world.ensureBox(entity.id, entity.position);
+      if (entity.type === "box")
+        stage.world.ensureBox(entity.id, entity.position);
     }
     const flags = [...this.state.entities.values()].filter(
       (entity) => entity.type === "flag",
@@ -196,7 +209,8 @@ export class LevelPage extends Page {
     }
     const keymap = loadSettings().keymap;
     const key = event.key.toLowerCase();
-    const is = (action: KeyAction): boolean => key === keymap[action].toLowerCase();
+    const is = (action: KeyAction): boolean =>
+      key === keymap[action].toLowerCase();
     if (is("undo")) {
       event.preventDefault();
       this.undo();
@@ -237,7 +251,10 @@ export class LevelPage extends Page {
       if (entity.type !== "player") continue;
       const after = this.state.entities.get(entity.id)!;
       if (sameCell(after.position, entity.position)) {
-        this.stage.world.nudge(entity.id, applyOrientation(entity.orientation, direction));
+        this.stage.world.nudge(
+          entity.id,
+          applyOrientation(entity.orientation, direction),
+        );
       }
     }
     if (this.state.isSolved()) {

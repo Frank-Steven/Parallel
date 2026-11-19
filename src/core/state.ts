@@ -1,26 +1,18 @@
 import { Direction, sameCell } from "./direction";
-import type { Cell } from "./cell";
 import type { Entity } from "./entity";
 import {
   buildEntity,
-  isConveyor,
   isKey,
   isKeyhole,
-  isMovableEntity,
   isStaticEntity,
   isSwitch,
-  occupiesCell,
 } from "./entity";
 import { MergedEntities } from "./entity-view";
 import type { EntityCollection } from "./entity-view";
 import { GameRules } from "./rules";
 import { openDoors as computeOpenDoors } from "./signals";
 import { runTurn } from "./turn";
-import type { LevelData, MapData, PortalUnitData, WinCondition } from "./level";
-
-export { entityCell } from "./cell";
-export type { Cell } from "./cell";
-export { normalizeOrientation } from "./level";
+import type { LevelData } from "./level";
 
 /**
  * 由钥匙与钥匙孔的位置推导锁存钥匙
@@ -51,7 +43,7 @@ function computeLatchedKeys(
 }
 
 export class GameState {
-  /** 本关的静态规则，所有帧共享 */
+  /** @internal 本关静态规则，所有帧共享 */
   readonly rules: GameRules;
   /** 本帧的动态实体表 */
   private readonly dynamicEntities: Map<string, Entity>;
@@ -67,10 +59,10 @@ export class GameState {
    * @param dynamicEntities - 本帧的动态实体表
    * @param latchStates - 有历史依赖的锁存态
    */
-  constructor(
+  private constructor(
     rules: GameRules,
     dynamicEntities: Map<string, Entity>,
-    latchStates: Map<string, boolean> = new Map(),
+    latchStates: Map<string, boolean>,
   ) {
     this.rules = rules;
     this.dynamicEntities = dynamicEntities;
@@ -79,24 +71,11 @@ export class GameState {
     this.entities = new MergedEntities(rules, dynamicEntities);
   }
 
-  /** 地图 id → 地图 */
-  get maps(): ReadonlyMap<string, MapData> {
-    return this.rules.maps;
-  }
-
-  /** 通关条件 */
-  get conditions(): readonly WinCondition[] {
-    return this.rules.conditions;
-  }
-
-  /** 传送门单元 id → 单元 */
-  get units(): ReadonlyMap<string, PortalUnitData> {
-    return this.rules.units;
-  }
-
   /**
    * 从关卡数据构建初始状态
    * @description 静态数据与位置固定的实体进入 `GameRules`，只构建一次；非单态实体进入本帧的动态表，开关的锁存态初始化为未激活，钥匙孔激活态由初始位置推导。
+   * @param level - 关卡数据
+   * @returns 初始状态
    */
   static fromLevel(level: LevelData): GameState {
     const defaultMap = level.maps[0].id;
@@ -122,33 +101,23 @@ export class GameState {
   }
 
   /**
-   * 返回落在 `cell` 上的所有实体
-   * @param cell - 目标格
-   * @returns 该格上的静态与动态实体
+   * 从已有规则与实体表构造状态
+   * @internal 仅供 core 内部与测试使用
+   * @param rules - 静态规则
+   * @param dynamicEntities - 本帧的动态实体表
+   * @param latchStates - 有历史依赖的锁存态
+   * @returns 新状态
    */
-  getEntityAt(cell: Cell): Entity[] {
-    return [...this.entities.values()].filter(
-      (entity) =>
-        entity.mapId === cell.mapId && sameCell(entity.position, cell.position),
-    );
-  }
-
-  conveyorAt(cell: Cell) {
-    return this.getEntityAt(cell).find(isConveyor);
-  }
-
-  /**
-   * 走进 `cell`（朝 `direction`）时会命中的传送门单元
-   * @param cell - 目标格
-   * @param direction - 进入方向
-   * @returns 命中的单元，没有则为 `undefined`
-   */
-  unitEntering(cell: Cell, direction: Direction): PortalUnitData | undefined {
-    return this.rules.unitEntering(cell, direction);
+  static fromParts(
+    rules: GameRules,
+    dynamicEntities: Map<string, Entity>,
+    latchStates: Map<string, boolean> = new Map(),
+  ): GameState {
+    return new GameState(rules, dynamicEntities, latchStates);
   }
 
   isSolved(): boolean {
-    return this.conditions.every((condition): boolean => {
+    return this.rules.conditions.every((condition): boolean => {
       switch (condition.type) {
         case "match": {
           const subject = this.entities.get(condition.player);
@@ -199,48 +168,24 @@ export class GameState {
   }
 
   /**
-   * 实体当前是否可以移动或接收动量
-   * @description 锁存钥匙在规则层视为不存在，返回 `false`。
-   * @param entity - 待判断的实体
-   * @returns 是否可移动
-   */
-  canMove(entity: Entity): boolean {
-    return (
-      isMovableEntity(entity) &&
-      !(isKey(entity) && this.latchedKeys.has(entity.id))
-    );
-  }
-
-  /**
-   * 实体当前是否阻挡落点
-   * @description 锁存钥匙没有碰撞箱；门的开合是动态的，由调用方另行判断。
-   * @param entity - 待判断的实体
-   * @returns 是否占格
-   */
-  blocksCell(entity: Entity): boolean {
-    if (isKey(entity) && this.latchedKeys.has(entity.id)) return false;
-    return occupiesCell(entity);
-  }
-
-  /**
-   * 读取锁存型信号源的激活态
-   * @param id - 开关的 id
+   * 开关是否处于激活态
+   * @param id - 开关 id
    * @returns 当前是否激活；未记录的 id 视为未激活
    */
-  latch(id: string): boolean {
+  switchActive(id: string): boolean {
     return this.latchStates.get(id) ?? false;
   }
 
   /**
-   * 本帧的锁存态表
+   * 本帧的开关锁存态表
    * @internal 供状态哈希使用
    */
-  latches(): ReadonlyMap<string, boolean> {
+  switchLatches(): ReadonlyMap<string, boolean> {
     return this.latchStates;
   }
 
   /**
-   * 共享同一份规则与动态实体表，只换锁存态
+   * 共享同一份规则与动态实体表，只换开关锁存态
    * @internal 仅供 core 内部应用开关切换使用
    */
   withLatches(latchStates: Map<string, boolean>): GameState {
@@ -255,7 +200,10 @@ export class GameState {
     return new GameState(this.rules, dynamicEntities, this.latchStates);
   }
 
-  /** 按当前本源推导「现在开着」的门（关联状态，不存储） */
+  /**
+   * 按当前本源推导「现在开着」的门
+   * @returns 当前开着的门 id 集合
+   */
   openDoors(): ReadonlySet<string> {
     return computeOpenDoors(this);
   }

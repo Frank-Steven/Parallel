@@ -13,6 +13,13 @@ import { isConveyor, isDoor, isSwitch } from "./entity";
 import type { Entity } from "./entity";
 import { addMomentum, moveTypePriority } from "./momentum";
 import type { Momentum, MoveType } from "./momentum";
+import {
+  blocksCell,
+  canMove,
+  conveyorAt,
+  getEntityAt,
+  unitEntering,
+} from "./queries";
 import { cutClosedDoors } from "./signals";
 import type { GameState } from "./state";
 
@@ -74,15 +81,15 @@ function hasMomentum(momentums: Momentums): boolean {
  * 为它们产生沿出口方向的被动量
  */
 function acceptsMomentum(state: GameState, entity: Entity): boolean {
-  return !state.getEntityAt(entityCell(entity)).some(isConveyor);
+  return !getEntityAt(state, entityCell(entity)).some(isConveyor);
 }
 
 /** 新动量产生：传送带上的物体获得指向出口方向的被动动量 */
 function addConveyorMomentum(state: GameState, momentums: Momentums): void {
   for (const conveyor of state.rules.staticEntities.values()) {
     if (!isConveyor(conveyor)) continue;
-    for (const entity of state.getEntityAt(entityCell(conveyor))) {
-      if (!state.canMove(entity)) continue;
+    for (const entity of getEntityAt(state, entityCell(conveyor))) {
+      if (!canMove(state, entity)) continue;
       addMomentum(momentums.get(entity)!, conveyor.exit, "passive");
     }
   }
@@ -99,8 +106,8 @@ function pushNeighbors(
     mapId: entity.mapId,
     position: step(entity.position, direction),
   };
-  for (const neighbor of state.getEntityAt(next)) {
-    if (!state.canMove(neighbor) || !acceptsMomentum(state, neighbor)) {
+  for (const neighbor of getEntityAt(state, next)) {
+    if (!canMove(state, neighbor) || !acceptsMomentum(state, neighbor)) {
       continue;
     }
     addMomentum(momentums.get(neighbor)!, direction, "passive");
@@ -137,8 +144,8 @@ function passMomentum(
     mapId: entity.mapId,
     position: step(entity.position, direction),
   };
-  for (const neighbor of state.getEntityAt(next)) {
-    if (!state.canMove(neighbor) || !acceptsMomentum(state, neighbor)) {
+  for (const neighbor of getEntityAt(state, next)) {
+    if (!canMove(state, neighbor) || !acceptsMomentum(state, neighbor)) {
       continue;
     }
     passMomentum(state, momentums, neighbor, direction, "pushed");
@@ -198,7 +205,7 @@ function collectSwitchToggles(
       mapId: entity.mapId,
       position: step(entity.position, direction),
     };
-    for (const occupant of state.getEntityAt(target)) {
+    for (const occupant of getEntityAt(state, target)) {
       if (!isSwitch(occupant)) continue;
       presses.set(occupant.id, (presses.get(occupant.id) ?? 0) + 1);
     }
@@ -223,7 +230,7 @@ function applySwitchToggles(
 ): GameState {
   if (toggles.size === 0) return state;
 
-  const latches = new Map(state.latches());
+  const latches = new Map(state.switchLatches());
   for (const id of toggles) {
     latches.set(id, !(latches.get(id) ?? false));
   }
@@ -240,7 +247,7 @@ function conveyorEntry(
   cell: Cell,
   direction: Direction,
 ): ConveyorEntry {
-  const conveyor = state.conveyorAt(cell);
+  const conveyor = conveyorAt(state, cell);
   if (!conveyor) return undefined;
   if (direction === opposite(conveyor.exit)) return "blocked";
   return direction === opposite(conveyor.entrance) ? "passive" : "insert";
@@ -260,7 +267,7 @@ function planMove(state: GameState, from: Cell, momentum: Momentum): MovePlan {
   };
 
   // 传送门：目标格上有正对着来处的表面，就把落点换成配对出口的工作格
-  const unit = state.unitEntering(target, direction);
+  const unit = unitEntering(state, target, direction);
   if (unit) {
     const exitDirection = DIRECTION_BY_NAME[unit.to.direction];
     const landing: Cell = {
@@ -310,7 +317,7 @@ function arbitrateArrivals(
   doors: ReadonlySet<string>,
 ): void {
   const occupies = (entity: Entity): boolean =>
-    isDoor(entity) ? !doors.has(entity.id) : state.blocksCell(entity);
+    isDoor(entity) ? !doors.has(entity.id) : blocksCell(state, entity);
 
   let changed = true;
   while (changed) {
@@ -339,7 +346,7 @@ function arbitrateArrivals(
       );
       const winner = winners.length === 1 ? winners[0] : undefined;
       const isLoser =
-        isBlockedByTerrain(state.maps, cell) || winner?.entity !== entity;
+        isBlockedByTerrain(state.rules.maps, cell) || winner?.entity !== entity;
 
       if (!isLoser) continue;
       moved.delete(entity);
@@ -381,7 +388,7 @@ function stateHash(state: GameState): string {
       `${entity.id}@${entity.mapId}:${entity.position.x},${entity.position.y}`,
     );
   }
-  for (const [id, active] of state.latches()) {
+  for (const [id, active] of state.switchLatches()) {
     parts.push(`${id}@latch:${active ? 1 : 0}`);
   }
   parts.sort();
