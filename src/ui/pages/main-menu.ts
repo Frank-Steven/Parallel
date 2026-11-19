@@ -7,14 +7,15 @@ import type { CharacterSpec } from "../character";
 import { Page, kbd } from "../page";
 import type { SceneManager } from "../scene";
 import type { Stage } from "../stage";
-import { keyName, latestSave, setActiveSlot } from "../store";
+import { activeSaveLabel, keyName, latestSave, setActiveSlot } from "../store";
 import type { SavesPage } from "./saves";
 import { ButtonBlock } from "../blocks/button";
 import { ButtonGroup } from "../blocks/group";
 import { TextBlock } from "../blocks/text";
 
 /**
- * 主菜单岛（11×11 带框正方形）：标题文本块 + 六个文字按钮块。
+ * 主菜单岛（11×11 带框正方形）：标题文本块 + 六个文字按钮块，
+ * 底行显示当前存档（槽位 · 进行到的关卡，每次换入刷新）。
  * 悬停（或键盘导航）时角色走到块的两侧但不挤；点击时角色到位后往中间
  * 挤一下 → 块闪一下 → 生效（转场/进关卡/提示）。「继续」进最近更新的
  * 存档，没有存档时挤压照常、生效时提示「暂无存档」。
@@ -55,6 +56,7 @@ const SPECS: CharacterSpec[] = [
 
 export class MainMenuPage extends Page {
   private readonly tiles: string[];
+  private readonly saveLabel: TextBlock;
   private readonly buttons: ButtonBlock[];
   private readonly buttonGroup = new ButtonGroup(this);
   private rememberedIndex: number | null = null;
@@ -69,6 +71,14 @@ export class MainMenuPage extends Page {
     // 标题与副标题（文本块，不占空间）
     new TextBlock(this, "title", { minX: 1, minY: 1, maxX: 9, maxY: 1 }, "PARALLEL", "title");
     new TextBlock(this, "subtitle", { minX: 1, minY: 2, maxX: 9, maxY: 2 }, "同 行", "secondary");
+    // 底行：当前存档（槽位 · 进行到的关卡），每次换入随存档刷新
+    this.saveLabel = new TextBlock(
+      this,
+      "save",
+      { minX: 1, minY: 9, maxX: 9, maxY: 9 },
+      "",
+      "secondary",
+    );
 
     this.buttons = OPTIONS.map(
       (option, i) =>
@@ -122,6 +132,8 @@ export class MainMenuPage extends Page {
     stage.world.removeBoxesExcept(new Set());
     stage.world.setConveyors([]);
     stage.world.setFlags([]);
+    // 黑场掩护下刷新当前存档（可能刚在存档页换过槽）：揭示时文字已就位
+    this.saveLabel.setText(activeSaveLabel() ?? "无存档");
   }
 
   onArrive(): void {

@@ -1,5 +1,7 @@
 /** 设置与进度的 localStorage 持久化。 */
 
+import { levelName } from "./levels";
+
 /** 可重绑定的动作。方向键永远是移动的备选键，不占用绑定槽。 */
 export type KeyAction =
   | "up"
@@ -249,6 +251,12 @@ export function activeSlot(): { index: number; slot: SaveSlot } | null {
   if (data.active === null) return null;
   const slot = data.slots[data.active];
   return slot ? { index: data.active, slot } : null;
+}
+
+/** 活动存档的一行简介（主菜单/关卡进度页展示用）：「存档 N · 当前关」，无活动存档为 null。 */
+export function activeSaveLabel(): string | null {
+  const active = activeSlot();
+  return active ? `存档 ${active.index + 1} · ${levelName(active.slot.current)}` : null;
 }
 
 /** 在指定槽位开始全新游戏：覆盖该槽为初始进度（只解锁起始关）并设为活动槽。 */

@@ -8,7 +8,7 @@ import { Page, kbd } from "../page";
 import type { SceneManager } from "../scene";
 import type { Stage } from "../stage";
 import { levelIndex, levelName, levelUrl, allLevelUrls } from "../levels";
-import { activeSlot, keyName } from "../store";
+import { activeSaveLabel, activeSlot, keyName } from "../store";
 import { ButtonBlock } from "../blocks/button";
 import { ButtonGroup } from "../blocks/group";
 import { TextBlock } from "../blocks/text";
@@ -19,6 +19,7 @@ import { TextBlock } from "../blocks/text";
  * 关卡块显示关卡名与进度（已通关点亮 / 进行中 / 未解锁）；点击已解锁的关卡，
  * 角色挤压后进入该关。解锁按章节：本章首关到达后，同章的关可直接连跳；
  * 未到章节的关挤压照常、生效时提示「先通关前面的关卡」。
+ * 侧栏顶部显示当前存档（槽位 · 进行到的关卡）。
  * 返回块走回主菜单岛（关卡进度是主菜单的二级菜单）。进度随活动存档每次换入重读
  * （黑场掩护下刷新，揭示时内容已就位）。
  */
@@ -51,6 +52,7 @@ const SPECS: CharacterSpec[] = [
 
 export class LevelSelectPage extends Page {
   private readonly tiles: string[];
+  private readonly saveLabel: TextBlock;
   private readonly chapterTitle: TextBlock;
   private readonly chapterButtons: ButtonBlock[];
   private readonly levelButtons: ButtonBlock[];
@@ -67,6 +69,15 @@ export class LevelSelectPage extends Page {
       if (index.chapters.some((_, i) => containsCell(chapterRect(i), { x, y }))) return true;
       return GRID_RECTS.some((r) => containsCell(r, { x, y }));
     });
+
+    // 侧栏顶部：当前存档（槽位 · 进行到的关卡），随进度刷新
+    this.saveLabel = new TextBlock(
+      this,
+      "save",
+      { minX: 1, minY: 1, maxX: 5, maxY: 1 },
+      "",
+      "secondary",
+    );
 
     // 内容区顶部：当前章节标题
     this.chapterTitle = new TextBlock(
@@ -195,6 +206,7 @@ export class LevelSelectPage extends Page {
   private refreshContent(): void {
     const index = levelIndex();
     const chapter = index.chapters[this.chapter];
+    this.saveLabel.setText(activeSaveLabel() ?? "无存档");
     this.chapterTitle.setText(chapter?.title ?? "");
     this.levelButtons.forEach((button, i) => {
       const url = this.slotUrl(i);
