@@ -2,12 +2,13 @@ import * as THREE from "three";
 import { DIRECTION_DELTAS, opposite } from "../core/direction";
 import type { Direction, Orientation, Vec2 } from "../core/direction";
 import type { GameState } from "../core/state";
+import { Background } from "./background";
+import type { BackgroundKind } from "./background";
 import { Blackout } from "./blackout";
 import { CameraRig } from "./camera";
 import { Effects } from "./effects";
 import type { Rect } from "./geometry";
 import {
-  BACKGROUND_COLOR,
   BOX_COLOR,
   CONVEYOR_WRAP,
   CONVEYOR_CORNER_PATH,
@@ -89,6 +90,7 @@ export class WorldRenderer {
   private readonly renderer: THREE.WebGLRenderer;
   readonly scene = new THREE.Scene();
   readonly rig = new CameraRig();
+  readonly background: Background;
   readonly effects: Effects;
   readonly blackout: Blackout;
   private readonly entityMeshes = new Map<string, THREE.Object3D>();
@@ -112,7 +114,7 @@ export class WorldRenderer {
     this.renderer.setPixelRatio(window.devicePixelRatio);
     container.appendChild(this.renderer.domElement);
 
-    this.scene.background = new THREE.Color(BACKGROUND_COLOR);
+    this.background = new Background(this.scene);
     this.blackout = new Blackout(this.scene);
     this.effects = new Effects({
       scene: this.scene,
@@ -137,6 +139,11 @@ export class WorldRenderer {
   }
 
   // ---------- 地形与镜头 ----------
+
+  /** 切换全局背景（纯底色 / 星空 / 纯黑，见 renderer/background.ts）。 */
+  setBackground(kind: BackgroundKind): void {
+    this.background.setKind(kind);
+  }
 
   /** 换入新地形（黑场掩护下调用，旧地形整组移除销毁）。 */
   setTerrain(group: THREE.Group | null): void {
@@ -551,7 +558,9 @@ export class WorldRenderer {
 
     // 镜头：追踪矩形平滑就位，逐视口渲染
     this.rig.update(dt, w, h);
-    this.blackout.tick(dt, this.rig.viewRect(w, h));
+    const view = this.rig.viewRect(w, h);
+    this.blackout.tick(dt, view);
+    this.background.tick(now, view);
     this.effects.tick(dt);
 
     for (const [id, root] of this.entityMeshes) {
