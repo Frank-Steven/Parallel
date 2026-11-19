@@ -13,7 +13,7 @@ export interface GameRulesOptions {
   conditions: readonly WinCondition[];
   /** 传送门单元 id → 单元 */
   units: ReadonlyMap<string, PortalUnitData>;
-  /** 位置固定的实体；开关的锁存态在 `GameState.latchStates` */
+  /** 位置固定的实体；开关锁存态在 `GameState.latchStates`，钥匙孔激活态由钥匙位置推导 */
   staticEntities: ReadonlyMap<string, Entity>;
   /** 实体 id 的关卡对象顺序 */
   order: readonly string[];
@@ -32,7 +32,7 @@ export class GameRules {
   readonly units: ReadonlyMap<string, PortalUnitData>;
   /** 表面 → 以它为入口的单元；一个表面最多一条，见关卡校验 */
   readonly unitFrom: ReadonlyMap<string, PortalUnitData>;
-  /** 位置固定的实体：flag/conveyor/door/plate/switch/lamp；开关锁存态在 `GameState.latchStates` */
+  /** 位置固定的实体：flag/conveyor/door/plate/switch/keyhole/lamp；开关锁存态在 `GameState.latchStates`，钥匙孔激活态由钥匙位置推导 */
   readonly staticEntities: ReadonlyMap<string, Entity>;
   /** 实体 id 的关卡对象顺序，供合并视图保持遍历顺序 */
   readonly order: readonly string[];

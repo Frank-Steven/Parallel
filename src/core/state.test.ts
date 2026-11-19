@@ -26,7 +26,10 @@ interface BaseSpec {
 
 /** 一个实体的简写描述，`type` 缺省为 player。 */
 type Spec =
-  | (BaseSpec & { type?: "player" | "box" | "flag" | "plate" | "switch" })
+  | (BaseSpec & {
+      type?: "player" | "box" | "flag" | "plate" | "switch" | "key";
+    })
+  | (BaseSpec & { type: "keyhole"; key: string })
   | ((
       | {
           type: "door";
@@ -105,6 +108,8 @@ function buildEntity(spec: Spec): Entity {
         entrance: spec.entrance,
         exit: spec.exit,
       };
+    case "keyhole":
+      return { ...base, type: "keyhole", key: spec.key };
     default:
       return { ...base, type: spec.type ?? "player" };
   }
@@ -532,9 +537,9 @@ describe("规则与实体分层", () => {
     );
     expect(state.entities.has("f")).toBe(true);
     expect(state.entities.has("d")).toBe(true);
-    expect(state.movableEntities().has("f")).toBe(false);
-    expect(state.movableEntities().has("d")).toBe(false);
-    expect(state.movableEntities().has("A")).toBe(true);
+    expect(state.statefulEntities().has("f")).toBe(false);
+    expect(state.statefulEntities().has("d")).toBe(false);
+    expect(state.statefulEntities().has("A")).toBe(true);
     expect(state.entities.size).toBe(3);
   });
 });
@@ -548,7 +553,7 @@ describe("开关", () => {
       portalUnits: [],
     });
     expect(state.entities.has("s")).toBe(true);
-    expect(state.movableEntities().has("s")).toBe(false);
+    expect(state.statefulEntities().has("s")).toBe(false);
     expect(state.latch("s")).toBe(false);
   });
 
@@ -566,7 +571,7 @@ describe("开关", () => {
     expect(positionOf(state, "A")).toEqual({ x: 1, y: 1 });
     expect(state.latch("s")).toBe(true);
     expect(state.entities.has("s")).toBe(true);
-    expect(state.movableEntities().has("s")).toBe(false);
+    expect(state.statefulEntities().has("s")).toBe(false);
   });
 
   it("两次相反挤压不切换", () => {
@@ -651,6 +656,140 @@ describe("开关", () => {
     const off = step(state, Direction.East);
     expect(off.latch("s")).toBe(false);
     expect(off.openDoors().has("d")).toBe(false);
+  });
+});
+
+describe("钥匙与钥匙孔", () => {
+  it("钥匙推上钥匙孔后锁存", () => {
+    const state = step(
+      make(
+        ["WWWWWW", "W....W", "WWWWWW"],
+        [
+          { id: "A", x: 1, y: 1 },
+          { id: "k", x: 2, y: 1, type: "key" },
+          { id: "h", x: 3, y: 1, type: "keyhole", key: "k" },
+        ],
+      ),
+      Direction.East,
+    );
+    expect(positionOf(state, "A")).toEqual({ x: 2, y: 1 });
+    expect(positionOf(state, "k")).toEqual({ x: 3, y: 1 });
+    expect(state.isKeyLatched("k")).toBe(true);
+    expect(state.keyholeActive("h")).toBe(true);
+    expect(state.statefulEntities().has("k")).toBe(true);
+  });
+
+  it("锁存后钥匙没有碰撞箱", () => {
+    const latched = step(
+      make(
+        ["WWWWWW", "W....W", "WWWWWW"],
+        [
+          { id: "A", x: 1, y: 1 },
+          { id: "k", x: 2, y: 1, type: "key" },
+          { id: "h", x: 3, y: 1, type: "keyhole", key: "k" },
+        ],
+      ),
+      Direction.East,
+    );
+    const state = step(latched, Direction.East);
+    expect(positionOf(state, "A")).toEqual({ x: 3, y: 1 });
+    expect(positionOf(state, "k")).toEqual({ x: 3, y: 1 });
+    expect(state.isKeyLatched("k")).toBe(true);
+    expect(state.keyholeActive("h")).toBe(true);
+  });
+
+  it("钥匙孔不阻挡通行", () => {
+    const state = step(
+      make(
+        ["WWWWW", "W...W", "WWWWW"],
+        [
+          { id: "A", x: 1, y: 1 },
+          { id: "h", x: 2, y: 1, type: "keyhole", key: "k" },
+          { id: "k", x: 3, y: 1, type: "key" },
+        ],
+      ),
+      Direction.East,
+    );
+    expect(positionOf(state, "A")).toEqual({ x: 2, y: 1 });
+  });
+
+  it("未配对钥匙不激活钥匙孔", () => {
+    const state = make(["WWWWW", "W...W", "WWWWW"], [
+      { id: "h", x: 2, y: 1, type: "keyhole", key: "other" },
+      { id: "k", x: 2, y: 1, type: "key" },
+    ]);
+    expect(state.keyholeActive("h")).toBe(false);
+    expect(state.isKeyLatched("k")).toBe(false);
+    expect(state.blocksCell(state.entities.get("k")!)).toBe(true);
+  });
+
+  it("钥匙孔作为信号源控制门", () => {
+    const state = step(
+      make(
+        ["WWWWWW", "W....W", "WWWWWW"],
+        [
+          { id: "A", x: 1, y: 1 },
+          { id: "k", x: 2, y: 1, type: "key" },
+          { id: "h", x: 3, y: 1, type: "keyhole", key: "k" },
+          { id: "d", x: 4, y: 1, type: "door", signals: ["h"] },
+        ],
+      ),
+      Direction.East,
+    );
+    expect(state.keyholeActive("h")).toBe(true);
+    expect(state.openDoors().has("d")).toBe(true);
+  });
+
+  it("初始重合时直接锁存", () => {
+    const state = make(["WWWWW", "W...W", "WWWWW"], [
+      { id: "k", x: 2, y: 1, type: "key" },
+      { id: "h", x: 2, y: 1, type: "keyhole", key: "k" },
+    ]);
+    expect(state.isKeyLatched("k")).toBe(true);
+    expect(state.keyholeActive("h")).toBe(true);
+    expect(state.blocksCell(state.entities.get("k")!)).toBe(false);
+  });
+});
+
+describe("钥匙孔配对校验", () => {
+  const parse = (objects: unknown[]) =>
+    parseLevel({
+      maps: [{ id: "1", tiles: ["WWWWW", "W...W", "WWWWW"] }],
+      objects,
+      conditions: [],
+    });
+
+  it("钥匙孔必须引用钥匙", () => {
+    expect(() =>
+      parse([{ type: "keyhole", id: "h", position: { x: 2, y: 1 }, key: "missing" }]),
+    ).toThrow(/不是钥匙/);
+  });
+
+  it("钥匙孔不能引用非钥匙对象", () => {
+    expect(() =>
+      parse([
+        { type: "box", id: "b", position: { x: 2, y: 1 } },
+        { type: "keyhole", id: "h", position: { x: 3, y: 1 }, key: "b" },
+      ]),
+    ).toThrow(/不是钥匙/);
+  });
+
+  it("同一把钥匙不能被多个钥匙孔引用", () => {
+    expect(() =>
+      parse([
+        { type: "key", id: "k", position: { x: 1, y: 1 } },
+        { type: "keyhole", id: "h1", position: { x: 2, y: 1 }, key: "k" },
+        { type: "keyhole", id: "h2", position: { x: 3, y: 1 }, key: "k" },
+      ]),
+    ).toThrow(/多个钥匙孔/);
+  });
+
+  it("合法配对可以通过", () => {
+    const level = parse([
+      { type: "key", id: "k", position: { x: 1, y: 1 } },
+      { type: "keyhole", id: "h", position: { x: 2, y: 1 }, key: "k" },
+    ]);
+    expect(level.objects).toHaveLength(2);
   });
 });
 

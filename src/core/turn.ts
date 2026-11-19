@@ -9,13 +9,7 @@ import {
 } from "./direction";
 import { cellKey, entityCell, isBlockedByTerrain } from "./cell";
 import type { Cell } from "./cell";
-import {
-  isConveyor,
-  isDoor,
-  isMovableEntity,
-  isSwitch,
-  occupiesCell,
-} from "./entity";
+import { isConveyor, isDoor, isSwitch } from "./entity";
 import type { Entity } from "./entity";
 import { addMomentum, moveTypePriority } from "./momentum";
 import type { Momentum, MoveType } from "./momentum";
@@ -88,7 +82,7 @@ function addConveyorMomentum(state: GameState, momentums: Momentums): void {
   for (const conveyor of state.rules.staticEntities.values()) {
     if (!isConveyor(conveyor)) continue;
     for (const entity of state.getEntityAt(entityCell(conveyor))) {
-      if (!isMovableEntity(entity)) continue;
+      if (!state.canMove(entity)) continue;
       addMomentum(momentums.get(entity)!, conveyor.exit, "passive");
     }
   }
@@ -106,7 +100,7 @@ function pushNeighbors(
     position: step(entity.position, direction),
   };
   for (const neighbor of state.getEntityAt(next)) {
-    if (!isMovableEntity(neighbor) || !acceptsMomentum(state, neighbor)) {
+    if (!state.canMove(neighbor) || !acceptsMomentum(state, neighbor)) {
       continue;
     }
     addMomentum(momentums.get(neighbor)!, direction, "passive");
@@ -144,7 +138,7 @@ function passMomentum(
     position: step(entity.position, direction),
   };
   for (const neighbor of state.getEntityAt(next)) {
-    if (!isMovableEntity(neighbor) || !acceptsMomentum(state, neighbor)) {
+    if (!state.canMove(neighbor) || !acceptsMomentum(state, neighbor)) {
       continue;
     }
     passMomentum(state, momentums, neighbor, direction, "pushed");
@@ -316,7 +310,7 @@ function arbitrateArrivals(
   doors: ReadonlySet<string>,
 ): void {
   const occupies = (entity: Entity): boolean =>
-    isDoor(entity) ? !doors.has(entity.id) : occupiesCell(entity);
+    isDoor(entity) ? !doors.has(entity.id) : state.blocksCell(entity);
 
   let changed = true;
   while (changed) {
@@ -361,7 +355,7 @@ function commit(
   final: Map<Entity, MovePlan>,
   moved: Set<Entity>,
 ): GameState {
-  const entities = new Map(state.movableEntities());
+  const entities = new Map(state.statefulEntities());
   for (const [id, entity] of entities) {
     if (!moved.has(entity)) continue;
     const { cell } = final.get(entity)!;
@@ -371,19 +365,18 @@ function commit(
 }
 
 /**
- * 状态哈希，只含**本源状态**：可移动实体的位置与锁存型信号源的激活态
+ * 状态哈希，只含**本源状态**：有位置的状态实体与锁存型信号源的激活态
  *
  * 压力板激活、门开合、灯亮灭都是**关联状态**——由本源推导出来的值（见
  * `openDoors`），同一个本源不会推出两个不同的关联状态，所以它们不进哈希，
- * 循环检测比较的也正是本源状态。开关的锁存态推不出来，属于本源，在这里加入；
- * 钥匙孔的激活态以后同样加在这里。
+ * 循环检测比较的也正是本源状态。开关的锁存态推不出来，属于本源；钥匙孔的
+ * 激活态由钥匙位置推导，钥匙位置已经在下面的位置段中，不单独入哈希。
  *
  * 各段排序后拼接，使哈希与实体表的插入顺序无关
  */
 function stateHash(state: GameState): string {
   const parts: string[] = [];
-  for (const entity of state.movableEntities().values()) {
-    if (!isMovableEntity(entity)) continue;
+  for (const entity of state.statefulEntities().values()) {
     parts.push(
       `${entity.id}@${entity.mapId}:${entity.position.x},${entity.position.y}`,
     );
@@ -425,7 +418,7 @@ function settleClosedDoors(
  */
 export function runTurn(start: GameState, direction: Direction): TurnResult {
   let state = start;
-  let momentums = seedMomentums(state.movableEntities().values(), direction);
+  let momentums = seedMomentums(state.statefulEntities().values(), direction);
   const states: GameState[] = [];
   const seen = new Map<string, number>();
 
@@ -463,6 +456,6 @@ export function runTurn(start: GameState, direction: Direction): TurnResult {
     states.push(next);
     seen.set(hash, states.length - 1);
     state = next;
-    momentums = resetMomentums(state.movableEntities().values());
+    momentums = resetMomentums(state.statefulEntities().values());
   }
 }

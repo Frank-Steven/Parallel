@@ -1,7 +1,16 @@
 import { Direction, sameCell } from "./direction";
 import type { Cell } from "./cell";
 import type { Entity } from "./entity";
-import { buildEntity, isConveyor, isStaticEntity, isSwitch } from "./entity";
+import {
+  buildEntity,
+  isConveyor,
+  isKey,
+  isKeyhole,
+  isMovableEntity,
+  isStaticEntity,
+  isSwitch,
+  occupiesCell,
+} from "./entity";
 import { MergedEntities } from "./entity-view";
 import type { EntityCollection } from "./entity-view";
 import { GameRules } from "./rules";
@@ -13,20 +22,50 @@ export { entityCell } from "./cell";
 export type { Cell } from "./cell";
 export { normalizeOrientation } from "./level";
 
+/**
+ * 由钥匙与钥匙孔的位置推导锁存钥匙
+ * @description 配对钥匙与钥匙孔在地图和格子上重合时，钥匙视为锁存；状态不单独存储。
+ * @param rules - 静态规则
+ * @param dynamicEntities - 本帧的动态实体表
+ * @returns 已锁存的钥匙 id
+ */
+function computeLatchedKeys(
+  rules: GameRules,
+  dynamicEntities: ReadonlyMap<string, Entity>,
+): ReadonlySet<string> {
+  const keyholes = new Map<string, Entity>();
+  for (const entity of rules.staticEntities.values()) {
+    if (isKeyhole(entity)) keyholes.set(entity.key, entity);
+  }
+
+  const latched = new Set<string>();
+  for (const [id, entity] of dynamicEntities) {
+    if (!isKey(entity)) continue;
+    const keyhole = keyholes.get(id);
+    if (!keyhole) continue;
+    if (keyhole.mapId !== entity.mapId) continue;
+    if (!sameCell(keyhole.position, entity.position)) continue;
+    latched.add(id);
+  }
+  return latched;
+}
+
 export class GameState {
   /** 本关的静态规则，所有帧共享 */
   readonly rules: GameRules;
   /** 本帧的动态实体表 */
   private readonly dynamicEntities: Map<string, Entity>;
-  /** 锁存型信号源的激活态 */
+  /** 有历史依赖的锁存态（目前是开关） */
   private readonly latchStates: Map<string, boolean>;
+  /** 由钥匙位置推导出的锁存钥匙 id */
+  private readonly latchedKeys: ReadonlySet<string>;
   /** 前端看到的所有实体：静态 + 动态，只读 */
   readonly entities: EntityCollection;
 
   /**
    * @param rules - 静态规则
    * @param dynamicEntities - 本帧的动态实体表
-   * @param latchStates - 锁存型信号源的激活态
+   * @param latchStates - 有历史依赖的锁存态
    */
   constructor(
     rules: GameRules,
@@ -36,6 +75,7 @@ export class GameState {
     this.rules = rules;
     this.dynamicEntities = dynamicEntities;
     this.latchStates = latchStates;
+    this.latchedKeys = computeLatchedKeys(rules, dynamicEntities);
     this.entities = new MergedEntities(rules, dynamicEntities);
   }
 
@@ -56,7 +96,7 @@ export class GameState {
 
   /**
    * 从关卡数据构建初始状态
-   * @description 静态数据与位置固定的实体进入 `GameRules`，只构建一次；非单态实体进入本帧的动态表，开关的锁存态初始化为未激活。
+   * @description 静态数据与位置固定的实体进入 `GameRules`，只构建一次；非单态实体进入本帧的动态表，开关的锁存态初始化为未激活，钥匙孔激活态由初始位置推导。
    */
   static fromLevel(level: LevelData): GameState {
     const defaultMap = level.maps[0].id;
@@ -125,16 +165,66 @@ export class GameState {
   }
 
   /**
-   * 本帧的可移动实体表；静态实体在 `rules` 里
+   * 本帧的动态实体表；包含可移动实体与锁存后不可移动的钥匙
    * @internal
    */
-  movableEntities(): ReadonlyMap<string, Entity> {
+  statefulEntities(): ReadonlyMap<string, Entity> {
     return this.dynamicEntities;
   }
 
   /**
+   * 钥匙是否已锁存
+   * @param id - 钥匙 id
+   * @returns 配对钥匙孔与其重合时为 `true`
+   */
+  isKeyLatched(id: string): boolean {
+    return this.latchedKeys.has(id);
+  }
+
+  /**
+   * 钥匙孔是否处于激活态
+   * @param id - 钥匙孔 id
+   * @returns 配对钥匙与钥匙孔重合时为 `true`
+   */
+  keyholeActive(id: string): boolean {
+    const keyhole = this.entities.get(id);
+    if (!keyhole || !isKeyhole(keyhole)) return false;
+    const key = this.entities.get(keyhole.key);
+    return (
+      key !== undefined &&
+      isKey(key) &&
+      key.mapId === keyhole.mapId &&
+      sameCell(key.position, keyhole.position)
+    );
+  }
+
+  /**
+   * 实体当前是否可以移动或接收动量
+   * @description 锁存钥匙在规则层视为不存在，返回 `false`。
+   * @param entity - 待判断的实体
+   * @returns 是否可移动
+   */
+  canMove(entity: Entity): boolean {
+    return (
+      isMovableEntity(entity) &&
+      !(isKey(entity) && this.latchedKeys.has(entity.id))
+    );
+  }
+
+  /**
+   * 实体当前是否阻挡落点
+   * @description 锁存钥匙没有碰撞箱；门的开合是动态的，由调用方另行判断。
+   * @param entity - 待判断的实体
+   * @returns 是否占格
+   */
+  blocksCell(entity: Entity): boolean {
+    if (isKey(entity) && this.latchedKeys.has(entity.id)) return false;
+    return occupiesCell(entity);
+  }
+
+  /**
    * 读取锁存型信号源的激活态
-   * @param id - 开关或后续锁存源的 id
+   * @param id - 开关的 id
    * @returns 当前是否激活；未记录的 id 视为未激活
    */
   latch(id: string): boolean {

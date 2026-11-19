@@ -492,6 +492,19 @@ export function parseLevel(data: unknown): LevelData {
     }
   }
 
+  const keyholeKeys = new Set<string>();
+  for (const object of objects) {
+    if (object.type !== "keyhole") continue;
+    const key = byId.get(object.key);
+    if (key?.type !== "key") {
+      fail(`钥匙孔 ${object.id} 引用的不是钥匙：${object.key}`);
+    }
+    if (keyholeKeys.has(object.key)) {
+      fail(`钥匙 ${object.key} 被多个钥匙孔引用`);
+    }
+    keyholeKeys.add(object.key);
+  }
+
   if (!Array.isArray(rawConditions)) fail("关卡缺少 conditions");
   const conditions = rawConditions.map((condition, index) =>
     parseCondition(condition, index),

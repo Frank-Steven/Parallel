@@ -1,5 +1,5 @@
 import { entityCell } from "./cell";
-import { isDoor, isMovableEntity, isSignalSource, isSwitch } from "./entity";
+import { isDoor, isKeyhole, isSignalSource, isSwitch } from "./entity";
 import type { GameState } from "./state";
 import type { SignalMode } from "./level";
 
@@ -18,7 +18,7 @@ export function resolveSignals(
     : signals.some((signal) => active.has(signal));
 }
 
-/** 当前处于「激活」的信号源：压力板被可移动物体占住，开关看锁存态 */
+/** 当前处于「激活」的信号源：压力板看占用，开关看锁存态，钥匙孔看配对钥匙位置 */
 export function activeSignals(state: GameState): Set<string> {
   const active = new Set<string>();
   for (const entity of state.rules.staticEntities.values()) {
@@ -27,9 +27,13 @@ export function activeSignals(state: GameState): Set<string> {
       if (state.latch(entity.id)) active.add(entity.id);
       continue;
     }
+    if (isKeyhole(entity)) {
+      if (state.keyholeActive(entity.id)) active.add(entity.id);
+      continue;
+    }
     const occupied = state
       .getEntityAt(entityCell(entity))
-      .some(isMovableEntity);
+      .some((other) => state.canMove(other));
     if (occupied) active.add(entity.id);
   }
   return active;
@@ -67,12 +71,12 @@ export function cutClosedDoors(state: GameState): GameState {
   for (const entity of state.rules.staticEntities.values()) {
     if (!isDoor(entity) || open.has(entity.id)) continue;
     for (const other of state.getEntityAt(entityCell(entity))) {
-      if (isMovableEntity(other)) cut.add(other.id);
+      if (state.canMove(other)) cut.add(other.id);
     }
   }
   if (cut.size === 0) return state;
 
-  const entities = new Map(state.movableEntities());
+  const entities = new Map(state.statefulEntities());
   for (const id of cut) entities.delete(id);
   return state.withEntities(entities);
 }

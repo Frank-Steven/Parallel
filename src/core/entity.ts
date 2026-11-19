@@ -36,6 +36,12 @@ export type Entity =
       type: "switch";
       /** 激活态是**本源状态**：存放在 `GameState.latchStates`，不存储在实体上 */
     })
+  | (BaseEntity & { type: "key" })
+  | (BaseEntity & {
+      type: "keyhole";
+      /** 配对的钥匙 id */
+      key: string;
+    })
   | (BaseEntity & Signalled & { type: "lamp" });
 
 export type EntityType = Entity["type"];
@@ -46,7 +52,7 @@ function assertNever(value: never): never {
 
 /**
  * 把关卡对象转成运行时实体
- * @description 未建模的对象（`portal`/`parabox`/`key`/`keyhole`）返回 `undefined`；传送门单元由两端的表面定位、不占格，也不会成为实体。
+ * @description 未建模的对象（`portal`/`parabox`）返回 `undefined`；传送门单元由两端的表面定位、不占格，也不会成为实体。
  */
 export function buildEntity(
   object: LevelObject,
@@ -83,6 +89,10 @@ export function buildEntity(
       return { ...base, type: "plate" };
     case "switch":
       return { ...base, type: "switch" };
+    case "key":
+      return { ...base, type: "key" };
+    case "keyhole":
+      return { ...base, type: "keyhole", key: object.key };
     case "lamp":
       return {
         ...base,
@@ -92,8 +102,6 @@ export function buildEntity(
       };
     case "portal":
     case "parabox":
-    case "key":
-    case "keyhole":
       return undefined;
     default:
       return assertNever(object);
@@ -102,13 +110,15 @@ export function buildEntity(
 
 export function isMovableEntity(
   entity: Entity,
-): entity is Extract<Entity, { type: "player" | "box" }> {
-  return entity.type === "player" || entity.type === "box";
+): entity is Extract<Entity, { type: "player" | "box" | "key" }> {
+  return (
+    entity.type === "player" || entity.type === "box" || entity.type === "key"
+  );
 }
 
 /**
  * 实体是否位置固定、可放进静态规则表
- * @description 开关的锁存态在 `GameState.latchStates`，不改变实体本身；可移动实体的位置是本源状态。
+ * @description 开关的锁存态在 `GameState.latchStates`；钥匙孔的激活态由钥匙位置推导；可移动实体的位置是本源状态。
  */
 export function isStaticEntity(entity: Entity): boolean {
   switch (entity.type) {
@@ -117,10 +127,12 @@ export function isStaticEntity(entity: Entity): boolean {
     case "door":
     case "plate":
     case "switch":
+    case "keyhole":
     case "lamp":
       return true;
     case "player":
     case "box":
+    case "key":
       return false;
     default:
       return assertNever(entity);
@@ -146,16 +158,34 @@ export function isSwitch(
   return entity.type === "switch";
 }
 
-/** 输出「激活 / 未激活」信号的机关（压力板、开关） */
+/** 可被推动的钥匙 */
+export function isKey(
+  entity: Entity,
+): entity is Extract<Entity, { type: "key" }> {
+  return entity.type === "key";
+}
+
+/** 钥匙孔：配对钥匙与其重合时激活 */
+export function isKeyhole(
+  entity: Entity,
+): entity is Extract<Entity, { type: "keyhole" }> {
+  return entity.type === "keyhole";
+}
+
+/** 输出「激活 / 未激活」信号的机关（压力板、开关、钥匙孔） */
 export function isSignalSource(
   entity: Entity,
-): entity is Extract<Entity, { type: "plate" | "switch" }> {
-  return entity.type === "plate" || entity.type === "switch";
+): entity is Extract<Entity, { type: "plate" | "switch" | "keyhole" }> {
+  return (
+    entity.type === "plate" ||
+    entity.type === "switch" ||
+    entity.type === "keyhole"
+  );
 }
 
 /**
  * 实体静止时是否占格
- * @description 门的开合是关联状态，由调用方按当前信号决定；灯和开关等同墙，角色与箱子占格，目标/传送带/压力板/门不占格。
+ * @description 门的开合是关联状态，由调用方按当前信号决定；灯和开关等同墙，角色、箱子与钥匙占格；目标/传送带/压力板/门/钥匙孔不占格。锁存钥匙由 `GameState.blocksCell` 另行过滤。
  */
 export function occupiesCell(entity: Entity): boolean {
   switch (entity.type) {
@@ -163,11 +193,13 @@ export function occupiesCell(entity: Entity): boolean {
     case "box":
     case "lamp":
     case "switch":
+    case "key":
       return true;
     case "flag":
     case "conveyor":
     case "plate":
     case "door":
+    case "keyhole":
       return false;
     default:
       return assertNever(entity);
