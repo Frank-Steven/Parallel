@@ -1,7 +1,7 @@
 import { Direction, sameCell } from "./direction";
 import type { Cell } from "./cell";
 import type { Entity } from "./entity";
-import { buildEntity, isConveyor, isStaticEntity } from "./entity";
+import { buildEntity, isConveyor, isStaticEntity, isSwitch } from "./entity";
 import { MergedEntities } from "./entity-view";
 import type { EntityCollection } from "./entity-view";
 import { GameRules } from "./rules";
@@ -18,16 +18,24 @@ export class GameState {
   readonly rules: GameRules;
   /** 本帧的动态实体表 */
   private readonly dynamicEntities: Map<string, Entity>;
+  /** 锁存型信号源的激活态 */
+  private readonly latchStates: Map<string, boolean>;
   /** 前端看到的所有实体：静态 + 动态，只读 */
   readonly entities: EntityCollection;
 
   /**
    * @param rules - 静态规则
    * @param dynamicEntities - 本帧的动态实体表
+   * @param latchStates - 锁存型信号源的激活态
    */
-  constructor(rules: GameRules, dynamicEntities: Map<string, Entity>) {
+  constructor(
+    rules: GameRules,
+    dynamicEntities: Map<string, Entity>,
+    latchStates: Map<string, boolean> = new Map(),
+  ) {
     this.rules = rules;
     this.dynamicEntities = dynamicEntities;
+    this.latchStates = latchStates;
     this.entities = new MergedEntities(rules, dynamicEntities);
   }
 
@@ -48,7 +56,7 @@ export class GameState {
 
   /**
    * 从关卡数据构建初始状态
-   * @description 静态数据与无本源状态的实体进入 `GameRules`，只构建一次；非单态实体进入本帧的动态表。
+   * @description 静态数据与位置固定的实体进入 `GameRules`，只构建一次；非单态实体进入本帧的动态表，开关的锁存态初始化为未激活。
    */
   static fromLevel(level: LevelData): GameState {
     const defaultMap = level.maps[0].id;
@@ -64,8 +72,13 @@ export class GameState {
       else dynamicEntities.set(entity.id, entity);
     }
 
+    const latchStates = new Map<string, boolean>();
+    for (const entity of staticEntities.values()) {
+      if (isSwitch(entity)) latchStates.set(entity.id, false);
+    }
+
     const rules = GameRules.fromLevel(level, staticEntities, order);
-    return new GameState(rules, dynamicEntities);
+    return new GameState(rules, dynamicEntities, latchStates);
   }
 
   /**
@@ -120,11 +133,36 @@ export class GameState {
   }
 
   /**
-   * 共享同一份规则，只换动态实体表
+   * 读取锁存型信号源的激活态
+   * @param id - 开关或后续锁存源的 id
+   * @returns 当前是否激活；未记录的 id 视为未激活
+   */
+  latch(id: string): boolean {
+    return this.latchStates.get(id) ?? false;
+  }
+
+  /**
+   * 本帧的锁存态表
+   * @internal 供状态哈希使用
+   */
+  latches(): ReadonlyMap<string, boolean> {
+    return this.latchStates;
+  }
+
+  /**
+   * 共享同一份规则与动态实体表，只换锁存态
+   * @internal 仅供 core 内部应用开关切换使用
+   */
+  withLatches(latchStates: Map<string, boolean>): GameState {
+    return new GameState(this.rules, this.dynamicEntities, latchStates);
+  }
+
+  /**
+   * 共享同一份规则与锁存态，只换动态实体表
    * @internal 仅供 core 内部的信号结算与回合推进使用
    */
   withEntities(dynamicEntities: Map<string, Entity>): GameState {
-    return new GameState(this.rules, dynamicEntities);
+    return new GameState(this.rules, dynamicEntities, this.latchStates);
   }
 
   /** 按当前本源推导「现在开着」的门（关联状态，不存储） */

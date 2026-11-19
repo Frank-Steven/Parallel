@@ -1,5 +1,5 @@
 import { entityCell } from "./cell";
-import { isDoor, isMovableEntity, isSignalSource } from "./entity";
+import { isDoor, isMovableEntity, isSignalSource, isSwitch } from "./entity";
 import type { GameState } from "./state";
 import type { SignalMode } from "./level";
 
@@ -18,11 +18,15 @@ export function resolveSignals(
     : signals.some((signal) => active.has(signal));
 }
 
-/** 当前处于「激活」的信号源：压力板被可移动物体占住即激活 */
+/** 当前处于「激活」的信号源：压力板被可移动物体占住，开关看锁存态 */
 export function activeSignals(state: GameState): Set<string> {
   const active = new Set<string>();
   for (const entity of state.rules.staticEntities.values()) {
     if (!isSignalSource(entity)) continue;
+    if (isSwitch(entity)) {
+      if (state.latch(entity.id)) active.add(entity.id);
+      continue;
+    }
     const occupied = state
       .getEntityAt(entityCell(entity))
       .some(isMovableEntity);

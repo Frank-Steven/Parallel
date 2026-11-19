@@ -6,7 +6,7 @@ import type { Orientation } from "./direction";
 import { GameState } from "./state";
 import { GameRules } from "./rules";
 import { addMomentum, moveTypePriority, type MoveType } from "./momentum";
-import { isStaticEntity } from "./entity";
+import { isStaticEntity, isSwitch } from "./entity";
 import type { Entity } from "./entity";
 import type {
   LevelData,
@@ -26,7 +26,7 @@ interface BaseSpec {
 
 /** 一个实体的简写描述，`type` 缺省为 player。 */
 type Spec =
-  | (BaseSpec & { type?: "player" | "box" | "flag" | "plate" })
+  | (BaseSpec & { type?: "player" | "box" | "flag" | "plate" | "switch" })
   | ((
       | {
           type: "door";
@@ -53,12 +53,17 @@ function make(
   const staticEntities = new Map<string, Entity>();
   const dynamicEntities = new Map<string, Entity>();
   const order: string[] = [];
+  const latchStates = new Map<string, boolean>();
 
   for (const object of objects) {
     const entity = buildEntity(object);
     order.push(entity.id);
-    if (isStaticEntity(entity)) staticEntities.set(entity.id, entity);
-    else dynamicEntities.set(entity.id, entity);
+    if (isStaticEntity(entity)) {
+      staticEntities.set(entity.id, entity);
+      if (isSwitch(entity)) latchStates.set(entity.id, false);
+    } else {
+      dynamicEntities.set(entity.id, entity);
+    }
   }
 
   const rules = new GameRules({
@@ -68,7 +73,7 @@ function make(
     staticEntities,
     order,
   });
-  return new GameState(rules, dynamicEntities);
+  return new GameState(rules, dynamicEntities, latchStates);
 }
 
 function buildEntity(spec: Spec): Entity {
@@ -531,6 +536,121 @@ describe("规则与实体分层", () => {
     expect(state.movableEntities().has("d")).toBe(false);
     expect(state.movableEntities().has("A")).toBe(true);
     expect(state.entities.size).toBe(3);
+  });
+});
+
+describe("开关", () => {
+  it("从关卡载入时初始为未激活", () => {
+    const state = GameState.fromLevel({
+      maps: [mapOf("1", ["WWWWW", "W...W", "WWWWW"])],
+      objects: [{ type: "switch", id: "s", position: { x: 2, y: 1 } }],
+      conditions: [],
+      portalUnits: [],
+    });
+    expect(state.entities.has("s")).toBe(true);
+    expect(state.movableEntities().has("s")).toBe(false);
+    expect(state.latch("s")).toBe(false);
+  });
+
+  it("一次挤压切换开关", () => {
+    const state = step(
+      make(
+        ["WWWWW", "W...W", "WWWWW"],
+        [
+          { id: "A", x: 1, y: 1 },
+          { id: "s", x: 2, y: 1, type: "switch" },
+        ],
+      ),
+      Direction.East,
+    );
+    expect(positionOf(state, "A")).toEqual({ x: 1, y: 1 });
+    expect(state.latch("s")).toBe(true);
+    expect(state.entities.has("s")).toBe(true);
+    expect(state.movableEntities().has("s")).toBe(false);
+  });
+
+  it("两次相反挤压不切换", () => {
+    const state = step(
+      make(
+        ["WWWWW", "W...W", "WWWWW"],
+        [
+          { id: "A", x: 1, y: 1 },
+          {
+            id: "B",
+            x: 3,
+            y: 1,
+            orientation: { rotation: 2, mirrored: false },
+          },
+          { id: "s", x: 2, y: 1, type: "switch" },
+        ],
+      ),
+      Direction.East,
+    );
+    expect(positionOf(state, "A")).toEqual({ x: 1, y: 1 });
+    expect(positionOf(state, "B")).toEqual({ x: 3, y: 1 });
+    expect(state.latch("s")).toBe(false);
+  });
+
+  it("三次挤压切换", () => {
+    const state = step(
+      make(
+        ["WWWWW", "W...W", "W...W", "WWWWW"],
+        [
+          { id: "A", x: 1, y: 1 },
+          {
+            id: "B",
+            x: 3,
+            y: 1,
+            orientation: { rotation: 2, mirrored: false },
+          },
+          {
+            id: "C",
+            x: 2,
+            y: 2,
+            orientation: { rotation: 3, mirrored: false },
+          },
+          { id: "s", x: 2, y: 1, type: "switch" },
+        ],
+      ),
+      Direction.East,
+    );
+    expect(state.latch("s")).toBe(true);
+  });
+
+  it("开关挡路且不传递动量", () => {
+    const state = step(
+      make(
+        ["WWWWWW", "W....W", "WWWWWW"],
+        [
+          { id: "A", x: 1, y: 1 },
+          { id: "c", x: 2, y: 1, type: "box" },
+          { id: "s", x: 3, y: 1, type: "switch" },
+        ],
+      ),
+      Direction.East,
+    );
+    expect(positionOf(state, "A")).toEqual({ x: 1, y: 1 });
+    expect(positionOf(state, "c")).toEqual({ x: 2, y: 1 });
+    expect(state.latch("s")).toBe(true);
+  });
+
+  it("开关作为信号源控制门", () => {
+    const state = step(
+      make(
+        ["WWWWWW", "W....W", "WWWWWW"],
+        [
+          { id: "A", x: 1, y: 1 },
+          { id: "s", x: 2, y: 1, type: "switch" },
+          { id: "d", x: 4, y: 1, type: "door", signals: ["s"] },
+        ],
+      ),
+      Direction.East,
+    );
+    expect(state.openDoors().has("d")).toBe(true);
+
+    const off = step(state, Direction.East);
+    expect(off.latch("s")).toBe(false);
+    expect(off.openDoors().has("d")).toBe(false);
   });
 });
 

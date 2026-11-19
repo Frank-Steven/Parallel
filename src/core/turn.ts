@@ -9,7 +9,13 @@ import {
 } from "./direction";
 import { cellKey, entityCell, isBlockedByTerrain } from "./cell";
 import type { Cell } from "./cell";
-import { isConveyor, isDoor, isMovableEntity, occupiesCell } from "./entity";
+import {
+  isConveyor,
+  isDoor,
+  isMovableEntity,
+  isSwitch,
+  occupiesCell,
+} from "./entity";
 import type { Entity } from "./entity";
 import { addMomentum, moveTypePriority } from "./momentum";
 import type { Momentum, MoveType } from "./momentum";
@@ -177,6 +183,60 @@ function cancelMomentum(momentums: Momentums): void {
 }
 
 /**
+ * 统计本轮挤压开关的动量
+ * @description 抵消后每个实体最多只有一个方向；计数为奇数的开关需要切换。
+ * @param state - 当前状态
+ * @param momentums - 抵消后的动量表
+ * @returns 需要切换的开关 id
+ */
+function collectSwitchToggles(
+  state: GameState,
+  momentums: Momentums,
+): Set<string> {
+  const presses = new Map<string, number>();
+
+  for (const [entity, momentum] of momentums) {
+    if (momentum.on.size !== 1) continue;
+    const direction = momentum.on.keys().next().value;
+    if (direction === undefined) continue;
+
+    const target: Cell = {
+      mapId: entity.mapId,
+      position: step(entity.position, direction),
+    };
+    for (const occupant of state.getEntityAt(target)) {
+      if (!isSwitch(occupant)) continue;
+      presses.set(occupant.id, (presses.get(occupant.id) ?? 0) + 1);
+    }
+  }
+
+  const toggles = new Set<string>();
+  for (const [id, count] of presses) {
+    if (count % 2 === 1) toggles.add(id);
+  }
+  return toggles;
+}
+
+/**
+ * 在本轮移动提交后应用开关状态切换
+ * @param state - 已提交的状态
+ * @param toggles - 需要切换的开关 id
+ * @returns 应用切换后的状态
+ */
+function applySwitchToggles(
+  state: GameState,
+  toggles: ReadonlySet<string>,
+): GameState {
+  if (toggles.size === 0) return state;
+
+  const latches = new Map(state.latches());
+  for (const id of toggles) {
+    latches.set(id, !(latches.get(id) ?? false));
+  }
+  return state.withLatches(latches);
+}
+
+/**
  * 落到 `cell`、朝 `direction` 时的传送带规则：从出口那一侧进不去，
  * 从主入口那一侧进来算被动，其余方向只是挤进去。
  * 返回 `undefined` 表示落点不是传送带
@@ -311,12 +371,12 @@ function commit(
 }
 
 /**
- * 状态哈希，只含**本源状态**：可移动实体的位置
+ * 状态哈希，只含**本源状态**：可移动实体的位置与锁存型信号源的激活态
  *
  * 压力板激活、门开合、灯亮灭都是**关联状态**——由本源推导出来的值（见
  * `openDoors`），同一个本源不会推出两个不同的关联状态，所以它们不进哈希，
- * 循环检测比较的也正是本源状态。锁存型信号源（开关的开关态、钥匙孔的激活态）
- * 推不出来，属于本源，以后加在这里。
+ * 循环检测比较的也正是本源状态。开关的锁存态推不出来，属于本源，在这里加入；
+ * 钥匙孔的激活态以后同样加在这里。
  *
  * 各段排序后拼接，使哈希与实体表的插入顺序无关
  */
@@ -327,6 +387,9 @@ function stateHash(state: GameState): string {
     parts.push(
       `${entity.id}@${entity.mapId}:${entity.position.x},${entity.position.y}`,
     );
+  }
+  for (const [id, active] of state.latches()) {
+    parts.push(`${id}@latch:${active ? 1 : 0}`);
   }
   parts.sort();
   return parts.join("|");
@@ -384,11 +447,15 @@ export function runTurn(start: GameState, direction: Direction): TurnResult {
     // 抵消和仲裁
     cancelMomentum(momentums);
 
+    // 开关状态：仲裁前计算，本轮提交后应用
+    const switchToggles = collectSwitchToggles(state, momentums);
+
     // 应用动量：求出末位置并处理落点冲突
     const { final, moved } = planMoves(state, momentums);
     arbitrateArrivals(state, final, moved, doors);
 
-    const next = commit(state, final, moved);
+    let next = commit(state, final, moved);
+    next = applySwitchToggles(next, switchToggles);
     const hash = stateHash(next);
     const loopFrom = seen.get(hash);
     if (loopFrom !== undefined) return { states, loopFrom };
