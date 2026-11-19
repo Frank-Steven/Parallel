@@ -340,6 +340,22 @@ export class WorldRenderer {
     }
   }
 
+  /**
+   * 重建箱子层（黑场掩护下调用）：移除不在清单中的、补齐缺失的；
+   * 同 id 箱子（连跳时从上一关保留）重着色为新配色并瞬时就位——
+   * 箱子应随地图一起亮起，相对地图位置不变，不能可见地滑向新位置或沿用旧配色。
+   */
+  setBoxes(boxes: { id: string; position: Vec2; color?: number }[]): void {
+    this.removeBoxesExcept(new Set(boxes.map((box) => box.id)));
+    for (const box of boxes) {
+      this.ensureBox(box.id, box.position, box.color);
+      const mesh = this.entityMeshes.get(box.id) as THREE.Mesh | undefined;
+      if (!mesh) continue;
+      (mesh.material as THREE.MeshBasicMaterial).color.set(box.color ?? BOX_COLOR);
+      this.teleportEntity(box.id, box.position);
+    }
+  }
+
   /** 重建传送带视觉：带面按出口方向定向（转角带按入口加转弯环），滚动动画在渲染循环中统一推进。 */
   setConveyors(conveyors: { position: Vec2; entrance: Direction; exit: Direction }[]): void {
     if (this.conveyorsGroup) {

@@ -180,14 +180,11 @@ export class LevelPage extends Page {
         PLAYER_COLORS[(playerCount + boxColors.size) % PLAYER_COLORS.length],
       );
     }
-    stage.world.removeBoxesExcept(new Set(boxColors.keys()));
-    for (const entity of entities) {
-      if (entity.type !== "box") continue;
-      stage.world.ensureBox(entity.id, entity.position, boxColors.get(entity.id));
-      // 同 id 箱子可能从上关保留在旧位置（连跳）：黑场掩护下立即就位，
-      // 避免揭示后可见地滑向新位置（箱子应随地图一起出现，相对地图位置不变）
-      stage.world.teleportEntity(entity.id, entity.position);
-    }
+    stage.world.setBoxes(
+      entities
+        .filter((e) => e.type === "box")
+        .map((e) => ({ id: e.id, position: e.position, color: boxColors.get(e.id) })),
+    );
     stage.world.setConveyors(
       entities
         .filter(isConveyor)
