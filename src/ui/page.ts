@@ -17,8 +17,11 @@ export interface KbItem {
   /** 焦点移开时清除悬停态（键盘导航下移时旧项不能留在高亮） */
   leave?(): void;
   click(): void;
+  /** 左右键的调整语义（滑条调档、开关切换）；缺省时左右键按实际位置做空间导航 */
   left?(): void;
   right?(): void;
+  /** 在岛屿网格上的位置（中心格）：方向键空间导航用，缺省退化为逻辑顺序 */
+  pos?: Vec2;
   el?: HTMLElement;
 }
 
@@ -218,8 +221,12 @@ export abstract class Page implements Scene {
     }
   }
 
-  /** 键盘导航起点（主菜单覆盖为记住的最后悬停位置）。 */
-  protected kbStartIndex(): number {
+  /**
+   * 键盘导航起点（按上下文）：忘记高亮位置后第一次按键定位到这里。
+   * 分页菜单覆盖为当前页/章对应的侧栏按钮——与常驻点亮（当前页）保持同一位置；
+   * 主菜单覆盖为记住的最后悬停位置。
+   */
+  protected kbStartIndex(_context: number): number {
     return 0;
   }
 
@@ -258,7 +265,7 @@ export abstract class Page implements Scene {
       // 清掉一切残留悬停，保证同一时刻只有一个高亮项
       this.clearMouseHovers();
       // 第一次按键：定位到起点（主菜单为记住的位置），不算移动
-      this.kbIndex = Math.max(0, Math.min(this.kbStartIndex(), items.length - 1));
+      this.kbIndex = Math.max(0, Math.min(this.kbStartIndex(this.kbContext), items.length - 1));
     } else {
       this.blurKb();
       this.kbIndex = (this.kbIndex + delta + items.length) % items.length;
@@ -266,20 +273,67 @@ export abstract class Page implements Scene {
     this.focusKb();
   }
 
-  /** 把键盘焦点移动到指定上下文的指定项（二维网格导航用，如选关页的左右换列）。 */
-  protected kbFocus(context: number, index: number): void {
-    const items = this.kbContexts[context] ?? [];
-    if (index < 0 || index >= items.length) return;
-    if (this.kbIndex === null) this.clearMouseHovers();
-    else this.blurKb();
-    this.kbContext = context;
-    this.kbIndex = index;
+  /**
+   * 方向键移动焦点：按控件实际位置的空间导航——先在当前区域内找该方向上
+   * 最近的项（主向位移须大于侧向偏移，即 90° 方向锥）；区域内该方向到头、
+   * 且该方向上按实际位置还有别的区域时，直接跳过去。
+   * 当前项没有位置信息时沿用逻辑顺序（仅上下）。
+   */
+  private moveKbDirection(dir: Vec2): void {
+    const items = this.kbContexts[this.kbContext] ?? [];
+    if (items.length === 0) return;
+    if (this.kbIndex === null) {
+      // 首次进入键盘导航：鼠标可能还悬停在某项上（起点不一定是它），
+      // 清掉一切残留悬停，保证同一时刻只有一个高亮项
+      this.clearMouseHovers();
+      // 第一次按键：定位到起点（主菜单为记住的位置），不算移动
+      this.kbIndex = Math.max(0, Math.min(this.kbStartIndex(this.kbContext), items.length - 1));
+      this.focusKb();
+      return;
+    }
+    const from = this.currentKbItem()?.pos;
+    if (!from) {
+      if (dir.x === 0) this.moveKb(dir.y);
+      return;
+    }
+    const within = this.spatialCandidates(dir, from, this.kbContext);
+    const best =
+      within[0] ??
+      this.kbContexts
+        .flatMap((_, context) =>
+          context === this.kbContext ? [] : this.spatialCandidates(dir, from, context),
+        )[0];
+    if (!best) return;
+    this.blurKb();
+    this.kbContext = best.context;
+    this.kbIndex = best.index;
     this.focusKb();
+  }
+
+  /** 该方向 90° 锥内的候选焦点（按主向距离、侧向偏移升序），不含当前项。 */
+  private spatialCandidates(
+    dir: Vec2,
+    from: Vec2,
+    context: number,
+  ): { context: number; index: number; primary: number; secondary: number }[] {
+    const out: { context: number; index: number; primary: number; secondary: number }[] = [];
+    (this.kbContexts[context] ?? []).forEach((item, index) => {
+      if (!item.pos) return;
+      if (context === this.kbContext && index === this.kbIndex) return;
+      const ox = item.pos.x - from.x;
+      const oy = item.pos.y - from.y;
+      const primary = dir.x !== 0 ? ox * dir.x : oy * dir.y;
+      const secondary = dir.x !== 0 ? Math.abs(oy) : Math.abs(ox);
+      if (primary <= 0 || secondary > primary) return;
+      out.push({ context, index, primary, secondary });
+    });
+    return out.sort((a, b) => a.primary - b.primary || a.secondary - b.secondary);
   }
 
   /**
    * 键盘导航：Tab 切换上下文（Shift+Tab 反向；只有一个上下文时充当上下移动）、
-   * 上下在上下文内移动、左右调整、确认点击；返回 true = 已处理。
+   * 方向键按控件实际位置空间移动（区域内到头可跳往该方向上的其他区域；
+   * 定义了 left/right 的项左右键是调整语义）、确认点击；返回 true = 已处理。
    * 页面忙（如设置页内容切换中）时导航整体忽略——此时 kbContexts 正要被替换，
    * 操作旧项会留下残留的焦点样式。
    */
@@ -298,31 +352,41 @@ export abstract class Page implements Scene {
         if (this.kbIndex === null) this.clearMouseHovers();
         else this.blurKb();
         this.kbContext = (this.kbContext + dir + contexts.length) % contexts.length;
-        this.kbIndex = 0;
+        // 切入区域的起点与「忘记高亮后重新定位」一致（分页菜单 = 当前页对应的按钮）
+        const items = contexts[this.kbContext] ?? [];
+        this.kbIndex = Math.max(0, Math.min(this.kbStartIndex(this.kbContext), items.length - 1));
         this.focusKb();
       } else {
         this.moveKb(dir);
       }
       return true;
     }
-    const delta = key === "arrowup" || is("up") ? -1 : key === "arrowdown" || is("down") ? 1 : 0;
-    if (delta !== 0) {
+    const dir: Vec2 | null =
+      key === "arrowup" || is("up")
+        ? { x: 0, y: -1 }
+        : key === "arrowdown" || is("down")
+          ? { x: 0, y: 1 }
+          : key === "arrowleft" || is("left")
+            ? { x: -1, y: 0 }
+            : key === "arrowright" || is("right")
+              ? { x: 1, y: 0 }
+              : null;
+    if (dir) {
       event.preventDefault();
-      this.moveKb(delta);
+      // 左右的调整语义优先（滑条调档、开关切换等定义了 left/right 的项）
+      const item = this.currentKbItem();
+      if (dir.x !== 0 && item) {
+        const adjust = dir.x < 0 ? item.left : item.right;
+        if (adjust) {
+          adjust.call(item);
+          return true;
+        }
+      }
+      this.moveKbDirection(dir);
       return true;
     }
     const item = this.currentKbItem();
     if (!item) return false;
-    if (key === "arrowleft" || is("left")) {
-      event.preventDefault();
-      item.left?.();
-      return true;
-    }
-    if (key === "arrowright" || is("right")) {
-      event.preventDefault();
-      item.right?.();
-      return true;
-    }
     if (is("confirm") || event.key === "Enter") {
       event.preventDefault();
       item.click();

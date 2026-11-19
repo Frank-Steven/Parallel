@@ -223,6 +223,10 @@ export class SliderGroup extends ControlGroup<number> {
       click: () => {},
       left: () => this.step(-1),
       right: () => this.step(1),
+      pos: {
+        x: (this.def.xs[0] + this.def.xs[this.def.xs.length - 1]) / 2,
+        y: this.def.row,
+      },
     };
   }
 

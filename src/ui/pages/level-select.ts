@@ -99,7 +99,8 @@ export class LevelSelectPage extends Page {
     });
 
     // 内容区：关卡网格（槽位数固定，随章节换内容；空槽显示「敬请期待」）
-    // 键盘导航为二维网格：上下换行，左右换列（左右到边缘时不动作）
+    // 键盘按控件实际位置空间导航（见 page.kbNavigate）：区域内方向到头时
+    // 该方向上若还有别的区域（侧栏 ↔ 内容区）则直接跳过去
     this.levelButtons = GRID_RECTS.map(
       (rect, i) =>
         new ButtonBlock(this, {
@@ -109,12 +110,6 @@ export class LevelSelectPage extends Page {
           group: this.buttonGroup,
           detail: () => this.slotDetail(i),
           lit: () => this.slotCleared(i),
-          left: () => {
-            if (i % 2 === 1) this.kbFocus(1, i - 1);
-          },
-          right: () => {
-            if (i % 2 === 0) this.kbFocus(1, i + 1);
-          },
           action: () => this.clickLevel(i),
         }),
     );
@@ -257,6 +252,11 @@ export class LevelSelectPage extends Page {
     for (const button of [...this.chapterButtons, ...this.levelButtons, this.backButton]) {
       button.resetHover();
     }
+  }
+
+  /** 键盘导航起点：忘记高亮位置后回到当前章节对应的侧栏按钮（而不是永远第一章）。 */
+  protected kbStartIndex(context: number): number {
+    return context === 0 ? this.chapter : 0;
   }
 
   onKey(event: KeyboardEvent): void {

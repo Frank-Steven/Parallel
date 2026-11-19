@@ -310,6 +310,13 @@ export class SettingsPage extends Page {
     this.refreshKb();
   }
 
+  /** 键盘导航起点：忘记高亮位置后回到当前页面对应的侧栏按钮（而不是永远第一个）。 */
+  protected kbStartIndex(context: number): number {
+    if (context !== 0) return 0;
+    const index = this.sidebar.findIndex((entry) => entry.page === this.subPage);
+    return index >= 0 ? index : 0;
+  }
+
   onDepart(): void {
     this.clearPending();
     this.resetControlHovers();

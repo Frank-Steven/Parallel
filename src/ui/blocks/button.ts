@@ -31,9 +31,6 @@ export interface ButtonDef {
   group?: ButtonGroup;
   /** 次要行（如存档槽的进度信息），onArrive 时随 refresh 更新 */
   detail?: () => string;
-  /** 键盘左右调整（音量等） */
-  left?: () => void;
-  right?: () => void;
   /** 悬停时回调（主菜单记住最后悬停位置用） */
   onHover?: () => void;
 }
@@ -179,8 +176,7 @@ export class ButtonBlock extends Block {
       hover: () => this.hover(true),
       leave: () => this.hover(false),
       click: () => this.click(),
-      left: this.def.left,
-      right: this.def.right,
+      pos: this.center,
       el: this.textEl,
     };
   }
@@ -290,6 +286,7 @@ export class SwitchBlock extends Block {
       click: () => this.click(),
       left: () => this.click(),
       right: () => this.click(),
+      pos: this.center,
     };
   }
 }
