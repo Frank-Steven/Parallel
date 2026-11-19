@@ -1,5 +1,6 @@
 import type { Orientation, Vec2 } from "../core/direction";
 import type { Rect } from "../renderer/geometry";
+import { PLAYER_COLORS } from "../renderer/theme";
 
 /**
  * 常驻角色：舞台上全程连续存在的「光之旅人」。数量不限（菜单常驻 A/B，
@@ -47,6 +48,8 @@ export class Character {
   held = false;
   /** 尚未进场到站（等退场/走进来途中）；转场变焦的镜头追踪其站位而非实时位置 */
   offstage = false;
+  /** 配色：按编制下标从配色表取；换角色时沿用旧角色配色（见 stage.beginRosterExit） */
+  color: number;
 
   constructor(
     readonly id: string,
@@ -56,6 +59,7 @@ export class Character {
     this.pos = { ...spec.spawn };
     this.region = spec.target;
     this.stepInterval = spec.stepInterval ?? DEFAULT_STEP_INTERVALS[index % DEFAULT_STEP_INTERVALS.length];
+    this.color = PLAYER_COLORS[index % PLAYER_COLORS.length];
     this.idleSince = performance.now();
   }
 

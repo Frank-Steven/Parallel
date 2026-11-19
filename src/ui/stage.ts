@@ -32,8 +32,6 @@ interface Entrance {
   char: Character;
   spec: CharacterSpec;
   orientation: Orientation;
-  /** 换角色时沿用旧角色的配色 */
-  color?: number;
   /** 进场侧（换角色时与旧角色的出场侧相同：从同一侧画面外走进来） */
   side?: -1 | 1;
 }
@@ -116,6 +114,13 @@ export class Stage {
       fn();
     }, ms);
     this.timeouts.add(id);
+  }
+
+  /** 角色配色（含尚未进场的角色：换角色的替代者沿用旧配色、新角色按编制下标配色）。 */
+  charColor(id: string): number {
+    return (
+      this.characters.find((char) => char.id === id)?.color ?? this.world.playerColor(id)
+    );
   }
 
   // ---------- 障碍 ----------
@@ -203,6 +208,7 @@ export class Stage {
       if (spec) {
         // 换角色（同 id 不同朝向 = 镜中的另一个角色）：沿用配色，之后从同侧进场
         const replacement = new Character(spec.id, spec, specs.indexOf(spec));
+        replacement.color = this.world.playerColor(spec.id);
         replacement.held = true;
         replacement.offstage = true;
         this.preRegistered.set(spec.id, { char: replacement, spec, orientation });
@@ -210,7 +216,6 @@ export class Stage {
           char: replacement,
           spec,
           orientation,
-          color: this.world.playerColor(spec.id),
         });
       } else {
         this.startExit(char, now, view);
@@ -257,11 +262,11 @@ export class Stage {
       next.push(char);
       if (existing) {
         // 兜底：转场开始未预退场（正常流程不会发生），旧角色黑场中退场
+        char.color = this.world.playerColor(spec.id);
         this.startExit(existing, now, this.world.currentViewRect(), {
           char,
           spec,
           orientation,
-          color: this.world.playerColor(spec.id),
         });
       } else {
         this.pendingEntrances.push({ char, spec, orientation });
@@ -333,7 +338,7 @@ export class Stage {
     char.pos = { ...entry };
     char.held = false;
     char.region = spec.region;
-    this.world.addPlayer(char.id, entry, enter.color);
+    this.world.addPlayer(char.id, entry, char.color);
     this.world.teleportEntity(char.id, entry);
     this.world.setOrientation(char.id, enter.orientation);
     // 进场允许穿越界外与地形（转场表现：从画面外径直走进来）；限制搜索范围防无界寻路
@@ -359,7 +364,7 @@ export class Stage {
       let char = previous.get(spec.id);
       if (!char) {
         char = new Character(spec.id, spec, index);
-        this.world.addPlayer(spec.id, spec.spawn);
+        this.world.addPlayer(spec.id, spec.spawn, char.color);
       }
       char.pos = { ...spec.spawn };
       char.halt();

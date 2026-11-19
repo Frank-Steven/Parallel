@@ -265,12 +265,76 @@
   gap: 3px;
 }
 
-/* 关卡名下方的小字：通关条件提示 */
+/* 关卡名下方的小字：通关条件提示（小图形，颜色与游戏内一致） */
 .level-conds {
+  display: flex;
+  align-items: center;
+  gap: 10px;
   font-size: 11px;
   font-weight: 300;
   letter-spacing: 0.15em;
-  opacity: 0.45;
+}
+
+/* 一组通关条件：实体图标 → 目标圆环（默认暗淡，达成时亮起） */
+.cond {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  opacity: 0.3;
+  transition: opacity 0.25s;
+}
+
+.cond.met {
+  opacity: 1;
+}
+
+.cond.met .cond-icon,
+.cond.met .cond-flag {
+  box-shadow: 0 0 6px var(--cond-color);
+}
+
+/* 绑定实体小图形：角色=带眼睛的圆角方块，箱子=方块 */
+.cond-icon {
+  width: 10px;
+  height: 10px;
+}
+
+.cond-icon.player {
+  position: relative;
+  border-radius: 3px;
+}
+
+.cond-icon.player::before,
+.cond-icon.player::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  width: 2px;
+  height: 2px;
+  border-radius: 50%;
+  background: #0b0e1a;
+}
+
+.cond-icon.player::before {
+  left: 2px;
+}
+
+.cond-icon.player::after {
+  right: 2px;
+}
+
+/* 目标圆环（与游戏内圆环同色） */
+.cond-flag {
+  width: 9px;
+  height: 9px;
+  box-sizing: border-box;
+  border: 2px solid;
+  border-radius: 50%;
+}
+
+.cond-arrow {
+  font-size: 9px;
+  opacity: 0.6;
 }
 
 .level-buttons {

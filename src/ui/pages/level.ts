@@ -7,7 +7,7 @@ import { GameState, normalizeOrientation } from "../../core/state";
 import { isConveyor } from "../../core/entity";
 import { boundsOfTiles, solidCellsOfTiles } from "../tiles";
 import type { Rect } from "../../renderer/geometry";
-import { makeTerrain } from "../../renderer/theme";
+import { makeTerrain, PLAYER_COLORS } from "../../renderer/theme";
 import type { CharacterSpec } from "../character";
 import { Page, kbd } from "../page";
 import type { SceneManager } from "../scene";
@@ -59,6 +59,10 @@ export class LevelPage extends Page {
   private clearedNext: string | null = null;
   private readonly tiles: string[];
   private readonly hud: HTMLElement;
+  /** 通关条件图标容器（onSwapIn 时按当前配色重建） */
+  private condsEl: HTMLElement | null = null;
+  /** 每组条件图标的根元素（与 level.conditions 同序，亮起/暗淡切换用） */
+  private condEls: HTMLElement[] = [];
 
   constructor(
     private readonly level: LevelData,
@@ -82,10 +86,8 @@ export class LevelPage extends Page {
     if (level.conditions.length > 0) {
       const conds = document.createElement("span");
       conds.className = "level-conds";
-      conds.textContent = level.conditions
-        .map((c) => `${c.player} → ${c.flag}`)
-        .join("　·　");
       center.appendChild(conds);
+      this.condsEl = conds;
     }
     const buttons = document.createElement("div");
     buttons.className = "level-buttons";
@@ -167,37 +169,79 @@ export class LevelPage extends Page {
 
   /** 黑场盖满后换入关卡岛：实体换为关卡实体，传送带按出口定向，目标圆环按绑定角色分段。 */
   onSwapIn(stage: Stage): void {
-    const boxIds = new Set(
-      [...this.state.entities.values()]
-        .filter((e) => e.type === "box")
-        .map((e) => e.id),
-    );
-    stage.world.removeBoxesExcept(boxIds);
-    for (const entity of this.state.entities.values()) {
+    const entities = [...this.state.entities.values()];
+    // 箱子配色：紧接角色之后从配色表取，箱子与其目标圆环同色以区分归属
+    const playerCount = entities.filter((e) => e.type === "player").length;
+    const boxColors = new Map<string, number>();
+    for (const entity of entities) {
       if (entity.type !== "box") continue;
-      stage.world.ensureBox(entity.id, entity.position);
+      boxColors.set(
+        entity.id,
+        PLAYER_COLORS[(playerCount + boxColors.size) % PLAYER_COLORS.length],
+      );
+    }
+    stage.world.removeBoxesExcept(new Set(boxColors.keys()));
+    for (const entity of entities) {
+      if (entity.type !== "box") continue;
+      stage.world.ensureBox(entity.id, entity.position, boxColors.get(entity.id));
       // 同 id 箱子可能从上关保留在旧位置（连跳）：黑场掩护下立即就位，
       // 避免揭示后可见地滑向新位置（箱子应随地图一起出现，相对地图位置不变）
       stage.world.teleportEntity(entity.id, entity.position);
     }
     stage.world.setConveyors(
-      [...this.state.entities.values()]
+      entities
         .filter(isConveyor)
         .map((e) => ({ position: e.position, entrance: e.entrance, exit: e.exit })),
     );
-    const flags = [...this.state.entities.values()].filter(
-      (entity) => entity.type === "flag",
-    );
+    const flags = entities.filter((entity) => entity.type === "flag");
     stage.world.setFlags(
       flags.map((flag) => ({
         position: flag.position,
         colors: this.level.conditions
           .filter((c) => c.type === "match" && c.flag === flag.id)
-          .map((c) => stage.world.playerColor(c.player)),
+          .map((c) => boxColors.get(c.player) ?? stage.charColor(c.player)),
       })),
     );
     // HUD 随揭示就位（黑场掩护下淡入，不等角色进场走完——否则揭示后长时间没有关卡名）
+    this.renderConds(stage, boxColors);
     this.hud.style.opacity = "1";
+  }
+
+  /** 通关条件图标：绑定实体的小图形（角色=带眼睛的圆角方块、箱子=方块）→ 同色目标圆环。 */
+  private renderConds(stage: Stage, boxColors: Map<string, number>): void {
+    if (!this.condsEl) return;
+    this.condsEl.replaceChildren();
+    this.condEls = [];
+    const hex = (color: number) => `#${color.toString(16).padStart(6, "0")}`;
+    for (const condition of this.level.conditions) {
+      const color = boxColors.get(condition.player) ?? stage.charColor(condition.player);
+      const group = document.createElement("span");
+      group.className = "cond";
+      group.style.setProperty("--cond-color", hex(color));
+      const entity = document.createElement("span");
+      entity.className =
+        this.state.entities.get(condition.player)?.type === "player"
+          ? "cond-icon player"
+          : "cond-icon box";
+      entity.style.background = hex(color);
+      const arrow = document.createElement("span");
+      arrow.className = "cond-arrow";
+      arrow.textContent = "→";
+      const flag = document.createElement("span");
+      flag.className = "cond-flag";
+      flag.style.borderColor = hex(color);
+      group.append(entity, arrow, flag);
+      this.condsEl.append(group);
+      this.condEls.push(group);
+    }
+    this.updateConds();
+  }
+
+  /** 按当前状态刷新每组条件的亮起（达成）/暗淡（未达成）。 */
+  private updateConds(): void {
+    this.level.conditions.forEach((condition, index) => {
+      this.condEls[index]?.classList.toggle("met", this.state.isConditionMet(condition));
+    });
   }
 
   /** 亮起后：角色位置同步回舞台（走位终点即出生点），朝向/镜像就位。 */
@@ -289,6 +333,7 @@ export class LevelPage extends Page {
         this.state = state;
         this.stage.world.sync(state);
         this.stage.syncCharPositions(this.playerPositions());
+        this.updateConds();
         if (index === states.length - 1) {
           this.playing = false;
           this.finishMove(previous, direction, looped);
@@ -341,6 +386,7 @@ export class LevelPage extends Page {
     document.getElementById("overlay")!.classList.remove("show");
     this.stage.world.sync(this.state);
     this.stage.syncCharPositions(this.playerPositions());
+    this.updateConds();
   }
 
   private reset(): void {
@@ -353,6 +399,7 @@ export class LevelPage extends Page {
     document.getElementById("overlay")!.classList.remove("show");
     this.stage.world.sync(this.state);
     this.stage.syncCharPositions(this.playerPositions());
+    this.updateConds();
   }
 
   /** 通关结算后的去向：同章还有下一关则连跳进入（不回选关页），否则返回选关。 */

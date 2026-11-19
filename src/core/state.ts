@@ -133,20 +133,23 @@ export class GameState {
   }
 
   isSolved(): boolean {
-    return this.conditions.every((condition): boolean => {
-      switch (condition.type) {
-        case "match": {
-          const subject = this.entities.get(condition.player);
-          const flag = this.entities.get(condition.flag);
-          return (
-            subject !== undefined &&
-            flag !== undefined &&
-            subject.mapId === flag.mapId &&
-            sameCell(subject.position, flag.position)
-          );
-        }
+    return this.conditions.every((condition) => this.isConditionMet(condition));
+  }
+
+  /** 单条通关条件是否在当前状态下达成（HUD 条件指示器亮起用）。 */
+  isConditionMet(condition: WinCondition): boolean {
+    switch (condition.type) {
+      case "match": {
+        const subject = this.entities.get(condition.player);
+        const flag = this.entities.get(condition.flag);
+        return (
+          subject !== undefined &&
+          flag !== undefined &&
+          subject.mapId === flag.mapId &&
+          sameCell(subject.position, flag.position)
+        );
       }
-    });
+    }
   }
 
   /**
