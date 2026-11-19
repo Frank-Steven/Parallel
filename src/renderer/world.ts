@@ -314,12 +314,13 @@ export class WorldRenderer {
     }
   }
 
-  /** 确保箱子实体存在（不存在则创建在指定格；已存在则不动，避免可见瞬移）。 */
-  ensureBox(id: string, position: Vec2): void {
+  /** 确保箱子实体存在（不存在则创建在指定格；已存在则不动，避免可见瞬移）。
+   *  color：区分色（与绑定目标圆环同色），缺省中性灰蓝。 */
+  ensureBox(id: string, position: Vec2, color?: number): void {
     if (this.entityMeshes.has(id)) return;
     const mesh = new THREE.Mesh(
       new THREE.PlaneGeometry(0.7, 0.7),
-      new THREE.MeshBasicMaterial({ color: BOX_COLOR, transparent: true }),
+      new THREE.MeshBasicMaterial({ color: color ?? BOX_COLOR, transparent: true }),
     );
     mesh.rotation.x = -Math.PI / 2;
     mesh.position.set(position.x, LAYER.device, position.y);

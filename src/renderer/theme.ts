@@ -153,7 +153,7 @@ const CONVEYOR_RAIL = new THREE.Color(0x3a4270);
  */
 export const CONVEYOR_WRAP = 1.0;
 /** 转角带转弯中线半径（绕转弯中心的四分之一圆弧；外护栏半径 R+切向对齐直道护栏） */
-export const CONVEYOR_ARC_R = 0.32;
+export const CONVEYOR_ARC_R = 0.2;
 
 /**
  * 转角带人字路径总长（格）：入口直道 + 四分之一圆弧 + 出口直道。
