@@ -1,10 +1,9 @@
 import { DIRECTION_BY_NAME, DIRECTION_NAMES, oppositeName } from "./direction";
-import type { DirectionName, Vec2 } from "./direction";
+import type { DirectionName, Orientation, Vec2 } from "./direction";
 
 /**
- * 关卡 JSON 的数据结构，格式见 docs/architecture.md 的「关卡格式」一节。
+ * 关卡 JSON 的数据结构，格式见 docs/architecture.md 的「关卡格式」一节
  */
-
 export interface MapData {
   id: string;
   /** 按行的字符画，W = 墙，. = 空地 */
@@ -25,6 +24,17 @@ export type SignalMode = "any" | "all";
 export interface OrientationSpec {
   rotation?: number;
   mirrored?: boolean;
+}
+
+/** 把关卡 JSON 的朝向声明规范化为运行时朝向（rotation 取 0–3，缺省不旋转不镜像） */
+export function normalizeOrientation(
+  spec: OrientationSpec | undefined,
+): Orientation {
+  const rotation = (((spec?.rotation ?? 0) % 4) + 4) % 4;
+  return {
+    rotation: rotation as Orientation["rotation"],
+    mirrored: spec?.mirrored ?? false,
+  };
 }
 
 /** 所有关卡对象共有的字段。 */
@@ -88,7 +98,11 @@ export type LevelObject =
   | (BaseObject & { type: "player" })
   | (BaseObject & { type: "box" })
   | (BaseObject & { type: "flag" })
-  | (BaseObject & { type: "conveyor"; entrance: DirectionName; exit: DirectionName })
+  | (BaseObject & {
+      type: "conveyor";
+      entrance: DirectionName;
+      exit: DirectionName;
+    })
   | (BaseObject & Signalled & { type: "door" })
   | (BaseObject & Signalled & { type: "lamp" })
   | (BaseObject & {
@@ -276,7 +290,10 @@ function parseObject(raw: unknown, index: number): LevelObject {
   const base: BaseObject = {
     id,
     position: requirePosition(raw.position, where),
-    map: raw.map === undefined ? undefined : requireString(raw.map, `${where}.map`),
+    map:
+      raw.map === undefined
+        ? undefined
+        : requireString(raw.map, `${where}.map`),
     orientation: parseOrientation(raw.orientation, where),
   };
 
@@ -447,7 +464,11 @@ function collectPortalUnits(
 export function parseLevel(data: unknown): LevelData {
   if (!isRecord(data)) fail("关卡必须是对象");
 
-  const { maps: rawMaps, objects: rawObjects, conditions: rawConditions } = data;
+  const {
+    maps: rawMaps,
+    objects: rawObjects,
+    conditions: rawConditions,
+  } = data;
 
   if (!Array.isArray(rawMaps) || rawMaps.length === 0) {
     fail("关卡缺少 maps");
@@ -455,9 +476,7 @@ export function parseLevel(data: unknown): LevelData {
   const maps = rawMaps.map((map, index) => parseMap(map, index));
 
   if (!Array.isArray(rawObjects)) fail("关卡缺少 objects");
-  const objects = rawObjects.map((object, index) =>
-    parseObject(object, index),
-  );
+  const objects = rawObjects.map((object, index) => parseObject(object, index));
 
   const byId = new Map<string, LevelObject>();
   for (const object of objects) {

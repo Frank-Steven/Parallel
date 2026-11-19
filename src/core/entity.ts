@@ -1,5 +1,7 @@
-import type { Direction, Vec2, Orientation } from "./direction";
-import type { SignalMode } from "./level";
+import { DIRECTION_BY_NAME } from "./direction";
+import type { Direction, Orientation, Vec2 } from "./direction";
+import { normalizeOrientation } from "./level";
+import type { LevelObject, SignalMode } from "./level";
 
 export interface BaseEntity {
   /** 该实体的 id，需保证所有 id 各不相同 */
@@ -34,7 +36,68 @@ export type Entity =
 
 export type EntityType = Entity["type"];
 
-export function isMovableEntity(entity: Entity) {
+function assertNever(value: never): never {
+  throw new Error(`未处理的类型：${JSON.stringify(value)}`);
+}
+
+/**
+ * 把关卡对象转成运行时实体。未建模的对象（`portal`/`parabox`/`switch`/`key`/`keyhole`）
+ * 返回 `undefined`；传送门单元由两端的表面定位、不占格，也不会成为实体。
+ */
+export function buildEntity(
+  object: LevelObject,
+  defaultMap: string,
+): Entity | undefined {
+  if (object.type === "portalUnit") return undefined;
+
+  const base = {
+    id: object.id,
+    position: object.position,
+    mapId: object.map ?? defaultMap,
+    orientation: normalizeOrientation(object.orientation),
+  };
+  switch (object.type) {
+    case "player":
+    case "box":
+    case "flag":
+      return { ...base, type: object.type };
+    case "conveyor":
+      return {
+        ...base,
+        type: "conveyor",
+        entrance: DIRECTION_BY_NAME[object.entrance],
+        exit: DIRECTION_BY_NAME[object.exit],
+      };
+    case "door":
+      return {
+        ...base,
+        type: "door",
+        signals: object.signals,
+        signalMode: object.signalMode ?? "any",
+      };
+    case "plate":
+      return { ...base, type: "plate" };
+    case "lamp":
+      return {
+        ...base,
+        type: "lamp",
+        signals: object.signals,
+        signalMode: object.signalMode ?? "any",
+      };
+    case "portal":
+    case "parabox":
+    case "switch":
+    case "key":
+    case "keyhole":
+      return undefined;
+    default:
+      return assertNever(object);
+  }
+}
+
+export function isMovableEntity(
+  entity: Entity,
+): entity is Extract<Entity, { type: "player" | "box" }> {
   return entity.type === "player" || entity.type === "box";
 }
 
@@ -51,23 +114,28 @@ export function isDoor(
 }
 
 /** 输出「激活 / 未激活」信号的机关（目前只有压力板）。 */
-export function isSignalSource(entity: Entity): boolean {
+export function isSignalSource(
+  entity: Entity,
+): entity is Extract<Entity, { type: "plate" }> {
   return entity.type === "plate";
 }
 
-export function canOccupiedCell(entity: Entity): boolean {
+/**
+ * 实体静止时是否占格。门的开合是关联状态，由调用方按当前信号决定；
+ * 灯等同墙，角色与箱子占格，目标/传送带/压力板/门不占格。
+ */
+export function occupiesCell(entity: Entity): boolean {
   switch (entity.type) {
-    case "flag":
-      return false;
-    case "conveyor":
-      return false;
-    case "plate":
-      return false;
-    case "door":
-      return false;
+    case "player":
+    case "box":
     case "lamp":
       return true;
+    case "flag":
+    case "conveyor":
+    case "plate":
+    case "door":
+      return false;
     default:
-      return true;
+      return assertNever(entity);
   }
 }
