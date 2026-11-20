@@ -15,13 +15,16 @@
   ],
   "objects": [
     { "type": "player", "id": "A", "position": { "x": 2, "y": 2 } },
+    { "type": "player", "id": "B", "position": { "x": 2, "y": 4 } },
     { "type": "box", "id": "O1", "position": { "x": 4, "y": 2 } },
     { "type": "conveyor", "id": "C1", "position": { "x": 5, "y": 2 }, "entrance": "west", "exit": "east" },
     { "type": "conveyor", "id": "C2", "position": { "x": 6, "y": 2 }, "entrance": "west", "exit": "east" },
     { "type": "conveyor", "id": "C3", "position": { "x": 7, "y": 2 }, "entrance": "west", "exit": "east" },
-    { "type": "flag", "id": "a", "position": { "x": 8, "y": 4 } }
+    { "type": "flag", "id": "a", "position": { "x": 8, "y": 4 } },
+    { "type": "flag", "id": "b", "position": { "x": 9, "y": 2 } }
   ],
   "conditions": [
-    { "type": "match", "player": "O1", "flag": "a" }
+    { "type": "match", "player": "O1", "flag": "a" },
+    { "type": "match", "player": "B", "flag": "b" }
   ]
 }

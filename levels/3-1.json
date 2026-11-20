@@ -16,17 +16,79 @@
     }
   ],
   "objects": [
-    { "type": "player", "id": "A", "position": { "x": 2, "y": 2 } },
-    { "type": "box", "id": "O1", "position": { "x": 3, "y": 4 } },
-    { "type": "plate", "id": "p1", "position": { "x": 3, "y": 5 } },
+    {
+      "type": "player",
+      "id": "A",
+      "position": {
+        "x": 2,
+        "y": 2
+      }
+    },
+    {
+      "type": "box",
+      "id": "O1",
+      "position": {
+        "x": 3,
+        "y": 4
+      }
+    },
+    {
+      "type": "plate",
+      "id": "p1",
+      "position": {
+        "x": 3,
+        "y": 5
+      }
+    },
     {
       "type": "door",
       "id": "d1",
-      "position": { "x": 4, "y": 3 },
-      "signals": ["p1"],
-      "orientation": { "rotation": 1 }
+      "position": {
+        "x": 4,
+        "y": 3
+      },
+      "signals": [
+        "p1"
+      ],
+      "orientation": {
+        "rotation": 1
+      }
     },
-    { "type": "flag", "id": "a", "position": { "x": 6, "y": 2 } }
+    {
+      "type": "flag",
+      "id": "a",
+      "position": {
+        "x": 6,
+        "y": 2
+      }
+    },
+    {
+      "type": "player",
+      "id": "B",
+      "position": {
+        "x": 6,
+        "y": 6
+      }
+    },
+    {
+      "type": "flag",
+      "id": "b",
+      "position": {
+        "x": 2,
+        "y": 6
+      }
+    }
   ],
-  "conditions": [{ "type": "match", "player": "A", "flag": "a" }]
+  "conditions": [
+    {
+      "type": "match",
+      "player": "A",
+      "flag": "a"
+    },
+    {
+      "type": "match",
+      "player": "B",
+      "flag": "b"
+    }
+  ]
 }

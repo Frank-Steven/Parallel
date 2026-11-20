@@ -13,9 +13,10 @@
   （`core/state.ts`）、`LevelData.maps: MapData[]`、关卡对象的
   `map?` 字段（`core/level.ts`）。动量循环的所有寻址都走 `Cell`，
   规则层几乎没有单图假设。
-- **对象类型已声明**：`portal { pair }`、`parabox { target? }` 已在
-  `LevelObject` 联合类型与解析器里（`buildEntity` 暂时跳过它们）；
-  `MoveType` 已有 `"parabox"`（优先级未定义行为，占位）。
+- **对象类型已声明**：`portal { a, b }`（一对双向表面端点，不占格、
+  不成为实体，表面索引建在 `GameRules` 上）、`parabox { target }`
+  已在 `LevelObject` 联合类型与解析器里；
+  `MoveType` 已有 `"parabox"`。
 - **镜头组已多槽化**：`CameraRig.arrange(viewports)`、逐槽
   viewport/scissor 渲染、逐槽 aspect、`viewRect` 并集、
   `project(slotIndex)`（`renderer/camera.ts`）。目前只用了单槽。
@@ -81,16 +82,16 @@ interface MapView extends MapFrame {
 ### 4.1 数据
 
 无需新字段：`maps[]` + 对象 `map?` 已够。**传送门**（`portal`）
-是多 map 的天然连接件：成对 `pair` 互相指向，物体进入一端即
-从另一端出来（跨图动量转移，见 4.2）。
+是多 map 的天然连接件：一对双向端点可以分属两张图，物体进入
+一端即从另一端出来（跨图动量转移，见 4.2）。
 
 ### 4.2 规则
 
 动量循环（`applyMovement`）只需一处泛化：**动量求末位置时
 允许跨图**。当前 `applyMomentum` 在图内 `step`；扩展为：
 
-- 末格有 portal → 解析到配对 portal 所在 `Cell`（换 mapId），
-  方向经两端的 `orientation` 变换（支持进出方向不同）。
+- 末格有 portal 表面 → 落点换成配对端点的工作格（可换 mapId），
+  方向换成配对端点的外法线（支持进出方向不同）。
 - 仲裁/碰撞/loop 检测逻辑不变——它们全都作用在 `Cell` 上，
   天然支持跨图（`cellKey` 已含 mapId）。
 
@@ -281,14 +282,14 @@ interface MapView extends MapFrame {
 
 ### 7.2 核心改动点
 
-- `buildEntity`：`parabox`/`portal` 不再跳过，加入 `Entity` 联合
-  类型（`{ type: "parabox"; target: string }`、
-  `{ type: "portal"; pair: string }`）。
+- `buildEntity`：`parabox` 加入 `Entity` 联合类型
+  （`{ type: "parabox"; target: string }`；`portal` 不占格，
+  不成为实体，双向表面索引建在 `GameRules` 上）。
 - `applyMovement`：末位置解析增加两类跨图转移（7.1 与 4.2 同
   一个机制：portal 是「格到格」，parabox 是「格到箱内图」）。
 - `stateHash`/`isSolved`/undo：不变（都已 mapId 感知）。
-- 校验（`parseLevel`）：target/pair 引用存在性、内图尺寸上限、
-  循环引用检测（一期禁止 target 环）。
+- 校验（`parseLevel`）：target 引用存在性、portal 表面唯一性、
+  内图尺寸上限、循环引用检测（一期禁止 target 环）。
 
 ### 7.3 跨图转场编排（角色缩放）
 
@@ -404,6 +405,14 @@ interface MapView extends MapFrame {
 > mapId 变换、`Scene.terrains()/cameraTargets()`（管理器暂只消费
 > 主槽）。以下清单中其余项（`CameraRig` 的 SlotPlan 驱动、
 > `playMapTransition`、LOD、core 改动）随实施路线推进。
+>
+> §7.6 箱内微缩渲染已落地首版（`WorldRenderer.setParaboxes` + sync
+> 维护窗内实体标记）：观测窗恒为正方形、长方形目标按轴向拉伸
+> （即 §7.7 的「显示区域 ≠ 观测区域」在窗内的应用）；窗内内容是
+> §7.4 路线 2 的简化代理（实体色块/迷你圆环/门条），嵌套 parabox
+> 降级为色块不开窗。单视图时代目标地图没有自己的视框，箱内实体
+> 只在观测窗中呈现；「地图外部背景」（向上绘制父链）与切割传播
+> 连锁动画随实施路线推进。
 
 **core**
 - ± `Entity`：加 `portal`、`parabox` 两个成员（`buildEntity` 放开）

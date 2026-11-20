@@ -1,4 +1,4 @@
-import { DIRECTION_BY_NAME, DIRECTION_NAMES, oppositeName } from "./direction";
+import { DIRECTION_BY_NAME } from "./direction";
 import type { DirectionName, Orientation, Vec2 } from "./direction";
 
 /**
@@ -84,7 +84,7 @@ export interface BaseObject {
  * 工作格就是 `position` 沿 `direction` 的相邻格。
  */
 export interface PortalEndSpec {
-  /** 所在地图，缺省为对象自身的地图（再缺省为第一张地图） */
+  /** 所在地图，缺省为第一张地图 */
   mapId?: string;
   position: Vec2;
   direction: DirectionName;
@@ -97,17 +97,11 @@ export interface PortalEnd {
   direction: DirectionName;
 }
 
-/** 一条单向通道：从 `from` 这个表面进去，从 `to` 这个表面出来。 */
-export interface PortalUnitData {
+/** 一对双向传送门：从任一表面进去，从另一个表面出来。每一对一种颜色。 */
+export interface PortalPairData {
   id: string;
-  from: PortalEnd;
-  to: PortalEnd;
-}
-
-/** 传送门块某个面的出口：另一个传送门块及其面。 */
-export interface PortalExitSpec {
-  block: string;
-  face: DirectionName;
+  a: PortalEnd;
+  b: PortalEnd;
 }
 
 /** 受信号控制的装置（门、灯）共有的字段。 */
@@ -120,10 +114,10 @@ interface Signalled {
 
 /**
  * 关卡对象。按 `type` 判别，每种装置只带自己的字段——
- * 传送带必须有入口和出口，传送门必须有配对，这些在类型上就能保证。
+ * 传送带必须有入口和出口，这些在类型上就能保证。
  *
- * `portal` 是按格书写的传送门块（糖），`parseLevel` 会把它展开成单向通道单元；
- * `portalUnit` 是不占格的通道本体，由两端的表面定位。
+ * `portal` 是一对双向传送门：由两端的表面定位，自己不占格，
+ * 所以没有 position / map 字段；从任一表面进去，从另一个表面出来。
  */
 export type LevelObject =
   | (BaseObject & { type: "player" })
@@ -136,14 +130,7 @@ export type LevelObject =
     })
   | (BaseObject & Signalled & { type: "door" })
   | (BaseObject & Signalled & { type: "lamp" })
-  | (BaseObject & {
-      type: "portal";
-      /** 直线对穿的传送门块，与 `routes` 二选一 */
-      pair?: string;
-      /** 逐个面指定出口，与 `pair` 二选一 */
-      routes?: Partial<Record<DirectionName, PortalExitSpec>>;
-    })
-  | { type: "portalUnit"; id: string; from: PortalEndSpec; to: PortalEndSpec }
+  | { type: "portal"; id: string; a: PortalEndSpec; b: PortalEndSpec }
   | (BaseObject & { type: "plate" })
   | (BaseObject & { type: "switch" })
   | (BaseObject & { type: "keyhole"; key: string })
@@ -165,8 +152,8 @@ export interface LevelData {
   maps: MapData[];
   objects: LevelObject[];
   conditions: WinCondition[];
-  /** `parseLevel` 展开出的传送门单元：`portal` 块已按 `pair`/`routes` 展开，`portalUnit` 已归一化 */
-  portalUnits: PortalUnitData[];
+  /** `parseLevel` 归一化出的双向传送门对：地图已填好，表面唯一性已校验 */
+  portalPairs: PortalPairData[];
 }
 
 export async function loadLevel(url: string): Promise<LevelData> {
@@ -261,29 +248,6 @@ function parsePortalEnd(value: unknown, where: string): PortalEndSpec {
   };
 }
 
-function parsePortalRoutes(
-  value: unknown,
-  where: string,
-): Partial<Record<DirectionName, PortalExitSpec>> {
-  if (!isRecord(value)) fail(`${where} 必须是对象`);
-
-  const routes: Partial<Record<DirectionName, PortalExitSpec>> = {};
-  for (const [face, exit] of Object.entries(value)) {
-    if (!Object.hasOwn(DIRECTION_BY_NAME, face)) {
-      fail(`${where} 的键必须是 north / south / east / west：${face}`);
-    }
-    if (!isRecord(exit)) fail(`${where}.${face} 必须是 { block, face }`);
-
-    routes[face as DirectionName] = {
-      block: requireString(exit.block, `${where}.${face}.block`),
-      face: requireDirectionName(exit.face, `${where}.${face}.face`),
-    };
-  }
-
-  if (Object.keys(routes).length === 0) fail(`${where} 至少要指定一个面`);
-  return routes;
-}
-
 function parseMap(raw: unknown, index: number): MapData {
   if (!isRecord(raw)) fail(`maps[${index}] 必须是对象`);
 
@@ -309,13 +273,13 @@ function parseObject(raw: unknown, index: number): LevelObject {
   const id = requireString(raw.id, `${where}.id`);
   const type = requireString(raw.type, `${where}.type`);
 
-  // 传送门单元由两端的表面定位，自己不占格，所以没有 position / map 字段
-  if (type === "portalUnit") {
+  // 传送门由两端的表面定位，自己不占格，所以没有 position / map 字段
+  if (type === "portal") {
     return {
       type,
       id,
-      from: parsePortalEnd(raw.from, `${where}.from`),
-      to: parsePortalEnd(raw.to, `${where}.to`),
+      a: parsePortalEnd(raw.a, `${where}.a`),
+      b: parsePortalEnd(raw.b, `${where}.b`),
     };
   }
 
@@ -358,24 +322,6 @@ function parseObject(raw: unknown, index: number): LevelObject {
         signals: parseSignals(raw.signals, where),
         signalMode: parseSignalMode(raw.signalMode, where),
       };
-    case "portal": {
-      const pair =
-        raw.pair === undefined
-          ? undefined
-          : requireString(raw.pair, `${where}.pair`);
-      const routes =
-        raw.routes === undefined
-          ? undefined
-          : parsePortalRoutes(raw.routes, `${where}.routes`);
-
-      if (pair === undefined && routes === undefined) {
-        fail(`${where} 必须提供 pair 或 routes`);
-      }
-      if (pair !== undefined && routes !== undefined) {
-        fail(`${where} 不能同时提供 pair 和 routes`);
-      }
-      return { ...base, type, pair, routes };
-    }
     case "keyhole":
       return { ...base, type, key: requireString(raw.key, `${where}.key`) };
     case "parabox":
@@ -420,78 +366,33 @@ function normalizePortalEnd(
 }
 
 /**
- * 收集传送门单元：`portalUnit` 原样归一化，`portal` 块按 `pair`/`routes` 展开成 4 个面的通道。
- *
- * 这里只做展开所必需的引用检查（目标存在且是传送门块、单元 id 唯一）；
+ * 收集双向传送门对：归一化两端（地图缺省填第一张），并校验表面唯一——
+ * 一个表面最多属于一对传送门（同一对的两端也不能是同一表面）。
  * 两个端点是否真的落在可以附着的墙上，属于后续校验。
  */
-function collectPortalUnits(
-  objects: LevelObject[],
-  byId: Map<string, LevelObject>,
-  defaultMap: string,
-): PortalUnitData[] {
-  const units: PortalUnitData[] = [];
-  const ids = new Set<string>();
-
-  const add = (unit: PortalUnitData, where: string): void => {
-    if (ids.has(unit.id)) {
-      fail(`${where} 产生的传送门单元 id 重复：${unit.id}`);
-    }
-    ids.add(unit.id);
-    units.push(unit);
-  };
-
-  const portalBlock = (id: string, where: string) => {
-    const object = byId.get(id);
-    if (object === undefined) fail(`${where} 引用了不存在的传送门块：${id}`);
-    if (object.type !== "portal") fail(`${where} 引用的 ${id} 不是传送门块`);
-    return object;
-  };
+function collectPortalPairs(objects: LevelObject[], defaultMap: string): PortalPairData[] {
+  const pairs: PortalPairData[] = [];
+  const surfaces = new Map<string, string>();
 
   for (const object of objects) {
-    if (object.type === "portalUnit") {
-      add(
-        {
-          id: object.id,
-          from: normalizePortalEnd(object.from, defaultMap),
-          to: normalizePortalEnd(object.to, defaultMap),
-        },
-        `传送门单元 ${object.id}`,
-      );
-      continue;
-    }
     if (object.type !== "portal") continue;
-
-    for (const face of DIRECTION_NAMES) {
-      const where = `传送门 ${object.id} 的 ${face} 面`;
-      const exit = object.routes
-        ? object.routes[face]
-        : object.pair === undefined
-          ? undefined
-          : { block: object.pair, face: oppositeName(face) };
-      if (exit === undefined) continue;
-
-      const block = portalBlock(exit.block, where);
-      add(
-        {
-          id: `${object.id}:${face}`,
-          from: {
-            mapId: object.map ?? defaultMap,
-            position: object.position,
-            direction: face,
-          },
-          to: {
-            mapId: block.map ?? defaultMap,
-            position: block.position,
-            direction: exit.face,
-          },
-        },
-        where,
-      );
+    const a = normalizePortalEnd(object.a, defaultMap);
+    const b = normalizePortalEnd(object.b, defaultMap);
+    for (const [name, end] of [
+      ["a", a],
+      ["b", b],
+    ] as const) {
+      const key = `${end.mapId}|${end.position.x},${end.position.y}|${end.direction}`;
+      const owner = surfaces.get(key);
+      if (owner !== undefined) {
+        fail(`传送门 ${object.id} 的 ${name} 端与 ${owner} 占用同一表面`);
+      }
+      surfaces.set(key, `${object.id} 的 ${name} 端`);
     }
+    pairs.push({ id: object.id, a, b });
   }
 
-  return units;
+  return pairs;
 }
 
 /** 校验并规范化关卡 JSON。任何结构或引用错误都会在加载阶段抛出。 */
@@ -535,7 +436,7 @@ export function parseLevel(data: unknown): LevelData {
     }
   }
   for (const object of objects) {
-    if (object.type === "portalUnit") continue;
+    if (object.type === "portal") continue;
     if (object.map !== undefined && !placeableMaps.has(object.map)) {
       fail(`对象 ${object.id} 引用了不存在的地图：${object.map}`);
     }
@@ -610,10 +511,19 @@ export function parseLevel(data: unknown): LevelData {
     }
   }
 
+  const portalPairs = collectPortalPairs(objects, maps[0].id);
+  for (const pair of portalPairs) {
+    for (const end of [pair.a, pair.b]) {
+      if (!placeableMaps.has(end.mapId)) {
+        fail(`传送门 ${pair.id} 的端点引用了不存在的地图：${end.mapId}`);
+      }
+    }
+  }
+
   return {
     maps,
     objects,
     conditions,
-    portalUnits: collectPortalUnits(objects, byId, maps[0].id),
+    portalPairs,
   };
 }

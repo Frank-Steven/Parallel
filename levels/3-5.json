@@ -1,0 +1,95 @@
+{
+  "maps": [
+    {
+      "id": "1",
+      "tiles": [
+        "WWWWWWWWW",
+        "W...W...W",
+        "W...W...W",
+        "W...W...W",
+        "W.......W",
+        "W...W...W",
+        "W...W...W",
+        "W...W...W",
+        "WWWWWWWWW"
+      ]
+    }
+  ],
+  "objects": [
+    {
+      "type": "player",
+      "id": "A",
+      "position": {
+        "x": 2,
+        "y": 2
+      }
+    },
+    {
+      "type": "key",
+      "id": "k1",
+      "position": {
+        "x": 2,
+        "y": 6
+      }
+    },
+    {
+      "type": "keyhole",
+      "id": "h1",
+      "position": {
+        "x": 1,
+        "y": 6
+      },
+      "key": "k1"
+    },
+    {
+      "type": "door",
+      "id": "d1",
+      "position": {
+        "x": 4,
+        "y": 4
+      },
+      "signals": [
+        "h1"
+      ],
+      "orientation": {
+        "rotation": 1
+      }
+    },
+    {
+      "type": "flag",
+      "id": "a",
+      "position": {
+        "x": 6,
+        "y": 4
+      }
+    },
+    {
+      "type": "player",
+      "id": "B",
+      "position": {
+        "x": 2,
+        "y": 4
+      }
+    },
+    {
+      "type": "flag",
+      "id": "b",
+      "position": {
+        "x": 6,
+        "y": 6
+      }
+    }
+  ],
+  "conditions": [
+    {
+      "type": "match",
+      "player": "A",
+      "flag": "a"
+    },
+    {
+      "type": "match",
+      "player": "B",
+      "flag": "b"
+    }
+  ]
+}

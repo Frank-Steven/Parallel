@@ -82,8 +82,12 @@ describe("动量链", () => {
       [".........", ".........", "..W...W..", ".........", "........."],
       [
         { type: "player", id: "A", map: "m", position: { x: 1, y: 2 } },
-        { type: "portal", id: "p1", map: "m", position: { x: 2, y: 2 }, pair: "p2" },
-        { type: "portal", id: "p2", map: "m", position: { x: 6, y: 2 }, pair: "p1" },
+        {
+          type: "portal",
+          id: "p1",
+          a: { mapId: "m", position: { x: 2, y: 2 }, direction: "west" },
+          b: { mapId: "m", position: { x: 6, y: 2 }, direction: "east" },
+        },
         { type: "box", id: "d", map: "m", position: { x: 7, y: 2 } },
       ],
     );
@@ -129,14 +133,10 @@ describe("源第一跳", () => {
     },
     { type: "box", id: "C", map: "a", position: { x: 3, y: 3 } },
     {
-      type: "portalUnit",
+      type: "portal",
       id: "u",
-      from: {
-        mapId: "a",
-        position: { x: 3, y: 3 },
-        direction: "west",
-      },
-      to: { mapId: "b", position: { x: 5, y: 3 }, direction: "west" },
+      a: { mapId: "a", position: { x: 3, y: 3 }, direction: "west" },
+      b: { mapId: "b", position: { x: 5, y: 3 }, direction: "west" },
     },
     { type: "box", id: "B", map: "b", position: { x: 4, y: 3 } },
     { type: "box", id: "B2", map: "b", position: { x: 3, y: 3 } },
@@ -240,24 +240,17 @@ describe("传送门环路", () => {
         { type: "player", id: "A", map: "a", position: { x: 2, y: 2 } },
         { type: "box", id: "B", map: "b", position: { x: 2, y: 2 } },
         {
-          type: "portalUnit",
+          type: "portal",
           id: "u1",
-          from: {
-            mapId: "a",
-            position: { x: 3, y: 2 },
-            direction: "west",
-          },
-          to: { mapId: "b", position: { x: 3, y: 2 }, direction: "west" },
+          a: { mapId: "a", position: { x: 3, y: 2 }, direction: "west" },
+          b: { mapId: "b", position: { x: 3, y: 2 }, direction: "west" },
         },
         {
-          type: "portalUnit",
+          type: "portal",
           id: "u2",
-          from: {
-            mapId: "b",
-            position: { x: 1, y: 2 },
-            direction: "east",
-          },
-          to: { mapId: "a", position: { x: 3, y: 2 }, direction: "west" },
+          a: { mapId: "b", position: { x: 1, y: 2 }, direction: "east" },
+          // 出口落回 A 所在格（从北表面出来），环路闭合
+          b: { mapId: "a", position: { x: 2, y: 3 }, direction: "north" },
         },
       ],
     );

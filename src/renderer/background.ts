@@ -11,7 +11,9 @@ import { BACKGROUND_COLOR } from "./theme";
  *   另一侧绕回）；星星只出现在岛屿之外的虚空里（地板不透明，盖住处
  *   自然隐藏）；
  * - black：纯黑（预留，尚无任何触发入口）。
- * 全局只有一个背景，由 WorldRenderer 持有；切换走 setKind，逐帧动画走 tick。
+ * 全局只有一个背景，由 WorldRenderer 持有；切换走 setKind。
+ * 星空是单个 THREE.Points（一次绘制调用）：每颗星的漂移与闪烁都在
+ * 着色器里按时间推进，逐帧只更新几个 uniform，CPU 与绘制开销恒定。
  */
 export type BackgroundKind = "plain" | "starfield" | "black";
 
@@ -47,67 +49,117 @@ function hash01(n: number): number {
   return ((x ^ (x >>> 15)) >>> 0) / 4294967296;
 }
 
-interface Star {
-  mesh: THREE.Mesh;
-  mat: THREE.MeshBasicMaterial;
-  phase: number;
-  speed: number;
-  dim: number;
-  amp: number;
-  /** 初始位置（视野单位坐标，0–1） */
-  u: number;
-  v: number;
-  /** 漂移速度（单位坐标/秒），漂出 [0,1] 后回绕 */
-  du: number;
-  dv: number;
-  /** 边长占视野短边的比例 */
-  size: number;
-}
+const VERTEX_SHADER = /* glsl */ `
+  attribute vec2 aUv;
+  attribute vec2 aDrift;
+  attribute vec3 aColor;
+  // dim, amp, speed, phase
+  attribute vec4 aTwinkle;
+  // 边长占视野短边的比例
+  attribute float aSize;
+
+  uniform float uNow;
+  uniform vec2 uCenter;
+  uniform vec2 uSpan;
+  uniform float uPxPerWorld;
+
+  varying vec3 vColor;
+  varying vec4 vTwinkle;
+
+  void main() {
+    vec2 uv = fract(aUv + aDrift * uNow);
+    vec3 world = vec3(
+      uCenter.x + (uv.x - 0.5) * uSpan.x,
+      ${STAR_LAYER},
+      uCenter.y + (uv.y - 0.5) * uSpan.y
+    );
+    vColor = aColor;
+    vTwinkle = aTwinkle;
+    float side = min(uSpan.x, uSpan.y);
+    gl_PointSize = max(aSize * side * uPxPerWorld, 1.0);
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(world, 1.0);
+  }
+`;
+
+const FRAGMENT_SHADER = /* glsl */ `
+  uniform float uNow;
+  varying vec3 vColor;
+  varying vec4 vTwinkle;
+
+  void main() {
+    float pulse = 0.5 + 0.5 * sin(uNow * vTwinkle.z + vTwinkle.w);
+    float opacity = vTwinkle.x + vTwinkle.y * pulse * pulse;
+    gl_FragColor = vec4(vColor, opacity);
+  }
+`;
 
 export class Background {
   private kind: BackgroundKind;
   private readonly group = new THREE.Group();
-  private readonly stars: Star[] = [];
+  private readonly material: THREE.ShaderMaterial;
 
   constructor(
     private readonly scene: THREE.Scene,
     kind: BackgroundKind = "starfield",
   ) {
-    // 星空组：只承担显隐开关，星星每帧按世界坐标定位（保证方块不被拉伸）
-    this.group.visible = false;
+    // 星空：单个 Points 承载全部星星（方形点精灵恰好是设计中的小方块）。
+    // position 属性只是占位（着色器从 aUv 推出世界坐标），个数决定绘制数量。
+    const geometry = new THREE.BufferGeometry();
+    const uvs = new Float32Array(STAR_COUNT * 2);
+    const drifts = new Float32Array(STAR_COUNT * 2);
+    const colors = new Float32Array(STAR_COUNT * 3);
+    const twinkles = new Float32Array(STAR_COUNT * 4);
+    const sizes = new Float32Array(STAR_COUNT);
+    const color = new THREE.Color();
     for (let i = 0; i < STAR_COUNT; i++) {
       const bright = hash01(i * 11 + 5) < STAR_BRIGHT_CHANCE;
-      const mat = new THREE.MeshBasicMaterial({
-        color: STAR_COLORS[Math.floor(hash01(i * 11 + 6) * STAR_COLORS.length)],
-        transparent: true,
-        opacity: 0,
-      });
-      const mesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), mat);
-      mesh.rotation.x = -Math.PI / 2;
-      mesh.position.y = STAR_LAYER;
-      this.group.add(mesh);
       const top = bright ? Math.min(STAR_DIM_MAX * 1.9, 1) : STAR_DIM_MAX;
       const dim = STAR_DIM_MIN + hash01(i * 11 + 4) * (top - STAR_DIM_MIN) * 0.5;
       // 漂移：随机方向的恒速缓移，周期为横越视野 50–160 秒
       const angle = hash01(i * 11 + 9) * Math.PI * 2;
       const drift = 1 / (STAR_DRIFT_MIN + hash01(i * 11 + 10) * (STAR_DRIFT_MAX - STAR_DRIFT_MIN));
       const size = STAR_SIZE_MIN + hash01(i * 11 + 3) * (STAR_SIZE_MAX - STAR_SIZE_MIN);
-      this.stars.push({
-        mesh,
-        mat,
-        phase: hash01(i * 11 + 7) * Math.PI * 2,
-        speed:
-          (Math.PI * 2) /
-          (STAR_PERIOD_MIN + hash01(i * 11 + 8) * (STAR_PERIOD_MAX - STAR_PERIOD_MIN)),
-        dim,
-        amp: Math.max(0.02, top - dim),
-        u: hash01(i * 11 + 1),
-        v: hash01(i * 11 + 2),
-        du: Math.cos(angle) * drift,
-        dv: Math.sin(angle) * drift,
-        size: bright ? size * 1.8 : size,
-      });
+      uvs[i * 2] = hash01(i * 11 + 1);
+      uvs[i * 2 + 1] = hash01(i * 11 + 2);
+      drifts[i * 2] = Math.cos(angle) * drift;
+      drifts[i * 2 + 1] = Math.sin(angle) * drift;
+      color.setHex(STAR_COLORS[Math.floor(hash01(i * 11 + 6) * STAR_COLORS.length)]);
+      colors[i * 3] = color.r;
+      colors[i * 3 + 1] = color.g;
+      colors[i * 3 + 2] = color.b;
+      twinkles[i * 4] = dim;
+      twinkles[i * 4 + 1] = Math.max(0.02, top - dim);
+      twinkles[i * 4 + 2] =
+        (Math.PI * 2) /
+        (STAR_PERIOD_MIN + hash01(i * 11 + 8) * (STAR_PERIOD_MAX - STAR_PERIOD_MIN));
+      twinkles[i * 4 + 3] = hash01(i * 11 + 7) * Math.PI * 2;
+      sizes[i] = bright ? size * 1.8 : size;
     }
+    geometry.setAttribute("position", new THREE.BufferAttribute(new Float32Array(STAR_COUNT * 3), 3));
+    geometry.setAttribute("aUv", new THREE.BufferAttribute(uvs, 2));
+    geometry.setAttribute("aDrift", new THREE.BufferAttribute(drifts, 2));
+    geometry.setAttribute("aColor", new THREE.BufferAttribute(colors, 3));
+    geometry.setAttribute("aTwinkle", new THREE.BufferAttribute(twinkles, 4));
+    geometry.setAttribute("aSize", new THREE.BufferAttribute(sizes, 1));
+
+    this.material = new THREE.ShaderMaterial({
+      vertexShader: VERTEX_SHADER,
+      fragmentShader: FRAGMENT_SHADER,
+      uniforms: {
+        uNow: { value: 0 },
+        uCenter: { value: new THREE.Vector2() },
+        uSpan: { value: new THREE.Vector2(1, 1) },
+        uPxPerWorld: { value: 1 },
+      },
+      transparent: true,
+      depthWrite: false,
+    });
+    const points = new THREE.Points(geometry, this.material);
+    // 世界坐标在着色器里算，包围球不可靠：永不剔除
+    points.frustumCulled = false;
+
+    this.group.visible = false;
+    this.group.add(points);
     this.scene.add(this.group);
     this.kind = "plain";
     this.setKind(kind);
@@ -125,22 +177,16 @@ export class Background {
     return this.kind;
   }
 
-  /** 每帧：星星随视野定位（严格的正方形）、按各自速度漂移回绕、按相位明暗闪烁。 */
-  tick(now: number, view: Rect): void {
+  /** 每帧：只推进时间/视野 uniform，星星的漂移与闪烁全在着色器里。 */
+  tick(now: number, view: Rect, deviceHeightPx: number): void {
     if (!this.group.visible) return;
     const center = rectCenter(view);
     const w = rectWidth(view) * (1 + STAR_MARGIN);
     const h = rectHeight(view) * (1 + STAR_MARGIN);
-    const side = Math.min(w, h);
-    const wrap = (t: number) => t - Math.floor(t);
-    for (const star of this.stars) {
-      const u = wrap(star.u + star.du * now);
-      const v = wrap(star.v + star.dv * now);
-      star.mesh.position.x = center.x + (u - 0.5) * w;
-      star.mesh.position.z = center.y + (v - 0.5) * h;
-      star.mesh.scale.setScalar(star.size * side);
-      const pulse = 0.5 + 0.5 * Math.sin(now * star.speed + star.phase);
-      star.mat.opacity = star.dim + star.amp * pulse * pulse;
-    }
+    this.material.uniforms.uNow.value = now;
+    (this.material.uniforms.uCenter.value as THREE.Vector2).set(center.x, center.y);
+    (this.material.uniforms.uSpan.value as THREE.Vector2).set(w, h);
+    // 像素密度按真实视野算（不含星空边沿）
+    this.material.uniforms.uPxPerWorld.value = deviceHeightPx / Math.max(rectHeight(view), 1e-4);
   }
 }

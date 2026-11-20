@@ -1,0 +1,124 @@
+{
+  "maps": [
+    {
+      "id": "1",
+      "tiles": [
+        "WWWWWWWWWWW",
+        "W....W....W",
+        "W....W....W",
+        "W....W....W",
+        "W.........W",
+        "W....W....W",
+        "W....W....W",
+        "W....W....W",
+        "WWWWWWWWWWW"
+      ]
+    }
+  ],
+  "objects": [
+    {
+      "type": "player",
+      "id": "A",
+      "position": {
+        "x": 2,
+        "y": 4
+      }
+    },
+    {
+      "type": "player",
+      "id": "B",
+      "position": {
+        "x": 4,
+        "y": 6
+      }
+    },
+    {
+      "type": "key",
+      "id": "k1",
+      "position": {
+        "x": 3,
+        "y": 2
+      }
+    },
+    {
+      "type": "keyhole",
+      "id": "h1",
+      "position": {
+        "x": 1,
+        "y": 2
+      },
+      "key": "k1"
+    },
+    {
+      "type": "plate",
+      "id": "p1",
+      "position": {
+        "x": 2,
+        "y": 6
+      }
+    },
+    {
+      "type": "lamp",
+      "id": "l1",
+      "position": {
+        "x": 6,
+        "y": 2
+      },
+      "signals": [
+        "h1"
+      ]
+    },
+    {
+      "type": "door",
+      "id": "d1",
+      "position": {
+        "x": 5,
+        "y": 4
+      },
+      "signals": [
+        "h1",
+        "p1"
+      ],
+      "signalMode": "all",
+      "orientation": {
+        "rotation": 1
+      }
+    },
+    {
+      "type": "flag",
+      "id": "a",
+      "position": {
+        "x": 8,
+        "y": 4
+      }
+    },
+    {
+      "type": "flag",
+      "id": "b",
+      "position": {
+        "x": 8,
+        "y": 6
+      }
+    },
+    {
+      "type": "box",
+      "id": "O1",
+      "position": {
+        "x": 3,
+        "y": 5
+      }
+    }
+  ],
+  "conditions": [
+    {
+      "type": "match",
+      "player": "A",
+      "flag": "a"
+    },
+    {
+      "type": "match",
+      "player": "B",
+      "flag": "b"
+    }
+  ]
+}

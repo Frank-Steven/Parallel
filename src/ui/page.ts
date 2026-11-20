@@ -441,7 +441,7 @@ export abstract class Page implements Scene {
     }
     const item = this.currentKbItem();
     if (!item) return false;
-    // 确认只用键位定义中的绑定键（备选键只有方向键与 Escape，见 store.ts）
+    // 确认只用键位定义中的绑定键（备选键只有方向键，见 store.ts）
     if (is("confirm")) {
       event.preventDefault();
       item.click();
