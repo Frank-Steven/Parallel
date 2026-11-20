@@ -66,6 +66,8 @@ export interface Settings {
   /** 音量分组（0–100），见 docs/audio.md：音乐 / 音效 / UI */
   volumes: { music: number; sfx: number; ui: number };
   fullscreen: boolean;
+  /** 虚拟按键（gameboy 模式）：true/false 显式开关；"auto" = 移动设备竖屏比例时默认启用 */
+  virtualButtons: boolean | "auto";
   keymap: Keymap;
 }
 
@@ -93,6 +95,7 @@ const PROGRESS_KEY = "parallel:progress";
 const DEFAULT_SETTINGS: Settings = {
   volumes: { music: 80, sfx: 80, ui: 80 },
   fullscreen: false,
+  virtualButtons: "auto",
   keymap: DEFAULT_KEYMAP,
 };
 
@@ -104,19 +107,28 @@ export function loadSettings(): Settings {
     return {
       volumes: { ...DEFAULT_SETTINGS.volumes, ...raw?.volumes },
       fullscreen: raw?.fullscreen ?? DEFAULT_SETTINGS.fullscreen,
+      virtualButtons:
+        typeof raw?.virtualButtons === "boolean"
+          ? raw.virtualButtons
+          : DEFAULT_SETTINGS.virtualButtons,
       keymap: { ...DEFAULT_KEYMAP, ...raw?.keymap },
     };
   } catch {
     return {
       volumes: { ...DEFAULT_SETTINGS.volumes },
       fullscreen: DEFAULT_SETTINGS.fullscreen,
+      virtualButtons: DEFAULT_SETTINGS.virtualButtons,
       keymap: { ...DEFAULT_KEYMAP },
     };
   }
 }
 
+/** 设置变化事件（虚拟按键模式等需要即时重评估的设置用，main.ts 监听）。 */
+export const SETTINGS_CHANGED = "parallel:settings-changed";
+
 export function saveSettings(settings: Settings): void {
   localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+  window.dispatchEvent(new CustomEvent(SETTINGS_CHANGED));
 }
 
 function normalizeSlots(raw: unknown): (SaveSlot | null)[] {

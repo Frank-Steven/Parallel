@@ -369,3 +369,278 @@
   border-color: #ffd166;
   box-shadow: 0 0 10px rgba(255, 209, 102, 0.25);
 }
+
+/* ---- 虚拟按键（gameboy 模式，见 ui/gamepad.ts / ui/gameboy.ts） ----
+   只在模式启用时显示；按键区域垫深色模糊层，保证按键在世界之上清晰可辨 */
+.vpad {
+  display: none;
+}
+
+.gameboy .vpad {
+  display: block;
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  pointer-events: none;
+  font-family: system-ui, sans-serif;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* 深色模糊保护区：盖住取景有效区之外的条带。保护垫在独立的 ::before 层上
+   （按钮不被遮罩牵连），朝画面的内缘用大半径渐隐，与画面柔和相接无割裂 */
+.vpad-zone {
+  position: absolute;
+  pointer-events: auto;
+  touch-action: none;
+}
+
+.vpad-zone::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: rgba(6, 8, 16, 0.68);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+/* 竖屏（gameboy 式）：底部条带，左十字右确认/返回，内缘向上渐隐 */
+.gameboy-portrait .vpad {
+  --vbtn: min(11.5vw, 5.9vh);
+}
+
+.gameboy-portrait .vpad-zone::before {
+  mask-image: linear-gradient(to top, black 45%, transparent);
+  -webkit-mask-image: linear-gradient(to top, black 45%, transparent);
+}
+
+.gameboy-portrait .vpad-left {
+  left: 0;
+  bottom: 0;
+  width: 50%;
+  height: 46%;
+}
+
+.gameboy-portrait .vpad-right {
+  right: 0;
+  bottom: 0;
+  width: 50%;
+  height: 46%;
+}
+
+/* 横屏（switch 式）：左右两条侧带（加宽兼作摄像头安全区），内缘向屏幕中央渐隐 */
+.gameboy-landscape .vpad {
+  --vbtn: min(4.8vw, 10vh);
+}
+
+.gameboy-landscape .vpad-left::before {
+  mask-image: linear-gradient(to right, black 40%, transparent);
+  -webkit-mask-image: linear-gradient(to right, black 40%, transparent);
+}
+
+.gameboy-landscape .vpad-right::before {
+  mask-image: linear-gradient(to left, black 40%, transparent);
+  -webkit-mask-image: linear-gradient(to left, black 40%, transparent);
+}
+
+.gameboy-landscape .vpad-left {
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 20%;
+}
+
+.gameboy-landscape .vpad-right {
+  right: 0;
+  top: 0;
+  bottom: 0;
+  width: 20%;
+}
+
+.vpad button {
+  outline: none;
+  border: 1px solid #2a3052;
+  background: #161a2e;
+  color: #e8ecff;
+  cursor: pointer;
+  touch-action: none;
+  padding: 0;
+  transition:
+    background 0.08s,
+    color 0.08s,
+    border-color 0.08s;
+}
+
+.vpad button.held {
+  background: #ffd166;
+  color: #0b0e1a;
+  border-color: #ffd166;
+}
+
+/* 十字键：四键紧密排列（零缝隙），探出按钮的三角形正好铺满中央方形
+   区域；在区域内偏上，给小键留出下部空间 */
+.vpad-dpad {
+  position: absolute;
+  left: 50%;
+  top: 43%;
+  transform: translate(-50%, -50%);
+  display: grid;
+  grid-template-areas:
+    ". u ."
+    "l . r"
+    ". d .";
+  gap: 0;
+}
+
+/* 方向键：正方形即按钮，等腰直角三角形探出按钮外（高 = 边长一半，
+   SVG 高 151%、绕正方形中心旋转），五角带圆角；文字居中于正方形 */
+.vpad button.vpad-btn {
+  width: var(--vbtn);
+  height: var(--vbtn);
+  background: none;
+  border-color: transparent;
+  position: relative;
+  line-height: 1;
+}
+
+.vpad-shape {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 151%;
+  overflow: visible;
+  fill: #161a2e;
+  stroke: #2a3052;
+  stroke-width: 2.5;
+  transform-origin: 50% 33.11%; /* 正方形中心（50/151） */
+  transition:
+    fill 0.08s,
+    stroke 0.08s;
+}
+
+/* 键形尖朝下绘制，尖头一律朝十字中心 */
+.vpad-down .vpad-shape {
+  transform: rotate(180deg);
+}
+
+.vpad-left-btn .vpad-shape {
+  transform: rotate(-90deg);
+}
+
+.vpad-right-btn .vpad-shape {
+  transform: rotate(90deg);
+}
+
+.vpad button.vpad-btn.held {
+  background: none;
+}
+
+.vpad-btn.held .vpad-shape {
+  fill: #ffd166;
+  stroke: #ffd166;
+}
+
+/* 键名文字居中于正方形（按钮本身就是正方形区域），字号与圆钮统一 */
+.vpad-label {
+  position: relative;
+  font-size: calc(var(--vbtn) * 0.34);
+  font-weight: 600;
+}
+
+.vpad-up {
+  grid-area: u;
+}
+
+.vpad-left-btn {
+  grid-area: l;
+}
+
+.vpad-right-btn {
+  grid-area: r;
+}
+
+.vpad-down {
+  grid-area: d;
+}
+
+/* 确认/返回圆钮 */
+.vpad-actions {
+  position: absolute;
+  left: 50%;
+  top: 43%;
+  transform: translate(-50%, -50%);
+  display: flex;
+  align-items: center;
+  gap: calc(var(--vbtn) * 0.4);
+}
+
+.gameboy-landscape .vpad-actions {
+  flex-direction: column;
+}
+
+/* 圆钮与方向键同尺寸、同字号（键面规格统一） */
+.vpad-round {
+  width: var(--vbtn);
+  height: var(--vbtn);
+  border-radius: 50%;
+  font-size: calc(var(--vbtn) * 0.34);
+  font-weight: 600;
+}
+
+/* 撤销/重置小键：与方向键/圆钮同尺寸同字号的方钮（各在所属区域的下部） */
+.vpad-small {
+  position: absolute;
+  left: 50%;
+  bottom: 6%;
+  transform: translateX(-50%);
+  width: var(--vbtn);
+  height: var(--vbtn);
+  padding: 0;
+  border-radius: 16%;
+  font-size: calc(var(--vbtn) * 0.34);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* 竖屏：按键组与屏幕侧缘/底缘留出间隔，便于点按 */
+.gameboy-portrait .vpad-left .vpad-dpad,
+.gameboy-portrait .vpad-left .vpad-small {
+  left: 55%;
+}
+
+.gameboy-portrait .vpad-right .vpad-actions,
+.gameboy-portrait .vpad-right .vpad-small {
+  left: 45%;
+}
+
+.gameboy-portrait .vpad-dpad,
+.gameboy-portrait .vpad-actions {
+  top: 37%;
+}
+
+.gameboy-portrait .vpad-small {
+  bottom: 21%;
+}
+
+/* 横屏：按键组不靠屏幕外缘，整体向画面一侧内移 */
+.gameboy-landscape .vpad-left .vpad-dpad,
+.gameboy-landscape .vpad-left .vpad-small {
+  left: 64%;
+}
+
+.gameboy-landscape .vpad-right .vpad-actions,
+.gameboy-landscape .vpad-right .vpad-small {
+  left: 36%;
+}
+
+/* gameboy 模式下的按键提示词：底部/两侧被虚拟按键占据，提示挪到按键区之外 */
+.gameboy-portrait .menu-hint {
+  bottom: calc(46% + 8px);
+}
+
+.gameboy-landscape .menu-hint {
+  left: 20%;
+  width: 60%;
+}

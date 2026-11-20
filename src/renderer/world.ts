@@ -6,6 +6,7 @@ import { Background } from "./background";
 import type { BackgroundKind } from "./background";
 import { Blackout } from "./blackout";
 import { CameraRig } from "./camera";
+import type { FramingRect } from "./camera";
 import { Effects } from "./effects";
 import type { Rect } from "./geometry";
 import {
@@ -143,6 +144,11 @@ export class WorldRenderer {
   /** 切换全局背景（纯底色 / 星空 / 纯黑，见 renderer/background.ts）。 */
   setBackground(kind: BackgroundKind): void {
     this.background.setKind(kind);
+  }
+
+  /** 取景有效区：对焦目标被约束在视口的该区域内（虚拟按键模式见 ui/gameboy.ts）。 */
+  setFraming(framing: FramingRect | null): void {
+    this.rig.setFraming(framing);
   }
 
   /** 换入新地形（黑场掩护下调用，旧地形整组移除销毁）。 */

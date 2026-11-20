@@ -15,6 +15,18 @@ import type { Rect } from "./geometry";
  */
 export type TrackTarget = () => Rect;
 
+/**
+ * 取景有效区（归一化到视口，y 自顶向下）：追踪目标被框在这个区域内，
+ * 而不是整个视口。虚拟按键（gameboy 模式）占用屏幕时用它把对焦约束在
+ * 剩余区域（见 ui/gameboy.ts）；null = 整个视口。
+ */
+export interface FramingRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
 export interface CameraMotion {
   /** 趋近速度（指数趋近系数，越大越快） */
   focusSpeed: number;
@@ -34,6 +46,8 @@ export class Camera {
   /** 追踪矩形边缘的留白（格） */
   padding = 1;
   motion: CameraMotion = { ...DEFAULT_MOTION };
+  /** 取景有效区：追踪目标被约束在视口的这个区域内（null = 整个视口） */
+  framing: FramingRect | null = null;
   /** 当前视野：中心格子坐标 + 半高（格） */
   private view = { cx: 0, cy: 0, h: 8 };
   private target: TrackTarget = () => ({ minX: 0, minY: 0, maxX: 10, maxY: 10 });
@@ -44,15 +58,25 @@ export class Camera {
     if (immediate) this.view = this.fit(target(), aspect);
   }
 
-  /** 由追踪矩形计算取景：矩形居中、完整可见（含留白）；追踪范围不小于 3×3。 */
+  /**
+   * 由追踪矩形计算取景：矩形在取景有效区内居中、完整可见（含留白）；
+   * 追踪范围不小于 3×3。有效区小于整个视口时，视野按其占视口的比例放大，
+   * 镜头中心相应偏移（有效区中心偏离视口中心多少，镜头就反向偏移多少）。
+   */
   private fit(target: Rect, aspect: number): { cx: number; cy: number; h: number } {
     const w = Math.max(target.maxX - target.minX + 1, MIN_TRACK);
     const h = Math.max(target.maxY - target.minY + 1, MIN_TRACK);
-    return {
-      cx: (target.minX + target.maxX) / 2,
-      cy: (target.minY + target.maxY) / 2,
-      h: Math.max(h, w / Math.max(aspect, 1e-4)) / 2 + this.padding,
-    };
+    const f = this.framing;
+    const fw = f?.w ?? 1;
+    const fh = f?.h ?? 1;
+    const half = Math.max(h / fh, w / (fw * Math.max(aspect, 1e-4))) / 2 + this.padding;
+    const tx = (target.minX + target.maxX) / 2;
+    const ty = (target.minY + target.maxY) / 2;
+    if (!f) return { cx: tx, cy: ty, h: half };
+    // 有效区中心的 NDC 偏移：目标中心落在那里（世界 y 随屏幕向上递减，故 cy 同号偏移）
+    const nx = (f.x + f.w / 2) * 2 - 1;
+    const ny = 1 - (f.y + f.h / 2) * 2;
+    return { cx: tx - nx * half * aspect, cy: ty + ny * half, h: half };
   }
 
   /** 每帧推进：向目标取景平滑趋近，平移/变焦限速。 */
@@ -133,6 +157,11 @@ export class CameraRig {
   /** 主镜头（单镜头时期的一切操作都落在它上面）。 */
   get primary(): Camera {
     return this.slots[0].camera;
+  }
+
+  /** 所有镜头的取景有效区（null = 整个视口，见 Camera.framing）。 */
+  setFraming(framing: FramingRect | null): void {
+    for (const slot of this.slots) slot.camera.framing = framing;
   }
 
   /** 排列镜头：按给定的视口列表裁增镜头（分屏后手）。 */

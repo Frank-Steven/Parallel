@@ -2,6 +2,9 @@ import { WorldRenderer } from "./renderer/world";
 import { Stage } from "./ui/stage";
 import { SceneManager } from "./ui/scene";
 import { loadLevelIndex } from "./ui/levels";
+import { GAMEBOY_FRAMING, gameboyLayout } from "./ui/gameboy";
+import { VirtualPad } from "./ui/gamepad";
+import { SETTINGS_CHANGED, loadSettings } from "./ui/store";
 import { MainMenuPage } from "./ui/pages/main-menu";
 import { SettingsPage } from "./ui/pages/settings";
 import { SavesPage } from "./ui/pages/saves";
@@ -33,6 +36,21 @@ async function main(): Promise<void> {
   manager.register(new SettingsPage(stage, manager));
   manager.register(new SavesPage(stage, manager));
   manager.register(new LevelSelectPage(stage, manager));
+
+  // 虚拟按键（gameboy 模式）：按设置与屏幕比例切换镜头取景有效区 +
+  // 容器模式类（虚拟按键呈现的挂载点）；旋转窗口/改动设置时重评估
+  const applyGameboy = () => {
+    const layout = gameboyLayout(loadSettings());
+    world.setFraming(layout ? GAMEBOY_FRAMING[layout] : null);
+    container.classList.toggle("gameboy", layout !== null);
+    container.classList.toggle("gameboy-portrait", layout === "portrait");
+    container.classList.toggle("gameboy-landscape", layout === "landscape");
+  };
+  applyGameboy();
+  window.addEventListener("resize", applyGameboy);
+  window.addEventListener(SETTINGS_CHANGED, applyGameboy);
+  // 虚拟按键常驻：显隐由容器模式类控制（见 ui/gamepad.ts、ui.css）
+  new VirtualPad(container);
 
   const hash = location.hash.slice(1);
   if (hash.startsWith("level:")) {

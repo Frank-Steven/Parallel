@@ -11,6 +11,7 @@ import type { SceneManager } from "../scene";
 import type { Stage } from "../stage";
 import { KEY_ACTION_LABELS, keyName, saveSettings } from "../store";
 import type { KeyAction, Settings } from "../store";
+import { virtualButtonsActive } from "../gameboy";
 import { ButtonBlock, SwitchBlock } from "../blocks/button";
 import { ButtonGroup, SliderGroup } from "../blocks/group";
 import { TextBlock } from "../blocks/text";
@@ -45,7 +46,8 @@ const VOLUME_ROWS: { key: keyof Settings["volumes"]; label: string; y: number }[
   { key: "ui", label: "界面", y: 8 },
 ];
 const PLATE_XS = [8, 9, 10, 11, 12, 13]; // 0/20/40/60/80/100，右对齐
-const SWITCH_CELL: Vec2 = { x: 13, y: 5 };
+const SWITCH_CELL: Vec2 = { x: 13, y: 4 };
+const GAMEBOY_CELL: Vec2 = { x: 13, y: 7 };
 const CONTENT_LABEL_X = 7.4;
 
 const SPECS: CharacterSpec[] = [
@@ -71,6 +73,7 @@ export class SettingsPage extends Page {
   private readonly sidebarGroup = new ButtonGroup(this);
   private readonly sliders: Record<keyof Settings["volumes"], SliderGroup>;
   private readonly switchBlock: SwitchBlock;
+  private readonly gameboySwitch: SwitchBlock;
   private readonly subRoots: Record<SubPage, HTMLElement>;
   private subPage: SubPage = "volume";
   private pageBusy = false;
@@ -147,7 +150,7 @@ export class SettingsPage extends Page {
       }),
     ) as Record<keyof Settings["volumes"], SliderGroup>;
 
-    // 画面页：全屏开关（1×1 铡刀，任意方向推动都切换）
+    // 画面页：全屏与虚拟按键开关（1×1 铡刀，任意方向推动都切换）
     this.building = "display";
     const displayRoot = this.pageDiv();
     new TextBlock(
@@ -165,6 +168,24 @@ export class SettingsPage extends Page {
       SWITCH_CELL,
       () => this.settings.fullscreen,
       () => this.applyFullscreen(),
+      displayRoot,
+    );
+    new TextBlock(
+      this,
+      "gameboy-label",
+      { minX: CONTENT_LABEL_X, minY: GAMEBOY_CELL.y, maxX: GAMEBOY_CELL.x, maxY: GAMEBOY_CELL.y },
+      "显示虚拟按键",
+      "normal",
+      "left",
+      displayRoot,
+    );
+    this.gameboySwitch = new SwitchBlock(
+      this,
+      "virtual-buttons",
+      GAMEBOY_CELL,
+      // auto 模式下开关显示的是当前生效状态（随设备与屏幕比例变化）
+      () => virtualButtonsActive(this.settings),
+      () => this.applyVirtualButtons(),
       displayRoot,
     );
 
@@ -272,7 +293,7 @@ export class SettingsPage extends Page {
     for (const group_ of Object.values(this.sliders)) {
       for (const block of group_.blocks) group.add(block.object);
     }
-    group.add(this.switchBlock.object);
+    group.add(this.switchBlock.object, this.gameboySwitch.object);
     return group;
   }
 
@@ -306,6 +327,7 @@ export class SettingsPage extends Page {
 
   onArrive(): void {
     this.switchBlock.refresh();
+    this.gameboySwitch.refresh();
     this.kbIndex = null;
     this.refreshKb();
   }
@@ -326,7 +348,7 @@ export class SettingsPage extends Page {
 
   /** 各子页面的实心机关格（内容变化时角色需要让位的格子）。 */
   private pageSolidCells(page: SubPage): Vec2[] {
-    if (page === "display") return [SWITCH_CELL];
+    if (page === "display") return [SWITCH_CELL, GAMEBOY_CELL];
     if (page === "volume") {
       return VOLUME_ROWS.map(
         (row) =>
@@ -347,13 +369,15 @@ export class SettingsPage extends Page {
       );
       return { objects, entityIds: VOLUME_ROWS.map((row) => `vol-${row.key}`) };
     }
-    if (page === "display") return { objects: [this.switchBlock.object], entityIds: [] };
+    if (page === "display") {
+      return { objects: [this.switchBlock.object, this.gameboySwitch.object], entityIds: [] };
+    }
     return { objects: [], entityIds: [] };
   }
 
   /** 应用子页面障碍（实心机关 + 箱子是否为障碍）。 */
   private applyPageObstacles(page: SubPage): void {
-    this.stage.setDynamicWalls(page === "display" ? [SWITCH_CELL] : []);
+    this.stage.setDynamicWalls(page === "display" ? [SWITCH_CELL, GAMEBOY_CELL] : []);
     this.stage.setBoxesActive(page === "volume");
   }
 
@@ -414,7 +438,7 @@ export class SettingsPage extends Page {
     if (this.subPage === "volume") {
       for (const key of ["music", "sfx", "ui"] as const) contentItems.push(this.sliders[key].kbItem());
     } else if (this.subPage === "display") {
-      contentItems.push(this.switchBlock.kbItem());
+      contentItems.push(this.switchBlock.kbItem(), this.gameboySwitch.kbItem());
     } else {
       for (const [rowIndex, row] of this.keyRows.entries()) {
         contentItems.push({
@@ -454,6 +478,7 @@ export class SettingsPage extends Page {
       slider.refresh();
     }
     this.switchBlock.resetHover();
+    this.gameboySwitch.resetHover();
   }
 
   /** 全屏在角色挤压开关后生效（乐观更新；系统级退出由 fullscreenchange 回同步）。 */
@@ -463,6 +488,15 @@ export class SettingsPage extends Page {
     saveSettings(this.settings);
     if (target) void document.documentElement.requestFullscreen().catch(() => {});
     else void document.exitFullscreen().catch(() => {});
+  }
+
+  /**
+   * 虚拟按键开关：翻转当前生效状态。auto（移动设备竖屏默认启用）下首次
+   * 切换后转为显式开/关；取景有效区的应用由 main.ts 监听设置变化完成。
+   */
+  private applyVirtualButtons(): void {
+    this.settings.virtualButtons = !virtualButtonsActive(this.settings);
+    saveSettings(this.settings);
   }
 
   // ---------- 键位捕获 ----------
