@@ -2,24 +2,16 @@ import {
   DIRECTION_BY_NAME,
   Direction,
   applyOrientation,
-  opposite,
-  rotateDirectionCCW,
-  rotateDirectionCW,
   step,
 } from "./direction";
 import { cellKey, entityCell, isBlockedByTerrain } from "./cell";
 import type { Cell } from "./cell";
-import { isConveyor, isDoor, isSwitch } from "./entity";
+import { isDoor, isSwitch } from "./entity";
 import type { Entity } from "./entity";
-import { addMomentum, moveTypePriority } from "./momentum";
+import { moveTypePriority } from "./momentum";
 import type { Momentum, MoveType } from "./momentum";
-import {
-  blocksCell,
-  canMove,
-  conveyorAt,
-  getEntityAt,
-  unitEntering,
-} from "./queries";
+import { conveyorEntry, resolveMomentumChains } from "./momentum-chain";
+import { blocksCell, getEntityAt, unitEntering } from "./queries";
 import { cutClosedDoors } from "./signals";
 import type { GameState } from "./state";
 
@@ -39,8 +31,6 @@ interface PlannedTurn {
   final: Map<Entity, MovePlan>;
   moved: Set<Entity>;
 }
-
-type ConveyorEntry = "blocked" | "passive" | "insert" | undefined;
 
 /** 为本轮输入建立动量表：玩家拿到按自身朝向变换后的主动量，其余实体从零开始 */
 function seedMomentums(
@@ -74,113 +64,6 @@ function hasMomentum(momentums: Momentums): boolean {
     if (momentum.given !== undefined || momentum.on.size > 0) return true;
   }
   return false;
-}
-
-/**
- * 站在传送带上的实体不接收被传递的动量；传送带自己会在每一轮开头
- * 为它们产生沿出口方向的被动量
- */
-function acceptsMomentum(state: GameState, entity: Entity): boolean {
-  return !getEntityAt(state, entityCell(entity)).some(isConveyor);
-}
-
-/** 新动量产生：传送带上的物体获得指向出口方向的被动动量 */
-function addConveyorMomentum(state: GameState, momentums: Momentums): void {
-  for (const conveyor of state.rules.staticEntities.values()) {
-    if (!isConveyor(conveyor)) continue;
-    for (const entity of getEntityAt(state, entityCell(conveyor))) {
-      if (!canMove(state, entity)) continue;
-      addMomentum(momentums.get(entity)!, conveyor.exit, "passive");
-    }
-  }
-}
-
-/** 把 `entity` 的动量沿接触链传给同方向相邻的可移动实体（装置产出的动量） */
-function pushNeighbors(
-  state: GameState,
-  momentums: Momentums,
-  entity: Entity,
-  direction: Direction,
-): void {
-  const next: Cell = {
-    mapId: entity.mapId,
-    position: step(entity.position, direction),
-  };
-  for (const neighbor of getEntityAt(state, next)) {
-    if (!canMove(state, neighbor) || !acceptsMomentum(state, neighbor)) {
-      continue;
-    }
-    addMomentum(momentums.get(neighbor)!, direction, "passive");
-    pushNeighbors(state, momentums, neighbor, direction);
-  }
-}
-
-/** 预处理：装置产出的动量沿接触链传递。 */
-function propagateDeviceMomentum(state: GameState, momentums: Momentums): void {
-  for (const [entity, momentum] of momentums) {
-    for (const [direction] of [...momentum.on]) {
-      pushNeighbors(state, momentums, entity, direction);
-    }
-  }
-}
-
-/**
- * 把 `entity` 的动量沿接触链传给同方向相邻的可移动实体（玩家输入的动量），
- * 动量的优先级没有提升时停止传播，避免低优先级动量覆盖已有结果
- */
-function passMomentum(
-  state: GameState,
-  momentums: Momentums,
-  entity: Entity,
-  direction: Direction,
-  type: MoveType,
-): void {
-  const momentum = momentums.get(entity);
-  if (!momentum) return;
-
-  if (!addMomentum(momentum, direction, type)) return;
-
-  const next: Cell = {
-    mapId: entity.mapId,
-    position: step(entity.position, direction),
-  };
-  for (const neighbor of getEntityAt(state, next)) {
-    if (!canMove(state, neighbor) || !acceptsMomentum(state, neighbor)) {
-      continue;
-    }
-    passMomentum(state, momentums, neighbor, direction, "pushed");
-  }
-}
-
-/** 预处理：玩家输入的动量沿接触链传递 */
-function transmitInputMomentum(state: GameState, momentums: Momentums): void {
-  for (const [entity, momentum] of momentums) {
-    if (momentum.given === undefined) continue;
-    if (!acceptsMomentum(state, entity)) continue;
-    passMomentum(state, momentums, entity, momentum.given, "operated");
-  }
-}
-
-/** 抵消和仲裁：相反动量相抵，垂直动量中主动量胜出，残余多向动量作废 */
-function cancelMomentum(momentums: Momentums): void {
-  for (const { given, on } of momentums.values()) {
-    if (on.has(Direction.North) && on.has(Direction.South)) {
-      on.delete(Direction.North);
-      on.delete(Direction.South);
-    }
-
-    if (on.has(Direction.East) && on.has(Direction.West)) {
-      on.delete(Direction.East);
-      on.delete(Direction.West);
-    }
-
-    if (given !== undefined && on.has(given)) {
-      on.delete(rotateDirectionCW(given));
-      on.delete(rotateDirectionCCW(given));
-    }
-
-    if (on.size >= 2) on.clear();
-  }
 }
 
 /**
@@ -235,22 +118,6 @@ function applySwitchToggles(
     latches.set(id, !(latches.get(id) ?? false));
   }
   return state.withLatches(latches);
-}
-
-/**
- * 落到 `cell`、朝 `direction` 时的传送带规则：从出口那一侧进不去，
- * 从主入口那一侧进来算被动，其余方向只是挤进去。
- * 返回 `undefined` 表示落点不是传送带
- */
-function conveyorEntry(
-  state: GameState,
-  cell: Cell,
-  direction: Direction,
-): ConveyorEntry {
-  const conveyor = conveyorAt(state, cell);
-  if (!conveyor) return undefined;
-  if (direction === opposite(conveyor.exit)) return "blocked";
-  return direction === opposite(conveyor.entrance) ? "passive" : "insert";
 }
 
 /** 单独应用一个动量，求出末位置与移动类型 */
@@ -436,16 +303,9 @@ export function runTurn(start: GameState, direction: Direction): TurnResult {
 
     const doors = state.openDoors();
 
-    // 新动量产生
-    addConveyorMomentum(state, momentums);
+    // 新动量产生与预处理：从初动量源铺出动量链，仲裁后再决定传递到哪
+    resolveMomentumChains(state, momentums);
     if (!hasMomentum(momentums)) return { states, loopFrom: undefined };
-
-    // 预处理：动量沿接触链传递
-    propagateDeviceMomentum(state, momentums);
-    transmitInputMomentum(state, momentums);
-
-    // 抵消和仲裁
-    cancelMomentum(momentums);
 
     // 开关状态：仲裁前计算，本轮提交后应用
     const switchToggles = collectSwitchToggles(state, momentums);

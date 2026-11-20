@@ -165,14 +165,14 @@ parallel/
 
 profile.md 中的动量处理循环在 `core/turn.ts` 的 `runTurn` 中实现，`GameState.applyMovement(direction)` 是对外入口，委托它执行一次玩家输入，按文档的四个阶段反复推进直到稳定，返回 `{ states, loopFrom }`——`states` 是每轮循环后的帧（不含起始帧，也不含回到旧状态的那一帧），`loopFrom` 指向环在 `states` 里的起点，没有循环时为 `undefined`：
 
-1. **预处理**：动量沿接触链与特殊链条传递；
-2. **抵消和仲裁**：反向动量抵消，主动/非主动物体按规则取舍；
+1. **预处理**：从初动量源铺出动量链，下一跳沿接触格或传送门表面延伸；
+2. **抵消和仲裁**：多条链在同一实体汇合时反向抵消、主动量取舍；仲裁清空的方向从该实体断链，只影响下游；
 3. **应用动量**：计算末位置、处理落点冲突（含传送带进入规则：从主入口那一侧进来记为 `passive`，其余方向记为 `insert`，出口那一侧进不去；若目标格上有一扇正对着来处的传送门表面，末位置换成配对出口的工作格、类型记为 `passive`，不降级为 `insert`，落点撞墙则整步作废）；
 4. **新动量产生**：传送带上的物体获得出口方向动量。
 
-四个阶段在 `turn.ts` 中分别由这些函数实现：`propagateDeviceMomentum` / `transmitInputMomentum` 负责预处理，`cancelMomentum` 负责抵消，`planMoves` / `arbitrateArrivals` 负责应用动量与落点仲裁，`addConveyorMomentum` 负责新动量产生，`commit` 提交新状态；`stateHash` 与 `seen` 表负责循环检测。
+四个阶段在 `turn.ts` 中分别由这些函数实现：`resolveMomentumChains`（`core/momentum-chain.ts`）负责铺链、抵消、仲裁与断链，`planMoves` / `arbitrateArrivals` 负责应用动量与落点仲裁，`commit` 提交新状态；`stateHash` 与 `seen` 表负责循环检测。传送带上的被动量由动量链的传送带起点产生。
 
-静态数据与位置固定的实体集中在 `GameRules`：`GameState.fromLevel` 构建一次，之后每个 `GameState` 只引用同一份 `rules`，`withEntities` 只替换可移动实体表；`state.entities` 是静态与动态实体的只读合并视图，前端仍按全实体遍历。开关的挤压计数在抵消后、落点仲裁前完成，切换在状态提交后应用，锁存态进入状态哈希。钥匙孔的激活态由配对钥匙与钥匙孔的位置重合推导，不单独存储；钥匙位置进入状态哈希，锁存钥匙在规则层视为不存在。
+静态数据与位置固定的实体集中在 `GameRules`：`GameState.fromLevel` 构建一次，之后每个 `GameState` 只引用同一份 `rules`，`withEntities` 只替换可移动实体表；`state.entities` 是静态与动态实体的只读合并视图，前端仍按全实体遍历。开关的挤压计数在动量链仲裁后、落点仲裁前完成，切换在状态提交后应用，锁存态进入状态哈希。钥匙孔的激活态由配对钥匙与钥匙孔的位置重合推导，不单独存储；钥匙位置进入状态哈希，锁存钥匙在规则层视为不存在。
 
 循环终止条件与文档一致：无动量残留，或状态出现循环（循环状态会被记录，供「构造无限循环」类通关条件判定）。
 

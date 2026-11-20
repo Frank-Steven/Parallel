@@ -1,3 +1,4 @@
+import { entityCell } from "./cell";
 import type { Cell } from "./cell";
 import { sameCell } from "./direction";
 import type { Direction } from "./direction";
@@ -55,6 +56,17 @@ export function canMove(state: GameState, entity: Entity): boolean {
   return (
     isMovableEntity(entity) && !(isKey(entity) && state.isKeyLatched(entity.id))
   );
+}
+
+/**
+ * 实体是否接收被传递的动量
+ * @description 站在传送带上的实体由传送带单独供能，不接收接触链传来的动量。
+ * @param state - 当前状态
+ * @param entity - 待判断的实体
+ * @returns 不在传送带上时为 `true`
+ */
+export function acceptsMomentum(state: GameState, entity: Entity): boolean {
+  return !getEntityAt(state, entityCell(entity)).some(isConveyor);
 }
 
 /**
