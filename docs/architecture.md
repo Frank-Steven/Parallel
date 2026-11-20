@@ -15,7 +15,7 @@
 
 ```
 parallel/
-├── docs/                  # 设计文档（profile / vision / audio / level-format / 本文档）
+├── docs/                  # 设计文档（profile / vision / audio / level-format / levels-design / multiview-parabox / 本文档）
 ├── src/
 │   ├── index.html         # Vite 入口
 │   ├── main.ts            # 启动：常驻世界 + 常驻舞台 + 场景管理器，登记各场景
@@ -133,7 +133,7 @@ profile.md 中的动量处理循环在 `core/turn.ts` 的 `runTurn` 中实现，
 3. 机关视觉补齐（门开关、压力板、灯发光等；传送带视觉已完成）；
 4. 传送门：核心与边界测试已完成（数据建模 + 折叠重定向 + 闸门/容器边界），剩几何校验与视觉；
 5. ~~关卡选择岛 + 通关进度链~~ ✅（已完成）；
-6. 关卡内容批量制作（配合已实现的机关设计章节，已起步：2 章 5 关）；
+6. 关卡内容批量制作（配合已实现的机关设计章节，已起步：2 章 7 关；全部关卡的重写方案见 docs/levels-design.md）；
 7. M4 音频与视效（粒子/泛光/分层音乐，可与 6 并行）；
 8. M5 Parabox 视觉与关卡内容（核心已完成）；
 9. 入场剧情动画（发布前润色）。

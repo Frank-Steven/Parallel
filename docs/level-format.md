@@ -69,13 +69,15 @@
 | `id`    | 字符串     | 必填且非空；对象通过 `map` 引用它                |
 | `tiles` | 字符串数组 | 必填且非空；每行长度必须一致，宽度和高度由此推导 |
 
-地图的 `width`/`height` 不写在 JSON 里。宽高都必须是奇数；Parabox 的进入落点依赖边中心格，偶数地图没有唯一的边中心格。
+地图的 `width`/`height` 不写在 JSON 里，由字符画推导。边长奇偶不再强制：Parabox 的进入落点是进入侧的边中心格，只有奇数边长的边才有唯一边中心格——偶数边长的边无法作为进入侧（从该侧进入时落点不存在、进入不发生），宽高均为偶数的地图因此无法进入；离开不受边长奇偶限制。target 为长方形的 parabox 在箱格内被拉伸为正方形渲染，进入后恢复正常方格比例（见 multiview-parabox.md §7.7）。
+
+> 现状：加载期校验仍要求宽高为奇数，按上述规则放开是待办（放开后只有「从偶数边进入」这一行为在运行时被拒绝，地图本身可以加载）。
 
 字符画里 `W` 是墙，`.` 是空地。核心只把 `W` 当作阻挡，其它字符不会让加载失败，但目前也没有为它们定义语义。
 
 地图 id 应唯一；当前不校验重复 id，重复时运行时的地图表会保留最后一张。
 
-运行时的 Oracle map 由 `GameRules.fromLevel` 为每张源地图生成，不写在关卡 JSON 里。
+运行时的 Oracle map 由 `GameRules.fromLevel` 为每张源地图生成（epsilon/infinity 各一张），不写在关卡 JSON 的 `maps` 里；但对象的 `map` 可以按 id 引用它（见上表）。模板固定为 5×5：中心格是墙（原 Map 箱），边界无墙，物体的初始位置校验同样适用（不能放在中心墙上）。
 
 ## 对象通用字段
 
@@ -84,7 +86,7 @@
 | `id`          | 字符串 | 必填且非空；所有对象（包括 `portalUnit`）的 id 必须唯一                 |
 | `type`        | 字符串 | 必填；取值见下方类型表                                                  |
 | `position`    | 对象   | `{ "x": number, "y": number }`；除 `portalUnit` 外必填                  |
-| `map`         | 字符串 | 可选；对象所在的地图 id，缺省为 `maps[0].id`。`portalUnit` 没有这个字段 |
+| `map`         | 字符串 | 可选；对象所在的地图 id，缺省为 `maps[0].id`。也可以引用运行时 Oracle 地图 `oracle:<源地图id>:<epsilon\|infinity>`，把物体直接配置进神谕空间。`portalUnit` 没有这个字段 |
 | `orientation` | 对象   | 可选；`{ "rotation": number, "mirrored": boolean }`，缺省不旋转不镜像   |
 
 `position` 的坐标是数字，当前不校验整数。只有 `player`、`box`、`key`、`parabox`、`clone` 的初始位置会检查是否在地图内、是否在墙上；其它静态装置的初始位置不做这项检查。
@@ -205,9 +207,9 @@
 }
 ```
 
-`parabox` 的 `target` 必须是已存在的地图；每张地图至多有一个真 parabox 作为父箱。`clone` 的 `of` 必须指向 `parabox`，`target` 从父箱继承，不写在 JSON 里。父箱可以在自己的 target map 里（自指），这由运行时的位置关系推导。
+`parabox` 的 `target` 必须是 `maps` 里已存在的地图（不能指向运行时 Oracle map）；每张地图至多有一个真 parabox 作为父箱。`clone` 的 `of` 必须指向 `parabox`，`target` 从父箱继承，不写在 JSON 里。父箱可以在自己的 target map 里（自指），这由运行时的位置关系推导。
 
-运行时的 Oracle map 不写在 JSON 里；显式 `portalUnit` 的 `mapId` 目前可以指向它，但这项引用不做校验。
+运行时的 Oracle map 不写在 `maps` 里；对象的 `map` 可以按 `oracle:<源地图id>:<kind>` 引用它（解析时校验源地图存在），显式 `portalUnit` 的 `mapId` 目前也可以指向它，但这项引用不做校验。
 
 ## 通关条件
 
@@ -228,8 +230,8 @@
 `parseLevel` 会拒绝这些错误：
 
 - 顶层不是对象；`maps` 不是非空数组；`objects`/`conditions` 不是数组。
-- 地图不是对象；`id` 为空；`tiles` 为空或行宽不一致；宽高不是奇数。
-- 对象不是对象；`id`/`type` 为空；对象 id 重复；`type` 未知。
+- 地图不是对象；`id` 为空；`tiles` 为空或行宽不一致；宽高不是奇数（现状；按「地图」节的新规则此项将放开，偶数边长只限制 parabox 进入）。
+- 对象不是对象；`id`/`type` 为空；对象 id 重复；`type` 未知；`map` 引用了不存在的地图（含不存在的 Oracle 引用）。
 - `position` 不是 `{ x, y }`；方向名不是 `north`/`south`/`east`/`west`；`map`/`mapId` 为空字符串；`orientation` 不是对象，或 `rotation` 不是数字、`mirrored` 不是布尔值。
 - `conveyor` 缺少入口或出口；`door`/`lamp` 的 `signals` 为空或不是非空字符串数组；`signalMode` 不是 `"any"`/`"all"`。
 - `portal` 同时给出或同时缺少 `pair` 与 `routes`；`routes` 为空、键不是方向名、出口不是 `{ block, face }`；`pair`/`routes` 指向的不是已存在的传送门块。
