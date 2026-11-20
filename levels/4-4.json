@@ -3,37 +3,43 @@
     {
       "id": "1",
       "tiles": [
-        "WWWWWWWWWWWWW",
-        "W.........W.W",
-        "W.........W.W",
-        "W.........W.W",
-        "W...........W",
-        "W.........W.W",
-        "W.........W.W",
-        "W.........W.W",
-        "WWWWWWWWWWWWW"
+        "WWWWWWWWWWW",
+        "W....W....W",
+        "W.........W",
+        "W....W....W",
+        "W....W....W",
+        "W....W....W",
+        "W.........W",
+        "W....W....W",
+        "WWWWWWWWWWW"
       ]
     }
   ],
   "objects": [
-    { "type": "player", "id": "A", "position": { "x": 2, "y": 2 } },
-    { "type": "player", "id": "B", "position": { "x": 2, "y": 6 } },
-    { "type": "key", "id": "k1", "position": { "x": 3, "y": 4 } },
-    { "type": "conveyor", "id": "C1", "position": { "x": 3, "y": 4 }, "entrance": "west", "exit": "east" },
-    { "type": "conveyor", "id": "C2", "position": { "x": 4, "y": 4 }, "entrance": "west", "exit": "east" },
-    { "type": "conveyor", "id": "C3", "position": { "x": 5, "y": 4 }, "entrance": "west", "exit": "east" },
-    { "type": "conveyor", "id": "C4", "position": { "x": 6, "y": 4 }, "entrance": "west", "exit": "east" },
-    { "type": "conveyor", "id": "C5", "position": { "x": 7, "y": 4 }, "entrance": "west", "exit": "east" },
-    { "type": "keyhole", "id": "h1", "position": { "x": 8, "y": 5 }, "key": "k1" },
+    { "type": "player", "id": "A", "position": { "x": 2, "y": 4 } },
+    { "type": "player", "id": "B", "position": { "x": 1, "y": 6 } },
+    { "type": "switch", "id": "s1", "position": { "x": 2, "y": 2 } },
+    { "type": "key", "id": "k1", "position": { "x": 3, "y": 5 } },
+    { "type": "keyhole", "id": "h1", "position": { "x": 1, "y": 5 }, "key": "k1" },
+    { "type": "box", "id": "O1", "position": { "x": 3, "y": 3 } },
+    { "type": "plate", "id": "p1", "position": { "x": 3, "y": 7 } },
     {
       "type": "door",
       "id": "d1",
-      "position": { "x": 10, "y": 4 },
-      "signals": ["h1"],
+      "position": { "x": 5, "y": 2 },
+      "signals": ["s1", "h1"],
+      "signalMode": "all",
       "orientation": { "rotation": 1 }
     },
-    { "type": "flag", "id": "a", "position": { "x": 11, "y": 4 } },
-    { "type": "flag", "id": "b", "position": { "x": 11, "y": 6 } }
+    {
+      "type": "door",
+      "id": "d2",
+      "position": { "x": 5, "y": 6 },
+      "signals": ["p1"],
+      "orientation": { "rotation": 1 }
+    },
+    { "type": "flag", "id": "a", "position": { "x": 8, "y": 2 } },
+    { "type": "flag", "id": "b", "position": { "x": 8, "y": 6 } }
   ],
   "conditions": [
     { "type": "match", "player": "A", "flag": "a" },

@@ -30,6 +30,17 @@ export function keyName(key: string): string {
     control: "⌃",
     alt: "⌥",
     meta: "⌘",
+    capslock: "⇪",
+    numlock: "⇭",
+    scrolllock: "⤓",
+    insert: "⎀",
+    printscreen: "⎙",
+    pause: "⎉",
+    home: "⇱",
+    end: "⇲",
+    pageup: "⇞",
+    pagedown: "⇟",
+    contextmenu: "☰",
     arrowup: "↑",
     arrowdown: "↓",
     arrowleft: "←",
@@ -37,6 +48,7 @@ export function keyName(key: string): string {
   };
   const named = special[key.toLowerCase()];
   if (named) return named;
+  if (/^f\d{1,2}$/i.test(key)) return key.toUpperCase();
   return key.length === 1 ? key.toUpperCase() : key;
 }
 
@@ -51,7 +63,7 @@ export const KEY_ACTION_LABELS: Record<KeyAction, string> = {
   back: "返回",
 };
 
-const DEFAULT_KEYMAP: Keymap = {
+export const DEFAULT_KEYMAP: Keymap = {
   up: "w",
   down: "s",
   left: "a",
@@ -82,6 +94,8 @@ export interface SaveSlot {
 export const SAVE_SLOT_COUNT = 3;
 
 interface SavesData {
+  /** 结构版本（见 SAVES_VERSION）；旧档没有该字段 */
+  v?: number;
   /** 活动槽位（新进度写入这里）；可以指向空槽（新游戏进行中） */
   active: number | null;
   slots: (SaveSlot | null)[];
@@ -131,19 +145,45 @@ export function saveSettings(settings: Settings): void {
   window.dispatchEvent(new CustomEvent(SETTINGS_CHANGED));
 }
 
-function normalizeSlots(raw: unknown): (SaveSlot | null)[] {
+/** 存档结构版本：v2 起带版本号。改名迁移只在版本升级时跑一次——每次读取都迁移会把新写入的 URL 再次映射走（新旧文件名互相占用，映射表不是幂等的）。 */
+const SAVES_VERSION = 2;
+
+/** 章节重排（全部压缩到五章、每章最多 8 关）改名的关卡：旧档 URL 迁移到新文件名。 */
+const RENAMED_LEVELS: Record<string, string> = {
+  "/4-1.json": "/3-5.json",
+  "/4-2.json": "/3-6.json",
+  "/4-3.json": "/3-7.json",
+  "/4-4.json": "/3-8.json",
+  "/4-5.json": "/4-1.json",
+  "/4-6.json": "/4-2.json",
+  "/5-1.json": "/4-3.json",
+  "/5-2.json": "/4-4.json",
+  "/5-3.json": "/4-5.json",
+  "/5-4.json": "/4-6.json",
+  "/5-5.json": "/4-7.json",
+  "/6-1.json": "/4-5.json",
+  "/6-2.json": "/4-6.json",
+  "/6-3.json": "/4-7.json",
+};
+
+function migrateLevelUrl(url: string, rename: boolean): string {
+  const withSlash = url.startsWith("/") ? url : `/${url}`;
+  return rename ? (RENAMED_LEVELS[withSlash] ?? withSlash) : withSlash;
+}
+
+function normalizeSlots(raw: unknown, rename: boolean): (SaveSlot | null)[] {
   const list = Array.isArray(raw) ? (raw as (SaveSlot | null)[]) : [];
   return Array.from({ length: SAVE_SLOT_COUNT }, (_, i) => {
     const slot = list[i];
     return slot && typeof slot.current === "string"
       ? {
-          // 旧档可能存的是不带斜杠的文件名：统一补成 URL 形式
-          current: slot.current.startsWith("/") ? slot.current : `/${slot.current}`,
+          // 旧档可能存的是不带斜杠的文件名：统一补成 URL 形式；改名迁移按版本号只做一次
+          current: migrateLevelUrl(slot.current, rename),
           unlocked: Array.isArray(slot.unlocked)
-            ? slot.unlocked.map((u) => (u.startsWith("/") ? u : `/${u}`))
-            : [slot.current],
+            ? slot.unlocked.map((u) => migrateLevelUrl(u, rename))
+            : [migrateLevelUrl(slot.current, rename)],
           cleared: Array.isArray(slot.cleared)
-            ? slot.cleared.map((u) => (u.startsWith("/") ? u : `/${u}`))
+            ? slot.cleared.map((u) => migrateLevelUrl(u, rename))
             : [],
           updatedAt: typeof slot.updatedAt === "number" ? slot.updatedAt : 0,
         }
@@ -159,7 +199,14 @@ function loadData(): SavesData {
         typeof raw.active === "number" && raw.active >= 0 && raw.active < SAVE_SLOT_COUNT
           ? raw.active
           : null;
-      return { active, slots: normalizeSlots(raw.slots) };
+      const rename = raw.v !== SAVES_VERSION;
+      const data: SavesData = {
+        v: SAVES_VERSION,
+        active,
+        slots: normalizeSlots(raw.slots, rename),
+      };
+      if (rename) saveData(data);
+      return data;
     }
   } catch {
     /* 数据损坏按无存档处理 */
@@ -168,7 +215,7 @@ function loadData(): SavesData {
   try {
     const old = JSON.parse(localStorage.getItem(PROGRESS_KEY) ?? "null") as SaveSlot | null;
     if (old && typeof old.current === "string") {
-      const data: SavesData = { active: 0, slots: normalizeSlots([old]) };
+      const data: SavesData = { v: SAVES_VERSION, active: 0, slots: normalizeSlots([old], true) };
       localStorage.removeItem(PROGRESS_KEY);
       saveData(data);
       return data;
@@ -176,7 +223,7 @@ function loadData(): SavesData {
   } catch {
     /* 忽略损坏的旧数据 */
   }
-  return { active: null, slots: normalizeSlots(null) };
+  return { v: SAVES_VERSION, active: null, slots: normalizeSlots(null, false) };
 }
 
 function saveData(data: SavesData): void {

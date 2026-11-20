@@ -2,6 +2,7 @@ import * as THREE from "three";
 import { DIRECTION_DELTAS, opposite } from "../core/direction";
 import type { Direction, Orientation, Vec2 } from "../core/direction";
 import type { GameState } from "../core/state";
+import type { Entity } from "../core/entity";
 import { Background } from "./background";
 import type { BackgroundKind } from "./background";
 import { Blackout } from "./blackout";
@@ -18,7 +19,7 @@ import {
   CONVEYOR_CORNER_PATH,
   EYE_COLOR,
   FLAG_COLOR,
-  FLOOR_COLOR,
+  KEYHOLE_HOLE,
   KNOB_OFF,
   LAYER,
   PLATE_PAD,
@@ -31,13 +32,16 @@ import {
   makeKeyhole,
   makeKeyMesh,
   makeLamp,
+  makeParabox,
   makePlate,
+  makePortalFace,
+  makeSignalLink,
   makeSwitch,
   roundedRectGeometry,
   BLADE_OFF_Z,
   BLADE_ON_Z,
 } from "./theme";
-import type { ConveyorArc, DoorRig, KeyholeRig, KeyShape, LampRig, PlateMats, SwitchMats } from "./theme";
+import type { ConveyorArc, DoorRig, KeyholeRig, KeyShape, LampRig, ParaboxRig, PlateMats, SignalLinkRig, SwitchMats } from "./theme";
 
 // 运动手感（Q 弹，见 docs/vision.md 角色造型）
 const TWEEN_SPEED = 20; // 位移趋近速度，越大越利落
@@ -53,6 +57,16 @@ const BLINK_DURATION = 0.16;
 const IDLE_LOOK_DELAY = 3; // 静止多久后眼睛开始随机游移（秒）
 const GLANCE_MIN = 0.6; // 两次随机瞥视的最短间隔（秒）
 const GLANCE_SPAN = 1.6; // 间隔的随机部分
+
+// 渲染分辨率：原生 DPR 在高分屏上代价高昂（3x 屏每帧着色 9 倍像素），
+// 封顶 2 并按帧耗自动降档/回升，GPU 占用换几乎不可见的清晰度损失
+const PIXEL_RATIO_CAP = 2;
+const PIXEL_RATIO_STEPS = [2, 1.75, 1.5, 1.25, 1];
+const FRAME_BUDGET_MS = 26; // 帧耗 EMA 持续超过 → 降一档
+const FRAME_HEADROOM_MS = 13; // 帧耗 EMA 持续低于 → 升一档
+const ADJUST_INTERVAL_S = 1.5; // 两次调整的最小间隔（秒）
+const TRANSFER_DURATION = 0.36; // 传送钻入/钻出动画时长（秒）
+const TRANSFER_SINK = 0.32; // 钻入/钻出时向传送门内/外沉降的距离（格）
 const GLANCE_FORWARD_CHANCE = 0.35; // 闲置瞥视时正视前方（眼睛回中）的概率
 const SHINE_PERIOD = 2.6; // 镜像反光扫过一遍的时长（秒）
 const SHINE_RANGE = 0.24;
@@ -60,7 +74,6 @@ const CONVEYOR_SPEED = 1.2; // 传送带条纹滚动速度（格/秒）
 const CONVEYOR_END_FADE = 0.16; // 皮带断头处条纹淡入淡出的宽度（格）
 
 const PLAYER_BODY_GEOMETRY = roundedRectGeometry(0.72, 0.72, 0.12);
-const FLOOR = new THREE.Color(FLOOR_COLOR);
 const EYE_GEOMETRY = new THREE.CircleGeometry(0.085, 20);
 const PUPIL_GEOMETRY = new THREE.CircleGeometry(0.04, 16);
 const SHINE_GEOMETRY = new THREE.PlaneGeometry(0.2, 0.62);
@@ -141,6 +154,21 @@ export class WorldRenderer {
   private conveyorBelts: THREE.Mesh[] = [];
   /** 各视框下的静态机关组（门/压力板/开关/灯/钥匙孔，随场景重建） */
   private readonly deviceGroups = new Map<string, THREE.Group>();
+  /** 各视框下的传送门组（块的四边标记 + 显式通道端点的面标记，随场景重建） */
+  private readonly portalGroups = new Map<string, THREE.Group>();
+  /** 传送门标记点（世界坐标；传送钻入/钻出动画的方向判定用，见 playTransfer） */
+  private portalMarks: Vec2[] = [];
+  /** parabox/克隆：箱内微缩渲染（观测窗内容随 sync 的目标地图状态更新） */
+  private readonly paraboxRigs = new Map<
+    string,
+    { rig: ParaboxRig; target: string; minis: Map<string, THREE.Mesh>; shinePhase: number }
+  >();
+  /** 各视框下的信号连线组（源→消费装置的地面虚点，随场景重建） */
+  private readonly signalLinkGroups = new Map<string, THREE.Group>();
+  /** 信号连线的激活动画（activeT 趋近 active ? 1 : 0；行波在渲染循环推进） */
+  private signalLinks: { rig: SignalLinkRig; source: string; activeT: number; active: boolean }[] = [];
+  /** 目标点圆环的首段颜色（微缩渲染的迷你圆环取色用），随 setFlags 重建 */
+  private flagColors = new Map<string, number>();
   /** 门的开合动画（openT 趋近 open ? 1 : 0） */
   private readonly doorRigs = new Map<string, { rig: DoorRig; openT: number; open: boolean }>();
   /** 压力板的激活动画（activeT 趋近 active ? 1 : 0） */
@@ -154,6 +182,11 @@ export class WorldRenderer {
     string,
     { rig: KeyholeRig; color: THREE.Color; activeT: number; active: boolean }
   >();
+  /** 进行中的传送钻入/钻出动画（见 playTransfer），id → 动画状态 */
+  private readonly transferAnims = new Map<
+    string,
+    { ghost: THREE.Object3D; from: Vec2; to: Vec2; dirIn: Vec2; dirOut: Vec2; t: number }
+  >();
   /** 进行中的切割动画（碎块分离 + 粒子烟雾，见 playCut） */
   private readonly cutAnims: {
     t: number;
@@ -162,10 +195,18 @@ export class WorldRenderer {
   }[] = [];
   private readonly clock = new THREE.Clock();
   private readonly frameListeners = new Set<() => void>();
+  private readonly container: HTMLElement;
+  private pixelRatioIndex: number;
+  private frameMsEma = 16;
+  private sinceAdjust = 0;
 
   constructor(container: HTMLElement) {
+    this.container = container;
     this.renderer = new THREE.WebGLRenderer({ antialias: true });
-    this.renderer.setPixelRatio(window.devicePixelRatio);
+    const cap = Math.min(window.devicePixelRatio, PIXEL_RATIO_CAP);
+    this.pixelRatioIndex = PIXEL_RATIO_STEPS.findIndex((r) => r <= cap);
+    if (this.pixelRatioIndex < 0) this.pixelRatioIndex = PIXEL_RATIO_STEPS.length - 1;
+    this.renderer.setPixelRatio(PIXEL_RATIO_STEPS[this.pixelRatioIndex]);
     container.appendChild(this.renderer.domElement);
 
     this.background = new Background(this.scene);
@@ -211,6 +252,10 @@ export class WorldRenderer {
     this.flagsGroups.clear();
     this.conveyorGroups.clear();
     this.conveyorBelts = [];
+    this.portalGroups.clear();
+    this.portalMarks = [];
+    this.signalLinkGroups.clear();
+    this.signalLinks = [];
     this.deviceGroups.clear();
     this.doorRigs.clear();
     this.plateRigs.clear();
@@ -432,7 +477,7 @@ export class WorldRenderer {
     this.scene.add(mesh);
   }
 
-  /** 移除不在保留列表中的箱子/钥匙（角色常驻不由这里移除；黑场掩护下调用）。 */
+  /** 移除不在保留列表中的箱子/钥匙/parabox（角色常驻不由这里移除；黑场掩护下调用）。 */
   removeBoxesExcept(keep: ReadonlySet<string>): void {
     for (const [id, mesh] of this.entityMeshes) {
       if (this.playerRigs.has(id) || keep.has(id)) continue;
@@ -442,6 +487,7 @@ export class WorldRenderer {
         ((obj as THREE.Mesh).material as THREE.Material | undefined)?.dispose?.();
       });
       this.entityMeshes.delete(id);
+      this.paraboxRigs.delete(id);
     }
   }
 
@@ -536,12 +582,110 @@ export class WorldRenderer {
     }
   }
 
+  /** 重建传送门视觉：不做格内造型，只有边标记——每个端点在表面与工作格之间
+   *  画一条同色光缝；一对一种颜色，颜色即传送门对的身份标识。
+   *  position 为图内坐标，按 mapId 挂到对应视框下。 */
+  setPortals(spec: {
+    ends?: { id: string; position: Vec2; direction: Direction; color: number; mapId?: string }[];
+  }): void {
+    for (const group of this.portalGroups.values()) disposeGroup(group);
+    this.portalGroups.clear();
+    this.portalMarks = [];
+    for (const end of spec.ends ?? []) {
+      const made = makePortalFace(end.color);
+      const delta = DIRECTION_DELTAS[end.direction];
+      // 局部 +x 旋转到端点的外法线方向（光缝贴在表面与工作格之间）
+      made.group.rotation.y = Math.atan2(-delta.y, delta.x);
+      made.group.position.set(end.position.x, 0, end.position.y);
+      this.deviceGroup(this.portalGroups, end.mapId).add(made.group);
+      this.portalMarks.push(this.worldPos(end.position, end.mapId));
+    }
+  }
+
+  /**
+   * 传送动画：实体在入口侧的标记点里边缩没边钻入，分身同时从出口侧的标记点
+   *  钻出并长大到原尺寸（钻进去同时钻出来），结束后原体在出口就位。
+   *  from/to 为图内坐标 + mapId（传送前后的位置）。
+   */
+  playTransfer(
+    id: string,
+    from: { position: Vec2; mapId?: string },
+    to: { position: Vec2; mapId?: string },
+  ): void {
+    const mesh = this.entityMeshes.get(id);
+    if (!mesh) return;
+    this.cancelTransfer(id);
+    const fromW = this.worldPos(from.position, from.mapId);
+    const toW = this.worldPos(to.position, to.mapId);
+    const ghost = mesh.clone();
+    ghost.scale.setScalar(0.001);
+    this.scene.add(ghost);
+    mesh.userData.target = toW;
+    this.transferAnims.set(id, {
+      ghost,
+      from: fromW,
+      to: toW,
+      dirIn: this.portalDirection(fromW, false),
+      dirOut: this.portalDirection(toW, true),
+      t: 0,
+    });
+  }
+
+  /** 最近的传送门标记点给出的钻入/钻出方向（取轴向）；没有标记点时不动。 */
+  private portalDirection(point: Vec2, outward: boolean): Vec2 {
+    let best: Vec2 | null = null;
+    let bestDist = Infinity;
+    for (const mark of this.portalMarks) {
+      const dist = (mark.x - point.x) ** 2 + (mark.y - point.y) ** 2;
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = mark;
+      }
+    }
+    if (!best) return { x: 0, y: 0 };
+    const dx = best.x - point.x;
+    const dy = best.y - point.y;
+    const axis: Vec2 =
+      Math.abs(dx) > Math.abs(dy) ? { x: Math.sign(dx), y: 0 } : { x: 0, y: Math.sign(dy) };
+    return outward ? { x: -axis.x, y: -axis.y } : axis;
+  }
+
+  /** 连续传送/场景切换：收掉进行中的动画，原体直接落到出口。 */
+  private cancelTransfer(id: string): void {
+    const anim = this.transferAnims.get(id);
+    if (!anim) return;
+    anim.ghost.removeFromParent();
+    const mesh = this.entityMeshes.get(id);
+    if (mesh) {
+      mesh.scale.setScalar(1);
+      mesh.userData.pos = { x: anim.to.x, y: anim.to.y };
+      mesh.position.set(anim.to.x, mesh.position.y, anim.to.y);
+    }
+    this.transferAnims.delete(id);
+  }
+
+  /** 重建信号绑定连线：每个信号源到其消费装置的一串地面虚点（常态暗淡，
+   *  源激活时点亮成行波流向装置；激活态由 updateDevices 的 sourcesActive 驱动）。 */
+  setSignalLinks(links: { from: Vec2; to: Vec2; source: string; mapId?: string }[]): void {
+    for (const group of this.signalLinkGroups.values()) disposeGroup(group);
+    this.signalLinkGroups.clear();
+    this.signalLinks = [];
+    for (const link of links) {
+      const rig = makeSignalLink(link.from, link.to);
+      this.deviceGroup(this.signalLinkGroups, link.mapId).add(rig.group);
+      this.signalLinks.push({ rig, source: link.source, activeT: 0, active: false });
+    }
+  }
+
   /** 重建目标点圆环：按绑定角色的颜色分段，未绑定的目标为中性色。
    *  position 为图内坐标，按 mapId 挂到对应视框下。 */
-  setFlags(flags: { position: Vec2; colors: number[]; mapId?: string }[]): void {
+  setFlags(flags: { id: string; position: Vec2; colors: number[]; mapId?: string; hidden?: boolean }[]): void {
     for (const group of this.flagsGroups.values()) disposeGroup(group);
     this.flagsGroups.clear();
+    this.flagColors.clear();
+    for (const flag of flags) this.flagColors.set(flag.id, flag.colors[0] ?? FLAG_COLOR);
     for (const flag of flags) {
+      if (flag.hidden) continue; // 只登记取色（微缩渲染用），不全尺寸绘制
       const segments = Math.max(flag.colors.length, 1);
       const seg = (Math.PI * 2) / segments;
       for (let i = 0; i < segments; i++) {
@@ -570,12 +714,80 @@ export class WorldRenderer {
     }
   }
 
-  /** 重建静态机关层（门/压力板/开关/灯/钥匙孔；位置不变、状态由 updateDevices 驱动）。 */
+  /** 重建 parabox/克隆实体：边框 + 观测窗，窗内微缩绘制目标地图（地形已随构造 baked，
+   *  窗内实体标记由 sync 动态维护）。与箱子共用实体表（sync 驱动位移、removeBoxesExcept 清理）。 */
+  setParaboxes(
+    boxes: { id: string; position: Vec2; target: string; tiles: string[]; clone?: boolean; mapId?: string }[],
+  ): void {
+    for (const box of boxes) {
+      if (this.entityMeshes.has(box.id)) continue;
+      const rig = makeParabox(box.tiles, box.clone ?? false);
+      const position = this.worldPos(box.position, box.mapId);
+      rig.group.position.set(position.x, 0, position.y);
+      rig.group.userData.pos = { x: position.x, y: position.y };
+      this.entityMeshes.set(box.id, rig.group);
+      this.paraboxRigs.set(box.id, {
+        rig,
+        target: box.target,
+        minis: new Map(),
+        shinePhase: Math.random() * SHINE_PERIOD,
+      });
+      this.scene.add(rig.group);
+    }
+  }
+
+  /** 窗内实体标记：按类型简化绘制（嵌套深度 ≥1 的代理呈现，见 docs/multiview-parabox.md §7.4；
+   *  内图中的 parabox 不再递归开窗，只是色块）。 */
+  private makeMini(entity: Entity): THREE.Mesh {
+    const flat = (geometry: THREE.BufferGeometry, color: THREE.ColorRepresentation, y: number) => {
+      const mesh = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ color }));
+      mesh.rotation.x = -Math.PI / 2;
+      mesh.position.y = y;
+      return mesh;
+    };
+    switch (entity.type) {
+      case "player":
+        return flat(new THREE.PlaneGeometry(0.55, 0.55), this.playerColors.get(entity.id) ?? PLAYER_COLORS[0], 0.042);
+      case "box":
+      case "key": {
+        const full = this.entityMeshes.get(entity.id);
+        let color: THREE.ColorRepresentation = BOX_COLOR;
+        full?.traverse((obj) => {
+          const mat = (obj as THREE.Mesh).material as THREE.MeshBasicMaterial | undefined;
+          if (mat?.isMeshBasicMaterial) color = mat.color.getHex();
+        });
+        return flat(new THREE.PlaneGeometry(0.5, 0.5), color, 0.04);
+      }
+      case "parabox":
+      case "clone":
+        return flat(new THREE.PlaneGeometry(0.6, 0.6), 0x3a4166, 0.04);
+      case "flag":
+        return flat(new THREE.RingGeometry(0.14, 0.24, 12), this.flagColors.get(entity.id) ?? FLAG_COLOR, 0.038);
+      case "door": {
+        const bar = flat(new THREE.PlaneGeometry(0.9, 0.24), 0x1d2340, 0.038);
+        if (entity.orientation.rotation % 2 === 1) bar.rotation.z = Math.PI / 2;
+        return bar;
+      }
+      case "conveyor":
+        return flat(new THREE.PlaneGeometry(0.4, 0.4), KNOB_OFF, 0.038);
+      case "plate":
+        return flat(new THREE.RingGeometry(0.12, 0.2, 12), KNOB_OFF, 0.038);
+      case "switch":
+        return flat(new THREE.PlaneGeometry(0.3, 0.3), KNOB_OFF, 0.038);
+      case "lamp":
+        return flat(new THREE.CircleGeometry(0.18, 12), KNOB_OFF, 0.038);
+      case "keyhole":
+        return flat(new THREE.CircleGeometry(0.14, 12), 0x3a4166, 0.038);
+    }
+  }
+
+  /** 重建静态机关层（门/压力板/开关/灯/钥匙孔；位置不变、状态由 updateDevices 驱动）。
+   *  门/灯带信号模式：或（any）任一源即开、与（all）全部源齐备才开，样式有区分（见 theme）。 */
   setDevices(spec: {
-    doors?: { id: string; position: Vec2; rotation?: number; mapId?: string }[];
+    doors?: { id: string; position: Vec2; rotation?: number; mode?: "any" | "all"; mapId?: string }[];
     plates?: { id: string; position: Vec2; mapId?: string }[];
     switches?: { id: string; position: Vec2; mapId?: string }[];
-    lamps?: { id: string; position: Vec2; mapId?: string }[];
+    lamps?: { id: string; position: Vec2; mode?: "any" | "all"; mapId?: string }[];
     keyholes?: { id: string; position: Vec2; shape: KeyShape; color: number; mapId?: string }[];
   }): void {
     for (const group of this.deviceGroups.values()) disposeGroup(group);
@@ -586,7 +798,7 @@ export class WorldRenderer {
     this.lampRigs.clear();
     this.keyholeRigs.clear();
     for (const door of spec.doors ?? []) {
-      const rig = makeDoor(door.rotation ?? 0);
+      const rig = makeDoor(door.rotation ?? 0, door.mode ?? "any");
       rig.group.position.set(door.position.x, 0, door.position.y);
       this.deviceGroup(this.deviceGroups, door.mapId).add(rig.group);
       this.doorRigs.set(door.id, { rig, openT: 0, open: false });
@@ -604,7 +816,7 @@ export class WorldRenderer {
       this.switchRigs.set(sw.id, { rig, on: false });
     }
     for (const lamp of spec.lamps ?? []) {
-      const rig = makeLamp();
+      const rig = makeLamp(lamp.mode ?? "any");
       rig.group.position.set(lamp.position.x, 0, lamp.position.y);
       this.deviceGroup(this.deviceGroups, lamp.mapId).add(rig.group);
       this.lampRigs.set(lamp.id, { rig, litT: 0, lit: false });
@@ -630,6 +842,8 @@ export class WorldRenderer {
       switchesActive?: ReadonlySet<string>;
       lampsLit?: ReadonlySet<string>;
       keyholesActive?: ReadonlySet<string>;
+      /** 当前激活的信号源 id（信号连线的点亮/行波） */
+      sourcesActive?: ReadonlySet<string>;
     },
     snap = false,
   ): void {
@@ -657,6 +871,10 @@ export class WorldRenderer {
     for (const [id, keyhole] of this.keyholeRigs) {
       keyhole.active = state.keyholesActive?.has(id) ?? keyhole.active;
       if (snap) keyhole.activeT = keyhole.active ? 1 : 0;
+    }
+    for (const link of this.signalLinks) {
+      link.active = state.sourcesActive?.has(link.source) ?? link.active;
+      if (snap) link.activeT = link.active ? 1 : 0;
     }
   }
 
@@ -730,6 +948,36 @@ export class WorldRenderer {
         if (dx !== 0 || dy !== 0) this.setLook(rig, dx, -dy);
       }
     }
+    // parabox 观测窗：目标地图内的实体微缩标记随状态增删/移动
+    if (this.paraboxRigs.size > 0) {
+      const byMap = new Map<string, Entity[]>();
+      for (const entity of state.entities.values()) {
+        const list = byMap.get(entity.mapId) ?? [];
+        list.push(entity);
+        byMap.set(entity.mapId, list);
+      }
+      for (const parabox of this.paraboxRigs.values()) {
+        const seen = new Set<string>();
+        for (const entity of byMap.get(parabox.target) ?? []) {
+          seen.add(entity.id);
+          let mini = parabox.minis.get(entity.id);
+          if (!mini) {
+            mini = this.makeMini(entity);
+            parabox.rig.window.add(mini);
+            parabox.minis.set(entity.id, mini);
+          }
+          mini.position.x = entity.position.x;
+          mini.position.z = entity.position.y;
+        }
+        for (const [id, mini] of [...parabox.minis]) {
+          if (seen.has(id)) continue;
+          mini.removeFromParent();
+          mini.geometry.dispose();
+          (mini.material as THREE.Material).dispose();
+          parabox.minis.delete(id);
+        }
+      }
+    }
   }
 
   /** 移动被阻挡时的视觉反馈：向挤压方向挤出（缩短/拉长/位移）再弹回。 */
@@ -787,21 +1035,52 @@ export class WorldRenderer {
 
   // ---------- 渲染循环 ----------
 
+  /** 应用当前像素比档位（setSize 让画布缓冲随之重建）。 */
+  private applyPixelRatio(): void {
+    this.renderer.setPixelRatio(PIXEL_RATIO_STEPS[this.pixelRatioIndex]);
+    this.renderer.setSize(this.container.clientWidth, this.container.clientHeight);
+  }
+
+  /** 帧耗 EMA 驱动像素比降档/回升：慢则降、富余则升，间隔受限防抖。 */
+  private adaptPixelRatio(rawDt: number): void {
+    this.frameMsEma = this.frameMsEma * 0.94 + Math.min(rawDt, 0.1) * 1000 * 0.06;
+    this.sinceAdjust += rawDt;
+    if (this.sinceAdjust < ADJUST_INTERVAL_S) return;
+    if (this.frameMsEma > FRAME_BUDGET_MS && this.pixelRatioIndex < PIXEL_RATIO_STEPS.length - 1) {
+      this.pixelRatioIndex++;
+      this.applyPixelRatio();
+      this.sinceAdjust = 0;
+      this.frameMsEma = 16;
+    } else if (
+      this.frameMsEma < FRAME_HEADROOM_MS &&
+      this.pixelRatioIndex > 0 &&
+      PIXEL_RATIO_STEPS[this.pixelRatioIndex - 1] <= Math.min(window.devicePixelRatio, PIXEL_RATIO_CAP)
+    ) {
+      this.pixelRatioIndex--;
+      this.applyPixelRatio();
+      this.sinceAdjust = 0;
+      this.frameMsEma = 16;
+    }
+  }
+
   private animate(): void {
-    const dt = Math.min(this.clock.getDelta(), 0.05);
+    const rawDt = this.clock.getDelta();
+    const dt = Math.min(rawDt, 0.05);
     const now = this.clock.elapsedTime;
     const canvas = this.renderer.domElement;
     const w = canvas.width / this.renderer.getPixelRatio();
     const h = canvas.height / this.renderer.getPixelRatio();
+    this.adaptPixelRatio(rawDt);
 
     // 镜头：追踪矩形平滑就位，逐视口渲染
     this.rig.update(dt, w, h);
     const view = this.rig.viewRect(w, h);
     this.blackout.tick(dt, view);
-    this.background.tick(now, view);
+    this.background.tick(now, view, canvas.height);
     this.effects.tick(dt);
 
     for (const [id, root] of this.entityMeshes) {
+      if (this.transferAnims.has(id)) continue; // 传送动画接管位置与缩放
       const pos = root.userData.pos as { x: number; y: number };
       const target = root.userData.target as { x: number; y: number } | undefined;
       let vx = 0;
@@ -943,6 +1222,47 @@ export class WorldRenderer {
       (stripe.material as THREE.MeshBasicMaterial).opacity = Math.max(0, Math.min(1, alpha));
     }
 
+    // 克隆的镜像反光条：缓慢扫过观测窗
+    for (const parabox of this.paraboxRigs.values()) {
+      const shine = parabox.rig.shine;
+      if (!shine) continue;
+      const phase = ((now + parabox.shinePhase) % SHINE_PERIOD) / SHINE_PERIOD;
+      shine.position.x = -0.26 + phase * 0.52;
+    }
+
+    // 传送钻入/钻出：原体在入口标记点缩没，分身同时从出口标记点长出（见 playTransfer）
+    for (const [id, anim] of [...this.transferAnims]) {
+      anim.t += dt / TRANSFER_DURATION;
+      const k = Math.min(anim.t, 1);
+      const ease = k * k * (3 - 2 * k);
+      const mesh = this.entityMeshes.get(id);
+      if (!mesh) {
+        anim.ghost.removeFromParent();
+        this.transferAnims.delete(id);
+        continue;
+      }
+      // 层叠高度（y）保持原值：角色在黑场之上、机关在地板之上，补间只写 x/z
+      mesh.position.set(
+        anim.from.x + anim.dirIn.x * TRANSFER_SINK * ease,
+        mesh.position.y,
+        anim.from.y + anim.dirIn.y * TRANSFER_SINK * ease,
+      );
+      mesh.scale.setScalar(Math.max(1 - ease, 0.001));
+      anim.ghost.position.set(
+        anim.to.x - anim.dirOut.x * TRANSFER_SINK * (1 - ease),
+        anim.ghost.position.y,
+        anim.to.y - anim.dirOut.y * TRANSFER_SINK * (1 - ease),
+      );
+      anim.ghost.scale.setScalar(Math.max(ease, 0.001));
+      if (anim.t >= 1) {
+        anim.ghost.removeFromParent();
+        mesh.scale.setScalar(1);
+        mesh.userData.pos = { x: anim.to.x, y: anim.to.y };
+        mesh.position.set(anim.to.x, mesh.position.y, anim.to.y);
+        this.transferAnims.delete(id);
+      }
+    }
+
     // 机关状态动画：开合/激活参数指数趋近目标，材质随参数插值
     const deviceEase = 1 - Math.exp(-10 * dt);
     for (const door of this.doorRigs.values()) {
@@ -966,8 +1286,18 @@ export class WorldRenderer {
     }
     for (const keyhole of this.keyholeRigs.values()) {
       keyhole.activeT += ((keyhole.active ? 1 : 0) - keyhole.activeT) * deviceEase;
-      keyhole.rig.fillMat.color.copy(FLOOR).lerp(keyhole.color, keyhole.activeT);
+      keyhole.rig.fillMat.color.copy(KEYHOLE_HOLE).lerp(keyhole.color, keyhole.activeT);
       keyhole.rig.glowMat.opacity = keyhole.activeT * 0.35;
+    }
+    // 信号连线：常态暗淡；源激活时点亮，行波沿连线流向消费装置
+    for (const link of this.signalLinks) {
+      link.activeT += ((link.active ? 1 : 0) - link.activeT) * deviceEase;
+      for (const dot of link.rig.dots) {
+        const frac = dot.userData.frac as number;
+        const wave = Math.max(0, Math.sin((frac - now * 0.6) * Math.PI * 2)) ** 2;
+        (dot.material as THREE.MeshBasicMaterial).opacity =
+          0.1 + link.activeT * (0.15 + 0.55 * wave);
+      }
     }
 
     // 切割动画：碎块分离加速淡出，烟雾四散

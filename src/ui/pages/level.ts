@@ -1,4 +1,4 @@
-import { applyOrientation, sameCell } from "../../core/direction";
+import { applyOrientation, DIRECTION_BY_NAME, sameCell } from "../../core/direction";
 import { Direction } from "../../core/direction";
 import type { Vec2 } from "../../core/direction";
 import type { LevelData } from "../../core/level";
@@ -8,7 +8,7 @@ import { activeSignalSources, litLamps, openDoors } from "../../core/signals";
 import { boundsOfTiles, solidCellsOfTiles } from "../tiles";
 import type { Rect } from "../../renderer/geometry";
 import type { TerrainSpec } from "../../renderer/map-view";
-import { KEY_COLORS, KEY_SHAPES, makeTerrain, PLAYER_COLORS } from "../../renderer/theme";
+import { KEY_COLORS, KEY_SHAPES, makeTerrain, PLAYER_COLORS, PORTAL_COLORS } from "../../renderer/theme";
 import type { KeyShape } from "../../renderer/theme";
 import type { CharacterSpec } from "../character";
 import { Page, kbd } from "../page";
@@ -157,6 +157,10 @@ export class LevelPage extends Page {
 
   /** 黑场盖满后换入关卡岛：实体换为关卡实体，传送带按出口定向，目标圆环按绑定角色分段。 */
   onSwapIn(stage: Stage): void {
+    // 单视图时代只全尺寸绘制第一张地图；其余地图（parabox 目标空间等）的内容
+    // 由箱内微缩渲染呈现（多视图平铺落地前，见 docs/multiview-parabox.md）
+    const mainMap = this.level.maps[0].id;
+    const onMain = <T extends { mapId: string }>(entity: T) => entity.mapId === mainMap;
     const entities = [...this.state.entities.values()];
     // 箱子配色：紧接角色之后从配色表取，箱子与其目标圆环同色以区分归属
     const playerCount = entities.filter((e) => e.type === "player").length;
@@ -170,19 +174,22 @@ export class LevelPage extends Page {
     }
     stage.world.setBoxes(
       entities
-        .filter((e) => e.type === "box")
+        .filter((e) => e.type === "box" && onMain(e))
         .map((e) => ({ id: e.id, position: e.position, color: boxColors.get(e.id), mapId: e.mapId })),
     );
     stage.world.setConveyors(
       entities
         .filter(isConveyor)
+        .filter(onMain)
         .map((e) => ({ position: e.position, entrance: e.entrance, exit: e.exit, mapId: e.mapId })),
     );
     const flags = entities.filter((entity) => entity.type === "flag");
     stage.world.setFlags(
       flags.map((flag) => ({
+        id: flag.id,
         position: flag.position,
         mapId: flag.mapId,
+        hidden: !onMain(flag),
         colors: this.level.conditions
           .filter((c) => c.type === "match" && c.flag === flag.id)
           .map((c) => boxColors.get(c.player) ?? stage.charColor(c.player)),
@@ -192,7 +199,7 @@ export class LevelPage extends Page {
     const keyStyles = this.keyStyles();
     stage.world.setKeys(
       entities
-        .filter((e) => e.type === "key")
+        .filter((e) => e.type === "key" && onMain(e))
         .map((e) => ({
           id: e.id,
           position: e.position,
@@ -201,21 +208,46 @@ export class LevelPage extends Page {
           color: keyStyles.get(e.id)!.color,
         })),
     );
+    // parabox/克隆：箱内微缩渲染目标地图（窗内实体标记由 sync 维护）
+    stage.world.setParaboxes(
+      entities
+        .filter((e) => e.type === "parabox" || e.type === "clone")
+        .map((e) => ({
+          id: e.id,
+          position: e.position,
+          mapId: e.mapId,
+          target: e.target,
+          tiles: this.level.maps.find((m) => m.id === e.target)?.tiles ?? [],
+          clone: e.type === "clone",
+        })),
+    );
     stage.world.setDevices({
       doors: entities
-        .filter((e) => e.type === "door")
-        .map((e) => ({ id: e.id, position: e.position, rotation: e.orientation.rotation, mapId: e.mapId })),
+        .filter((e) => e.type === "door" && onMain(e))
+        .map((e) => ({
+          id: e.id,
+          position: e.position,
+          rotation: e.orientation.rotation,
+          mode: e.type === "door" ? e.signalMode : undefined,
+          mapId: e.mapId,
+        })),
       plates: entities
-        .filter((e) => e.type === "plate")
+        .filter((e) => e.type === "plate" && onMain(e))
         .map((e) => ({ id: e.id, position: e.position, mapId: e.mapId })),
       switches: entities
-        .filter((e) => e.type === "switch")
+        .filter((e) => e.type === "switch" && onMain(e))
         .map((e) => ({ id: e.id, position: e.position, mapId: e.mapId })),
       lamps: entities
-        .filter((e) => e.type === "lamp")
-        .map((e) => ({ id: e.id, position: e.position, mapId: e.mapId })),
+        .filter((e) => e.type === "lamp" && onMain(e))
+        .map((e) => ({
+          id: e.id,
+          position: e.position,
+          mode: e.type === "lamp" ? e.signalMode : undefined,
+          mapId: e.mapId,
+        })),
       keyholes: entities
         .filter((e) => e.type === "keyhole")
+        .filter(onMain)
         .map((e) => ({
           id: e.id,
           position: e.position,
@@ -224,6 +256,21 @@ export class LevelPage extends Page {
           color: keyStyles.get(e.key)!.color,
         })),
     });
+    stage.world.setPortals(this.portalSpec());
+    // 信号绑定连线：每个门/灯的每个信号源到装置的一串地面虚点
+    stage.world.setSignalLinks(
+      entities
+        .filter((e) => e.type === "door" || e.type === "lamp")
+        .filter(onMain)
+        .flatMap((e) =>
+          e.signals.flatMap((source) => {
+            const from = entities.find((s) => s.id === source);
+            return from && onMain(from)
+              ? [{ from: from.position, to: e.position, source, mapId: e.mapId }]
+              : [];
+          }),
+        ),
+    );
     // 机关开合/激活与实体可见性在黑场掩护下立即就位
     this.applyDeviceState(this.state, true);
     // HUD 随揭示就位（黑场掩护下淡入，不等角色进场走完——否则揭示后长时间没有关卡名）
@@ -245,6 +292,24 @@ export class LevelPage extends Page {
     return styles;
   }
 
+  /** 传送门视觉数据：一对一种颜色，两端各画一条面标记。 */
+  private portalSpec() {
+    const ends: { id: string; position: Vec2; direction: Direction; color: number; mapId?: string }[] = [];
+    this.level.portalPairs.forEach((pair, index) => {
+      const color = PORTAL_COLORS[index % PORTAL_COLORS.length];
+      for (const end of [pair.a, pair.b]) {
+        ends.push({
+          id: pair.id,
+          position: end.position,
+          direction: DIRECTION_BY_NAME[end.direction],
+          color,
+          mapId: end.mapId,
+        });
+      }
+    });
+    return { ends };
+  }
+
   /** 机关的开合/激活状态 + 实体可见性（被切/被吃掉的隐藏，状态恢复时重新可见）。 */
   private applyDeviceState(state: GameState, snap = false): void {
     const sources = activeSignalSources(state);
@@ -258,14 +323,26 @@ export class LevelPage extends Page {
         keyholesActive: new Set(
           statics.filter((e) => e.type === "keyhole" && state.keyholeActive(e.id)).map((e) => e.id),
         ),
+        sourcesActive: sources,
       },
       snap,
     );
     for (const object of this.level.objects) {
-      if (object.type !== "player" && object.type !== "box" && object.type !== "key") continue;
+      if (
+        object.type !== "player" &&
+        object.type !== "box" &&
+        object.type !== "key" &&
+        object.type !== "parabox" &&
+        object.type !== "clone"
+      )
+        continue;
+      const entity = state.entities.get(object.id);
+      // 被切/被吃掉的隐藏；进入其它地图（parabox 内部等）的实体只出现在箱内微缩渲染里
       this.stage.world.setEntityVisible(
         object.id,
-        state.entities.has(object.id) && !state.isKeyLatched(object.id),
+        entity !== undefined &&
+          !state.isKeyLatched(object.id) &&
+          entity.mapId === this.level.maps[0].id,
       );
     }
   }
@@ -275,6 +352,26 @@ export class LevelPage extends Page {
     let order = 0;
     for (const id of before.entities.keys()) {
       if (!after.entities.has(id)) this.stage.world.playCut(id, order++ * 0.06);
+    }
+  }
+
+  /** 传送（传送门/容器进出）：两帧间位置跳变超过一格或跨图的实体播钻入/钻出动画。
+   *  普通移动/传送带每帧至多走一格，跳变只会来自传送。 */
+  private playTransfers(before: GameState, after: GameState): void {
+    for (const entity of after.entities.values()) {
+      const prev = before.entities.get(entity.id);
+      if (!prev) continue;
+      const jump = Math.max(
+        Math.abs(entity.position.x - prev.position.x),
+        Math.abs(entity.position.y - prev.position.y),
+      );
+      if (prev.mapId !== entity.mapId || jump >= 2) {
+        this.stage.world.playTransfer(
+          entity.id,
+          { position: prev.position, mapId: prev.mapId },
+          { position: entity.position, mapId: entity.mapId },
+        );
+      }
     }
   }
 
@@ -345,10 +442,6 @@ export class LevelPage extends Page {
       this.proceedAfterClear();
       return;
     }
-    if (event.key === "Escape") {
-      this.exit();
-      return;
-    }
     const keymap = loadSettings().keymap;
     const key = event.key.toLowerCase();
     const is = (action: KeyAction): boolean => key === keymap[action].toLowerCase();
@@ -405,7 +498,9 @@ export class LevelPage extends Page {
     this.playing = true;
     states.forEach((state, index) => {
       this.later(() => {
-        this.playCuts(index === 0 ? previous : states[index - 1], state);
+        const before = index === 0 ? previous : states[index - 1];
+        this.playCuts(before, state);
+        this.playTransfers(before, state);
         this.state = state;
         this.stage.world.sync(state);
         this.stage.syncCharPositions(this.playerPositions());

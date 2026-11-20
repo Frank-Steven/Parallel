@@ -40,7 +40,7 @@
 | `objects`    | 数组 | 必填；每项是一个关卡对象             |
 | `conditions` | 数组 | 必填；可为空数组；每项是一条通关条件 |
 
-`LevelData.portalUnits` 是 `parseLevel` 从 `portal`/`portalUnit` 展开出的运行时字段，不写在 JSON 里。
+`LevelData.portalPairs` 是 `parseLevel` 从 `portal` 归一化出的运行时字段（地图已填好、表面唯一性已校验），不写在 JSON 里。
 
 一个最小的可通关关卡：
 
@@ -83,10 +83,10 @@
 
 | 字段          | 类型   | 说明                                                                    |
 | ------------- | ------ | ----------------------------------------------------------------------- |
-| `id`          | 字符串 | 必填且非空；所有对象（包括 `portalUnit`）的 id 必须唯一                 |
+| `id`          | 字符串 | 必填且非空；所有对象（包括 `portal`）的 id 必须唯一                     |
 | `type`        | 字符串 | 必填；取值见下方类型表                                                  |
-| `position`    | 对象   | `{ "x": number, "y": number }`；除 `portalUnit` 外必填                  |
-| `map`         | 字符串 | 可选；对象所在的地图 id，缺省为 `maps[0].id`。也可以引用运行时 Oracle 地图 `oracle:<源地图id>:<epsilon\|infinity>`，把物体直接配置进神谕空间。`portalUnit` 没有这个字段 |
+| `position`    | 对象   | `{ "x": number, "y": number }`；除 `portal` 外必填                      |
+| `map`         | 字符串 | 可选；对象所在的地图 id，缺省为 `maps[0].id`。也可以引用运行时 Oracle 地图 `oracle:<源地图id>:<epsilon\|infinity>`，把物体直接配置进神谕空间。`portal` 没有这个字段 |
 | `orientation` | 对象   | 可选；`{ "rotation": number, "mirrored": boolean }`，缺省不旋转不镜像   |
 
 `position` 的坐标是数字，当前不校验整数。只有 `player`、`box`、`key`、`parabox`、`clone` 的初始位置会检查是否在地图内、是否在墙上；其它静态装置的初始位置不做这项检查。
@@ -103,8 +103,7 @@
 | `conveyor`   | `entrance`、`exit`      | 必填，取值是方向名；分别指入口和出口所在的那一侧      |
 | `door`       | `signals`、`signalMode` | `signals` 必填且非空；开合由信号推导，不写在数据里    |
 | `lamp`       | `signals`、`signalMode` | 与门相同，亮灭由信号推导                              |
-| `portal`     | `pair` 或 `routes`      | 传送门块的简写，二选一；解析时展开成单向通道          |
-| `portalUnit` | `from`、`to`            | 显式单向通道；不占格，没有顶层 `position`/`map`       |
+| `portal`     | `a`、`b`                | 一对双向传送门；不占格，没有顶层 `position`/`map`     |
 | `plate`      | 无                      | 压力板；被角色或物体压住时输出激活信号                |
 | `switch`     | 无                      | 开关；激活态是运行时的锁存状态，不写在数据里          |
 | `keyhole`    | `key`                   | 配对钥匙的 id；一把钥匙最多被一个钥匙孔引用           |
@@ -114,46 +113,28 @@
 
 ### 传送门
 
-传送门不占格，也不会变成实体。它有两种写法：`portal` 是按格书写的简写，`portalUnit` 是通道本体。
-
-`portal` 的 `position` 是传送门块所在的格，`pair` 指向另一个传送门块，四个面分别对穿到对方的反 face。也可以改用 `routes` 逐面指定出口：
+传送门不占格，也不会变成实体。一个 `portal` 对象就是**一对双向传送门**：`a`、`b` 两个端点各是一个表面，从任一表面进去，从另一个表面出来。每一对在画面上染一种颜色（按声明顺序从配色表取），颜色即传送门对的身份标识。
 
 ```jsonc
-// 一对直线对穿的传送门块
-{ "type": "portal", "id": "p1", "position": { "x": 2, "y": 2 }, "pair": "p2" }
-{ "type": "portal", "id": "p2", "position": { "x": 6, "y": 2 }, "pair": "p1" }
-
-// 只指定部分面，且出口可以拐弯
 {
   "type": "portal",
   "id": "p1",
-  "position": { "x": 2, "y": 2 },
-  "routes": { "west": { "block": "p2", "face": "north" } }
+  "a": { "position": { "x": 2, "y": 2 }, "direction": "west" },
+  "b": { "position": { "x": 6, "y": 2 }, "direction": "north" }
 }
 ```
 
-`portalUnit` 自己写两个端点：
+| 端点字段    | 类型   | 说明                                                     |
+| ----------- | ------ | -------------------------------------------------------- |
+| `mapId`     | 字符串 | 可选；端点所在地图，缺省为第一张地图；会校验地图存在     |
+| `position`  | 对象   | 表面附着的格；通常是一堵墙，但当前允许是空地             |
+| `direction` | 字符串 | 这一面的外法线，指向相邻的空地                           |
 
-```jsonc
-{
-  "type": "portalUnit",
-  "id": "u1",
-  "from": { "position": { "x": 2, "y": 2 }, "direction": "west" },
-  "to": { "position": { "x": 6, "y": 2 }, "direction": "north" },
-}
-```
+端点的**工作格**是 `position` 沿 `direction` 的相邻格。进入发生在工作格朝表面走的时候；出来后落在配对端点的工作格上，方向是配对端点的外法线。
 
-| 端点字段    | 类型   | 说明                                                                                         |
-| ----------- | ------ | -------------------------------------------------------------------------------------------- |
-| `mapId`     | 字符串 | 可选；端点所在地图。`portal` 缺省为所属块的地图；`portalUnit` 没有自身地图，缺省为第一张地图 |
-| `position`  | 对象   | 表面附着的格；通常是一堵墙，但当前允许是空地                                                 |
-| `direction` | 字符串 | 这一面的外法线，指向相邻的空地                                                               |
+一个表面（地图 + 格 + 法线方向）最多属于一对传送门——同一对的两端也不能是同一表面，加载期会拒绝。归一化后的传送门对放进 `LevelData.portalPairs`，再由 `GameRules` 建成静态的 `pairs` 表与「表面 → 配对端点」的双向索引。
 
-端点的**工作格**是 `position` 沿 `direction` 的相邻格。进入发生在工作格朝表面走的时候；出来后落在出口端点的工作格上，方向是出口的外法线。
-
-`portal` 展开出的通道 id 形如 `p1:west`；显式 `portalUnit` 的 id 由作者指定。两者都放进 `LevelData.portalUnits`，再由 `GameRules` 建成静态的 `units` 表。
-
-传送门的几何校验尚未实现 [todo]：表面是否在墙上的约定、工作格是否在图内且非墙、同一表面的入口是否唯一、跨图策略、`portalUnit.mapId` 是否存在、`from`/`to` 是否同一表面，目前都不会让加载失败。
+传送门的其余几何校验尚未实现 [todo]：表面是否在墙上的约定、工作格是否在图内且非墙、跨图策略，目前都不会让加载失败。
 
 ### 信号绑定
 
@@ -209,7 +190,7 @@
 
 `parabox` 的 `target` 必须是 `maps` 里已存在的地图（不能指向运行时 Oracle map）；每张地图至多有一个真 parabox 作为父箱。`clone` 的 `of` 必须指向 `parabox`，`target` 从父箱继承，不写在 JSON 里。父箱可以在自己的 target map 里（自指），这由运行时的位置关系推导。
 
-运行时的 Oracle map 不写在 `maps` 里；对象的 `map` 可以按 `oracle:<源地图id>:<kind>` 引用它（解析时校验源地图存在），显式 `portalUnit` 的 `mapId` 目前也可以指向它，但这项引用不做校验。
+运行时的 Oracle map 不写在 `maps` 里；对象的 `map` 可以按 `oracle:<源地图id>:<kind>` 引用它（解析时校验源地图存在），传送门端点的 `mapId` 也可以指向它（同样校验存在）。
 
 ## 通关条件
 
@@ -234,8 +215,7 @@
 - 对象不是对象；`id`/`type` 为空；对象 id 重复；`type` 未知；`map` 引用了不存在的地图（含不存在的 Oracle 引用）。
 - `position` 不是 `{ x, y }`；方向名不是 `north`/`south`/`east`/`west`；`map`/`mapId` 为空字符串；`orientation` 不是对象，或 `rotation` 不是数字、`mirrored` 不是布尔值。
 - `conveyor` 缺少入口或出口；`door`/`lamp` 的 `signals` 为空或不是非空字符串数组；`signalMode` 不是 `"any"`/`"all"`。
-- `portal` 同时给出或同时缺少 `pair` 与 `routes`；`routes` 为空、键不是方向名、出口不是 `{ block, face }`；`pair`/`routes` 指向的不是已存在的传送门块。
-- `portalUnit` 的 `from`/`to` 不是端点对象；展开出的通道 id 与显式 id 撞名。
+- `portal` 的 `a`/`b` 不是端点对象；端点引用了不存在的地图；一个表面被多对传送门（或同一对的两端）占用。
 - `keyhole` 的 `key` 不是已存在的钥匙；同一把钥匙被多个钥匙孔引用。
 - `parabox` 缺少 `target`，或 `target` 不是已存在的地图；同一张地图有多个父箱。
 - `clone` 的 `of` 不是 `parabox`；`clone` 写了 `target`。
@@ -247,14 +227,12 @@
 以下情况当前不会让加载失败：
 
 - 地图 id 重复。
-- 静态装置（`flag`、`conveyor`、`door`、`plate`、`switch`、`keyhole`、`lamp`、`portal`）的初始位置越界或在墙上。
+- 静态装置（`flag`、`conveyor`、`door`、`plate`、`switch`、`keyhole`、`lamp`）的初始位置越界或在墙上。
 - 两个对象的初始位置重叠。
 - `position` 的坐标不是整数。
 - 字符画里出现 `W`/`.` 之外的字符。
 - `orientation.rotation` 超出 0–3（运行时取模）。
-- 传送门几何：表面是否在墙上、工作格是否越界或在墙上、同一表面的入口是否唯一、跨图策略。
-- 显式 `portalUnit` 的 `mapId` 是否存在，包括运行时 Oracle map。
-- `portalUnit` 的 `from`/`to` 是否是同一表面。
+- 传送门几何：表面是否在墙上、工作格是否越界或在墙上、跨图策略。
 - 除了 `match` 之外的扩展通关条件。
 
 ## 相关文档

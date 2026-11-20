@@ -38,10 +38,10 @@ describe("闸门只约束 via parabox", () => {
         },
         { type: "player", id: "B", map: "m", position: { x: 1, y: 3 } },
         {
-          type: "portalUnit",
+          type: "portal",
           id: "u",
-          from: { mapId: "m", position: { x: 2, y: 3 }, direction: "west" },
-          to: { mapId: "t", position: { x: 0, y: 2 }, direction: "east" },
+          a: { mapId: "m", position: { x: 2, y: 3 }, direction: "west" },
+          b: { mapId: "t", position: { x: 0, y: 2 }, direction: "east" },
         },
       ],
     );
@@ -72,10 +72,10 @@ describe("闸门只约束 via parabox", () => {
         },
         { type: "player", id: "B", map: "t", position: { x: 1, y: 3 } },
         {
-          type: "portalUnit",
+          type: "portal",
           id: "u",
-          from: { mapId: "t", position: { x: 2, y: 3 }, direction: "west" },
-          to: { mapId: "m", position: { x: 6, y: 3 }, direction: "east" },
+          a: { mapId: "t", position: { x: 2, y: 3 }, direction: "west" },
+          b: { mapId: "m", position: { x: 6, y: 3 }, direction: "east" },
         },
       ],
     );
@@ -104,11 +104,11 @@ describe("闸门只约束 via parabox", () => {
         },
         { type: "player", id: "B", map: "m", position: { x: 1, y: 3 } },
         {
-          type: "portalUnit",
+          type: "portal",
           id: "u",
-          from: { mapId: "m", position: { x: 2, y: 3 }, direction: "west" },
+          a: { mapId: "m", position: { x: 2, y: 3 }, direction: "west" },
           // 落点 (4,2) 正是 p 本轮被推到的新格
-          to: { mapId: "m", position: { x: 3, y: 2 }, direction: "east" },
+          b: { mapId: "m", position: { x: 3, y: 2 }, direction: "east" },
         },
       ],
     );
@@ -138,10 +138,10 @@ describe("传送门与自指", () => {
           target: "t",
         },
         {
-          type: "portalUnit",
+          type: "portal",
           id: "u",
-          from: { mapId: "m", position: { x: 3, y: 2 }, direction: "west" },
-          to: { mapId: "t", position: { x: 0, y: 2 }, direction: "east" },
+          a: { mapId: "m", position: { x: 3, y: 2 }, direction: "west" },
+          b: { mapId: "t", position: { x: 0, y: 2 }, direction: "east" },
         },
       ],
     );
@@ -167,10 +167,10 @@ describe("传送门与自指", () => {
           target: "t",
         },
         {
-          type: "portalUnit",
+          type: "portal",
           id: "u",
-          from: { mapId: "t", position: { x: 3, y: 2 }, direction: "west" },
-          to: { mapId: "t", position: { x: 6, y: 2 }, direction: "east" },
+          a: { mapId: "t", position: { x: 3, y: 2 }, direction: "west" },
+          b: { mapId: "t", position: { x: 6, y: 2 }, direction: "east" },
         },
       ],
     );
@@ -199,10 +199,10 @@ describe("传送门与自指", () => {
           target: "t",
         },
         {
-          type: "portalUnit",
+          type: "portal",
           id: "u",
-          from: { mapId: "t", position: { x: 3, y: 2 }, direction: "west" },
-          to: { mapId: "m", position: { x: 6, y: 2 }, direction: "east" },
+          a: { mapId: "t", position: { x: 3, y: 2 }, direction: "west" },
+          b: { mapId: "m", position: { x: 6, y: 2 }, direction: "east" },
         },
       ],
     );
@@ -233,10 +233,10 @@ describe("传送门落点上的容器", () => {
           target: "t",
         },
         {
-          type: "portalUnit",
+          type: "portal",
           id: "u",
-          from: { mapId: "m", position: { x: 2, y: 3 }, direction: "west" },
-          to: { mapId: "m", position: { x: 6, y: 3 }, direction: "east" },
+          a: { mapId: "m", position: { x: 2, y: 3 }, direction: "west" },
+          b: { mapId: "m", position: { x: 6, y: 3 }, direction: "east" },
         },
       ],
     );
@@ -266,10 +266,10 @@ describe("传送门落点上的容器", () => {
         },
         { type: "clone", id: "c", of: "p", map: "m", position: { x: 7, y: 3 } },
         {
-          type: "portalUnit",
+          type: "portal",
           id: "u",
-          from: { mapId: "m", position: { x: 2, y: 3 }, direction: "west" },
-          to: { mapId: "m", position: { x: 6, y: 3 }, direction: "east" },
+          a: { mapId: "m", position: { x: 2, y: 3 }, direction: "west" },
+          b: { mapId: "m", position: { x: 6, y: 3 }, direction: "east" },
         },
       ],
     );
@@ -309,10 +309,10 @@ describe("传送门连接容器内部", () => {
         },
         { type: "player", id: "B", map: "t1", position: { x: 1, y: 3 } },
         {
-          type: "portalUnit",
+          type: "portal",
           id: "u",
-          from: { mapId: "t1", position: { x: 2, y: 3 }, direction: "west" },
-          to: { mapId: "t2", position: { x: 6, y: 3 }, direction: "east" },
+          a: { mapId: "t1", position: { x: 2, y: 3 }, direction: "west" },
+          b: { mapId: "t2", position: { x: 6, y: 3 }, direction: "east" },
         },
       ],
     );
@@ -332,16 +332,16 @@ describe("传送门连接容器内部", () => {
         { type: "player", id: "A", map: "m", position: { x: 1, y: 1 } },
         { type: "player", id: "B", map: "m", position: { x: 1, y: 3 } },
         {
-          type: "portalUnit",
+          type: "portal",
           id: "u1",
-          from: { mapId: "m", position: { x: 2, y: 1 }, direction: "west" },
-          to: { mapId: "m", position: { x: 5, y: 2 }, direction: "east" },
+          a: { mapId: "m", position: { x: 2, y: 1 }, direction: "west" },
+          b: { mapId: "m", position: { x: 5, y: 2 }, direction: "east" },
         },
         {
-          type: "portalUnit",
+          type: "portal",
           id: "u2",
-          from: { mapId: "m", position: { x: 2, y: 3 }, direction: "west" },
-          to: { mapId: "m", position: { x: 5, y: 2 }, direction: "east" },
+          a: { mapId: "m", position: { x: 2, y: 3 }, direction: "west" },
+          b: { mapId: "m", position: { x: 7, y: 2 }, direction: "west" },
         },
       ],
     );
@@ -380,10 +380,10 @@ describe("传送门与切割", () => {
         },
         { type: "player", id: "B", map: "m", position: { x: 4, y: 3 } },
         {
-          type: "portalUnit",
+          type: "portal",
           id: "u",
-          from: { mapId: "m", position: { x: 3, y: 3 }, direction: "east" },
-          to: { mapId: "t", position: { x: 1, y: 2 }, direction: "east" },
+          a: { mapId: "m", position: { x: 3, y: 3 }, direction: "east" },
+          b: { mapId: "t", position: { x: 1, y: 2 }, direction: "east" },
         },
       ],
     );

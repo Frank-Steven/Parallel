@@ -337,12 +337,12 @@ function walkChain(
       mapId: entity.mapId,
       position: step(entity.position, heading),
     };
-    const unit = state.rules.unitEntering(target, heading);
-    if (unit) {
-      const exitDirection = DIRECTION_BY_NAME[unit.to.direction];
+    const exit = state.rules.portalExit(target, heading);
+    if (exit) {
+      const exitDirection = DIRECTION_BY_NAME[exit.direction];
       const landing: Cell = {
-        mapId: unit.to.mapId,
-        position: step(unit.to.position, exitDirection),
+        mapId: exit.mapId,
+        position: step(exit.position, exitDirection),
       };
       if (conveyorEntry(state, landing, exitDirection) === "blocked") break;
 

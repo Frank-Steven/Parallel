@@ -30,8 +30,8 @@ const DIVIDER: Rect = { minX: 6, minY: 1, maxX: 6, maxY: 9 };
 const BACK_RECT: Rect = { minX: 2, minY: 8, maxX: 4, maxY: 8 };
 const chapterRect = (index: number): Rect => ({ minX: 2, minY: 2 + index, maxX: 4, maxY: 2 + index });
 
-/** 关卡网格：2 列 × 3 行（每章最多 6 关），块宽 3，左右各空一格 */
-const GRID_RECTS: Rect[] = [0, 1, 2].flatMap((row) =>
+/** 关卡网格：2 列 × 4 行（每章最多 8 关），块宽 3，左右各空一格 */
+const GRID_RECTS: Rect[] = [0, 1, 2, 3].flatMap((row) =>
   [8, 12].map((x) => ({ minX: x, minY: 3 + row, maxX: x + 2, maxY: 3 + row })),
 );
 
@@ -277,8 +277,8 @@ export class LevelSelectPage extends Page {
   onKey(event: KeyboardEvent): void {
     const key = event.key.toLowerCase();
     const km = this.settings.keymap;
-    // Escape 始终是返回（如同方向键始终是移动备选）
-    if (event.key === "Escape" || key === km.back.toLowerCase()) {
+    // 返回只用键位定义中的绑定键（备选键只有方向键，见 page.kbNavigate）
+    if (key === km.back.toLowerCase()) {
       this.backButton.click();
       return;
     }

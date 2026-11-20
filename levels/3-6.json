@@ -16,26 +16,24 @@
     }
   ],
   "objects": [
-    { "type": "player", "id": "A", "position": { "x": 2, "y": 4 } },
-    { "type": "player", "id": "B", "position": { "x": 1, "y": 6 } },
-    { "type": "switch", "id": "s1", "position": { "x": 2, "y": 2 } },
-    { "type": "key", "id": "k1", "position": { "x": 3, "y": 5 } },
-    { "type": "keyhole", "id": "h1", "position": { "x": 1, "y": 5 }, "key": "k1" },
-    { "type": "box", "id": "O1", "position": { "x": 3, "y": 3 } },
-    { "type": "plate", "id": "p1", "position": { "x": 3, "y": 7 } },
+    { "type": "player", "id": "A", "position": { "x": 3, "y": 5 } },
+    { "type": "player", "id": "B", "position": { "x": 1, "y": 4 } },
+    { "type": "key", "id": "k1", "position": { "x": 3, "y": 2 } },
+    { "type": "keyhole", "id": "h1", "position": { "x": 1, "y": 2 }, "key": "k1" },
+    { "type": "key", "id": "k2", "position": { "x": 2, "y": 3 } },
+    { "type": "keyhole", "id": "h2", "position": { "x": 2, "y": 1 }, "key": "k2" },
     {
       "type": "door",
       "id": "d1",
       "position": { "x": 5, "y": 2 },
-      "signals": ["s1", "h1"],
-      "signalMode": "all",
+      "signals": ["h1"],
       "orientation": { "rotation": 1 }
     },
     {
       "type": "door",
       "id": "d2",
       "position": { "x": 5, "y": 6 },
-      "signals": ["p1"],
+      "signals": ["h2"],
       "orientation": { "rotation": 1 }
     },
     { "type": "flag", "id": "a", "position": { "x": 8, "y": 2 } },

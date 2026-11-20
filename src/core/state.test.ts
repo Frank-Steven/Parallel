@@ -10,7 +10,6 @@ import { isStaticEntity, isSwitch } from "./entity";
 import type { Entity } from "./entity";
 import { blocksCell } from "./queries";
 import type {
-  LevelData,
   MapData,
   OrientationSpec,
   SignalMode,
@@ -74,7 +73,7 @@ function make(
   const rules = new GameRules({
     maps: new Map([["1", mapOf("1", tiles)]]),
     conditions,
-    units: new Map(),
+    pairs: new Map(),
     staticEntities,
     order,
   });
@@ -407,7 +406,7 @@ describe("fromLevel", () => {
         },
       ],
       conditions: [{ type: "match", player: "A", flag: "f" }],
-      portalUnits: [],
+      portalPairs: [],
     });
 
     expect([...state.entities.keys()]).toEqual(["A", "c", "f", "d"]);
@@ -429,11 +428,15 @@ describe("fromLevel", () => {
       maps: [mapOf("1", ["WWWWW", "W...W", "WWWWW"])],
       objects: [
         { type: "player", id: "A", position: { x: 1, y: 1 } },
-        { type: "portal", id: "p1", position: { x: 2, y: 1 }, pair: "p2" },
-        { type: "portal", id: "p2", position: { x: 3, y: 1 }, pair: "p1" },
+        {
+          type: "portal",
+          id: "p1",
+          a: { position: { x: 2, y: 1 }, direction: "west" },
+          b: { position: { x: 3, y: 1 }, direction: "east" },
+        },
       ],
       conditions: [],
-      portalUnits: [],
+      portalPairs: [],
     });
     expect([...state.entities.keys()]).toEqual(["A"]);
   });
@@ -449,7 +452,7 @@ describe("fromLevel", () => {
         { type: "player", id: "B", position: { x: 1, y: 1 }, map: "2" },
       ],
       conditions: [],
-      portalUnits: [],
+      portalPairs: [],
     });
     expect(state.entities.get("A")?.mapId).toBe("1");
     expect(state.entities.get("B")?.mapId).toBe("2");
@@ -468,7 +471,7 @@ describe("fromLevel", () => {
         { type: "player", id: "B", position: { x: 3, y: 1 } },
       ],
       conditions: [],
-      portalUnits: [],
+      portalPairs: [],
     });
     expect(state.entities.get("A")?.orientation).toEqual({
       rotation: 1,
@@ -503,11 +506,12 @@ describe("fromLevel", () => {
       ),
     );
     const state = GameState.fromLevel(level);
-    expect(level.portalUnits).toEqual([]);
-    expect([...state.entities.keys()]).toEqual(["A", "a"]);
+    expect(level.portalPairs).toEqual([]);
+    expect([...state.entities.keys()]).toEqual(["A", "B", "a", "b"]);
 
     const after = step(state, Direction.East);
     expect(positionOf(after, "A")).toEqual({ x: 2, y: 3 });
+    expect(positionOf(after, "B")).toEqual({ x: 2, y: 9 });
     expect(after.isSolved()).toBe(false);
   });
 });
@@ -543,7 +547,7 @@ describe("开关", () => {
       maps: [mapOf("1", ["WWWWW", "W...W", "WWWWW"])],
       objects: [{ type: "switch", id: "s", position: { x: 2, y: 1 } }],
       conditions: [],
-      portalUnits: [],
+      portalPairs: [],
     });
     expect(state.entities.has("s")).toBe(true);
     expect(state.statefulEntities().has("s")).toBe(false);
@@ -817,7 +821,7 @@ describe("传送带", () => {
         },
       ],
       conditions: [],
-      portalUnits: [],
+      portalPairs: [],
     });
     expect(state.entities.get("cv")).toMatchObject({
       type: "conveyor",
@@ -1024,7 +1028,7 @@ describe("角色朝向", () => {
         { type: "player", id: "A", position: { x: 2, y: 2 }, orientation },
       ],
       conditions: [],
-      portalUnits: [],
+      portalPairs: [],
     });
 
   it("旋转 90° 的角色把「上」走成「右」", () => {
@@ -1059,7 +1063,7 @@ describe("角色朝向", () => {
           },
         ],
         conditions: [],
-        portalUnits: [],
+        portalPairs: [],
       }),
       Direction.North,
     );
@@ -1082,7 +1086,7 @@ describe("角色朝向", () => {
           { type: "box", id: "c", position: { x: 2, y: 1 } },
         ],
         conditions: [],
-        portalUnits: [],
+        portalPairs: [],
       }),
       Direction.North,
     );
@@ -1091,7 +1095,7 @@ describe("角色朝向", () => {
   });
 });
 
-describe("传送门单元", () => {
+describe("传送门声明", () => {
   /** 两堵「传送门墙」：(2,2) 与 (6,2)，四周都是空地。 */
   const levelWith = (objects: unknown[]) =>
     parseLevel({
@@ -1111,132 +1115,89 @@ describe("传送门单元", () => {
       conditions: [],
     });
 
-  const unit = (level: LevelData, id: string) =>
-    level.portalUnits.find((each) => each.id === id)!;
-
-  it("pair 展开成 4 个面的通道，端点记墙与其外法线", () => {
-    const level = levelWith([
-      { type: "portal", id: "p1", position: { x: 2, y: 2 }, pair: "p2" },
-      { type: "portal", id: "p2", position: { x: 6, y: 2 }, pair: "p1" },
-    ]);
-
-    expect(level.portalUnits).toHaveLength(8);
-    expect(unit(level, "p1:west")).toEqual({
-      id: "p1:west",
-      from: { mapId: "1", position: { x: 2, y: 2 }, direction: "west" },
-      to: { mapId: "1", position: { x: 6, y: 2 }, direction: "east" },
-    });
-    expect(unit(level, "p2:west").to).toEqual({
-      mapId: "1",
-      position: { x: 2, y: 2 },
-      direction: "east",
-    });
-  });
-
-  it("routes 可以拐弯，也不必覆盖四个面", () => {
+  it("归一化：mapId 缺省填第一张地图", () => {
     const level = levelWith([
       {
         type: "portal",
         id: "p1",
-        position: { x: 2, y: 2 },
-        routes: {
-          west: { block: "p2", face: "north" },
-          east: { block: "p2", face: "south" },
-        },
+        a: { position: { x: 2, y: 2 }, direction: "west" },
+        b: { position: { x: 6, y: 2 }, direction: "east" },
       },
-      { type: "portal", id: "p2", position: { x: 6, y: 2 }, pair: "p1" },
     ]);
 
-    expect(unit(level, "p1:west").to).toEqual({
-      mapId: "1",
-      position: { x: 6, y: 2 },
-      direction: "north",
+    expect(level.portalPairs).toEqual([
+      {
+        id: "p1",
+        a: { mapId: "1", position: { x: 2, y: 2 }, direction: "west" },
+        b: { mapId: "1", position: { x: 6, y: 2 }, direction: "east" },
+      },
+    ]);
+  });
+
+  it("端点可以指名另一张地图", () => {
+    const level = parseLevel({
+      maps: [
+        { id: "1", tiles: ["WWW", "W.W", "WWW"] },
+        { id: "2", tiles: ["WWWWW", "W...W", "WWWWW"] },
+      ],
+      objects: [
+        {
+          type: "portal",
+          id: "p1",
+          a: { position: { x: 1, y: 1 }, direction: "west" },
+          b: { position: { x: 2, y: 1 }, direction: "east", mapId: "2" },
+        },
+      ],
+      conditions: [],
     });
-    expect(level.portalUnits.map((each) => each.id).sort()).toEqual([
-      "p1:east",
-      "p1:west",
-      "p2:east",
-      "p2:north",
-      "p2:south",
-      "p2:west",
-    ]);
+
+    expect(level.portalPairs[0].a.mapId).toBe("1");
+    expect(level.portalPairs[0].b.mapId).toBe("2");
   });
 
-  it("portalUnit 原样归一化，mapId 缺省为第一张地图", () => {
-    const level = levelWith([
-      {
-        type: "portalUnit",
-        id: "u1",
-        from: { position: { x: 2, y: 2 }, direction: "south" },
-        to: { position: { x: 6, y: 2 }, direction: "north" },
-      },
-    ]);
-
-    expect(level.portalUnits).toEqual([
-      {
-        id: "u1",
-        from: { mapId: "1", position: { x: 2, y: 2 }, direction: "south" },
-        to: { mapId: "1", position: { x: 6, y: 2 }, direction: "north" },
-      },
-    ]);
-  });
-
-  it("portal 必须且只能给出 pair / routes 之一", () => {
-    expect(() =>
-      levelWith([{ type: "portal", id: "p1", position: { x: 2, y: 2 } }]),
-    ).toThrow(/必须提供 pair 或 routes/);
-
+  it("一个表面最多属于一对传送门", () => {
     expect(() =>
       levelWith([
         {
           type: "portal",
           id: "p1",
-          position: { x: 2, y: 2 },
-          pair: "p2",
-          routes: { west: { block: "p2", face: "east" } },
+          a: { position: { x: 2, y: 2 }, direction: "west" },
+          b: { position: { x: 6, y: 2 }, direction: "east" },
+        },
+        {
+          type: "portal",
+          id: "p2",
+          a: { position: { x: 2, y: 2 }, direction: "west" },
+          b: { position: { x: 2, y: 1 }, direction: "north" },
         },
       ]),
-    ).toThrow(/不能同时提供 pair 和 routes/);
+    ).toThrow(/同一表面/);
   });
 
-  it("出口必须指向另一个传送门块", () => {
+  it("同一对的两端不能是同一表面", () => {
     expect(() =>
       levelWith([
         {
           type: "portal",
           id: "p1",
-          position: { x: 2, y: 2 },
-          routes: { west: { block: "p9", face: "east" } },
+          a: { position: { x: 2, y: 2 }, direction: "west" },
+          b: { position: { x: 2, y: 2 }, direction: "west" },
         },
       ]),
-    ).toThrow(/不存在的传送门块/);
+    ).toThrow(/同一表面/);
+  });
 
+  it("端点引用的地图必须存在", () => {
     expect(() =>
       levelWith([
-        { type: "player", id: "A", position: { x: 1, y: 1 } },
         {
           type: "portal",
           id: "p1",
-          position: { x: 2, y: 2 },
-          routes: { west: { block: "A", face: "east" } },
+          a: { position: { x: 2, y: 2 }, direction: "west" },
+          b: { position: { x: 6, y: 2 }, direction: "east", mapId: "9" },
         },
       ]),
-    ).toThrow(/不是传送门块/);
-  });
-
-  it("展开出的单元 id 不能与显式 id 撞名", () => {
-    expect(() =>
-      levelWith([
-        { type: "portal", id: "p1", position: { x: 2, y: 2 }, pair: "p2" },
-        { type: "portal", id: "p2", position: { x: 6, y: 2 }, pair: "p1" },
-        {
-          type: "portalUnit",
-          id: "p1:west",
-          from: { position: { x: 2, y: 2 }, direction: "south" },
-          to: { position: { x: 2, y: 3 }, direction: "south" },
-        },
-      ]),
-    ).toThrow(/id 重复/);
+    ).toThrow(/不存在的地图/);
   });
 });
 
@@ -1266,34 +1227,40 @@ describe("传送门", () => {
       }),
     );
 
-  /** 一对直线对穿的传送门墙 */
-  const walls = [
-    { type: "portal", id: "p1", position: { x: 2, y: 2 }, pair: "p2" },
-    { type: "portal", id: "p2", position: { x: 6, y: 2 }, pair: "p1" },
-  ];
+  /** (2,2) 的西表面 ↔ (6,2) 的东表面 */
+  const straight = {
+    type: "portal",
+    id: "p1",
+    a: { position: { x: 2, y: 2 }, direction: "west" },
+    b: { position: { x: 6, y: 2 }, direction: "east" },
+  };
 
   it("朝传送门走会被送去配对出口的工作格", () => {
     const state = step(
-      stateOf([
-        { type: "player", id: "A", position: { x: 1, y: 2 } },
-        ...walls,
-      ]),
+      stateOf([{ type: "player", id: "A", position: { x: 1, y: 2 } }, straight]),
       Direction.East,
     );
     expect(positionOf(state, "A")).toEqual({ x: 7, y: 2 });
   });
 
-  it("routes 可以拐弯：落点是出口面的工作格", () => {
+  it("双向：从另一端的表面走进去，从这一端出来", () => {
+    const state = step(
+      stateOf([{ type: "player", id: "A", position: { x: 7, y: 2 } }, straight]),
+      Direction.West,
+    );
+    expect(positionOf(state, "A")).toEqual({ x: 1, y: 2 });
+  });
+
+  it("落点是出口面的工作格：法线拐弯则落点拐弯", () => {
     const state = step(
       stateOf([
         { type: "player", id: "A", position: { x: 1, y: 2 } },
         {
           type: "portal",
           id: "p1",
-          position: { x: 2, y: 2 },
-          routes: { west: { block: "p2", face: "north" } },
+          a: { position: { x: 2, y: 2 }, direction: "west" },
+          b: { position: { x: 6, y: 2 }, direction: "north" },
         },
-        { type: "portal", id: "p2", position: { x: 6, y: 2 }, pair: "p1" },
       ]),
       Direction.East,
     );
@@ -1305,10 +1272,11 @@ describe("传送门", () => {
       stateOf([
         { type: "player", id: "A", position: { x: 1, y: 3 } },
         {
-          type: "portalUnit",
-          id: "u1",
-          from: { position: { x: 2, y: 3 }, direction: "west" },
-          to: { position: { x: 6, y: 3 }, direction: "east" },
+          type: "portal",
+          id: "p1",
+          // (2,3) 是空地，照样能当作表面
+          a: { position: { x: 2, y: 3 }, direction: "west" },
+          b: { position: { x: 6, y: 3 }, direction: "east" },
         },
       ]),
       Direction.East,
@@ -1321,11 +1289,11 @@ describe("传送门", () => {
       stateOf([
         { type: "player", id: "A", position: { x: 1, y: 2 } },
         {
-          type: "portalUnit",
-          id: "u1",
-          from: { position: { x: 2, y: 2 }, direction: "west" },
+          type: "portal",
+          id: "p1",
+          a: { position: { x: 2, y: 2 }, direction: "west" },
           // 落点 (3,4) 是边墙
-          to: { position: { x: 3, y: 3 }, direction: "south" },
+          b: { position: { x: 3, y: 3 }, direction: "south" },
         },
       ]),
       Direction.East,
@@ -1340,12 +1308,11 @@ describe("传送门", () => {
         { type: "player", id: "B", position: { x: 2, y: 1 } },
         { type: "box", id: "c", position: { x: 3, y: 1 } },
         {
-          type: "portalUnit",
-          id: "u1",
-          // (2,3) 是空地，照样能当作表面
-          from: { position: { x: 2, y: 3 }, direction: "west" },
+          type: "portal",
+          id: "p1",
+          a: { position: { x: 2, y: 3 }, direction: "west" },
           // 落点 (4,1)，正是 B 把箱子推进去的那一格
-          to: { position: { x: 3, y: 1 }, direction: "east" },
+          b: { position: { x: 3, y: 1 }, direction: "east" },
         },
       ]),
       Direction.East,
@@ -1366,10 +1333,10 @@ describe("传送门", () => {
           exit: "east",
         },
         {
-          type: "portalUnit",
-          id: "u1",
-          from: { position: { x: 2, y: 3 }, direction: "west" },
-          to: { position: { x: 4, y: 3 }, direction: "east" },
+          type: "portal",
+          id: "p1",
+          a: { position: { x: 2, y: 3 }, direction: "west" },
+          b: { position: { x: 4, y: 3 }, direction: "east" },
         },
       ]),
       Direction.East,
@@ -1389,11 +1356,11 @@ describe("传送门", () => {
           exit: "east",
         },
         {
-          type: "portalUnit",
-          id: "u1",
-          from: { position: { x: 2, y: 3 }, direction: "west" },
+          type: "portal",
+          id: "p1",
+          a: { position: { x: 2, y: 3 }, direction: "west" },
           // 落点 (4,3)，出来时朝西 —— 正好是传送带的出口那一侧
-          to: { position: { x: 5, y: 3 }, direction: "west" },
+          b: { position: { x: 5, y: 3 }, direction: "west" },
         },
       ]),
       Direction.East,
@@ -1414,10 +1381,10 @@ describe("传送门", () => {
         },
         { type: "box", id: "c", position: { x: 2, y: 3 } },
         {
-          type: "portalUnit",
-          id: "u1",
-          from: { position: { x: 3, y: 3 }, direction: "west" },
-          to: { position: { x: 6, y: 3 }, direction: "east" },
+          type: "portal",
+          id: "p1",
+          a: { position: { x: 3, y: 3 }, direction: "west" },
+          b: { position: { x: 6, y: 3 }, direction: "east" },
         },
       ]),
       Direction.East,

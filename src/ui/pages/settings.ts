@@ -11,7 +11,7 @@ import { Page, kbd } from "../page";
 import type { KbItem } from "../page";
 import type { SceneManager } from "../scene";
 import type { Stage } from "../stage";
-import { KEY_ACTION_LABELS, keyName, loadSettings, saveSettings } from "../store";
+import { DEFAULT_KEYMAP, KEY_ACTION_LABELS, keyName, loadSettings, saveSettings } from "../store";
 import type { KeyAction, Settings } from "../store";
 import { setGameboySuspended, virtualButtonsActive } from "../gameboy";
 import { ButtonBlock, SwitchBlock } from "../blocks/button";
@@ -79,8 +79,10 @@ export class SettingsPage extends Page {
   private readonly subRoots: Record<SubPage, HTMLElement>;
   private subPage: SubPage = "volume";
   private pageBusy = false;
-  private readonly keyRows: { action: KeyAction; button: HTMLButtonElement }[] = [];
+  private readonly keyRows: { action: KeyAction; button: HTMLButtonElement; reset: HTMLButtonElement }[] = [];
   private capturing: KeyAction | null = null;
+  /** 结束捕获的那次按键在松开前一律抑制：按住不放产生的连发不能触发页面行为 */
+  private suppressKey: string | null = null;
   /** 各子页面的文本/设置器占据的格子（内容切换前角色要提前避开） */
   private readonly subTextCells: Record<SubPage, Vec2[]> = { volume: [], display: [], keys: [] };
   /** 构造期：当前在为哪个子页面摆放文本块 */
@@ -220,11 +222,29 @@ export class SettingsPage extends Page {
       button.textContent = keyName(this.settings.keymap[action]);
       button.addEventListener("click", () => this.clickKeyRow(action), { signal });
       keysRoot.appendChild(button);
-      this.project(button, { x: 13.2, y }, 1.8, "center");
-      this.keyRows.push({ action, button });
+      this.project(button, { x: 12, y }, 1.5, "center");
+      // 重置键：恢复该动作的默认绑定（捕获中禁用）；键位区右缘留出一格空隙（不越过 x13.5）
+      const reset = document.createElement("button");
+      reset.className = "key-binding key-reset";
+      reset.textContent = "↺";
+      reset.title = `恢复默认（${keyName(DEFAULT_KEYMAP[action])}）`;
+      reset.addEventListener("click", () => this.resetKeyRow(action), { signal });
+      keysRoot.appendChild(reset);
+      this.project(reset, { x: 13.15, y }, 0.62, "center");
+      this.keyRows.push({ action, button, reset });
       // 键位设置器也是文字区：角色要提前避开
-      this.subTextCells.keys.push(...cellsOfRectSnapped({ minX: 12.3, minY: y, maxX: 14.1, maxY: y }));
+      this.subTextCells.keys.push(...cellsOfRectSnapped({ minX: 11.25, minY: y, maxX: 13.46, maxY: y }));
     });
+    // 结束捕获的按键松开后才解除抑制（见 suppressKey）
+    window.addEventListener(
+      "keyup",
+      (event) => {
+        if (this.suppressKey !== null && event.key.toLowerCase() === this.suppressKey) {
+          this.suppressKey = null;
+        }
+      },
+      { signal: this.abort.signal },
+    );
     this.building = null;
     this.subRoots = { volume: volumeRoot, display: displayRoot, keys: keysRoot };
 
@@ -446,12 +466,21 @@ export class SettingsPage extends Page {
         contentItems.push({
           hover: () => {
             row.button.classList.add("kb-focus");
-            this.stage.walkAround(rectAround({ x: 13, y: Math.round(2 + rowIndex * 0.85) }, 0));
+            this.stage.walkAround(rectAround({ x: 12, y: Math.round(2 + rowIndex * 0.85) }, 0));
           },
           leave: () => row.button.classList.remove("kb-focus"),
           click: () => this.clickKeyRow(row.action),
           // 键位行也参与空间导航：左右键可在侧栏与本区之间智能跳转（见 page.kbNavigate）
-          pos: { x: 13.2, y: 2 + rowIndex * 0.85 },
+          pos: { x: 12, y: 2 + rowIndex * 0.85 },
+        });
+        contentItems.push({
+          hover: () => {
+            row.reset.classList.add("kb-focus");
+            this.stage.walkAround(rectAround({ x: 13, y: Math.round(2 + rowIndex * 0.85) }, 0));
+          },
+          leave: () => row.reset.classList.remove("kb-focus"),
+          click: () => this.resetKeyRow(row.action),
+          pos: { x: 13.15, y: 2 + rowIndex * 0.85 },
         });
       }
     }
@@ -513,11 +542,22 @@ export class SettingsPage extends Page {
 
   // ---------- 键位捕获 ----------
 
-  /** 点击/确认键位行：进入捕获；捕获中再点同一行则取消（触屏没有 Escape 的出路）。 */
+  /** 点击/确认键位行：进入捕获；捕获中再点同一行则取消（任何按键都会被绑定，取消只能这样）。 */
   private clickKeyRow(action: KeyAction): void {
     if (!this.active() || this.pageBusy) return;
     if (this.capturing === action) this.finishCapture(null);
     else this.captureKey(action);
+  }
+
+  /** 重置键：恢复该动作的默认绑定；捕获中点击则先取消捕获。 */
+  private resetKeyRow(action: KeyAction): void {
+    if (!this.active() || this.pageBusy) return;
+    if (this.capturing) this.finishCapture(null);
+    this.settings.keymap[action] = DEFAULT_KEYMAP[action];
+    saveSettings(this.settings);
+    for (const row of this.keyRows) {
+      row.button.textContent = keyName(this.settings.keymap[row.action]);
+    }
   }
 
   private captureKey(action: KeyAction): void {
@@ -527,34 +567,42 @@ export class SettingsPage extends Page {
       const active = row.action === action;
       row.button.classList.toggle("capturing", active);
       row.button.disabled = !active;
+      row.reset.disabled = true;
       if (active) row.button.textContent = "按键…";
     }
   }
 
-  private finishCapture(key: string | null): void {
+  private finishCapture(key: string | null, rawKey?: string): void {
     const action = this.capturing;
     this.capturing = null;
     if (action && key) {
       this.settings.keymap[action] = key;
       saveSettings(this.settings);
     }
+    // 结束捕获的按键在松开前抑制其连发（见 onKey）
+    if (rawKey !== undefined) this.suppressKey = rawKey.toLowerCase();
     for (const row of this.keyRows) {
       row.button.classList.remove("capturing");
       row.button.disabled = false;
+      row.reset.disabled = false;
       row.button.textContent = keyName(this.settings.keymap[row.action]);
     }
   }
 
   onKey(event: KeyboardEvent): void {
     const key = event.key.toLowerCase();
-    // 键位捕获中：下一次按键成为新绑定（Escape 取消）
-    if (this.capturing) {
+    // 刚结束捕获的按键仍按着：吞掉它（含连发），不触发任何页面行为
+    if (this.suppressKey !== null && key === this.suppressKey) {
       event.preventDefault();
-      this.finishCapture(event.key === "Escape" ? null : key);
       return;
     }
-    // Escape 始终是返回（如同方向键始终是移动备选）
-    if (event.key === "Escape" || key === this.settings.keymap.back.toLowerCase()) {
+    // 键位捕获中：下一次按键成为新绑定（任何键都可绑定；取消靠再点同一行）
+    if (this.capturing) {
+      event.preventDefault();
+      this.finishCapture(key, event.key);
+      return;
+    }
+    if (key === this.settings.keymap.back.toLowerCase()) {
       const back = this.sidebar.find((entry) => entry.page === "back");
       back?.block.click();
       return;

@@ -163,12 +163,12 @@ function planMove(state: GameState, from: Cell, momentum: Momentum): MovePlan {
   };
 
   // 传送门：目标格上有正对着来处的表面，就把落点换成配对出口的工作格
-  const unit = state.rules.unitEntering(target, direction);
-  if (unit) {
-    const exitDirection = DIRECTION_BY_NAME[unit.to.direction];
+  const exit = state.rules.portalExit(target, direction);
+  if (exit) {
+    const exitDirection = DIRECTION_BY_NAME[exit.direction];
     const landing: Cell = {
-      mapId: unit.to.mapId,
-      position: step(unit.to.position, exitDirection),
+      mapId: exit.mapId,
+      position: step(exit.position, exitDirection),
     };
     // 经过传送门的移动一律算被动，不会因为落点是传送带而变成「挤进去」
     if (conveyorEntry(state, landing, exitDirection) === "blocked") {

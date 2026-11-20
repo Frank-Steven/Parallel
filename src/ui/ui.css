@@ -231,6 +231,20 @@
   cursor: default;
 }
 
+/* 键位行旁的重置键（恢复默认绑定） */
+.key-reset {
+  color: #8b93b8;
+  letter-spacing: 0;
+  text-indent: 0;
+  font-size: min(calc(var(--cell, 48px) * 0.22), 12px);
+}
+
+.key-reset:hover:not(:disabled),
+.key-reset.kb-focus:not(:disabled) {
+  color: #ffd166;
+  border-color: #ffd166;
+}
+
 @keyframes key-capture-pulse {
   50% {
     box-shadow: 0 0 16px rgba(255, 209, 102, 0.55);

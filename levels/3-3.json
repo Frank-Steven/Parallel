@@ -4,7 +4,7 @@
       "id": "1",
       "tiles": [
         "WWWWWWWWWWW",
-        "WWWWW.WWWWW",
+        "WWWW..WWWWW",
         "WWWWW.WWWWW",
         "WWWWW.WWWWW",
         "WWWWW.WWWWW",
@@ -16,17 +16,84 @@
     }
   ],
   "objects": [
-    { "type": "player", "id": "A", "position": { "x": 3, "y": 6 } },
-    { "type": "box", "id": "O1", "position": { "x": 2, "y": 7 } },
-    { "type": "box", "id": "O2", "position": { "x": 5, "y": 4 } },
-    { "type": "plate", "id": "p1", "position": { "x": 2, "y": 7 } },
+    {
+      "type": "player",
+      "id": "A",
+      "position": {
+        "x": 3,
+        "y": 6
+      }
+    },
+    {
+      "type": "box",
+      "id": "O1",
+      "position": {
+        "x": 2,
+        "y": 7
+      }
+    },
+    {
+      "type": "box",
+      "id": "O2",
+      "position": {
+        "x": 5,
+        "y": 4
+      }
+    },
+    {
+      "type": "plate",
+      "id": "p1",
+      "position": {
+        "x": 2,
+        "y": 7
+      }
+    },
     {
       "type": "door",
       "id": "d1",
-      "position": { "x": 5, "y": 2 },
-      "signals": ["p1"]
+      "position": {
+        "x": 5,
+        "y": 2
+      },
+      "signals": [
+        "p1"
+      ]
     },
-    { "type": "flag", "id": "a", "position": { "x": 5, "y": 1 } }
+    {
+      "type": "flag",
+      "id": "a",
+      "position": {
+        "x": 5,
+        "y": 1
+      }
+    },
+    {
+      "type": "player",
+      "id": "B",
+      "position": {
+        "x": 1,
+        "y": 6
+      }
+    },
+    {
+      "type": "flag",
+      "id": "b",
+      "position": {
+        "x": 4,
+        "y": 7
+      }
+    }
   ],
-  "conditions": [{ "type": "match", "player": "A", "flag": "a" }]
+  "conditions": [
+    {
+      "type": "match",
+      "player": "A",
+      "flag": "a"
+    },
+    {
+      "type": "match",
+      "player": "B",
+      "flag": "b"
+    }
+  ]
 }

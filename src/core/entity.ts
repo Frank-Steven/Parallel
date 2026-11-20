@@ -64,14 +64,14 @@ function assertNever(value: never): never {
 
 /**
  * 把关卡对象转成运行时实体
- * @description 未建模的对象（`portal`）返回 `undefined`；传送门单元由两端的表面定位、不占格，也不会成为实体。
+ * @description 未建模的对象（`portal`）返回 `undefined`；传送门由两端的表面定位、不占格，不会成为实体。
  * 克隆的 `target` 先留空，由 `GameState.fromLevel` 从父箱解析。
  */
 export function buildEntity(
   object: LevelObject,
   defaultMap: string,
 ): Entity | undefined {
-  if (object.type === "portalUnit") return undefined;
+  if (object.type === "portal") return undefined;
 
   const base = {
     id: object.id,
@@ -117,8 +117,6 @@ export function buildEntity(
       return { ...base, type: "parabox", target: object.target };
     case "clone":
       return { ...base, type: "clone", of: object.of, target: "" };
-    case "portal":
-      return undefined;
     default:
       return assertNever(object);
   }

@@ -189,8 +189,8 @@ export class SavesPage extends Page {
   onKey(event: KeyboardEvent): void {
     const key = event.key.toLowerCase();
     const km = this.settings.keymap;
-    // Escape 始终是返回（如同方向键始终是移动备选）
-    if (event.key === "Escape" || key === km.back.toLowerCase()) {
+    // 返回只用键位定义中的绑定键（备选键只有方向键，见 page.kbNavigate）
+    if (key === km.back.toLowerCase()) {
       this.backButton.click();
       return;
     }
