@@ -15,6 +15,10 @@ function load(tiles: string[], objects: unknown[]): GameState {
   );
 }
 
+function loadMaps(maps: unknown[], objects: unknown[]): GameState {
+  return GameState.fromLevel(parseLevel({ maps, objects, conditions: [] }));
+}
+
 function step(state: GameState, direction: Direction): GameState {
   return state.applyMovement(direction).states.at(-1) ?? state;
 }
@@ -88,5 +92,179 @@ describe("动量链", () => {
 
     expect(positionOf(next, "A")).toEqual({ x: 7, y: 2 });
     expect(positionOf(next, "d")).toEqual({ x: 8, y: 2 });
+  });
+});
+
+describe("源第一跳", () => {
+  const MAP7 = [
+    ".......",
+    ".......",
+    ".......",
+    ".......",
+    ".......",
+    ".......",
+    ".......",
+  ];
+  const MAPS = [
+    { id: "a", tiles: MAP7 },
+    { id: "b", tiles: MAP7 },
+  ];
+  const objects = [
+    { type: "player", id: "A", map: "a", position: { x: 2, y: 3 } },
+    {
+      type: "player",
+      id: "Q",
+      map: "a",
+      position: { x: 2, y: 1 },
+      orientation: { rotation: 1 },
+    },
+    { type: "box", id: "D", map: "a", position: { x: 2, y: 2 } },
+    {
+      type: "conveyor",
+      id: "cv",
+      map: "a",
+      position: { x: 3, y: 3 },
+      entrance: "east",
+      exit: "west",
+    },
+    { type: "box", id: "C", map: "a", position: { x: 3, y: 3 } },
+    {
+      type: "portalUnit",
+      id: "u",
+      from: {
+        mapId: "a",
+        position: { x: 3, y: 3 },
+        direction: "west",
+      },
+      to: { mapId: "b", position: { x: 5, y: 3 }, direction: "west" },
+    },
+    { type: "box", id: "B", map: "b", position: { x: 4, y: 3 } },
+    { type: "box", id: "B2", map: "b", position: { x: 3, y: 3 } },
+    { type: "box", id: "B3", map: "b", position: { x: 2, y: 3 } },
+  ];
+
+  const orders = [
+    [0, 1, 2, 3, 4, 5, 6, 7, 8],
+    [1, 2, 3, 4, 5, 0, 6, 7, 8],
+  ];
+
+  for (const order of orders) {
+    it(`源动量被抵消时，跨 map 传送门第一跳不泄漏（顺序 ${order.join("")}）`, () => {
+      const next = step(
+        loadMaps(
+          MAPS,
+          order.map((index) => objects[index]),
+        ),
+        Direction.East,
+      );
+
+      expect(next.entities.get("B")?.mapId).toBe("b");
+      expect(positionOf(next, "B")).toEqual({ x: 4, y: 3 });
+      expect(positionOf(next, "B2")).toEqual({ x: 3, y: 3 });
+      expect(positionOf(next, "B3")).toEqual({ x: 2, y: 3 });
+      expect(positionOf(next, "A")).toEqual({ x: 2, y: 4 });
+    });
+  }
+});
+
+describe("源第一跳（补充）", () => {
+  const OPEN7X5 = [".......", ".......", ".......", ".......", "......."];
+
+  it("双传送带反向夹住箱子：下游箱子不动", () => {
+    const state = load(OPEN7X5, [
+      {
+        type: "conveyor",
+        id: "cvE",
+        map: "m",
+        position: { x: 3, y: 2 },
+        entrance: "west",
+        exit: "east",
+      },
+      {
+        type: "conveyor",
+        id: "cvW",
+        map: "m",
+        position: { x: 3, y: 2 },
+        entrance: "east",
+        exit: "west",
+      },
+      { type: "box", id: "M", map: "m", position: { x: 3, y: 2 } },
+      { type: "box", id: "X", map: "m", position: { x: 4, y: 2 } },
+    ]);
+
+    const next = step(state, Direction.North);
+
+    expect(positionOf(next, "M")).toEqual({ x: 3, y: 2 });
+    expect(positionOf(next, "X")).toEqual({ x: 4, y: 2 });
+  });
+
+  it("传送带垂直方向被主动量删去：垂直链不泄漏", () => {
+    const state = load(OPEN7X5, [
+      { type: "player", id: "M", map: "m", position: { x: 3, y: 2 } },
+      {
+        type: "conveyor",
+        id: "cvN",
+        map: "m",
+        position: { x: 3, y: 2 },
+        entrance: "south",
+        exit: "north",
+      },
+      {
+        type: "conveyor",
+        id: "cvE",
+        map: "m",
+        position: { x: 3, y: 2 },
+        entrance: "west",
+        exit: "east",
+      },
+      { type: "box", id: "X", map: "m", position: { x: 3, y: 1 } },
+      { type: "box", id: "Y", map: "m", position: { x: 4, y: 2 } },
+    ]);
+
+    const next = step(state, Direction.East);
+
+    expect(positionOf(next, "X")).toEqual({ x: 3, y: 1 });
+    expect(positionOf(next, "M")).toEqual({ x: 4, y: 2 });
+    expect(positionOf(next, "Y")).toEqual({ x: 5, y: 2 });
+  });
+});
+
+describe("传送门环路", () => {
+  it("链回到源：环路动量参与仲裁，双方都不动", () => {
+    const state = loadMaps(
+      [
+        { id: "a", tiles: OPEN5 },
+        { id: "b", tiles: OPEN5 },
+      ],
+      [
+        { type: "player", id: "A", map: "a", position: { x: 2, y: 2 } },
+        { type: "box", id: "B", map: "b", position: { x: 2, y: 2 } },
+        {
+          type: "portalUnit",
+          id: "u1",
+          from: {
+            mapId: "a",
+            position: { x: 3, y: 2 },
+            direction: "west",
+          },
+          to: { mapId: "b", position: { x: 3, y: 2 }, direction: "west" },
+        },
+        {
+          type: "portalUnit",
+          id: "u2",
+          from: {
+            mapId: "b",
+            position: { x: 1, y: 2 },
+            direction: "east",
+          },
+          to: { mapId: "a", position: { x: 3, y: 2 }, direction: "west" },
+        },
+      ],
+    );
+
+    const next = step(state, Direction.East);
+
+    expect(positionOf(next, "A")).toEqual({ x: 2, y: 2 });
+    expect(positionOf(next, "B")).toEqual({ x: 2, y: 2 });
   });
 });

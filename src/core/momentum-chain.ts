@@ -52,13 +52,21 @@ interface Chain {
   members: ChainMember[];
 }
 
+/** 波前跑完后的结果 */
+interface WavefrontResult {
+  /** 每个实体仲裁后的方向表 */
+  on: Map<Entity, Map<Direction, MoveType>>;
+  /** 每个实体收到的链贡献，用于判断源是否被第一跳目标之外的链抵消 */
+  contributors: Map<Entity, { chainIndex: number; direction: Direction }[]>;
+}
+
 type Momentums = Map<Entity, Momentum>;
 
 /**
  * 用动量链重算本轮的动量分布
  * @description
- * 初动量源把自身动量与第一跳先送进链；之后每个实体等到它涉及的链都送达或断掉后再仲裁，
- * 保住方向的链继续送下一跳，被清空的方向从该实体断链。这样下游的挤压不会反向污染上游。
+ * 先按完整链跑波前，找出“源自己的动量被第一跳目标之外的链抵消”的链；
+ * 这些链的第一跳是幻影，截断后重跑，直到不再变化。同一链回到同一实体的环路贡献也参与仲裁。
  * @param state - 当前状态
  * @param momentums - 本轮的动量表；函数会重写每个实体的 `on`
  */
@@ -67,8 +75,60 @@ export function resolveMomentumChains(
   momentums: Momentums,
 ): void {
   const chains = buildChains(state, momentums);
+  let phantom = new Set<number>();
+  let result: WavefrontResult = { on: new Map(), contributors: new Map() };
+
+  for (let pass = 0; pass <= chains.length; pass++) {
+    result = runWavefront(momentums, chains, phantom);
+    const next = new Set<number>();
+
+    for (let index = 0; index < chains.length; index++) {
+      const chain = chains[index];
+      const source = chain.members[0];
+      const on = result.on.get(source.entity);
+      if (on?.has(source.direction)) continue;
+      if (chain.members.length < 2) continue;
+
+      const target = chain.members[1].entity;
+      const mutual =
+        result.contributors.get(source.entity)?.some(
+          (token) =>
+            token.direction === opposite(source.direction) &&
+            (token.chainIndex === index ||
+              chains[token.chainIndex].members[0].entity === target),
+        ) ?? false;
+
+      if (!mutual) next.add(index);
+    }
+
+    if (sameIndices(next, phantom)) break;
+    phantom = next;
+  }
+
+  for (const [entity, momentum] of momentums) {
+    momentum.on = result.on.get(entity) ?? new Map();
+  }
+}
+
+/**
+ * 在给定的幻影链集合下跑一次波前
+ * @param momentums - 本轮的动量表
+ * @param chains - 完整链
+ * @param phantom - 第一跳被截断的链下标
+ * @returns 仲裁结果与贡献者
+ */
+function runWavefront(
+  momentums: Momentums,
+  chains: readonly Chain[],
+  phantom: ReadonlySet<number>,
+): WavefrontResult {
+  const active: readonly Chain[] = chains.map((chain, index) =>
+    phantom.has(index) && chain.members.length > 1
+      ? { members: [chain.members[0]] }
+      : chain,
+  );
   const incoming = new Map<Entity, Set<number>>();
-  chains.forEach((chain, index) => {
+  active.forEach((chain, index) => {
     for (const member of chain.members) {
       const set = incoming.get(member.entity) ?? new Set<number>();
       set.add(index);
@@ -76,10 +136,10 @@ export function resolveMomentumChains(
     }
   });
 
-  const delivered = new Map<Entity, Set<number>>();
+  const delivered = new Map<Entity, Map<number, number[]>>();
   const stopped = new Set<number>();
   const finished = new Set<number>();
-  const frontier = chains.map(() => 0);
+  const frontier = active.map(() => 0);
   const settled = new Set<Entity>();
   const results = new Map<Entity, Map<Direction, MoveType>>();
 
@@ -88,13 +148,16 @@ export function resolveMomentumChains(
     chainIndex: number,
     memberIndex: number,
   ): void => {
-    const set = delivered.get(entity) ?? new Set<number>();
-    set.add(chainIndex);
-    delivered.set(entity, set);
+    const byChain = delivered.get(entity) ?? new Map<number, number[]>();
+    const members = byChain.get(chainIndex) ?? [];
+    if (!members.includes(memberIndex)) members.push(memberIndex);
+    byChain.set(chainIndex, members);
+    delivered.set(entity, byChain);
     frontier[chainIndex] = Math.max(frontier[chainIndex], memberIndex);
+    settled.delete(entity);
   };
 
-  for (const [index, chain] of chains.entries()) {
+  for (const [index, chain] of active.entries()) {
     deliver(chain.members[0].entity, index, 0);
     if (chain.members.length > 1) {
       deliver(chain.members[1].entity, index, 1);
@@ -117,17 +180,17 @@ export function resolveMomentumChains(
 
   const contributionsAt = (entity: Entity): Map<Direction, MoveType> => {
     const on = new Map<Direction, MoveType>();
-    for (const index of delivered.get(entity) ?? []) {
-      const member = chains[index].members.find(
-        (candidate) => candidate.entity === entity,
-      );
-      if (!member) continue;
-      const current = on.get(member.direction);
-      if (
-        current === undefined ||
-        moveTypePriority(current) < moveTypePriority(member.type)
-      ) {
-        on.set(member.direction, member.type);
+    for (const [index, members] of delivered.get(entity) ?? []) {
+      for (const memberIndex of members) {
+        const member = active[index].members[memberIndex];
+        if (!member) continue;
+        const current = on.get(member.direction);
+        if (
+          current === undefined ||
+          moveTypePriority(current) < moveTypePriority(member.type)
+        ) {
+          on.set(member.direction, member.type);
+        }
       }
     }
     return on;
@@ -153,17 +216,14 @@ export function resolveMomentumChains(
 
     for (const index of incoming.get(entity) ?? []) {
       if (!delivered.get(entity)?.has(index)) continue;
-      const chain = chains[index];
-      const memberIndex = chain.members.findIndex(
-        (candidate) => candidate.entity === entity,
-      );
-      if (memberIndex < 0) continue;
-      if (!on.has(chain.members[memberIndex].direction)) {
+      const chain = active[index];
+      const memberIndex = frontier[index];
+      const member = chain.members[memberIndex];
+      if (!member || member.entity !== entity) continue;
+      if (!on.has(member.direction)) {
         stopped.add(index);
         continue;
       }
-      if (memberIndex === 0) continue;
-      if (memberIndex !== frontier[index]) continue;
       if (stopped.has(index) || finished.has(index)) continue;
 
       const nextIndex = memberIndex + 1;
@@ -177,9 +237,38 @@ export function resolveMomentumChains(
     enqueueReady(queue);
   }
 
-  for (const [entity, momentum] of momentums) {
-    momentum.on = results.get(entity) ?? new Map();
+  const contributors = new Map<
+    Entity,
+    { chainIndex: number; direction: Direction }[]
+  >();
+  for (const [entity, byChain] of delivered) {
+    const list: { chainIndex: number; direction: Direction }[] = [];
+    for (const [chainIndex, members] of byChain) {
+      for (const memberIndex of members) {
+        const member = active[chainIndex].members[memberIndex];
+        if (member) {
+          list.push({ chainIndex, direction: member.direction });
+        }
+      }
+    }
+    contributors.set(entity, list);
   }
+
+  return { on: results, contributors };
+}
+
+/**
+ * 两个下标集合是否相同
+ * @param a - 第一个集合
+ * @param b - 第二个集合
+ * @returns 元素完全相同时为 `true`
+ */
+function sameIndices(a: ReadonlySet<number>, b: ReadonlySet<number>): boolean {
+  if (a.size !== b.size) return false;
+  for (const index of a) {
+    if (!b.has(index)) return false;
+  }
+  return true;
 }
 
 /**
