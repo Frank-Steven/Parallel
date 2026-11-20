@@ -2,7 +2,7 @@ import { DIRECTION_BY_NAME, DIRECTION_NAMES, oppositeName } from "./direction";
 import type { DirectionName, Orientation, Vec2 } from "./direction";
 
 /**
- * 关卡 JSON 的数据结构，格式见 docs/architecture.md 的「关卡格式」一节
+ * 关卡 JSON 的数据结构，格式见 docs/level-format.md
  */
 export interface MapData {
   id: string;
@@ -51,7 +51,7 @@ export interface BaseObject {
   position: Vec2;
   /** 所属地图 id，缺省为第一张地图 */
   map?: string;
-  /** 朝向/镜像。仅 player 参与动量变换，其余类型保留但不使用。 */
+  /** 朝向/镜像。玩家输入变换与 parabox/克隆的进/出几何使用，其余类型保留但不使用。 */
   orientation?: OrientationSpec;
 }
 

@@ -15,7 +15,7 @@
 
 ```
 parallel/
-├── docs/                  # 设计文档（profile / vision / audio / 本文档）
+├── docs/                  # 设计文档（profile / vision / audio / level-format / 本文档）
 ├── src/
 │   ├── index.html         # Vite 入口
 │   ├── main.ts            # 启动：常驻世界 + 常驻舞台 + 场景管理器，登记各场景
@@ -80,89 +80,7 @@ parallel/
 
 ## 关卡格式
 
-关卡为 JSON 文件，放在 `levels/` 下，按「章节-序号」命名（如 `levels/1-1.json`）。以 `levels/1-1.json` 为例：
-
-```jsonc
-{
-  "maps": [
-    {
-      "id": "1", // 地图 id，一个关卡可含多张地图（配合 Parabox 的子空间）
-      "tiles": [
-        "WWWWW", // 按行的字符画，W = 墙，. = 空地
-        "W.W.W",
-      ],
-    },
-  ],
-  "objects": [
-    // position 为 (x, y)，x 向右、y 向下，以左上角为原点
-    { "type": "player", "id": "A", "position": { "x": 1, "y": 1 } },
-    { "type": "flag", "id": "a", "position": { "x": 1, "y": 4 } },
-  ],
-  "conditions": [
-    { "type": "match", "player": "A", "flag": "a" }, // A 到达 a 即满足
-  ],
-}
-```
-
-地图的 `width`/`height` 不写在 JSON 里，由 `tiles` 的列数/行数推导（`MapData` 上有这两个字段，供核心逻辑做边界判断）。
-
-`objects[].type` 与 profile.md 中的机关一一对应：`player`、`box`、`flag`（目标）、`conveyor`（传送带）、`door`、`portal`（传送门块，糖）、`portalUnit`（传送门单元）、`plate`（压力板）、`switch`、`keyhole`、`key`、`lamp`、`parabox`、`clone`。
-
-每种对象只带自己该有的字段：
-
-| 类型                                    | 专有字段                                                                                                                                      |
-| --------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| `player`                                | `orientation`（唯一真正生效的类型，见下）                                                                                                     |
-| `box`、`flag`、`plate`、`switch`、`key` | 无                                                                                                                                            |
-| `conveyor`                              | `entrance`、`exit`（必填，取值 `north`/`south`/`east`/`west`，指入口/出口所在的那一侧，如 `{"entrance": "west", "exit": "east"}` 是西进东出） |
-| `door`                                  | `signals`（必填）、`signalMode`。开合由信号推导，不写在数据里                                                                                |
-| `lamp`                                  | `signals`（必填）、`signalMode`                                                                                                               |
-| `portal`                                | `pair` 或 `routes`（二选一，必填其一）：前者是与它直线对穿的传送门块 id，后者是逐面的出口 `{ "面名": { "block": 块 id, "face": 面名 } }`      |
-| `portalUnit`                            | `from`、`to`（必填）：一条单向通道的两端，各写作 `{ "mapId", "position", "direction" }`。没有 `position`，因为它不占格                        |
-| `keyhole`                               | `key`（配对钥匙的 id）                                                                                                                        |
-| `parabox`                               | `target`（必填，它指向的空间 id）                                                                                                             |
-| `clone`                                 | `of`（必填，父 parabox 的 id；target 从父箱继承）                                                                                             |
-
-传送门有两层写法：`portal` 是按格书写的**糖**，解析时展开成该格 4 个面的单向通道；`portalUnit` 是通道本体，自己写端点。端点的 `position` 是表面附着的那一格（通常是一堵墙），`direction` 是这一面的外法线（指向相邻的空地），工作格就是 `position` 沿 `direction` 的相邻格。`mapId` 缺省为对象自身的地图（再缺省为第一张地图）。两者都**不会变成实体**——它们不占格、不参与位置竞争，`parseLevel` 展开后放进 `LevelData.portalUnits`，`GameState` 再把它建成一张静态的 `units` 表。
-
-```jsonc
-// 一对直线对穿的传送门块：(2,2) 的西面进 → (6,2) 的东面出
-{ "type": "portal", "id": "p1", "position": { "x": 2, "y": 2 }, "pair": "p2" }
-{ "type": "portal", "id": "p2", "position": { "x": 6, "y": 2 }, "pair": "p1" }
-
-// 显式单元：从 (2,2) 的西面进（即站在 (1,2) 往东走），从 (6,2) 的北面出（落在 (6,1)，朝北）
-{ "type": "portalUnit", "id": "u1",
-  "from": { "position": { "x": 2, "y": 2 }, "direction": "west" },
-  "to":   { "position": { "x": 6, "y": 2 }, "direction": "north" } }
-```
-
-`core/level.ts` 的 `parseLevel` 会在加载阶段拒绝这些错误：对象 id 重复、引用了不存在的地图、地图宽高不是奇数、`conveyor` 缺少入口或出口、`door`/`lamp` 的 `signals` 为空、`match` 条件引用了不存在的实体、`match` 的 `flag` 指向的不是目标点、`portal` 同时给出或同时缺少 `pair` 与 `routes`、`routes` 的键不是方向名或为空、`routes`/`pair` 指向的不是已存在的传送门块、展开出的传送门单元 id 与显式 id 撞名、`parabox` 缺少或不存在的 `target`、同一张地图有多个父箱、`clone` 的 `of` 不是 parabox、`clone` 带 `target`、`parabox`/`clone` 的初始位置越界或在墙上。
-
-传送门的几何校验（表面是否附在墙上这一约定、工作格是否在图内且非墙、同一表面的入口是否唯一、是否跨图）**尚未实现**：写错的通道只会静默失效（落点越界或撞墙时整步不动），不会让加载失败。此外，显式 `portalUnit` 的 `mapId` 不校验是否存在（包括运行时 Oracle map），`from`/`to` 是同一表面的自环也不拒绝。
-
-信号绑定通过 `signals` 和 `signalMode` 字段表达（见 profile.md 的信号系统，自由绑定 + 或/且模式）：
-
-```jsonc
-// 门 d1 绑定压力板 p1 一个信号源
-{ "type": "door", "id": "d1", "signals": ["p1"] }
-// 灯 l1 绑定两个信号源，且模式：p1 与 k1 同时激活时才点亮
-{ "type": "lamp", "id": "l1", "signals": ["p1", "k1"], "signalMode": "all" }
-```
-
-目标（`flag`）与角色的绑定关系由 `match` 通关条件表达，不需要在 flag 对象上重复声明：一个 flag 被多个 `match` 条件引用即绑定多个角色（例如要求 A、B 同时站上同一目标，就写两条 `match`）。渲染时目标圆环按绑定角色的颜色分段显示，未被任何条件绑定的目标为中性色。
-
-`signalMode` 取 `"any"`（或模式）或 `"all"`（且模式），缺省为 `"any"`；只绑定一个信号源时无需指定。
-
-角色可以带 `orientation` 字段配置朝向/镜像（仅 `player` 有效）：
-
-```jsonc
-// 角色 B 顺时针转了 90°：玩家按「上」，B 实际向东走
-{ "type": "player", "id": "B", "position": { "x": 3, "y": 1 }, "orientation": { "rotation": 1 } }
-// 角色 C 被镜像：左右互换
-{ "type": "player", "id": "C", "position": { "x": 5, "y": 1 }, "orientation": { "mirrored": true } }
-```
-
-`rotation` 为顺时针 90° 的次数（0–3），`mirrored` 为是否沿竖直轴镜像，应用顺序是先旋转后镜像；缺省不旋转不镜像。玩家输入的方向按每个角色各自的 `orientation` 变换后再进入动量系统（`core/direction.ts` 的 `applyOrientation`）。悖论机关对角色朝向的旋转/镜像按相对关系用 `composeOrientation` 组合。
+关卡 JSON 的完整字段、示例与加载期校验见 [关卡 JSON 格式](level-format.md)。`core/level.ts` 的 `parseLevel` 负责解析、校验与规范化，`GameState.fromLevel` 负责构建运行时状态。
 
 ## 核心循环与代码的对应
 
