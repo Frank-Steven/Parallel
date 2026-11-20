@@ -4,6 +4,7 @@ import { loadLevel } from "../core/level";
 import { TRAVEL_MOTION, DEFAULT_MOTION } from "../renderer/camera";
 import type { TrackTarget } from "../renderer/camera";
 import type { Rect } from "../renderer/geometry";
+import type { TerrainSpec } from "../renderer/map-view";
 import { unionRects } from "../renderer/geometry";
 import type { Stage } from "./stage";
 import type { CharacterSpec } from "./character";
@@ -30,6 +31,12 @@ export interface Scene {
   readonly layer: HTMLElement;
   /** 镜头默认追踪目标（矩形提供者；菜单/关卡均为整岛适配） */
   cameraTarget(): TrackTarget;
+  /**
+   * 逐槽镜头追踪目标（多视角平铺预备，docs/multiview-parabox.md 第八章）：
+   * 缺省实现包 cameraTarget() 的单元素数组（见 ui/page.ts），
+   * 当前管理器只消费第一个（主槽）。
+   */
+  cameraTargets?(): TrackTarget[];
   /** 角色编制：常驻角色的 id、出生点、转场站位范围与游走范围（1 个或更多） */
   characters(): CharacterSpec[];
   /** 场景边界（之外一律阻挡；转场走位中豁免，见 Stage.setTraveling） */
@@ -38,8 +45,8 @@ export interface Scene {
   solidCells(): Vec2[];
   /** 闲置游走不停留的格子（文本块覆盖范围等），换入后生效 */
   noWanderCells?(): Vec2[];
-  /** 地形分组（每次换入前建造，黑场掩护下整组换上） */
-  terrain(): import("three").Group;
+  /** 各地图的地形分组（每次换入前建造，黑场掩护下整组换上；当前均为单图） */
+  terrains(): TerrainSpec[];
   /** 玩法场景（关卡）：到达后角色由游戏规则驱动，舞台游走/交互停摆 */
   readonly gameplay?: boolean;
   /** 临时场景（关卡）：离开后销毁 */
@@ -54,6 +61,11 @@ export interface Scene {
   /** 逐帧 DOM 投影（仅活跃场景会被调用） */
   layout(): void;
   dispose?(): void;
+}
+
+/** 场景的主槽追踪目标：cameraTargets 的第一个（缺省包 cameraTarget()）。 */
+function primaryTarget(scene: Scene): TrackTarget {
+  return scene.cameraTargets?.()[0] ?? scene.cameraTarget();
 }
 
 /** 转场时角色的脚步加快比例（走位不宜拖沓） */
@@ -146,8 +158,8 @@ export class SceneManager {
     this.stage.clearWalls();
     this.stage.setStaticWalls(scene.solidCells());
     this.stage.placeCharacters(specs);
-    this.stage.world.setTerrain(scene.terrain());
-    this.stage.world.setCameraTarget(scene.cameraTarget(), true);
+    this.stage.world.setTerrains(scene.terrains());
+    this.stage.world.setCameraTarget(primaryTarget(scene), true);
     scene.onSwapIn(this.stage);
     this.stage.setNoWander(scene.noWanderCells?.() ?? []);
     if (scene.gameplay) this.stage.setCharsActive(false);
@@ -179,7 +191,7 @@ export class SceneManager {
     this.stage.setTraveling(true);
     // 进出场的「画面外」基准：揭示后的视野预先算好（变焦中的当前视野会缩回
     // 屏幕内，不能按它取进出场点）；出场要走出两者并集，转场全程都在屏幕外
-    const revealView = this.stage.world.previewViewRect(scene.cameraTarget()());
+    const revealView = this.stage.world.previewViewRect(primaryTarget(scene)());
     const exitView = unionRects(this.stage.world.currentViewRect(), revealView);
     // 一、变焦拉近：不再留任的角色立即走向画面外（世界仍可见），镜头收到
     // 框住所有场上角色（留任 + 即将进场的站位）的矩形上，世界同时淡入黑场
@@ -188,7 +200,7 @@ export class SceneManager {
     from?.layer.classList.add("hidden");
     this.stage.world.blackout.set(1, () => {
       // 二、彻底黑场后换岛：旧岛撤下、新岛就位（交换不可见），留任角色走位
-      this.stage.world.setTerrain(scene.terrain());
+      this.stage.world.setTerrains(scene.terrains());
       this.stage.clearWalls();
       const specs = scene.characters();
       this.stage.ensureCharacters(specs);
@@ -200,7 +212,7 @@ export class SceneManager {
       this.stage.whenIdle(() => {
         // 三、全员到位（旧角色走出画面、新角色到站）：镜头转向新岛取景，黑场同步淡出
         this.stage.setBounds(scene.bounds());
-        this.stage.world.setCameraTarget(scene.cameraTarget());
+        this.stage.world.setCameraTarget(primaryTarget(scene));
         scene.layer.classList.remove("hidden");
         this.stage.world.blackout.set(0, () => {
           // 四、黑场褪尽：角色已随揭示就位，有新角色进场则停留片刻亮相

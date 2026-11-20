@@ -1,7 +1,8 @@
-import * as THREE from "three";
 import { boundsOfTiles, islandTiles, solidCellsOfTiles } from "../tiles";
 import { containsCell } from "../../renderer/geometry";
 import type { Rect } from "../../renderer/geometry";
+import { MAIN_MAP_ID } from "../../renderer/map-view";
+import type { TerrainSpec } from "../../renderer/map-view";
 import { makeTerrain } from "../../renderer/theme";
 import type { CharacterSpec } from "../character";
 import { Page, kbd } from "../page";
@@ -235,12 +236,12 @@ export class LevelSelectPage extends Page {
     return solidCellsOfTiles(this.tiles);
   }
 
-  terrain(): THREE.Group {
+  terrains(): TerrainSpec[] {
     const group = makeTerrain(this.tiles);
     for (const block of [...this.chapterButtons, ...this.levelButtons, this.backButton]) {
       group.add(block.object);
     }
-    return group;
+    return [{ mapId: MAIN_MAP_ID, group }];
   }
 
   onSwapIn(stage: Stage): void {

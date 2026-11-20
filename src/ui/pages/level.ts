@@ -1,4 +1,3 @@
-import * as THREE from "three";
 import { applyOrientation, sameCell } from "../../core/direction";
 import { Direction } from "../../core/direction";
 import type { Vec2 } from "../../core/direction";
@@ -7,6 +6,7 @@ import { GameState, normalizeOrientation } from "../../core/state";
 import { isConveyor } from "../../core/entity";
 import { boundsOfTiles, solidCellsOfTiles } from "../tiles";
 import type { Rect } from "../../renderer/geometry";
+import type { TerrainSpec } from "../../renderer/map-view";
 import { makeTerrain, PLAYER_COLORS } from "../../renderer/theme";
 import type { CharacterSpec } from "../character";
 import { Page, kbd } from "../page";
@@ -22,7 +22,7 @@ import type { KeyAction } from "../store";
  * 缓慢就位到整图适配。到达后角色由游戏规则驱动（舞台游走/交互停摆），
  * 每步移动同步回舞台角色，退出转场从实际位置出发。
  * 关卡的玩家数量不限（一个或更多），舞台角色编制随之增减。
- * 顶部 HUD：关卡名 + 可直接点击的撤销/重置/选关按钮（标注快捷键）。
+ * 顶部 HUD：关卡名 + 通关条件图标；撤销/重置/选关走键位（见底部提示）。
  * 有机械（传送带等）时，一次输入会经过动量循环的多个中间状态：逐帧播放
  * 呈现，播放期间不介入操作；状态进入无限循环时给出提示。
  */
@@ -74,7 +74,7 @@ export class LevelPage extends Page {
     this.tiles = level.maps[0].tiles;
     this.state = GameState.fromLevel(level);
 
-    // HUD：关卡名 + 通关条件提示 + 可点击按钮（标注快捷键）
+    // HUD：关卡名 + 通关条件提示
     const hud = document.createElement("div");
     hud.className = "level-hud";
     const center = document.createElement("div");
@@ -89,22 +89,8 @@ export class LevelPage extends Page {
       center.appendChild(conds);
       this.condsEl = conds;
     }
-    const buttons = document.createElement("div");
-    buttons.className = "level-buttons";
     const keymap = loadSettings().keymap;
-    const actions: { label: string; action: KeyAction; run: () => void }[] = [
-      { label: "撤销", action: "undo", run: () => this.undo() },
-      { label: "重置", action: "reset", run: () => this.reset() },
-      { label: "选关", action: "back", run: () => this.exit() },
-    ];
-    for (const { label, action, run } of actions) {
-      const button = document.createElement("button");
-      button.className = "level-button";
-      button.append(document.createTextNode(label), kbd(keyName(keymap[action])));
-      button.addEventListener("click", run, { signal: this.abort.signal });
-      buttons.appendChild(button);
-    }
-    hud.append(center, buttons);
+    hud.append(center);
     // 黑场掩护下淡入（onSwapIn 时置回 1），不等角色进场走完
     hud.style.transition = "opacity 0.3s";
     hud.style.opacity = "0";
@@ -163,8 +149,8 @@ export class LevelPage extends Page {
     return solidCellsOfTiles(this.tiles, "W");
   }
 
-  terrain(): THREE.Group {
-    return makeTerrain(this.tiles, "W");
+  terrains(): TerrainSpec[] {
+    return [{ mapId: this.level.maps[0].id, group: makeTerrain(this.tiles, "W") }];
   }
 
   /** 黑场盖满后换入关卡岛：实体换为关卡实体，传送带按出口定向，目标圆环按绑定角色分段。 */
@@ -183,17 +169,18 @@ export class LevelPage extends Page {
     stage.world.setBoxes(
       entities
         .filter((e) => e.type === "box")
-        .map((e) => ({ id: e.id, position: e.position, color: boxColors.get(e.id) })),
+        .map((e) => ({ id: e.id, position: e.position, color: boxColors.get(e.id), mapId: e.mapId })),
     );
     stage.world.setConveyors(
       entities
         .filter(isConveyor)
-        .map((e) => ({ position: e.position, entrance: e.entrance, exit: e.exit })),
+        .map((e) => ({ position: e.position, entrance: e.entrance, exit: e.exit, mapId: e.mapId })),
     );
     const flags = entities.filter((entity) => entity.type === "flag");
     stage.world.setFlags(
       flags.map((flag) => ({
         position: flag.position,
+        mapId: flag.mapId,
         colors: this.level.conditions
           .filter((c) => c.type === "match" && c.flag === flag.id)
           .map((c) => boxColors.get(c.player) ?? stage.charColor(c.player)),

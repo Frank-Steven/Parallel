@@ -57,9 +57,14 @@ export abstract class Page implements Scene {
   abstract characters(): import("./character").CharacterSpec[];
   abstract bounds(): import("../renderer/geometry").Rect;
   abstract solidCells(): Vec2[];
-  abstract terrain(): import("three").Group;
+  abstract terrains(): import("../renderer/map-view").TerrainSpec[];
   abstract onSwapIn(stage: Stage): void;
   abstract onArrive(): void;
+
+  /** 逐槽镜头追踪目标的缺省实现：单槽包 cameraTarget()（多视角平铺预备，见 Scene.cameraTargets）。 */
+  cameraTargets(): import("../renderer/camera").TrackTarget[] {
+    return [this.cameraTarget()];
+  }
 
   /** 文本块占据的格子（文本块注册进来；角色闲置游走不停留其上，避免与文本重叠） */
   private readonly textRects: import("../renderer/geometry").Rect[] = [];
@@ -202,11 +207,41 @@ export abstract class Page implements Scene {
     return button;
   }
 
-  /** DOM 逐帧跟随镜头投影（仅活跃场景被管理器调用）。 */
+  /** 投影元素的字号适配缓存：上次适配时的格宽与文本（都未变则跳过测量） */
+  private readonly fitCache = new Map<HTMLElement, { cellPx: number; text: string }>();
+
+  /** 底部按键提示（layout 时锚定到地图的水平投影范围，见 layout） */
+  private readonly hints: HTMLElement[] = [];
+
+  /**
+   * DOM 逐帧跟随镜头投影（仅活跃场景被管理器调用）。
+   * 字号始终与格子匹配：CSS 按 --cell 比例缩放（无下限），内容再宽于块宽时
+   * 这里按超出比例收缩字号——文字不溢出块外。先全部定位（写），再统一测量
+   * （读），最后收缩（写）：读写分离，每帧至多一次整体重排。
+   * 底部按键提示锚定地图的水平投影范围：宽不超出地图、随镜头平移。
+   */
   layout(): void {
     const a = this.stage.world.cellToScreen({ x: 0, y: 0 });
     const b = this.stage.world.cellToScreen({ x: 1, y: 0 });
     const cellPx = b.x - a.x;
+    const fitting: { el: HTMLElement; avail: number }[] = [];
+    if (this.hints.length > 0) {
+      const bd = this.bounds();
+      // cellToScreen 给的是格心，左右各补半格外缘（Rect 为含端点格范围）
+      const x0 = this.stage.world.cellToScreen({ x: bd.minX, y: 0 }).x - cellPx / 2;
+      const x1 = this.stage.world.cellToScreen({ x: bd.maxX, y: 0 }).x + cellPx / 2;
+      for (const hint of this.hints) {
+        hint.style.left = `${(x0 + x1) / 2}px`;
+        hint.style.width = `${x1 - x0}px`;
+        // 提示永远单行：比地图宽时收缩字号适配（减去左右各 12px 内边距）
+        const text = hint.textContent ?? "";
+        const cached = this.fitCache.get(hint);
+        if (cached && cached.cellPx === cellPx && cached.text === text) continue;
+        hint.style.fontSize = ""; // 回到 CSS 基准再测量
+        this.fitCache.set(hint, { cellPx, text });
+        fitting.push({ el: hint, avail: x1 - x0 - 24 });
+      }
+    }
     for (const p of this.projected) {
       const screen = this.stage.world.cellToScreen(p.cell);
       p.el.style.left = `${screen.x}px`;
@@ -218,6 +253,19 @@ export abstract class Page implements Scene {
           : p.align === "left"
             ? "translate(5%, -50%)"
             : "translate(-50%, -50%)";
+      if (p.w <= 0) continue;
+      const text = p.el.textContent ?? "";
+      const cached = this.fitCache.get(p.el);
+      if (cached && cached.cellPx === cellPx && cached.text === text) continue;
+      p.el.style.fontSize = ""; // 回到 CSS 基准（随 --cell 缩放）再测量
+      this.fitCache.set(p.el, { cellPx, text });
+      fitting.push({ el: p.el, avail: p.w * cellPx });
+    }
+    for (const { el, avail } of fitting) {
+      const shrink = Math.min(1, avail / Math.max(el.scrollWidth, 1e-4));
+      if (shrink < 0.995) {
+        el.style.fontSize = `${parseFloat(getComputedStyle(el).fontSize) * shrink}px`;
+      }
     }
   }
 
@@ -236,6 +284,7 @@ export abstract class Page implements Scene {
     const hint = document.createElement("div");
     hint.className = "menu-hint";
     this.layer.appendChild(hint);
+    this.hints.push(hint);
     const render = () => hint.replaceChildren(...parts());
     render();
     window.addEventListener(SETTINGS_CHANGED, render, { signal: this.abort.signal });

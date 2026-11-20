@@ -3,6 +3,8 @@ import type { Vec2 } from "../../core/direction";
 import { boundsOfTiles, islandTiles, solidCellsOfTiles } from "../tiles";
 import { cellsOfRectSnapped, containsCell, rectAround } from "../../renderer/geometry";
 import type { Rect } from "../../renderer/geometry";
+import { MAIN_MAP_ID } from "../../renderer/map-view";
+import type { TerrainSpec } from "../../renderer/map-view";
 import { makeTerrain } from "../../renderer/theme";
 import type { CharacterSpec } from "../character";
 import { Page, kbd } from "../page";
@@ -283,14 +285,14 @@ export class SettingsPage extends Page {
     return solidCellsOfTiles(this.tiles);
   }
 
-  terrain(): THREE.Group {
+  terrains(): TerrainSpec[] {
     const group = makeTerrain(this.tiles);
     for (const entry of this.sidebar) group.add(entry.block.object);
     for (const group_ of Object.values(this.sliders)) {
       for (const block of group_.blocks) group.add(block.object);
     }
     group.add(this.switchBlock.object, this.gameboySwitch.object);
-    return group;
+    return [{ mapId: MAIN_MAP_ID, group }];
   }
 
   /** 黑场盖满后换入本岛：音量箱就位（位置即当前值），应用当前页面状态。 */

@@ -51,11 +51,23 @@ export class Camera {
   /** 当前视野：中心格子坐标 + 半高（格） */
   private view = { cx: 0, cy: 0, h: 8 };
   private target: TrackTarget = () => ({ minX: 0, minY: 0, maxX: 10, maxY: 10 });
+  /** 定向取景（非 null 时取代追踪矩形）：多视角平铺由 SlotPlan 逐帧驱动 */
+  private directed: { cx: number; cy: number; h: number } | null = null;
 
   /** 更换追踪目标；immediate 立即就位（启动直落用，画面尚未呈现）。 */
   setTarget(target: TrackTarget, immediate = false, aspect = 1): void {
     this.target = target;
     if (immediate) this.view = this.fit(target(), aspect);
+  }
+
+  /**
+   * 定向取景模式：不再追踪矩形，直接向给定视野平滑趋近（平移/变焦限速
+   * 与追踪模式相同）。多视角平铺的槽由 ViewportLayout 的 SlotPlan 驱动
+   * （docs/multiview-parabox.md 第八章）；传 null 回到追踪模式。
+   */
+  direct(view: { cx: number; cy: number; h: number } | null, immediate = false): void {
+    this.directed = view;
+    if (view && immediate) this.view = { ...view };
   }
 
   /**
@@ -79,9 +91,9 @@ export class Camera {
     return { cx: tx - nx * half * aspect, cy: ty + ny * half, h: half };
   }
 
-  /** 每帧推进：向目标取景平滑趋近，平移/变焦限速。 */
+  /** 每帧推进：向目标取景（定向模式为给定视野）平滑趋近，平移/变焦限速。 */
   update(dt: number, aspect: number): void {
-    const tv = this.fit(this.target(), aspect);
+    const tv = this.directed ?? this.fit(this.target(), aspect);
     const v = this.view;
     const k = 1 - Math.exp(-this.motion.focusSpeed * dt);
     let dcx = (tv.cx - v.cx) * k;
@@ -143,8 +155,9 @@ const FULL_VIEWPORT: ViewportRect = { x: 0, y: 0, w: 1, h: 1 };
 
 /**
  * 镜头组：把若干镜头排列在画布上。当前游戏只有单镜头全屏；
- * 需要针对角色的分屏视图时，用 arrange 排列多个镜头、各自追踪
- * 不同的矩形（如各自的玩家包围盒），渲染与投影随之分视口进行。
+ * 多视角平铺时由 ViewportLayout 输出的 SlotPlan 逐槽驱动（视口 +
+ * 定向取景，见 viewport-layout.ts 与 docs/multiview-parabox.md），
+ * 渲染与投影随之分视口进行。
  */
 export class CameraRig {
   private readonly slots: { camera: Camera; three: THREE.OrthographicCamera; viewport: ViewportRect }[] =

@@ -9,6 +9,8 @@ import { CameraRig } from "./camera";
 import type { FramingRect } from "./camera";
 import { Effects } from "./effects";
 import type { Rect } from "./geometry";
+import { MAIN_MAP_ID, localToWorld, makeMapView } from "./map-view";
+import type { MapView, TerrainSpec } from "./map-view";
 import {
   BOX_COLOR,
   CONVEYOR_WRAP,
@@ -82,9 +84,21 @@ interface PlayerRig {
   blinkT: number;
 }
 
+/** 整组移除并销毁（几何体/材质；挂在视框 group 下的内容随视框一起销毁）。 */
+function disposeGroup(group: THREE.Group): void {
+  group.removeFromParent();
+  group.traverse((obj) => {
+    (obj as THREE.Mesh).geometry?.dispose();
+    ((obj as THREE.Mesh).material as THREE.Material | undefined)?.dispose();
+  });
+}
+
 /**
  * 常驻世界渲染器：2D 俯视（正交相机 + 平面图形）。整个游戏只有一个世界，
  * 场景切换时地形整组换入换出、实体按需增删；角色与镜头常驻。
+ * 世界内容按地图视框（MapView）组织：地形/机关挂在各图视框的 group 下，
+ * 实体按 mapId 过视框变换落到世界坐标（多 map / 平铺 / parabox 的预备，
+ * 见 map-view.ts 与 docs/multiview-parabox.md；当前所有视框均为恒等框架）。
  * 镜头追踪与多视口排列见 camera.ts；显示特效见 effects.ts；黑场见 blackout.ts。
  */
 export class WorldRenderer {
@@ -101,12 +115,16 @@ export class WorldRenderer {
   private readonly orientations = new Map<string, Orientation>();
   /** 角色颜色：按加入顺序从配色表取（A/B 互补色，见 docs/vision.md） */
   private readonly playerColors = new Map<string, number>();
-  /** 目标点圆环组（随场景重建） */
-  private flagsGroup: THREE.Group | null = null;
-  private conveyorsGroup: THREE.Group | null = null;
+  /** 地图视框（mapId → 视框；地形/机关挂在各自视框的 group 下） */
+  private readonly mapViews = new Map<string, MapView>();
+  /** 缺省视框 id：未指名 mapId 的内容归入（菜单类场景为 MAIN_MAP_ID） */
+  private defaultMapId = MAIN_MAP_ID;
+  /** 各视框下的目标点圆环组（随场景重建） */
+  private flagsGroups = new Map<string, THREE.Group>();
+  /** 各视框下的传送带组（随场景重建） */
+  private conveyorGroups = new Map<string, THREE.Group>();
   /** 各传送带的条纹（滚动动画每帧逐根回绕推进） */
   private conveyorBelts: THREE.Mesh[] = [];
-  private terrain: THREE.Group | null = null;
   private readonly clock = new THREE.Clock();
   private readonly frameListeners = new Set<() => void>();
 
@@ -151,17 +169,48 @@ export class WorldRenderer {
     this.rig.setFraming(framing);
   }
 
-  /** 换入新地形（黑场掩护下调用，旧地形整组移除销毁）。 */
-  setTerrain(group: THREE.Group | null): void {
-    if (this.terrain) {
-      this.scene.remove(this.terrain);
-      this.terrain.traverse((obj) => {
-        (obj as THREE.Mesh).geometry?.dispose();
-        ((obj as THREE.Mesh).material as THREE.Material | undefined)?.dispose();
-      });
+  /** 整组换入各地图的地形（黑场掩护下调用）：旧视框连同其上的机关整组销毁。 */
+  setTerrains(terrains: TerrainSpec[]): void {
+    for (const view of this.mapViews.values()) disposeGroup(view.group);
+    this.mapViews.clear();
+    this.flagsGroups.clear();
+    this.conveyorGroups.clear();
+    this.conveyorBelts = [];
+    this.defaultMapId = terrains[0]?.mapId ?? MAIN_MAP_ID;
+    for (const { mapId, group } of terrains) {
+      const view = makeMapView(mapId);
+      view.group.add(group);
+      this.mapViews.set(mapId, view);
+      this.scene.add(view.group);
     }
-    this.terrain = group;
-    if (group) this.scene.add(group);
+  }
+
+  /** 解析 mapId 对应的视框：未指名或找不到时回落到缺省视框。 */
+  private mapViewFor(mapId?: string): MapView | undefined {
+    return (
+      (mapId !== undefined ? this.mapViews.get(mapId) : undefined) ??
+      this.mapViews.get(this.defaultMapId) ??
+      this.mapViews.values().next().value
+    );
+  }
+
+  /** 图内坐标 → 世界坐标（实体挂在场景根，需手动过视框变换）。 */
+  private worldPos(position: Vec2, mapId?: string): Vec2 {
+    const view = this.mapViewFor(mapId);
+    return view ? localToWorld(view, position) : position;
+  }
+
+  /** 取（或建）某视框下的机关子组：flagsGroups / conveyorGroups 通用。 */
+  private deviceGroup(store: Map<string, THREE.Group>, mapId?: string): THREE.Group {
+    const view = this.mapViewFor(mapId);
+    const key = view?.mapId ?? this.defaultMapId;
+    let group = store.get(key);
+    if (!group) {
+      group = new THREE.Group();
+      (view?.group ?? this.scene).add(group);
+      store.set(key, group);
+    }
+    return group;
   }
 
   /** 镜头追踪目标（矩形提供者），见 camera.ts。 */
@@ -188,11 +237,11 @@ export class WorldRenderer {
     return this.rig.primary.previewRect(target, this.aspect());
   }
 
-  /** 把格子坐标投影到屏幕像素坐标（DOM 元素对齐网格用）。 */
-  cellToScreen(position: Vec2): { x: number; y: number } {
+  /** 把图内格子坐标投影到屏幕像素坐标（DOM 元素对齐网格用；mapId 缺省为缺省视框）。 */
+  cellToScreen(position: Vec2, mapId?: string): { x: number; y: number } {
     const canvas = this.renderer.domElement;
     const rect = canvas.getBoundingClientRect();
-    const point = this.rig.project(position, canvas.width / this.renderer.getPixelRatio(), canvas.height / this.renderer.getPixelRatio());
+    const point = this.rig.project(this.worldPos(position, mapId), canvas.width / this.renderer.getPixelRatio(), canvas.height / this.renderer.getPixelRatio());
     return { x: rect.left + point.x, y: rect.top + point.y };
   }
 
@@ -357,50 +406,51 @@ export class WorldRenderer {
    * 重建箱子层（黑场掩护下调用）：移除不在清单中的、补齐缺失的；
    * 同 id 箱子（连跳时从上一关保留）重着色为新配色并瞬时就位——
    * 箱子应随地图一起亮起，相对地图位置不变，不能可见地滑向新位置或沿用旧配色。
+   * position 为图内坐标，按 mapId 过视框变换落到世界。
    */
-  setBoxes(boxes: { id: string; position: Vec2; color?: number }[]): void {
+  setBoxes(boxes: { id: string; position: Vec2; color?: number; mapId?: string }[]): void {
     this.removeBoxesExcept(new Set(boxes.map((box) => box.id)));
     for (const box of boxes) {
-      this.ensureBox(box.id, box.position, box.color);
+      const position = this.worldPos(box.position, box.mapId);
+      this.ensureBox(box.id, position, box.color);
       const mesh = this.entityMeshes.get(box.id) as THREE.Mesh | undefined;
       if (!mesh) continue;
       (mesh.material as THREE.MeshBasicMaterial).color.set(box.color ?? BOX_COLOR);
-      this.teleportEntity(box.id, box.position);
+      this.teleportEntity(box.id, position);
     }
   }
 
-  /** 重建传送带视觉：带面按出口方向定向（转角带按入口加转弯环），滚动动画在渲染循环中统一推进。 */
-  setConveyors(conveyors: { position: Vec2; entrance: Direction; exit: Direction }[]): void {
-    if (this.conveyorsGroup) {
-      this.scene.remove(this.conveyorsGroup);
-      this.conveyorsGroup.traverse((obj) => {
-        (obj as THREE.Mesh).geometry?.dispose();
-        ((obj as THREE.Mesh).material as THREE.Material | undefined)?.dispose();
-      });
-    }
-    const group = new THREE.Group();
+  /** 重建传送带视觉：带面按出口方向定向（转角带按入口加转弯环），滚动动画在渲染循环中统一推进。
+   *  position 为图内坐标，按 mapId 挂到对应视框下；传送链不跨图（寻址键带所属视框）。 */
+  setConveyors(conveyors: { position: Vec2; entrance: Direction; exit: Direction; mapId?: string }[]): void {
+    for (const group of this.conveyorGroups.values()) disposeGroup(group);
+    this.conveyorGroups.clear();
     this.conveyorBelts = [];
-    const at = new Map(conveyors.map((c) => [`${c.position.x},${c.position.y}`, c]));
-    const keyOf = (c: { position: Vec2 }) => `${c.position.x},${c.position.y}`;
+    const items = conveyors.map((c) => ({
+      ...c,
+      map: this.mapViewFor(c.mapId)?.mapId ?? this.defaultMapId,
+    }));
+    const keyOf = (c: { map: string; position: Vec2 }) => `${c.map}:${c.position.x},${c.position.y}`;
+    const at = new Map(items.map((c) => [keyOf(c), c]));
     const lengthOf = (c: { entrance: Direction; exit: Direction }) =>
       c.entrance !== opposite(c.exit) ? CONVEYOR_CORNER_PATH : 1;
     const continuing = (
-      c: { position: Vec2; entrance: Direction; exit: Direction },
+      c: { map: string; position: Vec2; entrance: Direction; exit: Direction },
       direction: Direction,
       match: (other: { entrance: Direction; exit: Direction }) => boolean,
     ) => {
       const delta = DIRECTION_DELTAS[direction];
-      const other = at.get(`${c.position.x + delta.x},${c.position.y + delta.y}`);
+      const other = at.get(`${c.map}:${c.position.x + delta.x},${c.position.y + delta.y}`);
       return other && match(other) ? other : undefined;
     };
-    const upstream = (c: { position: Vec2; entrance: Direction; exit: Direction }) =>
+    const upstream = (c: { map: string; position: Vec2; entrance: Direction; exit: Direction }) =>
       continuing(c, c.entrance, (other) => other.exit === opposite(c.entrance));
-    const downstream = (c: { position: Vec2; entrance: Direction; exit: Direction }) =>
+    const downstream = (c: { map: string; position: Vec2; entrance: Direction; exit: Direction }) =>
       continuing(c, c.exit, (other) => other.entrance === opposite(c.exit));
     // 沿传送链累计路径长度 S（转角路径约 0.86 格 < 1 格周期）：条纹相位取 −S，
     // 全链条的人字严格保持 1/3 格均匀间距，转角出口与下游带的衔接不错位
     const chainStart = new Map<string, number>();
-    for (const c of conveyors) {
+    for (const c of items) {
       if (chainStart.has(keyOf(c))) continue;
       let head = c;
       const seen = new Set<string>([keyOf(c)]);
@@ -411,7 +461,7 @@ export class WorldRenderer {
         head = up;
       }
       let s = 0;
-      let cur: { position: Vec2; entrance: Direction; exit: Direction } | undefined = head;
+      let cur: (typeof items)[number] | undefined = head;
       if (chainStart.has(keyOf(head))) {
         s = chainStart.get(keyOf(head))! + lengthOf(head);
         cur = downstream(head);
@@ -422,10 +472,10 @@ export class WorldRenderer {
         cur = downstream(cur);
       }
     }
-    for (const conveyor of conveyors) {
+    for (const conveyor of items) {
       const made = makeConveyor(conveyor.entrance, conveyor.exit);
       const delta = DIRECTION_DELTAS[conveyor.exit];
-      // 局部 +x 旋转到出口方向（世界 z 即格子 y）
+      // 局部 +x 旋转到出口方向（视框局部 z 即格子 y）
       made.group.rotation.y = Math.atan2(-delta.y, delta.x);
       made.group.position.set(conveyor.position.x, 0, conveyor.position.y);
       // 端头衔接：上游/下游仍是接续的传送带时条纹连续滚过；到头的端点
@@ -439,22 +489,15 @@ export class WorldRenderer {
         stripe.userData.phase = phase;
       }
       this.conveyorBelts.push(...made.stripes);
-      group.add(made.group);
+      this.deviceGroup(this.conveyorGroups, conveyor.mapId).add(made.group);
     }
-    this.conveyorsGroup = group;
-    this.scene.add(group);
   }
 
-  /** 重建目标点圆环：按绑定角色的颜色分段，未绑定的目标为中性色。 */
-  setFlags(flags: { position: Vec2; colors: number[] }[]): void {
-    if (this.flagsGroup) {
-      this.scene.remove(this.flagsGroup);
-      this.flagsGroup.traverse((obj) => {
-        (obj as THREE.Mesh).geometry?.dispose();
-        ((obj as THREE.Mesh).material as THREE.Material | undefined)?.dispose();
-      });
-    }
-    const group = new THREE.Group();
+  /** 重建目标点圆环：按绑定角色的颜色分段，未绑定的目标为中性色。
+   *  position 为图内坐标，按 mapId 挂到对应视框下。 */
+  setFlags(flags: { position: Vec2; colors: number[]; mapId?: string }[]): void {
+    for (const group of this.flagsGroups.values()) disposeGroup(group);
+    this.flagsGroups.clear();
     for (const flag of flags) {
       const segments = Math.max(flag.colors.length, 1);
       const seg = (Math.PI * 2) / segments;
@@ -465,11 +508,9 @@ export class WorldRenderer {
         );
         arc.rotation.x = -Math.PI / 2;
         arc.position.set(flag.position.x, LAYER.body, flag.position.y);
-        group.add(arc);
+        this.deviceGroup(this.flagsGroups, flag.mapId).add(arc);
       }
     }
-    this.flagsGroup = group;
-    this.scene.add(group);
   }
 
   /** 显式改变角色的注视方向（移动或挤压时），并重置闲置计时。 */
@@ -481,20 +522,22 @@ export class WorldRenderer {
     rig.lastLookSet = this.clock.elapsedTime;
   }
 
-  /** 状态变化后调用，网格位置会平滑过渡到新状态，朝向/镜像同步更新。 */
+  /** 状态变化后调用，网格位置会平滑过渡到新状态，朝向/镜像同步更新。
+   *  实体位置为图内坐标（Cell），按其 mapId 的视框变换落到世界。 */
   sync(state: GameState): void {
     for (const entity of state.entities.values()) {
       const mesh = this.entityMeshes.get(entity.id);
       const previous = (mesh?.userData.target ?? mesh?.userData.pos) as
         | { x: number; y: number }
         | undefined;
-      if (mesh) mesh.userData.target = entity.position;
+      const world = this.worldPos(entity.position, entity.mapId);
+      if (mesh) mesh.userData.target = world;
       this.setOrientation(entity.id, entity.orientation);
       const rig = this.playerRigs.get(entity.id);
       // 眼睛看向实际移动方向并保持
       if (rig && previous) {
-        const dx = entity.position.x - previous.x;
-        const dy = entity.position.y - previous.y;
+        const dx = world.x - previous.x;
+        const dy = world.y - previous.y;
         if (dx !== 0 || dy !== 0) this.setLook(rig, dx, -dy);
       }
     }

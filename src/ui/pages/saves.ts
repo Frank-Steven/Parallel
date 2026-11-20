@@ -1,7 +1,8 @@
-import * as THREE from "three";
 import { boundsOfTiles, islandTiles, solidCellsOfTiles } from "../tiles";
 import { containsCell } from "../../renderer/geometry";
 import type { Rect } from "../../renderer/geometry";
+import { MAIN_MAP_ID } from "../../renderer/map-view";
+import type { TerrainSpec } from "../../renderer/map-view";
 import { makeTerrain } from "../../renderer/theme";
 import type { CharacterSpec } from "../character";
 import { Page, kbd } from "../page";
@@ -131,10 +132,10 @@ export class SavesPage extends Page {
     return solidCellsOfTiles(this.tiles);
   }
 
-  terrain(): THREE.Group {
+  terrains(): TerrainSpec[] {
     const group = makeTerrain(this.tiles);
     for (const block of [...this.slotButtons, this.backButton]) group.add(block.object);
-    return group;
+    return [{ mapId: MAIN_MAP_ID, group }];
   }
 
   /** 进入新游戏选槽模式（主菜单「新游戏」路由过来时调用）。 */
