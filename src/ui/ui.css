@@ -64,7 +64,7 @@
 }
 
 .text-title {
-  font-size: clamp(10px, calc(var(--cell, 48px) * 0.5), 40px);
+  font-size: min(calc(var(--cell, 48px) * 0.5), 40px);
   font-weight: 200;
   letter-spacing: 0.5em;
   /* 末字符的字间距会把视觉中心左移半个间距，缩进一半补偿居中；
@@ -73,11 +73,11 @@
 }
 
 .text-normal {
-  font-size: clamp(7px, calc(var(--cell, 48px) * 0.32), 15px);
+  font-size: min(calc(var(--cell, 48px) * 0.32), 15px);
 }
 
 .text-secondary {
-  font-size: clamp(6px, calc(var(--cell, 48px) * 0.22), 12px);
+  font-size: min(calc(var(--cell, 48px) * 0.22), 12px);
   letter-spacing: 0.15em;
   opacity: 0.45;
 }
@@ -97,8 +97,9 @@
   background: transparent;
   border: none;
   color: #e8ecff;
-  /* 字号随格子缩放，小窗口下不得溢出块范围（超出裁切） */
-  font-size: clamp(7px, calc(var(--cell, 48px) * 0.3), 18px);
+  /* 字号随格子缩放（无下限，始终与格子匹配）；再宽于块宽时由
+     Page.layout 按比例收缩，不得溢出块范围 */
+  font-size: min(calc(var(--cell, 48px) * 0.3), 18px);
   overflow: hidden;
   font-weight: 300;
   letter-spacing: 0.4em;
@@ -117,7 +118,7 @@
 }
 
 .option-detail {
-  font-size: clamp(6px, calc(var(--cell, 48px) * 0.18), 12px);
+  font-size: min(calc(var(--cell, 48px) * 0.18), 12px);
   letter-spacing: 0.1em;
   opacity: 0.5;
 }
@@ -139,15 +140,26 @@
   text-shadow: 0 0 14px rgba(255, 209, 102, 0.55);
 }
 
+/* 底部按键提示：字号随格子缩放（与地图同比例）；gameboy 模式下地图可能很小，
+   提示改为与虚拟按键同基准独立缩放（见下方 gameboy 规则） */
 .menu-hint {
   position: absolute;
   bottom: 6%;
+  /* 水平位置与宽度由 layout 逐帧锚定到地图投影范围（宽不超出地图），
+     元素按左定位、-50% 平移居中；首帧投影前的回落值为全宽居中 */
+  left: 50%;
   width: 100%;
+  transform: translateX(-50%);
   text-align: center;
-  font-size: 12px;
+  font-size: min(calc(var(--cell, 48px) * 0.26), 15px);
   letter-spacing: 0.3em;
   text-indent: 0.15em;
   opacity: 0.35;
+  /* 永远单行：地图过窄时由 layout 收缩字号适配（与各尺寸一致），不折行；
+     内边距避免贴边 */
+  white-space: nowrap;
+  padding: 0 12px;
+  box-sizing: border-box;
 }
 
 /* 覆盖在场景块/踏板/开关上的透明点击区 */
@@ -188,8 +200,8 @@
   border: 1px solid #2a3052;
   border-radius: 6px;
   color: #e8ecff;
-  /* 字号随格子缩放，小窗口下不得溢出 */
-  font-size: clamp(7px, calc(var(--cell, 48px) * 0.26), 13px);
+  /* 字号随格子缩放（无下限，始终与格子匹配），再宽于块宽时由 Page.layout 收缩 */
+  font-size: min(calc(var(--cell, 48px) * 0.26), 13px);
   overflow: hidden;
   font-weight: 300;
   letter-spacing: 0.2em;
@@ -237,7 +249,7 @@
   transition: opacity 0.6s;
 }
 
-/* 关卡内 HUD：关卡名与可直接点击的按钮（标注快捷键） */
+/* 关卡内 HUD：关卡名与通关条件提示 */
 .level-hud {
   position: absolute;
   top: 18px;
@@ -247,6 +259,8 @@
   align-items: center;
   justify-content: center;
   gap: 24px;
+  padding: 0 16px;
+  box-sizing: border-box;
 }
 
 .level-name {
@@ -255,6 +269,11 @@
   letter-spacing: 0.4em;
   text-indent: 0.2em;
   opacity: 0.8;
+  /* 小布局下关卡名不溢出：超出部分省略 */
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* 关卡名 + 通关条件提示的纵向容器 */
@@ -263,11 +282,14 @@
   flex-direction: column;
   align-items: center;
   gap: 3px;
+  max-width: 100%;
 }
 
 /* 关卡名下方的小字：通关条件提示（小图形，颜色与游戏内一致） */
 .level-conds {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
   align-items: center;
   gap: 10px;
   font-size: 11px;
@@ -335,39 +357,6 @@
 .cond-arrow {
   font-size: 9px;
   opacity: 0.6;
-}
-
-.level-buttons {
-  position: absolute;
-  right: 24px;
-  display: flex;
-  gap: 10px;
-}
-
-.level-button {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  pointer-events: auto;
-  cursor: pointer;
-  color: #e8ecff;
-  background: rgba(11, 14, 26, 0.55);
-  border: 1px solid rgba(232, 236, 255, 0.35);
-  border-radius: 6px;
-  padding: 5px 12px;
-  font-size: 12px;
-  font-family: inherit;
-  letter-spacing: 0.15em;
-  transition:
-    border-color 0.15s,
-    color 0.15s,
-    box-shadow 0.15s;
-}
-
-.level-button:hover {
-  color: #ffd166;
-  border-color: #ffd166;
-  box-shadow: 0 0 10px rgba(255, 209, 102, 0.25);
 }
 
 /* ---- 虚拟按键（gameboy 模式，见 ui/gamepad.ts / ui/gameboy.ts） ----
@@ -460,7 +449,9 @@
 
 .vpad button {
   outline: none;
-  border: 1px solid #2a3052;
+  /* 描边计入键面：外框恒等于 --vbtn，小尺寸下不被描边撑大错位 */
+  box-sizing: border-box;
+  border: max(1px, calc(var(--vbtn) * 0.03)) solid #2a3052;
   background: #161a2e;
   color: #e8ecff;
   cursor: pointer;
@@ -490,16 +481,21 @@
     ". u ."
     "l . r"
     ". d .";
-  gap: 2px;
+  /* 缝隙随键面缩放（约 33px 键面时 2px），极小尺寸下保留 1px 下限
+     避免十字中央的缝隙被抗锯齿吃掉 */
+  gap: max(1px, calc(var(--vbtn) * 0.06));
 }
 
 /* 方向键：正方形即按钮，等腰直角三角形探出按钮外（高 = 边长一半，
-   SVG 高 151%、绕正方形中心旋转），五角带圆角；文字居中于正方形 */
+   SVG 高 151%），五角带圆角；文字居中于正方形。键形尖朝下绘制、
+   尖头一律朝十字中心，方向由 path 的 transform 属性旋转（不用 CSS
+   transform，Firefox 会因此错误映射 viewBox，见 gamepad.ts） */
 .vpad button.vpad-btn {
   width: var(--vbtn);
   height: var(--vbtn);
   background: none;
-  border-color: transparent;
+  /* 键形由 SVG 描边提供；按钮自身无边框，padding 盒 = 键面，SVG 不错位 */
+  border: none;
   position: relative;
   line-height: 1;
 }
@@ -514,23 +510,9 @@
   fill: #161a2e;
   stroke: #2a3052;
   stroke-width: 2.5;
-  transform-origin: 50% 33.11%; /* 正方形中心（50/151） */
   transition:
     fill 0.08s,
     stroke 0.08s;
-}
-
-/* 键形尖朝下绘制，尖头一律朝十字中心 */
-.vpad-down .vpad-shape {
-  transform: rotate(180deg);
-}
-
-.vpad-left-btn .vpad-shape {
-  transform: rotate(-90deg);
-}
-
-.vpad-right-btn .vpad-shape {
-  transform: rotate(90deg);
 }
 
 .vpad button.vpad-btn.held {
@@ -635,12 +617,26 @@
   left: 36%;
 }
 
-/* gameboy 模式下的按键提示词：底部/两侧被虚拟按键占据，提示挪到按键区之外 */
+/* gameboy 模式下的按键提示词：底部/两侧被虚拟按键占据，提示挪到按键区之外
+   （水平范围仍锚定地图投影，取景框已保证地图落在按键区之间）；
+   字号不随地图（此时地图很小），与虚拟按键同基准（--vbtn 公式）独立缩放 */
 .gameboy-portrait .menu-hint {
   bottom: calc(46% + 8px);
+  font-size: calc(min(11.5vw, 5.9vh) * 0.28);
 }
 
 .gameboy-landscape .menu-hint {
-  left: 20%;
-  width: 60%;
+  font-size: calc(min(4.8vw, 10vh) * 0.32);
+}
+
+/* 小布局：收窄字号与字距，避免 HUD 文字溢出（提示条已随格子缩放，不在此列） */
+@media (max-width: 600px) {
+  .level-hud {
+    top: 12px;
+  }
+
+  .level-name {
+    font-size: 13px;
+    letter-spacing: 0.2em;
+  }
 }

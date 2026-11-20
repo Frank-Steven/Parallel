@@ -18,7 +18,8 @@ const REPEAT_INTERVAL_MS = 150;
  * 五角带圆角。正方形即按钮本身（viewBox 上部 100×100），三角形探出
  * 按钮外（高 = 边长一半、顶角恰为直角）——尖头朝十字中心时，四个
  * 按钮的三角形正好铺满十字中央的正方形区域（尖端互稍重叠 1 单位，
- * 避免接缝露底）。尖朝下绘制，四个方向由 CSS 绕正方形中心旋转得到。
+ * 避免接缝露底）。尖朝下绘制，四个方向由 path 的 transform 属性绕
+ * 方形中心 (50,50) 旋转得到（见 button 的注释：不用 CSS transform）。
  */
 const DPAD_PATH =
   "M 8 0 L 92 0 Q 100 0 100 8 L 100 92 Q 100 100 94.3 105.9 L 55.5 145.1 Q 50 151 44.5 145.1 L 5.7 105.9 Q 0 100 0 92 L 0 8 Q 0 0 8 0 Z";
@@ -26,6 +27,7 @@ const DPAD_PATH =
 export class VirtualPad {
   private readonly root = document.createElement("div");
   private readonly buttons: { action: KeyAction; label: HTMLElement }[] = [];
+  private readonly shapes: SVGPathElement[] = [];
 
   constructor(container: HTMLElement) {
     this.root.className = "vpad";
@@ -34,12 +36,22 @@ export class VirtualPad {
     const dpad = document.createElement("div");
     dpad.className = "vpad-dpad";
     dpad.append(
-      this.button("up", "vpad-btn vpad-up", true),
-      this.button("left", "vpad-btn vpad-left-btn", true),
-      this.button("right", "vpad-btn vpad-right-btn", true),
-      this.button("down", "vpad-btn vpad-down", true),
+      this.button("up", "vpad-btn vpad-up", 0),
+      this.button("left", "vpad-btn vpad-left-btn", -90),
+      this.button("right", "vpad-btn vpad-right-btn", 90),
+      this.button("down", "vpad-btn vpad-down", 180),
     );
     left.append(dpad, this.button("undo", "vpad-small"));
+
+    // SVG 描边按 viewBox 用户单位（2.5 ≈ 键面 2.5%）随键面缩放，键面极小时
+    // 渲染不足一像素会发虚糊边；这里按实际键面补足到约 0.8 CSS px，
+    // 键面 ≥32px 时保持 2.5 不变（正常尺寸不受影响）
+    const probe = dpad.querySelector<HTMLElement>(".vpad-btn")!;
+    new ResizeObserver(() => {
+      const vbtn = probe.getBoundingClientRect().width;
+      const sw = Math.max(2.5, 80 / Math.max(vbtn, 1));
+      for (const path of this.shapes) path.style.strokeWidth = `${sw}`;
+    }).observe(probe);
 
     const right = this.zone("vpad-right");
     const actions = document.createElement("div");
@@ -67,19 +79,27 @@ export class VirtualPad {
   }
 
   /** 动作按钮：按下派发一次绑定键的 keydown，按住后按键盘连发节奏重复。
-   *  shape 为方向键键形（五边形 SVG + 独立文字层，见 DPAD_PATH）。 */
-  private button(action: KeyAction, className: string, shape = false): HTMLButtonElement {
+   *  rotate 非空时为方向键（五边形 SVG + 独立文字层，见 DPAD_PATH）；
+   *  方向由 path 的 transform 属性绕方形中心 (50,50) 旋转给出——不用 CSS
+   *  transform：Firefox 对带 CSS transform 的外层 SVG 的 viewBox 映射
+   *  有渲染 bug（键形被压短、尖端消失）。 */
+  private button(action: KeyAction, className: string, rotate: number | null = null): HTMLButtonElement {
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = className;
     let label: HTMLElement = btn;
-    if (shape) {
+    if (rotate !== null) {
       const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
       svg.setAttribute("viewBox", "0 0 100 151");
+      // 盒恒为 100:151（宽 100%、高 151%），禁用等比适配：任何浏览器下
+      // 键形都精确撑满按钮、尖端抵达盒缘，不因宽高计算差异而缩短
+      svg.setAttribute("preserveAspectRatio", "none");
       svg.classList.add("vpad-shape");
       const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
       path.setAttribute("d", DPAD_PATH);
+      if (rotate !== 0) path.setAttribute("transform", `rotate(${rotate} 50 50)`);
       svg.appendChild(path);
+      this.shapes.push(path);
       const span = document.createElement("span");
       span.className = "vpad-label";
       btn.append(svg, span);
