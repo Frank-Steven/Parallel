@@ -1342,3 +1342,123 @@ describe("cut 帧循环", () => {
     expect(result.states[1].switchActive("s")).toBe(true);
   });
 });
+
+describe("转移补位边界", () => {
+  it("落点上的容器本轮成功转移：进入者落在空出的原格", () => {
+    const state = load(
+      [
+        {
+          id: "m",
+          tiles: [
+            "WWWWWWW",
+            "W.....W",
+            "W...W.W",
+            "W.....W",
+            "WWWWWWW",
+          ],
+        },
+        { id: "t", tiles: OPEN5 },
+        { id: "u", tiles: OPEN5 },
+        { id: "s", tiles: OPEN5 },
+      ],
+      [
+        {
+          type: "conveyor",
+          id: "cv",
+          map: "m",
+          position: { x: 2, y: 2 },
+          entrance: "west",
+          exit: "east",
+        },
+        {
+          type: "parabox",
+          id: "B",
+          map: "m",
+          position: { x: 2, y: 2 },
+          target: "s",
+        },
+        {
+          type: "parabox",
+          id: "P",
+          map: "m",
+          position: { x: 3, y: 2 },
+          target: "u",
+        },
+        {
+          type: "parabox",
+          id: "q",
+          map: "m",
+          position: { x: 2, y: 1 },
+          target: "t",
+        },
+        {
+          type: "player",
+          id: "C",
+          map: "t",
+          position: { x: 2, y: 4 },
+          orientation: { rotation: 1 },
+        },
+      ],
+    );
+
+    const result = state.applyMovement(Direction.East);
+    const first = result.states[0] ?? state;
+
+    expect(first.entities.get("C")?.mapId).toBe("m");
+    expect(positionOf(first, "C")).toEqual({ x: 2, y: 2 });
+    expect(first.entities.get("B")?.mapId).toBe("u");
+    expect(positionOf(first, "B")).toEqual({ x: 0, y: 2 });
+    expect(positionOf(first, "P")).toEqual({ x: 3, y: 2 });
+    expect(positionOf(first, "q")).toEqual({ x: 2, y: 1 });
+  });
+
+  it("两个被挡的 attempted 移动抢同一格：颜色仲裁决定赢家", () => {
+    const state = load(
+      [
+        { id: "m", tiles: OPEN5 },
+        { id: "t", tiles: OPEN5 },
+      ],
+      [
+        {
+          type: "parabox",
+          id: "q",
+          map: "m",
+          position: { x: 1, y: 2 },
+          target: "t",
+        },
+        {
+          type: "player",
+          id: "X",
+          map: "t",
+          position: { x: 0, y: 2 },
+          orientation: { rotation: 2 },
+        },
+        {
+          type: "player",
+          id: "A",
+          map: "t",
+          position: { x: 0, y: 1 },
+          orientation: { rotation: 1 },
+        },
+        {
+          type: "conveyor",
+          id: "cv",
+          map: "t",
+          position: { x: 1, y: 2 },
+          entrance: "east",
+          exit: "west",
+        },
+        { type: "box", id: "B", map: "t", position: { x: 1, y: 2 } },
+      ],
+    );
+
+    const result = state.applyMovement(Direction.East);
+    const first = result.states[0] ?? state;
+
+    expect(positionOf(first, "A")).toEqual({ x: 0, y: 2 });
+    expect(positionOf(first, "B")).toEqual({ x: 1, y: 2 });
+    expect(first.entities.get("X")?.mapId).toBe("m");
+    expect(positionOf(first, "X")).toEqual({ x: 0, y: 2 });
+    expect(positionOf(first, "q")).toEqual({ x: 1, y: 2 });
+  });
+});
