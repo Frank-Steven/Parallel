@@ -9,7 +9,7 @@
 - **测试**：Vitest
 - **包管理**：yarn
 
-游戏核心（规则、动量系统、状态转移）全部在 TypeScript 前端实现，与渲染层解耦，可独立测试。仓库根目录下的 `LevelSolver/` 是早期的 C++ 规则原型，仅作设计参考，不参与构建。
+游戏核心（规则、动量系统、状态转移）全部在 TypeScript 前端实现，与渲染层解耦，可独立测试。`solver/` 是独立的 C++ 求解器：零依赖、CMake 构建，逐函数移植 `core/` 的状态转移，用于高性能批量求解关卡；不参与前端构建。
 
 ## 目录结构
 
@@ -68,6 +68,9 @@ parallel/
 │       └── ui.css         # 极简线框界面样式（菜单/设置/存档/关卡 HUD 共用）
 ├── src-tauri/             # Tauri 配置与壳代码
 ├── levels/                # 关卡 JSON，经 Vite publicDir 挂载到 / 并随构建拷贝
+├── solver/                # 独立 C++ 求解器（CMake，不参与前端构建）
+│   ├── src/               # 关卡解析、规则模型、状态转移、BFS/A* 搜索
+│   └── tests/             # 对拍测试、合成关卡与 golden trace
 └── .github/workflows/     # CI：前端类型检查/测试/构建 + Rust cargo check
 ```
 
@@ -111,6 +114,8 @@ profile.md 中的动量处理循环在 `core/turn.ts` 的 `runTurn` 中实现，
 这里只有**本源状态**（实体位置、玩家朝向、开关的锁存态、`cutMaps`）才进入状态哈希；钥匙孔的激活态由钥匙位置推导，不单独入哈希。关联状态既不占哈希位、也不存储——同一个本源不会推出两个不同的结果，所以门的开合变化本身不产生新帧，`states` 里全是本源帧，渲染层按帧自行推导门是开是关。由关联状态引出的本源变化是「关门切开实体」与「切图」：它在每轮循环开始由 `cutClosedDoors` 处理，会记一帧；切真 parabox 会切它的 target map，切 map 会切它的父箱，克隆只切自己；切开可能让别的信号源失效、进而关掉别的门，所以推导—切开循环到不再变化为止。父箱被切后，其它地图上的克隆退化为普通箱子，target 信息保留。
 
 渲染层订阅状态变化做补间动画，不参与规则计算；规则变更只需要改 `core/`（状态推进在 `turn.ts`，关联状态在 `signals.ts`）并通过 Vitest 验证。
+
+C++ 求解器与 `core/` 的一致性由 golden trace 对拍保证：`src/core/solver-trace.test.ts` 默认跳过，设置 `SOLVER_TRACE=1` 后为每关（含 `solver/tests/levels/` 下的传送门/parabox/神谕合成关）导出限定深度 BFS 的逐节点后继到 `solver/tests/traces/`（派生产物，不入库；缺失时对拍测试自动跳过）；`solver/tests/test-trace.cpp` 重放并逐节点、逐方向比较帧数与本源状态哈希。规则改动后重新生成 trace 即可发现 C++ 侧偏差。
 
 ## 里程碑
 

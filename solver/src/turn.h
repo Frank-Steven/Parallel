@@ -1,0 +1,81 @@
+#pragma once
+
+#include "momentum-chain.h"
+#include "rules.h"
+#include "world.h"
+
+#include <cstdint>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace parallel {
+
+    /** 一次输入的推进结果 */
+    struct TurnResult {
+        /** 每轮循环后的帧数（不含起始帧，也不含回到旧状态的那一帧） */
+        int frames = 0;
+        /** 出现循环时，环在帧序列里的起点；没有循环为 -1 */
+        int loopFrom = -1;
+    };
+
+    struct MovePlan {
+        Cell cell;
+        MoveType type = MoveType::Blocked;
+        /** -1 表示没有单一动量方向 */
+        int8_t direction = -1;
+        bool via = false;
+        uint8_t orientation = 0;
+        bool hasOrientation = false;
+    };
+
+    /** 转移链的起点 */
+    struct Transfer {
+        int entity = -1;
+        enum class Kind : uint8_t { Enter,
+                                    Exit,
+                                    Infinity } kind = Kind::Enter;
+        bool hasLanding = false;
+        Cell landing;
+        bool hasLandingDirection = false;
+        Direction landingDirection = Direction::North;
+        int box = -1;
+        int parent = -1;
+        Direction direction = Direction::North;
+        MoveType base = MoveType::Blocked;
+        uint8_t orientation = 0;
+        bool hasOrientation = false;
+    };
+
+    /** runTurn 的全部工作区；由求解器持有并复用 */
+    struct TurnScratch {
+        Momentum momentums[kMaxEntities];
+        ChainScratch chain;
+
+        MovePlan final[kMaxEntities];
+        MovePlan attempted[kMaxEntities];
+        /** 有计划的实体（可见实体）位掩码 */
+        uint64_t planned = 0;
+        /** 本轮会移动的实体位掩码与插入顺序 */
+        uint64_t moved = 0;
+        int movedOrder[kMaxEntities * 4] = {};
+        int movedCount = 0;
+
+        Transfer transfers[kMaxEntities];
+        int transferCount = 0;
+
+        std::vector<std::pair<Key, int>> seenFrames;
+        World lastFrame;
+        bool hasLastFrame = false;
+        std::string chainKeyBuffer;
+    };
+
+    /**
+     * 执行一次玩家输入，按动量循环反复推进直到稳定
+     * @param world - 输入帧；返回时若 `frames > 0` 则为最后一帧
+     * @returns 帧数与循环起点；`frames == 0` 表示没有动量、没有移动
+     */
+    TurnResult runTurn(const RuleSet &rules, World &world, Direction input,
+                       TurnScratch &scratch);
+
+} // namespace parallel

@@ -1,0 +1,30 @@
+{
+  "maps": [
+    {
+      "id": "m",
+      "tiles": [
+        "WWWWWWWWW",
+        "W.......W",
+        "W.......W",
+        "W.......W",
+        "WWWWWWWWW"
+      ]
+    },
+    {
+      "id": "t",
+      "tiles": [".....", ".....", ".....", ".....", "....."]
+    }
+  ],
+  "objects": [
+    { "type": "player", "id": "A", "map": "m", "position": { "x": 2, "y": 2 } },
+    { "type": "parabox", "id": "p", "map": "m", "position": { "x": 3, "y": 2 }, "target": "t" },
+    { "type": "player", "id": "B", "map": "m", "position": { "x": 1, "y": 3 } },
+    {
+      "type": "portalUnit",
+      "id": "u",
+      "from": { "mapId": "m", "position": { "x": 2, "y": 3 }, "direction": "west" },
+      "to": { "mapId": "t", "position": { "x": 0, "y": 2 }, "direction": "east" }
+    }
+  ],
+  "conditions": []
+}

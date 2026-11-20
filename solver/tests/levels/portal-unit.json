@@ -1,0 +1,27 @@
+{
+  "maps": [
+    {
+      "id": "m",
+      "tiles": [
+        "WWWWWWW",
+        "W.....W",
+        "W..W..W",
+        "W..W..W",
+        "W.....W",
+        "W.W...W",
+        "WWWWWWW"
+      ]
+    }
+  ],
+  "objects": [
+    { "type": "player", "id": "A", "position": { "x": 2, "y": 2 } },
+    { "type": "box", "id": "B", "position": { "x": 1, "y": 1 } },
+    {
+      "type": "portalUnit",
+      "id": "u",
+      "from": { "mapId": "m", "position": { "x": 3, "y": 2 }, "direction": "west" },
+      "to": { "mapId": "m", "position": { "x": 1, "y": 5 }, "direction": "east" }
+    }
+  ],
+  "conditions": []
+}
