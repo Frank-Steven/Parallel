@@ -419,6 +419,33 @@ describe("单跳进出", () => {
     expect(player.position).toEqual({ x: 2, y: 3 });
     expect(player.orientation.rotation).toBe(3);
   });
+
+  it("在目标空间里进入自指父箱：落点是入口侧的边中心", () => {
+    const state = GameState.fromLevel(
+      parseLevel({
+        maps: [
+          { id: "m", tiles: [".....", "..W..", ".....", ".....", "....."] },
+        ],
+        objects: [
+          {
+            type: "parabox",
+            id: "p",
+            map: "m",
+            position: { x: 2, y: 2 },
+            target: "m",
+          },
+          { type: "player", id: "A", map: "m", position: { x: 2, y: 3 } },
+        ],
+        conditions: [],
+      }),
+    );
+
+    const next = state.applyMovement(Direction.North).states.at(-1) ?? state;
+    const player = next.entities.get("A")!;
+
+    expect(player.mapId).toBe("m");
+    expect(player.position).toEqual({ x: 2, y: 4 });
+  });
 });
 
 const USER_MAP = ["WWWWW", "....W", ".W..W", "....W", "WWWWW"];
@@ -512,6 +539,69 @@ describe("转移链与 Oracle", () => {
     expect(oracle).toBeDefined();
     expect(player.mapId).toBe(oracle);
     expect(player.position).toEqual({ x: 1, y: 2 });
+  });
+
+  it("自指父箱自己在边界向外走：进 infinity", () => {
+    const state = GameState.fromLevel(
+      parseLevel({
+        maps: [{ id: "m", tiles: OPEN }],
+        objects: [
+          {
+            type: "parabox",
+            id: "p",
+            map: "m",
+            position: { x: 0, y: 2 },
+            target: "m",
+          },
+          { type: "player", id: "A", map: "m", position: { x: 1, y: 2 } },
+        ],
+        conditions: [],
+      }),
+    );
+    const oracle = state.rules.oracleOf("m", "infinity");
+
+    const next = state.applyMovement(Direction.West).states.at(-1) ?? state;
+    const parabox = next.entities.get("p")!;
+    const player = next.entities.get("A")!;
+
+    expect(oracle).toBeDefined();
+    expect(parabox.mapId).toBe(oracle);
+    expect(parabox.position).toEqual({ x: 1, y: 2 });
+    expect(player.mapId).toBe("m");
+    expect(player.position).toEqual({ x: 0, y: 2 });
+  });
+
+  it("在目标空间里进入自指父箱且落点是自己：进 epsilon", () => {
+    const state = GameState.fromLevel(
+      parseLevel({
+        maps: [
+          {
+            id: "m",
+            tiles: [".....", ".....", ".....", "W....", "....."],
+          },
+        ],
+        objects: [
+          {
+            type: "parabox",
+            id: "p",
+            map: "m",
+            position: { x: 0, y: 2 },
+            target: "m",
+            orientation: { rotation: 3 },
+          },
+          { type: "player", id: "A", map: "m", position: { x: 0, y: 1 } },
+        ],
+        conditions: [],
+      }),
+    );
+    const oracle = state.rules.oracleOf("m", "epsilon");
+
+    const next = state.applyMovement(Direction.South).states.at(-1) ?? state;
+    const player = next.entities.get("A")!;
+
+    expect(oracle).toBeDefined();
+    expect(player.mapId).toBe(oracle);
+    expect(player.position).toEqual({ x: 2, y: 4 });
   });
 
   it("箱子被推进静止容器后，推手跟进", () => {
