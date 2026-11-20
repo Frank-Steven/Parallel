@@ -366,6 +366,8 @@ namespace parallel {
                 rules.conveyorSlots.push_back(slot);
             if (def.isDoor)
                 rules.doorSlots.push_back(slot);
+            if (def.isLamp)
+                rules.lampSlots.push_back(slot);
             if (def.isSignalSource)
                 rules.sourceSlots.push_back(slot);
             if (def.isSwitch) {
@@ -387,6 +389,45 @@ namespace parallel {
             if (def.isKey)
                 rules.keySlots.push_back(slot);
         }
+
+        // 4.1 静态格索引与传送带表
+        rules.staticCellStart.assign(
+            static_cast<size_t>(rules.totalCells) + 1, 0);
+        for (int slot : rules.staticSlots) {
+            const int id =
+                rules.cellId(rules.entities[static_cast<size_t>(slot)].home);
+            if (id >= 0)
+                ++rules.staticCellStart[static_cast<size_t>(id) + 1];
+        }
+        for (int cell = 0; cell < rules.totalCells; ++cell) {
+            rules.staticCellStart[static_cast<size_t>(cell) + 1] +=
+                rules.staticCellStart[static_cast<size_t>(cell)];
+        }
+        rules.staticCellSlots.resize(rules.staticSlots.size());
+        std::vector<int> cursor(rules.staticCellStart.begin(),
+                                rules.staticCellStart.end() - 1);
+        for (int slot : rules.staticSlots) {
+            const int id =
+                rules.cellId(rules.entities[static_cast<size_t>(slot)].home);
+            if (id >= 0)
+                rules.staticCellSlots[static_cast<size_t>(
+                    cursor[static_cast<size_t>(id)]++)] = slot;
+        }
+
+        rules.conveyorAtCell.assign(static_cast<size_t>(rules.totalCells), -1);
+        for (int slot : rules.conveyorSlots) {
+            const int id =
+                rules.cellId(rules.entities[static_cast<size_t>(slot)].home);
+            if (id >= 0 && rules.conveyorAtCell[static_cast<size_t>(id)] < 0)
+                rules.conveyorAtCell[static_cast<size_t>(id)] = slot;
+        }
+
+        rules.hasDoors = !rules.doorSlots.empty();
+        rules.hasSwitches = !rules.switchSlots.empty();
+        rules.hasContainers = !rules.parentBoxByMap.empty();
+        rules.hasKeys = !rules.keySlots.empty() || !rules.keyholeSlots.empty();
+        rules.hasPortals = !level.portalUnits.empty();
+        rules.hasConveyors = !rules.conveyorSlots.empty();
 
         // 5. 传送门表面索引
         rules.unitAt.assign(static_cast<size_t>(rules.totalCells) * 4, -1);

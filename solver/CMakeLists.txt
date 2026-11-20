@@ -10,7 +10,22 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
 endif()
 
+option(SOLVER_LTO "Enable interprocedural optimization for Release" OFF)
+option(SOLVER_NATIVE "Enable native CPU tuning (-mcpu/-march=native)" OFF)
+
+if(SOLVER_LTO)
+    set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
+endif()
+
 set(SOLVER_WARNINGS -Wall -Wextra -Wpedantic)
+set(SOLVER_NATIVE_FLAG)
+if(SOLVER_NATIVE)
+    if(APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64")
+        set(SOLVER_NATIVE_FLAG -mcpu=native)
+    else()
+        set(SOLVER_NATIVE_FLAG -march=native)
+    endif()
+endif()
 
 add_library(parallel_core STATIC
     src/json.cpp
@@ -23,9 +38,15 @@ add_library(parallel_core STATIC
     src/signals.cpp
     src/turn.cpp
     src/search.cpp
+    src/heuristic.cpp
+    src/notation.cpp
+    src/render.cpp
+    src/session.cpp
+    src/terminal.cpp
+    src/cli.cpp
 )
 target_include_directories(parallel_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_compile_options(parallel_core PRIVATE ${SOLVER_WARNINGS})
+target_compile_options(parallel_core PRIVATE ${SOLVER_WARNINGS} ${SOLVER_NATIVE_FLAG})
 
 add_executable(parallel_solver src/main.cpp)
 target_link_libraries(parallel_solver PRIVATE parallel_core)
@@ -36,6 +57,10 @@ add_executable(parallel_solver_tests
     tests/test-level.cpp
     tests/test-key.cpp
     tests/test-turn.cpp
+    tests/test-notation.cpp
+    tests/test-render.cpp
+    tests/test-session.cpp
+    tests/test-astar.cpp
     tests/test-trace.cpp
     tests/test-solve.cpp
 )

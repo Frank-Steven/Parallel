@@ -1,18 +1,24 @@
 #pragma once
 
+#include "heuristic.h"
 #include "rules.h"
 #include "turn.h"
 #include "world.h"
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
 namespace parallel {
 
     struct SearchOptions {
-        /** A* 加速模式；启发式不可采纳，可能返回非最短解 */
+        /** A* 加速模式；Fast 启发式可能返回非最短解 */
         bool astar = false;
+        /** 保守启发式：容器关卡退回 BFS，其余使用可采纳下界 */
+        bool safeHeuristic = false;
+        /** f = g + weight * h；仅 Fast 模式生效 */
+        double weight = 1.0;
         int maxDepth = 40;
         size_t maxStates = 2000000;
     };
@@ -49,6 +55,8 @@ namespace parallel {
 
         const RuleSet &rules_;
         std::vector<Node> nodes_;
+        /** 保守 A* 的 closed 标记（按节点下标） */
+        std::vector<uint8_t> closed_;
         /** 开放寻址表：存节点下标 + 1，0 表示空 */
         std::vector<uint32_t> table_;
         size_t tableCount_ = 0;
@@ -56,11 +64,13 @@ namespace parallel {
         int wordCount_ = 1;
 
         TurnScratch scratch_;
+        std::unique_ptr<Heuristic> heuristic_;
+        bool heuristicSafe_ = false;
 
+        const Heuristic &heuristic(bool safe);
         uint32_t lookup(const Key &key) const;
         void insertKey(const Key &key, uint32_t nodeIndex);
         void rehash(size_t capacity);
-        int heuristic(const World &world) const;
         std::string reconstruct(uint32_t nodeIndex) const;
     };
 

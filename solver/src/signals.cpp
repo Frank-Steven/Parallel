@@ -46,8 +46,11 @@ namespace parallel {
 
     } // namespace
 
-    bool cutClosedDoors(const RuleSet &rules, World &world) {
+    bool cutClosedDoors(const RuleSet &rules, World &world,
+                        uint64_t *openOut) {
         const uint64_t open = world.openDoors(rules);
+        if (openOut != nullptr)
+            *openOut = open;
         Cutter cutter{rules, world, 0, world.cut};
 
         for (int doorSlot : rules.doorSlots) {

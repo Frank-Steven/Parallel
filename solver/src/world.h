@@ -42,6 +42,8 @@ namespace parallel {
         bool visible(const RuleSet &rules, int slot) const;
         /** 当前开着的门：每门槽一位（关联状态，不入 key） */
         uint64_t openDoors(const RuleSet &rules) const;
+        /** 当前亮着的灯：每灯槽一位（关联状态，不入 key） */
+        uint64_t litLamps(const RuleSet &rules) const;
         /** 某钥匙孔是否激活 */
         bool keyholeActive(const RuleSet &rules, int keyholeSlot) const;
     };
@@ -51,6 +53,14 @@ namespace parallel {
     void unpackKey(const RuleSet &rules, const Key &key, World &world);
 
     uint64_t hashKey(const Key &key, int wordCount);
+    /** 只比较实际使用的 words（热路径，内联） */
+    inline bool keyEquals(const Key &a, const Key &b, int wordCount) {
+        for (int i = 0; i < wordCount; ++i) {
+            if (a.words[i] != b.words[i])
+                return false;
+        }
+        return true;
+    }
 
     /** 复刻 core 的 `stateHash`：只含本源状态，排序后拼接 */
     std::string debugStateHash(const RuleSet &rules, const World &world);

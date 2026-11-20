@@ -1,0 +1,100 @@
+#include "harness.h"
+#include "search.h"
+#include "test-util.h"
+
+#include <algorithm>
+#include <filesystem>
+#include <iostream>
+#include <string>
+#include <vector>
+
+using namespace parallel;
+
+namespace {
+
+    struct Outcome {
+        bool solved = false;
+        int length = 0;
+        size_t expanded = 0;
+        size_t visited = 0;
+        double seconds = 0;
+    };
+
+    Outcome run(const RuleSet &rules, bool astar, bool safe) {
+        Solver solver(rules);
+        SearchOptions options;
+        options.astar = astar;
+        options.safeHeuristic = safe;
+        options.weight = 1.0;
+        options.maxDepth = 40;
+        options.maxStates = 2000000;
+        const SearchResult result = solver.solve(options);
+        return Outcome{result.solved, result.length, result.expanded,
+                       result.visited, result.seconds};
+    }
+
+    std::vector<std::string> astarLevelFiles() {
+        std::vector<std::string> files;
+        const std::string dir = repoPath("solver/tests/astar-levels");
+        if (!std::filesystem::exists(dir))
+            return files;
+        for (const auto &entry : std::filesystem::directory_iterator(dir)) {
+            if (entry.path().extension() == ".json")
+                files.push_back(entry.path().string());
+        }
+        std::sort(files.begin(), files.end());
+        return files;
+    }
+
+    std::vector<std::string> realLevelNames() {
+        std::vector<std::string> names;
+        const Json index =
+            parseJson(readTextFile(repoPath("levels/index.json")));
+        for (const Json &chapter : index.at("chapters").array) {
+            for (const Json &level : chapter.at("levels").array) {
+                names.push_back(level.string);
+            }
+        }
+        return names;
+    }
+
+} // namespace
+
+TEST(astar_基准关卡) {
+    const std::vector<std::string> files = astarLevelFiles();
+    EXPECT_FALSE(files.empty());
+    for (const std::string &file : files) {
+        const RuleSet rules = RuleSet::fromLevel(loadLevelFile(file));
+        const Outcome bfs = run(rules, false, false);
+        const Outcome fast = run(rules, true, false);
+        const Outcome safe = run(rules, true, true);
+        EXPECT_TRUE(bfs.solved);
+        EXPECT_TRUE(fast.solved);
+        EXPECT_TRUE(safe.solved);
+        EXPECT_EQ(safe.length, bfs.length);
+        std::cout << "  " << std::filesystem::path(file).filename().string()
+                  << ": BFS " << bfs.length << "/" << bfs.expanded
+                  << "  fast " << fast.length << "/" << fast.expanded
+                  << "  safe " << safe.length << "/" << safe.expanded << "\n";
+    }
+}
+
+TEST(astar_十九关) {
+    const std::vector<std::string> names = realLevelNames();
+    EXPECT_FALSE(names.empty());
+    for (const std::string &name : names) {
+        const RuleSet rules =
+            RuleSet::fromLevel(loadLevelFile(repoPath("levels/" + name)));
+        const Outcome bfs = run(rules, false, false);
+        const Outcome fast = run(rules, true, false);
+        const Outcome safe = run(rules, true, true);
+        EXPECT_TRUE(bfs.solved);
+        EXPECT_TRUE(fast.solved);
+        EXPECT_TRUE(safe.solved);
+        EXPECT_EQ(safe.length, bfs.length);
+        std::cout << "  " << name << ": BFS " << bfs.length << "/"
+                  << bfs.expanded << "  fast " << fast.length << "/"
+                  << fast.expanded << "  safe " << safe.length << "/"
+                  << safe.expanded << "\n";
+    }
+}

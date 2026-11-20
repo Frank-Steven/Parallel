@@ -37,7 +37,7 @@ namespace parallel {
             if (entry == 0)
                 return std::numeric_limits<uint32_t>::max();
             const Node &node = nodes_[entry - 1];
-            if (node.key == key)
+            if (keyEquals(node.key, key, wordCount_))
                 return entry - 1;
             index = (index + 1) & mask_;
         }
@@ -63,23 +63,13 @@ namespace parallel {
         }
     }
 
-    int Solver::heuristic(const World &world) const {
-        int total = 0;
-        for (const RuleSet::Condition &condition : rules_.conditions) {
-            if (!world.visible(rules_, condition.subjectSlot))
-                continue;
-            if (!world.visible(rules_, condition.flagSlot))
-                continue;
-            const Cell &subject = world.cell[condition.subjectSlot];
-            const Cell &flag = world.cell[condition.flagSlot];
-            if (subject.map != flag.map)
-                continue;
-            total += std::abs(static_cast<int>(subject.x) -
-                              static_cast<int>(flag.x));
-            total += std::abs(static_cast<int>(subject.y) -
-                              static_cast<int>(flag.y));
+    const Heuristic &Solver::heuristic(bool safe) {
+        if (!heuristic_ || heuristicSafe_ != safe) {
+            heuristic_ = std::make_unique<Heuristic>(
+                rules_, safe ? Heuristic::Mode::Safe : Heuristic::Mode::Fast);
+            heuristicSafe_ = safe;
         }
-        return total;
+        return *heuristic_;
     }
 
     std::string Solver::reconstruct(uint32_t nodeIndex) const {
@@ -97,8 +87,8 @@ namespace parallel {
     SearchResult Solver::solve(const SearchOptions &options) {
         const auto started = std::chrono::steady_clock::now();
         SearchResult result;
+        const World startWorld = World::initial(rules_);
 
-        World startWorld = World::initial(rules_);
         if (isSolved(rules_, startWorld)) {
             result.solved = true;
             result.seconds =
@@ -120,7 +110,10 @@ namespace parallel {
         constexpr Direction kOrder[4] = {Direction::North, Direction::South,
                                          Direction::East, Direction::West};
 
-        if (!options.astar) {
+        const bool useAstar =
+            options.astar &&
+            !(options.safeHeuristic && rules_.hasContainers);
+        if (!useAstar) {
             for (uint32_t index = 0; index < nodes_.size(); ++index) {
                 if (nodes_.size() >= options.maxStates) {
                     limited = true;
@@ -165,19 +158,157 @@ namespace parallel {
                 if (solved || limited)
                     break;
             }
-        } else {
-            using QueueEntry = std::pair<int, uint32_t>;
+        } else if (options.safeHeuristic) {
+            const Heuristic &hfun = heuristic(true);
+            if (hfun.dead(startWorld)) {
+                result.seconds =
+                    std::chrono::duration<double>(
+                        std::chrono::steady_clock::now() - started)
+                        .count();
+                return result;
+            }
+
+            closed_.assign(nodes_.size(), 0);
+
+            struct QueueEntry {
+                double f;
+                int h;
+                uint32_t index;
+                uint16_t g;
+            };
+            struct QueueCompare {
+                bool operator()(const QueueEntry &a,
+                                const QueueEntry &b) const {
+                    if (a.f != b.f)
+                        return a.f > b.f;
+                    if (a.h != b.h)
+                        return a.h > b.h;
+                    return a.index > b.index;
+                }
+            };
             std::priority_queue<QueueEntry, std::vector<QueueEntry>,
-                                std::greater<QueueEntry>>
+                                QueueCompare>
                 queue;
-            queue.push(QueueEntry{heuristic(startWorld), 0});
+            const int rootH = hfun.estimate(startWorld);
+            queue.push(QueueEntry{static_cast<double>(rootH), rootH, 0, 0});
 
             while (!queue.empty()) {
                 if (nodes_.size() >= options.maxStates) {
                     limited = true;
                     break;
                 }
-                const uint32_t index = queue.top().second;
+                const QueueEntry entry = queue.top();
+                queue.pop();
+                const uint32_t index = entry.index;
+                if (entry.g != nodes_[index].depth)
+                    continue;
+                if (closed_[index] != 0)
+                    continue;
+                closed_[index] = 1;
+
+                World base;
+                unpackKey(rules_, nodes_[index].key, base);
+                ++result.expanded;
+
+                if (isSolved(rules_, base)) {
+                    result.solved = true;
+                    result.moves = reconstruct(index);
+                    result.length = static_cast<int>(result.moves.size());
+                    solved = true;
+                    break;
+                }
+
+                const uint16_t depth = nodes_[index].depth;
+                if (depth >= options.maxDepth)
+                    continue;
+
+                for (Direction direction : kOrder) {
+                    if (nodes_.size() >= options.maxStates) {
+                        limited = true;
+                        break;
+                    }
+                    World next = base;
+                    const TurnResult turn =
+                        runTurn(rules_, next, direction, scratch_);
+                    if (turn.frames == 0)
+                        continue;
+                    if (hfun.dead(next))
+                        continue;
+                    const Key key = packKey(rules_, next);
+                    const uint16_t newG = static_cast<uint16_t>(depth + 1);
+                    const uint32_t existing =
+                        lookup(key);
+                    if (existing == std::numeric_limits<uint32_t>::max()) {
+                        const uint32_t child =
+                            static_cast<uint32_t>(nodes_.size());
+                        nodes_.push_back(Node{key, index,
+                                              static_cast<int8_t>(direction),
+                                              newG});
+                        closed_.push_back(0);
+                        insertKey(key, child);
+                        const int childH = hfun.estimate(next);
+                        queue.push(QueueEntry{
+                            static_cast<double>(newG) +
+                                static_cast<double>(childH),
+                            childH, child, newG});
+                    } else if (newG < nodes_[existing].depth) {
+                        nodes_[existing].parent = index;
+                        nodes_[existing].move =
+                            static_cast<int8_t>(direction);
+                        nodes_[existing].depth = newG;
+                        if (closed_[existing] != 0)
+                            closed_[existing] = 0;
+                        const int childH = hfun.estimate(next);
+                        queue.push(QueueEntry{
+                            static_cast<double>(newG) +
+                                static_cast<double>(childH),
+                            childH, existing, newG});
+                    }
+                }
+                if (solved || limited)
+                    break;
+            }
+        } else {
+            const Heuristic &hfun = heuristic(options.safeHeuristic);
+            const double weight = options.safeHeuristic
+                                      ? 1.0
+                                      : std::max(1.0, options.weight);
+            if (hfun.dead(startWorld)) {
+                result.seconds =
+                    std::chrono::duration<double>(
+                        std::chrono::steady_clock::now() - started)
+                        .count();
+                return result;
+            }
+
+            struct QueueEntry {
+                double f;
+                int h;
+                uint32_t index;
+            };
+            struct QueueCompare {
+                bool operator()(const QueueEntry &a,
+                                const QueueEntry &b) const {
+                    if (a.f != b.f)
+                        return a.f > b.f;
+                    if (a.h != b.h)
+                        return a.h > b.h;
+                    return a.index > b.index;
+                }
+            };
+            std::priority_queue<QueueEntry, std::vector<QueueEntry>,
+                                QueueCompare>
+                queue;
+            const int rootH = hfun.estimate(startWorld);
+            queue.push(QueueEntry{static_cast<double>(rootH) * weight, rootH,
+                                  0});
+
+            while (!queue.empty()) {
+                if (nodes_.size() >= options.maxStates) {
+                    limited = true;
+                    break;
+                }
+                const uint32_t index = queue.top().index;
                 queue.pop();
                 const uint16_t depth = nodes_[index].depth;
                 if (depth >= options.maxDepth)
@@ -197,6 +328,8 @@ namespace parallel {
                         runTurn(rules_, next, direction, scratch_);
                     if (turn.frames == 0)
                         continue;
+                    if (hfun.dead(next))
+                        continue;
                     const Key key = packKey(rules_, next);
                     if (lookup(key) != std::numeric_limits<uint32_t>::max()) {
                         continue;
@@ -214,8 +347,10 @@ namespace parallel {
                         solved = true;
                         break;
                     }
-                    const int f = static_cast<int>(depth) + 1 + heuristic(next);
-                    queue.push(QueueEntry{f, child});
+                    const int childH = hfun.estimate(next);
+                    const double f = static_cast<double>(depth) + 1.0 +
+                                     weight * static_cast<double>(childH);
+                    queue.push(QueueEntry{f, childH, child});
                 }
                 if (solved || limited)
                     break;

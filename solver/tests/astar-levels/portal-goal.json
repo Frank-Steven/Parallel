@@ -1,0 +1,20 @@
+{
+  "maps": [
+    { "id": "m", "tiles": [
+      "WWWWWWW",
+      "W.....W",
+      "W..W..W",
+      "W..W..W",
+      "W..W..W",
+      "W.....W",
+      "WWWWWWW"
+    ] }
+  ],
+  "objects": [
+    { "type": "player", "id": "A", "position": { "x": 1, "y": 2 } },
+    { "type": "portal", "id": "p1", "position": { "x": 3, "y": 2 }, "pair": "p2" },
+    { "type": "portal", "id": "p2", "position": { "x": 3, "y": 4 }, "pair": "p1" },
+    { "type": "flag", "id": "a", "position": { "x": 5, "y": 5 } }
+  ],
+  "conditions": [{ "type": "match", "player": "A", "flag": "a" }]
+}

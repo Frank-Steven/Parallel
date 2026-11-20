@@ -4,7 +4,6 @@
 
 #include <algorithm>
 #include <cstring>
-#include <functional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -620,7 +619,7 @@ namespace parallel {
                 return true;
             };
 
-            std::function<int(int)> resolve = [&](int transferIndex) -> int {
+            auto resolve = [&](auto &&self, int transferIndex) -> int {
                 const Transfer &transfer = scratch.transfers[transferIndex];
                 const int entity = transfer.entity;
                 if (outcomes[entity] >= 0)
@@ -635,7 +634,7 @@ namespace parallel {
                 if (dependency >= 0) {
                     const int dependencyTransfer = byEntity[dependency];
                     if (dependencyTransfer >= 0) {
-                        const int outcome = resolve(dependencyTransfer);
+                        const int outcome = self(self, dependencyTransfer);
                         if (outcome == 1) {
                             if (transfer.kind == Transfer::Kind::Enter) {
                                 const int result = moveToAttempted(entity) ? 1 : 0;
@@ -659,7 +658,7 @@ namespace parallel {
                             continue;
                         const int occupantTransfer = byEntity[occupants[i]];
                         if (occupantTransfer >= 0)
-                            resolve(occupantTransfer);
+                            self(self, occupantTransfer);
                     }
                 }
 
@@ -683,7 +682,7 @@ namespace parallel {
             };
 
             for (int i = 0; i < transferCount; ++i)
-                resolve(i);
+                resolve(resolve, i);
         }
 
         /** 转移结算后，重试所有仍被挡住的 attempted 移动 */
@@ -730,10 +729,11 @@ namespace parallel {
 
         /** 把仲裁后的末位置提交为新状态 */
         void commit(const RuleSet &rules, World &world, const TurnScratch &scratch) {
-            for (int slot : rules.dynamicSlots) {
-                if (((world.alive >> slot) & 1) == 0)
-                    continue;
+            for (int i = 0; i < scratch.movedCount; ++i) {
+                const int slot = scratch.movedOrder[i];
                 if (((scratch.moved >> slot) & 1) == 0)
+                    continue;
+                if (((world.alive >> slot) & 1) == 0)
                     continue;
                 const MovePlan &plan = scratch.final[slot];
                 world.cell[slot] = plan.cell;
@@ -787,18 +787,22 @@ namespace parallel {
 
         while (true) {
             // 每轮循环开始时推导关联状态并处理关门切开
-            while (true) {
-                if (!cutClosedDoors(rules, world))
-                    break;
-                for (int slot : rules.dynamicSlots) {
-                    if (((world.alive >> slot) & 1) == 0)
-                        momentums[slot].reset();
+            uint64_t doors = 0;
+            if (rules.hasDoors) {
+                while (true) {
+                    uint64_t open = 0;
+                    if (!cutClosedDoors(rules, world, &open)) {
+                        doors = open;
+                        break;
+                    }
+                    for (int slot : rules.dynamicSlots) {
+                        if (((world.alive >> slot) & 1) == 0)
+                            momentums[slot].reset();
+                    }
+                    if (pushFrame())
+                        return finish();
                 }
-                if (pushFrame())
-                    return finish();
             }
-
-            const uint64_t doors = world.openDoors(rules);
 
             // 新动量产生与预处理：从初动量源铺出动量链，仲裁后再决定传递到哪
             resolveMomentumChains(rules, world, momentums, scratch.chain);
@@ -806,17 +810,22 @@ namespace parallel {
                 return finish();
 
             // 开关状态：仲裁前计算，本轮提交后应用
-            const uint64_t toggles = collectSwitchToggles(rules, world, scratch);
+            const uint64_t toggles =
+                rules.hasSwitches ? collectSwitchToggles(rules, world, scratch)
+                                  : 0;
 
             // 应用动量：求出末位置并处理落点冲突
             planMoves(rules, world, scratch);
             std::memcpy(scratch.attempted, scratch.final,
-                        sizeof(scratch.attempted));
+                        static_cast<size_t>(rules.entityCount) *
+                            sizeof(MovePlan));
             arbitrateArrivals(rules, world, scratch, doors);
 
             // 只对最终 blocked 的容器处理进/出
-            collectTransfers(rules, world, scratch);
-            applyTransfers(rules, world, scratch, doors);
+            if (rules.hasContainers) {
+                collectTransfers(rules, world, scratch);
+                applyTransfers(rules, world, scratch, doors);
+            }
 
             // 转移落点可能与普通移动或其它转移抢格；用同一套颜色规则再仲裁一次
             arbitrateArrivals(rules, world, scratch, doors);

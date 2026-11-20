@@ -47,7 +47,9 @@ namespace parallel {
                                 static_cast<uint8_t>(memberType)};
 
                 const Cell target = stepCell(world.cell[entity], heading);
-                const int unit = rules.unitEntering(target, heading);
+                const int unit = rules.hasPortals
+                                     ? rules.unitEntering(target, heading)
+                                     : -1;
                 if (unit >= 0) {
                     const PortalUnit &portal = rules.units[static_cast<size_t>(unit)];
                     const Direction exitDirection = portal.toNormal;
@@ -312,6 +314,8 @@ namespace parallel {
 
     ConveyorEntry conveyorEntry(const RuleSet &rules, const World &world,
                                 const Cell &cell, Direction direction) {
+        if (!rules.hasConveyors)
+            return ConveyorEntry::None;
         const int conveyorSlot = conveyorAt(rules, world, cell);
         if (conveyorSlot < 0)
             return ConveyorEntry::None;

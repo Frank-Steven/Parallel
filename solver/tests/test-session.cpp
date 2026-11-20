@@ -1,0 +1,85 @@
+#include "harness.h"
+#include "session.h"
+#include "test-util.h"
+#include "turn.h"
+
+#include <string>
+
+using namespace parallel;
+
+namespace {
+
+    Direction directionFromCanonical(char c) {
+        switch (c) {
+        case 'N':
+            return Direction::North;
+        case 'S':
+            return Direction::South;
+        case 'W':
+            return Direction::West;
+        default:
+            return Direction::East;
+        }
+    }
+
+} // namespace
+
+TEST(session_移动与撞墙) {
+    const RuleSet rules = loadRepoRules("levels/1-1.json");
+    GameSession session(rules);
+    const int player = slotOf(rules, "A");
+
+    const TurnResult first = session.apply(Direction::East);
+    EXPECT_EQ(first.frames, 1);
+    EXPECT_EQ(session.steps(), 1);
+    EXPECT_EQ(session.world().cell[player].x, int16_t{2});
+    const std::string afterEast = debugStateHash(rules, session.world());
+
+    const TurnResult bump = session.apply(Direction::North);
+    EXPECT_EQ(bump.frames, 1);
+    EXPECT_EQ(session.steps(), 2);
+    EXPECT_EQ(debugStateHash(rules, session.world()), afterEast);
+}
+
+TEST(session_撤销与重置) {
+    const RuleSet rules = loadRepoRules("levels/1-1.json");
+    GameSession session(rules);
+    const int player = slotOf(rules, "A");
+    const std::string initial = debugStateHash(rules, session.world());
+
+    EXPECT_FALSE(session.undo());
+    session.apply(Direction::East);
+    EXPECT_TRUE(session.undo());
+    EXPECT_EQ(session.steps(), 0);
+    EXPECT_EQ(debugStateHash(rules, session.world()), initial);
+
+    session.apply(Direction::East);
+    session.reset();
+    EXPECT_EQ(session.steps(), 0);
+    EXPECT_EQ(session.world().cell[player].x, int16_t{1});
+    EXPECT_EQ(debugStateHash(rules, session.world()), initial);
+}
+
+TEST(session_无移动不计步) {
+    const RuleSet rules = parseRules(R"({
+        "maps": [{"id": "m", "tiles": ["WWWWW", "W...W", "WWWWW"]}],
+        "objects": [
+            {"type": "box", "id": "B", "position": {"x": 2, "y": 1}}
+        ],
+        "conditions": []
+    })");
+    GameSession session(rules);
+    const TurnResult turn = session.apply(Direction::East);
+    EXPECT_EQ(turn.frames, 0);
+    EXPECT_EQ(session.steps(), 0);
+}
+
+TEST(session_完整通关) {
+    const RuleSet rules = loadRepoRules("levels/1-1.json");
+    GameSession session(rules);
+    for (char c : std::string("ESSEEE")) {
+        session.apply(directionFromCanonical(c));
+    }
+    EXPECT_TRUE(session.solved());
+    EXPECT_EQ(session.steps(), 6);
+}

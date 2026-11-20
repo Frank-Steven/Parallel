@@ -129,12 +129,26 @@ namespace parallel {
         std::vector<int> staticSlots;
         std::vector<int> conveyorSlots;
         std::vector<int> doorSlots;
+        std::vector<int> lampSlots;
         std::vector<int> sourceSlots;
         std::vector<int> switchSlots;
         std::vector<int> keyholeSlots;
         std::vector<int> plateSlots;
         std::vector<int> playerSlots;
         std::vector<int> keySlots;
+
+        /** 每格静态实体 CSR：start[cellId]..start[cellId+1] 指向 staticCellSlots */
+        std::vector<int> staticCellStart;
+        std::vector<int> staticCellSlots;
+        /** 每格第一个静态传送带槽位；-1 表示没有 */
+        std::vector<int> conveyorAtCell;
+
+        bool hasDoors = false;
+        bool hasSwitches = false;
+        bool hasContainers = false;
+        bool hasKeys = false;
+        bool hasPortals = false;
+        bool hasConveyors = false;
 
         std::unordered_map<std::string, int> slotById;
         std::unordered_map<std::string, int> mapIndexById;

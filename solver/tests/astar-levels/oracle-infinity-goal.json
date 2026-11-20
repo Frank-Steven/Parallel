@@ -1,0 +1,11 @@
+{
+  "maps": [
+    { "id": "m", "tiles": [".....", ".....", ".....", ".....", "....."] }
+  ],
+  "objects": [
+    { "type": "parabox", "id": "p", "map": "m", "position": { "x": 2, "y": 2 }, "target": "m" },
+    { "type": "player", "id": "A", "map": "m", "position": { "x": 4, "y": 2 } },
+    { "type": "flag", "id": "a", "map": "oracle:m:infinity", "position": { "x": 0, "y": 2 } }
+  ],
+  "conditions": [{ "type": "match", "player": "A", "flag": "a" }]
+}

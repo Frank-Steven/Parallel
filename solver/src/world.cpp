@@ -68,6 +68,8 @@ namespace parallel {
 
     void World::syncLatchedKeys(const RuleSet &rules) {
         latchedKeys = 0;
+        if (rules.keyholeSlots.empty() || rules.keySlots.empty())
+            return;
         for (int keyholeSlot : rules.keyholeSlots) {
             if (!visible(rules, keyholeSlot))
                 continue;
@@ -97,32 +99,42 @@ namespace parallel {
                cell[keySlot].y == cell[keyholeSlot].y;
     }
 
-    uint64_t World::openDoors(const RuleSet &rules) const {
-        uint64_t active = 0;
-        for (int slot : rules.sourceSlots) {
-            if (!visible(rules, slot))
-                continue;
-            const EntityDef &def = rules.entities[static_cast<size_t>(slot)];
-            bool on = false;
-            if (def.isSwitch) {
-                on = ((latch >> slot) & 1) != 0;
-            } else if (def.isKeyhole) {
-                on = keyholeActive(rules, slot);
-            } else {
-                // 压力板：格上有可移动（未锁存）的实体
-                int occupants[kMaxEntities];
-                const int count =
-                    entitiesAt(rules, *this, cell[slot], occupants, kMaxEntities);
-                for (int i = 0; i < count; ++i) {
-                    if (canMove(rules, *this, occupants[i])) {
-                        on = true;
-                        break;
+    namespace {
+
+        uint64_t activeSignalMask(const RuleSet &rules, const World &world) {
+            uint64_t active = 0;
+            for (int slot : rules.sourceSlots) {
+                if (!world.visible(rules, slot))
+                    continue;
+                const EntityDef &def =
+                    rules.entities[static_cast<size_t>(slot)];
+                bool on = false;
+                if (def.isSwitch) {
+                    on = ((world.latch >> slot) & 1) != 0;
+                } else if (def.isKeyhole) {
+                    on = world.keyholeActive(rules, slot);
+                } else {
+                    // 压力板：格上有可移动（未锁存）的实体
+                    int occupants[kMaxEntities];
+                    const int count = entitiesAt(rules, world, world.cell[slot],
+                                                 occupants, kMaxEntities);
+                    for (int i = 0; i < count; ++i) {
+                        if (canMove(rules, world, occupants[i])) {
+                            on = true;
+                            break;
+                        }
                     }
                 }
+                if (on)
+                    active |= uint64_t{1} << static_cast<uint64_t>(slot);
             }
-            if (on)
-                active |= uint64_t{1} << static_cast<uint64_t>(slot);
+            return active;
         }
+
+    } // namespace
+
+    uint64_t World::openDoors(const RuleSet &rules) const {
+        const uint64_t active = activeSignalMask(rules, *this);
 
         uint64_t open = 0;
         for (int slot : rules.doorSlots) {
@@ -139,6 +151,26 @@ namespace parallel {
                 open |= uint64_t{1} << static_cast<uint64_t>(slot);
         }
         return open;
+    }
+
+    uint64_t World::litLamps(const RuleSet &rules) const {
+        const uint64_t active = activeSignalMask(rules, *this);
+
+        uint64_t lit = 0;
+        for (int slot : rules.lampSlots) {
+            if (!visible(rules, slot))
+                continue;
+            const EntityDef &def = rules.entities[static_cast<size_t>(slot)];
+            if (!def.hasSignals) {
+                lit |= uint64_t{1} << static_cast<uint64_t>(slot);
+                continue;
+            }
+            const uint64_t hit = active & def.signalMask;
+            const bool on = def.signalAll ? (hit == def.signalMask) : (hit != 0);
+            if (on)
+                lit |= uint64_t{1} << static_cast<uint64_t>(slot);
+        }
+        return lit;
     }
 
     Key packKey(const RuleSet &rules, const World &world) {
@@ -295,14 +327,57 @@ namespace parallel {
 
     int entitiesAt(const RuleSet &rules, const World &world, const Cell &cell,
                    int *out, int capacity) {
-        int count = 0;
-        for (int slot = 0; slot < rules.entityCount; ++slot) {
+        const int cellId = rules.cellId(cell);
+        if (cellId < 0) {
+            int count = 0;
+            for (int slot = 0; slot < rules.entityCount; ++slot) {
+                if (!world.visible(rules, slot))
+                    continue;
+                const Cell &position = world.cell[slot];
+                if (position.map != cell.map || position.x != cell.x ||
+                    position.y != cell.y) {
+                    continue;
+                }
+                if (count < capacity)
+                    out[count] = slot;
+                ++count;
+            }
+            return count;
+        }
+
+        int statics[kMaxEntities];
+        int staticCount = 0;
+        for (int i = rules.staticCellStart[static_cast<size_t>(cellId)];
+             i < rules.staticCellStart[static_cast<size_t>(cellId) + 1]; ++i) {
+            const int slot = rules.staticCellSlots[static_cast<size_t>(i)];
+            if (!world.visible(rules, slot))
+                continue;
+            statics[staticCount++] = slot;
+        }
+
+        int dynamics[kMaxEntities];
+        int dynamicCount = 0;
+        for (int slot : rules.dynamicSlots) {
             if (!world.visible(rules, slot))
                 continue;
             const Cell &position = world.cell[slot];
             if (position.map != cell.map || position.x != cell.x ||
                 position.y != cell.y) {
                 continue;
+            }
+            dynamics[dynamicCount++] = slot;
+        }
+
+        int i = 0;
+        int j = 0;
+        int count = 0;
+        while (i < staticCount || j < dynamicCount) {
+            int slot;
+            if (j >= dynamicCount ||
+                (i < staticCount && statics[i] < dynamics[j])) {
+                slot = statics[i++];
+            } else {
+                slot = dynamics[j++];
             }
             if (count < capacity)
                 out[count] = slot;
@@ -368,6 +443,13 @@ namespace parallel {
     }
 
     int conveyorAt(const RuleSet &rules, const World &world, const Cell &cell) {
+        const int cellId = rules.cellId(cell);
+        if (cellId >= 0) {
+            const int slot = rules.conveyorAtCell[static_cast<size_t>(cellId)];
+            if (slot >= 0 && world.visible(rules, slot))
+                return slot;
+            return -1;
+        }
         for (int slot = 0; slot < rules.entityCount; ++slot) {
             if (!world.visible(rules, slot))
                 continue;

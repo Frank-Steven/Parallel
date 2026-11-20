@@ -1,0 +1,38 @@
+#pragma once
+
+#include "rules.h"
+#include "turn.h"
+#include "world.h"
+
+#include <vector>
+
+namespace parallel {
+
+    /** 按输入推进的游戏会话；供回放、校验与行式游玩复用 */
+    class GameSession {
+    public:
+        explicit GameSession(const RuleSet &rules);
+
+        const RuleSet &rules() const { return rules_; }
+        const World &world() const { return world_; }
+        bool solved() const;
+        int steps() const {
+            return static_cast<int>(undoStack_.size());
+        }
+
+        /** 应用一次输入；`frames == 0` 表示没有动量、没有移动 */
+        TurnResult apply(Direction input);
+        /** 撤销上一次输入；没有可撤销的步时返回 false */
+        bool undo();
+        /** 回到初始状态 */
+        void reset();
+
+    private:
+        const RuleSet &rules_;
+        World initial_;
+        World world_;
+        std::vector<World> undoStack_;
+        TurnScratch scratch_;
+    };
+
+} // namespace parallel
