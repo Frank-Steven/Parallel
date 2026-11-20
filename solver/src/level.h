@@ -9,7 +9,7 @@
 
 namespace parallel {
 
-    /** 关卡对象的类型；`portalUnit` 与 `portal` 不产生实体 */
+    /** 关卡对象的类型；`portal` 不产生实体 */
     enum class ObjectType {
         Player,
         Box,
@@ -24,7 +24,6 @@ namespace parallel {
         Parabox,
         Clone,
         Portal,
-        PortalUnit,
     };
 
     bool isMovableType(ObjectType type);
@@ -38,18 +37,11 @@ namespace parallel {
         Direction direction = Direction::North;
     };
 
-    /** 一条单向传送门通道 */
-    struct PortalUnitData {
+    /** 一对双向传送门：从任一表面进去，从另一个表面出来 */
+    struct PortalPairData {
         std::string id;
-        PortalEnd from;
-        PortalEnd to;
-    };
-
-    /** `portal` 块某个面的出口 */
-    struct PortalRoute {
-        Direction face = Direction::North;
-        std::string block;
-        Direction exitFace = Direction::North;
+        PortalEnd a;
+        PortalEnd b;
     };
 
     /** 解析后的关卡对象；用 `type` 判别哪些字段有效 */
@@ -71,12 +63,10 @@ namespace parallel {
         std::string key;
         std::string target;
         std::string of;
-        std::string pair;
-        std::vector<PortalRoute> routes;
 
-        /** `portalUnit` 的两个端点 */
-        PortalEnd from;
-        PortalEnd to;
+        /** `portal` 的两个端点 */
+        PortalEnd a;
+        PortalEnd b;
     };
 
     /** 关卡地图；宽高由字符画推导 */
@@ -101,7 +91,7 @@ namespace parallel {
         std::vector<MapData> maps;
         std::vector<LevelObject> objects;
         std::vector<WinCondition> conditions;
-        std::vector<PortalUnitData> portalUnits;
+        std::vector<PortalPairData> portalPairs;
     };
 
     /** 运行时 Oracle map 的 id */
@@ -113,7 +103,7 @@ namespace parallel {
     /**
      * 校验并规范化关卡 JSON
      * @param root - JSON 根值
-     * @returns 关卡数据（含展开后的传送门单元）
+     * @returns 关卡数据（含归一化后的传送门对）
      * @throws std::runtime_error 结构或引用错误
      */
     LevelData parseLevel(const Json &root);

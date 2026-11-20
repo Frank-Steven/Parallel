@@ -47,11 +47,12 @@ namespace parallel {
                                 static_cast<uint8_t>(memberType)};
 
                 const Cell target = stepCell(world.cell[entity], heading);
-                const int unit = rules.hasPortals
-                                     ? rules.unitEntering(target, heading)
+                const int link = rules.hasPortals
+                                     ? rules.portalExit(target, heading)
                                      : -1;
-                if (unit >= 0) {
-                    const PortalUnit &portal = rules.units[static_cast<size_t>(unit)];
+                if (link >= 0) {
+                    const PortalLink &portal =
+                        rules.portalLinks[static_cast<size_t>(link)];
                     const Direction exitDirection = portal.toNormal;
                     Cell landing{static_cast<int16_t>(portal.toMap),
                                  static_cast<int16_t>(portal.toX),

@@ -86,9 +86,10 @@ namespace parallel {
             const Cell target = stepCell(from, direction);
 
             // 传送门：目标格上有正对着来处的表面，就把落点换成配对出口的工作格
-            const int unit = rules.unitEntering(target, direction);
-            if (unit >= 0) {
-                const PortalUnit &portal = rules.units[static_cast<size_t>(unit)];
+            const int link = rules.portalExit(target, direction);
+            if (link >= 0) {
+                const PortalLink &portal =
+                    rules.portalLinks[static_cast<size_t>(link)];
                 const Direction exitDirection = portal.toNormal;
                 Cell landing{static_cast<int16_t>(portal.toMap),
                              static_cast<int16_t>(portal.toX),

@@ -7,6 +7,7 @@
 #include <stdexcept>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 
 namespace parallel {
 
@@ -137,35 +138,6 @@ namespace parallel {
             return end;
         }
 
-        std::vector<PortalRoute> parseRoutes(const Json &value,
-                                             const std::string &where) {
-            if (value.type != Json::Type::Object) {
-                fail(where + " 必须是对象");
-            }
-            std::vector<PortalRoute> routes;
-            for (const auto &[faceName, exit] : value.object) {
-                Direction face = Direction::North;
-                if (!parseDirectionName(faceName, face)) {
-                    fail(where + " 的键必须是 north / south / east / west：" + faceName);
-                }
-                if (exit.type != Json::Type::Object) {
-                    fail(where + "." + faceName + " 必须是 { block, face }");
-                }
-                PortalRoute route;
-                route.face = face;
-                route.block = requireString(requireMember(exit, "block",
-                                                          where + "." + faceName),
-                                            where + "." + faceName + ".block");
-                route.exitFace = requireDirection(
-                    requireMember(exit, "face", where + "." + faceName),
-                    where + "." + faceName + ".face");
-                routes.push_back(std::move(route));
-            }
-            if (routes.empty())
-                fail(where + " 至少要指定一个面");
-            return routes;
-        }
-
         MapData parseMap(const Json &raw, size_t index) {
             const std::string where = "maps[" + std::to_string(index) + "]";
             if (raw.type != Json::Type::Object)
@@ -209,12 +181,13 @@ namespace parallel {
             const std::string type =
                 requireString(requireMember(raw, "type", where), where + ".type");
 
-            if (type == "portalUnit") {
-                object.type = ObjectType::PortalUnit;
-                object.from = parsePortalEnd(requireMember(raw, "from", where),
-                                             where + ".from", defaultMap);
-                object.to = parsePortalEnd(requireMember(raw, "to", where),
-                                           where + ".to", defaultMap);
+            // 传送门由两端的表面定位，自己不占格，所以没有 position / map 字段
+            if (type == "portal") {
+                object.type = ObjectType::Portal;
+                object.a = parsePortalEnd(requireMember(raw, "a", where),
+                                          where + ".a", defaultMap);
+                object.b = parsePortalEnd(requireMember(raw, "b", where),
+                                          where + ".b", defaultMap);
                 return object;
             }
 
@@ -271,21 +244,6 @@ namespace parallel {
                 }
                 object.of = requireString(requireMember(raw, "of", where),
                                           where + ".of");
-            } else if (type == "portal") {
-                object.type = ObjectType::Portal;
-                const Json *pair = raw.find("pair");
-                const Json *routes = raw.find("routes");
-                if (pair == nullptr && routes == nullptr) {
-                    fail(where + " 必须提供 pair 或 routes");
-                }
-                if (pair != nullptr && routes != nullptr) {
-                    fail(where + " 不能同时提供 pair 和 routes");
-                }
-                if (pair != nullptr) {
-                    object.pair = requireString(*pair, where + ".pair");
-                } else {
-                    object.routes = parseRoutes(*routes, where + ".routes");
-                }
             } else {
                 fail(where + ".type 未知：" + type);
             }
@@ -384,7 +342,7 @@ namespace parallel {
             placeable.push_back(makeOracleMap(map.id, false));
         }
         for (const LevelObject &object : level.objects) {
-            if (object.type == ObjectType::PortalUnit)
+            if (object.type == ObjectType::Portal)
                 continue;
             if (!object.mapId.empty() &&
                 placeableMaps.find(object.mapId) == placeableMaps.end()) {
@@ -475,80 +433,39 @@ namespace parallel {
             }
         }
 
-        // 传送门单元：portalUnit 归一化，portal 块按 pair / routes 展开
-        std::unordered_set<std::string> unitIds;
-        auto addUnit = [&](PortalUnitData unit) {
-            if (!unitIds.insert(unit.id).second) {
-                fail("传送门单元 id 重复：" + unit.id);
-            }
-            level.portalUnits.push_back(std::move(unit));
+        // 传送门对：归一化两端，并校验一个表面最多属于一对传送门
+        auto surfaceKeyOf = [](const PortalEnd &end) {
+            return end.mapId + "|" + std::to_string(end.x) + "," +
+                   std::to_string(end.y) + "|" +
+                   std::string(directionEnumName(end.direction));
         };
-        auto portalBlock = [&](const std::string &id,
-                               const std::string &where) -> const LevelObject & {
-            auto it = byId.find(id);
-            if (it == byId.end()) {
-                fail(where + " 引用了不存在的传送门块：" + id);
-            }
-            const LevelObject &object = level.objects[it->second];
-            if (object.type != ObjectType::Portal) {
-                fail(where + " 引用的 " + id + " 不是传送门块");
-            }
-            return object;
-        };
-
-        constexpr std::array<Direction, 4> kFaceOrder = {
-            Direction::North, Direction::South, Direction::East, Direction::West};
-
+        std::unordered_map<std::string, std::string> surfaces;
         for (const LevelObject &object : level.objects) {
-            if (object.type == ObjectType::PortalUnit) {
-                PortalUnitData unit;
-                unit.id = object.id;
-                unit.from = object.from;
-                unit.to = object.to;
-                addUnit(std::move(unit));
-                continue;
-            }
             if (object.type != ObjectType::Portal)
                 continue;
 
-            for (Direction face : kFaceOrder) {
-                bool hasExit = false;
-                PortalRoute route;
-                route.face = face;
-                if (!object.routes.empty()) {
-                    for (const PortalRoute &candidate : object.routes) {
-                        if (candidate.face == face) {
-                            route = candidate;
-                            hasExit = true;
-                            break;
-                        }
-                    }
-                } else if (!object.pair.empty()) {
-                    route.block = object.pair;
-                    route.exitFace = opposite(face);
-                    hasExit = true;
+            PortalPairData pair;
+            pair.id = object.id;
+            pair.a = object.a;
+            pair.b = object.b;
+            for (const auto &[name, end] :
+                 {std::pair{"a", &pair.a}, std::pair{"b", &pair.b}}) {
+                const std::string owner =
+                    "传送门 " + pair.id + " 的 " + name + " 端";
+                auto [it, inserted] =
+                    surfaces.emplace(surfaceKeyOf(*end), owner);
+                if (!inserted) {
+                    fail(owner + "与 " + it->second + " 占用同一表面");
                 }
-                if (!hasExit)
-                    continue;
-
-                const LevelObject &block =
-                    portalBlock(route.block, "传送门 " + object.id);
-                PortalUnitData unit;
-                unit.id =
-                    object.id + ":" + std::string(directionName(face));
-                unit.from = PortalEnd{
-                    object.mapId.empty() ? defaultMap : object.mapId,
-                    object.x,
-                    object.y,
-                    face,
-                };
-                unit.to = PortalEnd{
-                    block.mapId.empty() ? defaultMap : block.mapId,
-                    block.x,
-                    block.y,
-                    route.exitFace,
-                };
-                addUnit(std::move(unit));
+            }
+            level.portalPairs.push_back(std::move(pair));
+        }
+        for (const PortalPairData &pair : level.portalPairs) {
+            for (const PortalEnd *end : {&pair.a, &pair.b}) {
+                if (placeableMaps.find(end->mapId) == placeableMaps.end()) {
+                    fail("传送门 " + pair.id +
+                         " 的端点引用了不存在的地图：" + end->mapId);
+                }
             }
         }
 

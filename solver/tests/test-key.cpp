@@ -7,7 +7,8 @@ using namespace parallel;
 TEST(key_初始哈希与core一致) {
     const RuleSet rules = loadRepoRules("levels/1-1.json");
     const World world = World::initial(rules);
-    EXPECT_EQ(debugStateHash(rules, world), std::string("A@1:1,3|A@o:0"));
+    EXPECT_EQ(debugStateHash(rules, world),
+              std::string("A@1:1,3|A@o:0|B@1:1,9|B@o:0"));
 }
 
 TEST(key_打包解包往返) {

@@ -99,8 +99,8 @@ namespace parallel {
         int wordCount = 1;
     };
 
-    /** 传送门单元：从 `from` 表面进去，从 `to` 表面出来 */
-    struct PortalUnit {
+    /** 传送门单向链接：从 `from` 表面进去，从 `to` 表面出来；一对双向传送门展开成两条 */
+    struct PortalLink {
         std::string id;
         int fromMap = -1;
         int toMap = -1;
@@ -121,7 +121,7 @@ namespace parallel {
     public:
         /** 地图（声明地图在前，随后是每张源地图的 epsilon/infinity Oracle） */
         std::vector<MapInfo> maps;
-        /** 实体槽位：`objects` 顺序（跳过 portal / portalUnit） */
+        /** 实体槽位：`objects` 顺序（跳过 portal） */
         std::vector<EntityDef> entities;
         /** 动态实体槽位（按对象顺序） */
         std::vector<int> dynamicSlots;
@@ -154,11 +154,12 @@ namespace parallel {
         std::unordered_map<std::string, int> mapIndexById;
         std::unordered_map<std::string, int> declaredMapIndexById;
 
-        std::vector<PortalUnit> units;
-        /** 有效格 × 4 个法线 → 单元下标；-1 表示没有 */
-        std::vector<int> unitAt;
+        /** 每对双向传送门展开成两个方向的链接 */
+        std::vector<PortalLink> portalLinks;
+        /** 有效格 × 4 个法线 → 出口链接下标；-1 表示没有 */
+        std::vector<int> portalAt;
         /** 越界 / 未知地图上的表面；正常关卡为空 */
-        std::unordered_map<std::string, int> unitFallback;
+        std::unordered_map<std::string, int> portalFallback;
 
         /** 源地图下标 → {epsilon Oracle 下标, infinity Oracle 下标} */
         std::vector<std::pair<int, int>> oraclesBySource;
@@ -190,8 +191,8 @@ namespace parallel {
         bool boundaryCell(const Cell &cell, Direction direction) const;
         /** 每张地图的边中心格（floor((size-1)/2)，与 core 一致） */
         Cell centerCell(int map, Direction side) const;
-        /** 走进 `cell` 朝 `direction` 时会命中的传送门单元 */
-        int unitEntering(const Cell &cell, Direction direction) const;
+        /** 走进 `cell` 朝 `direction` 时会命中的传送门出口链接；双向，两个表面都能进 */
+        int portalExit(const Cell &cell, Direction direction) const;
         int parentOfMap(int map) const;
         int oracleOf(int map, bool epsilon) const;
     };

@@ -2,6 +2,7 @@
 #include "level.h"
 #include "rules.h"
 
+#include <stdexcept>
 #include <string>
 
 #ifndef PARALLEL_REPO_ROOT
@@ -40,29 +41,59 @@ TEST(level_规则含Oracle地图) {
     EXPECT_EQ(rules.oracleOf(0, false), 2);
     EXPECT_EQ(rules.entityCount,
               static_cast<int>(level.objects.size()));
-    EXPECT_EQ(rules.dynamicSlots.size(), size_t{1});
+    EXPECT_EQ(rules.dynamicSlots.size(), size_t{2});
 }
 
 TEST(level_初始钥匙锁存) {
-    const LevelData level = loadLevelFile(repoPath("levels/4-1.json"));
+    const LevelData level = loadLevelFile(repoPath("levels/3-6.json"));
     const RuleSet rules = RuleSet::fromLevel(level);
     EXPECT_FALSE(rules.keySlots.empty());
     EXPECT_FALSE(rules.keyholeSlots.empty());
 }
 
-TEST(level_传送门展开) {
+TEST(level_传送门双向) {
     const auto level = parallel::parseLevel(parallel::parseJson(R"({
         "maps": [{"id": "m", "tiles": ["WWWWWWW", "W.....W", "WWWWWWW"]}],
         "objects": [
-            {"type": "portal", "id": "p1", "position": {"x": 1, "y": 0}, "pair": "p2"},
-            {"type": "portal", "id": "p2", "position": {"x": 5, "y": 1}, "pair": "p1"}
+            {"type": "portal", "id": "p1",
+             "a": {"position": {"x": 1, "y": 0}, "direction": "south"},
+             "b": {"position": {"x": 5, "y": 0}, "direction": "south"}}
         ],
         "conditions": []
     })"));
-    EXPECT_EQ(level.portalUnits.size(), size_t{8});
-    EXPECT_EQ(level.portalUnits[0].id, std::string("p1:north"));
-    EXPECT_EQ(level.portalUnits[0].to.x, 5);
-    EXPECT_EQ(level.portalUnits[0].to.y, 1);
+    EXPECT_EQ(level.portalPairs.size(), size_t{1});
+    EXPECT_EQ(level.portalPairs[0].id, std::string("p1"));
+    EXPECT_EQ(level.portalPairs[0].a.mapId, std::string("m"));
+    EXPECT_EQ(level.portalPairs[0].a.x, 1);
+    EXPECT_EQ(level.portalPairs[0].b.x, 5);
+
     const RuleSet rules = RuleSet::fromLevel(level);
-    EXPECT_EQ(rules.units.size(), size_t{8});
+    EXPECT_EQ(rules.portalLinks.size(), size_t{2});
+    EXPECT_EQ(rules.portalExit(parallel::Cell{0, 1, 0}, parallel::Direction::North),
+              0);
+    EXPECT_EQ(rules.portalLinks[0].toX, 5);
+    EXPECT_EQ(rules.portalExit(parallel::Cell{0, 5, 0}, parallel::Direction::North),
+              1);
+    EXPECT_EQ(rules.portalLinks[1].toX, 1);
+}
+
+TEST(level_传送门表面唯一) {
+    bool threw = false;
+    try {
+        parallel::parseLevel(parallel::parseJson(R"({
+            "maps": [{"id": "m", "tiles": ["WWWWWWW", "W.....W", "WWWWWWW"]}],
+            "objects": [
+                {"type": "portal", "id": "p1",
+                 "a": {"position": {"x": 1, "y": 0}, "direction": "south"},
+                 "b": {"position": {"x": 5, "y": 0}, "direction": "south"}},
+                {"type": "portal", "id": "p2",
+                 "a": {"position": {"x": 1, "y": 0}, "direction": "south"},
+                 "b": {"position": {"x": 3, "y": 0}, "direction": "south"}}
+            ],
+            "conditions": []
+        })"));
+    } catch (const std::runtime_error &) {
+        threw = true;
+    }
+    EXPECT_TRUE(threw);
 }

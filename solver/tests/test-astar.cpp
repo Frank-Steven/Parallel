@@ -79,7 +79,7 @@ TEST(astar_基准关卡) {
     }
 }
 
-TEST(astar_十九关) {
+TEST(astar_全部关卡) {
     const std::vector<std::string> names = realLevelNames();
     EXPECT_FALSE(names.empty());
     for (const std::string &name : names) {

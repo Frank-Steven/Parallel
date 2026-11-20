@@ -28,11 +28,14 @@ namespace {
 
 TEST(render_1_1初始棋盘) {
     const std::string text = renderInitial("levels/1-1.json");
-    EXPECT_TRUE(has(text, "[map 1 7×7]"));
+    EXPECT_TRUE(has(text, "[map 1 7×13]"));
     EXPECT_TRUE(has(text, "#######\n#.....#\n####.##\n#A....#\n##.####\n"
-                          "#....x#\n#######\n"));
+                          "#....x#\n#######\n#.....#\n####.##\n#B....#\n"
+                          "##.####\n#....x#\n#######\n"));
     EXPECT_TRUE(has(text, "A 玩家 A @ 1(1,3) 朝北"));
+    EXPECT_TRUE(has(text, "B 玩家 B @ 1(1,9) 朝北"));
     EXPECT_TRUE(has(text, "x 目标 a @ 1(5,5)"));
+    EXPECT_TRUE(has(text, "x 目标 b @ 1(5,11)"));
     EXPECT_FALSE(has(text, "\x1b["));
 }
 
@@ -46,14 +49,14 @@ TEST(render_1_2双角色与目标) {
     EXPECT_TRUE(has(text, "x 目标 b @ 1(1,6)"));
 }
 
-TEST(render_5_4机关字形) {
-    const std::string text = renderInitial("levels/5-4.json");
-    EXPECT_TRUE(has(text, "#.s..D..x.#"));
-    EXPECT_TRUE(has(text, "#..O.#....#"));
-    EXPECT_TRUE(has(text, "#h.k.#....#"));
-    EXPECT_TRUE(has(text, "#.._.#....#"));
-    EXPECT_TRUE(has(text, "A 玩家 A @ 1(2,4) 朝北"));
-    EXPECT_TRUE(has(text, "B 玩家 B @ 1(1,6) 朝北"));
+TEST(render_3_6机关字形) {
+    const std::string text = renderInitial("levels/3-6.json");
+    EXPECT_TRUE(has(text, "#.h..#....#"));
+    EXPECT_TRUE(has(text, "#h.k.D..x.#"));
+    EXPECT_TRUE(has(text, "#.k..#....#"));
+    EXPECT_TRUE(has(text, "#....D..x.#"));
+    EXPECT_TRUE(has(text, "A 玩家 A @ 1(3,5) 朝北"));
+    EXPECT_TRUE(has(text, "B 玩家 B @ 1(1,4) 朝北"));
 }
 
 TEST(render_多parabox多地图) {

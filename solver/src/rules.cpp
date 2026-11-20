@@ -105,19 +105,19 @@ namespace parallel {
         return cell;
     }
 
-    int RuleSet::unitEntering(const Cell &cell, Direction direction) const {
+    int RuleSet::portalExit(const Cell &cell, Direction direction) const {
         if (cell.map < 0 || cell.map >= static_cast<int>(maps.size()))
             return -1;
         const Direction normal = opposite(direction);
         const int id = cellId(cell);
         if (id >= 0) {
-            return unitAt[static_cast<size_t>(id) * 4 +
-                          static_cast<uint8_t>(normal)];
+            return portalAt[static_cast<size_t>(id) * 4 +
+                            static_cast<uint8_t>(normal)];
         }
         const std::string key = surfaceKey(maps[static_cast<size_t>(cell.map)].id,
                                            cell.x, cell.y, normal);
-        auto it = unitFallback.find(key);
-        return it == unitFallback.end() ? -1 : it->second;
+        auto it = portalFallback.find(key);
+        return it == portalFallback.end() ? -1 : it->second;
     }
 
     int RuleSet::parentOfMap(int map) const {
@@ -214,13 +214,11 @@ namespace parallel {
             fail("总格数超过上限 " + std::to_string(kMaxCells));
         }
 
-        // 2. 实体槽位：objects 顺序，跳过 portal / portalUnit
+        // 2. 实体槽位：objects 顺序，跳过 portal
         const std::string defaultMap = level.maps[0].id;
         for (const LevelObject &object : level.objects) {
-            if (object.type == ObjectType::Portal ||
-                object.type == ObjectType::PortalUnit) {
+            if (object.type == ObjectType::Portal)
                 continue;
-            }
             if (static_cast<int>(rules.entities.size()) >= kMaxEntities) {
                 fail("实体数量超过上限 " + std::to_string(kMaxEntities));
             }
@@ -298,7 +296,6 @@ namespace parallel {
                 def.occupies = true;
                 break;
             case ObjectType::Portal:
-            case ObjectType::PortalUnit:
                 break;
             }
 
@@ -317,10 +314,8 @@ namespace parallel {
         // 3. 类型相关引用（需要全部槽位就绪）
         for (size_t index = 0; index < level.objects.size(); ++index) {
             const LevelObject &object = level.objects[index];
-            if (object.type == ObjectType::Portal ||
-                object.type == ObjectType::PortalUnit) {
+            if (object.type == ObjectType::Portal)
                 continue;
-            }
             EntityDef &def = rules.entities[static_cast<size_t>(
                 rules.slotById[object.id])];
             if (object.type == ObjectType::Parabox) {
@@ -426,42 +421,47 @@ namespace parallel {
         rules.hasSwitches = !rules.switchSlots.empty();
         rules.hasContainers = !rules.parentBoxByMap.empty();
         rules.hasKeys = !rules.keySlots.empty() || !rules.keyholeSlots.empty();
-        rules.hasPortals = !level.portalUnits.empty();
+        rules.hasPortals = !level.portalPairs.empty();
         rules.hasConveyors = !rules.conveyorSlots.empty();
 
-        // 5. 传送门表面索引
-        rules.unitAt.assign(static_cast<size_t>(rules.totalCells) * 4, -1);
-        for (size_t index = 0; index < level.portalUnits.size(); ++index) {
-            const PortalUnitData &data = level.portalUnits[index];
-            PortalUnit unit;
-            unit.id = data.id;
-            auto fromIt = rules.mapIndexById.find(data.from.mapId);
-            auto toIt = rules.mapIndexById.find(data.to.mapId);
-            unit.fromMap = fromIt == rules.mapIndexById.end() ? -1 : fromIt->second;
-            unit.toMap = toIt == rules.mapIndexById.end() ? -1 : toIt->second;
-            unit.fromX = data.from.x;
-            unit.fromY = data.from.y;
-            unit.toX = data.to.x;
-            unit.toY = data.to.y;
-            unit.fromNormal = data.from.direction;
-            unit.toNormal = data.to.direction;
-            const int unitIndex = static_cast<int>(rules.units.size());
-            rules.units.push_back(unit);
+        // 5. 传送门表面索引：每对展开成 a→b 与 b→a 两条链接
+        rules.portalAt.assign(static_cast<size_t>(rules.totalCells) * 4, -1);
+        auto addLink = [&](const std::string &id, const PortalEnd &from,
+                           const PortalEnd &to) {
+            PortalLink link;
+            link.id = id;
+            auto fromIt = rules.mapIndexById.find(from.mapId);
+            auto toIt = rules.mapIndexById.find(to.mapId);
+            link.fromMap =
+                fromIt == rules.mapIndexById.end() ? -1 : fromIt->second;
+            link.toMap = toIt == rules.mapIndexById.end() ? -1 : toIt->second;
+            link.fromX = from.x;
+            link.fromY = from.y;
+            link.toX = to.x;
+            link.toY = to.y;
+            link.fromNormal = from.direction;
+            link.toNormal = to.direction;
+            const int linkIndex = static_cast<int>(rules.portalLinks.size());
+            rules.portalLinks.push_back(link);
 
-            if (unit.fromMap < 0)
-                continue; // 未知地图上的表面永远不会被命中
-            const Cell fromCell{static_cast<int16_t>(unit.fromMap),
-                                static_cast<int16_t>(unit.fromX),
-                                static_cast<int16_t>(unit.fromY)};
-            const int id = rules.cellId(fromCell);
-            if (id >= 0) {
-                rules.unitAt[static_cast<size_t>(id) * 4 +
-                             static_cast<uint8_t>(unit.fromNormal)] = unitIndex;
+            if (link.fromMap < 0)
+                return; // 未知地图上的表面永远不会被命中
+            const Cell fromCell{static_cast<int16_t>(link.fromMap),
+                                static_cast<int16_t>(link.fromX),
+                                static_cast<int16_t>(link.fromY)};
+            const int cell = rules.cellId(fromCell);
+            if (cell >= 0) {
+                rules.portalAt[static_cast<size_t>(cell) * 4 +
+                               static_cast<uint8_t>(link.fromNormal)] = linkIndex;
             } else {
-                rules.unitFallback[surfaceKey(
-                    rules.maps[static_cast<size_t>(unit.fromMap)].id, unit.fromX,
-                    unit.fromY, unit.fromNormal)] = unitIndex;
+                rules.portalFallback[surfaceKey(
+                    rules.maps[static_cast<size_t>(link.fromMap)].id, link.fromX,
+                    link.fromY, link.fromNormal)] = linkIndex;
             }
+        };
+        for (const PortalPairData &pair : level.portalPairs) {
+            addLink(pair.id, pair.a, pair.b);
+            addLink(pair.id, pair.b, pair.a);
         }
 
         // 6. 通关条件

@@ -15,14 +15,8 @@
     {
       "type": "portal",
       "id": "p1",
-      "position": { "x": 3, "y": 2 },
-      "routes": { "west": { "block": "p2", "face": "north" } }
-    },
-    {
-      "type": "portal",
-      "id": "p2",
-      "position": { "x": 3, "y": 6 },
-      "routes": { "north": { "block": "p1", "face": "west" } }
+      "a": { "position": { "x": 3, "y": 2 }, "direction": "west" },
+      "b": { "position": { "x": 3, "y": 6 }, "direction": "north" }
     },
     { "type": "flag", "id": "a", "position": { "x": 4, "y": 5 } }
   ],

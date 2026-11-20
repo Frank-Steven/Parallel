@@ -20,10 +20,10 @@
     { "type": "parabox", "id": "p", "map": "m", "position": { "x": 3, "y": 2 }, "target": "t" },
     { "type": "player", "id": "B", "map": "m", "position": { "x": 1, "y": 3 } },
     {
-      "type": "portalUnit",
+      "type": "portal",
       "id": "u",
-      "from": { "mapId": "m", "position": { "x": 2, "y": 3 }, "direction": "west" },
-      "to": { "mapId": "t", "position": { "x": 0, "y": 2 }, "direction": "east" }
+      "a": { "mapId": "m", "position": { "x": 2, "y": 3 }, "direction": "west" },
+      "b": { "mapId": "t", "position": { "x": 0, "y": 2 }, "direction": "east" }
     }
   ],
   "conditions": []

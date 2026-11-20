@@ -55,18 +55,18 @@ namespace parallel {
             }
         }
 
-        // 2. 传送门：入口工作格 → 出口工作格
-        for (const PortalUnit &unit : rules_.units) {
-            if (unit.fromMap < 0 || unit.toMap < 0)
+        // 2. 传送门：入口工作格 → 出口工作格（双向，每对两条链接）
+        for (const PortalLink &link : rules_.portalLinks) {
+            if (link.fromMap < 0 || link.toMap < 0)
                 continue;
-            Cell from{static_cast<int16_t>(unit.fromMap),
-                      static_cast<int16_t>(unit.fromX),
-                      static_cast<int16_t>(unit.fromY)};
-            from = stepCell(from, unit.fromNormal);
-            Cell to{static_cast<int16_t>(unit.toMap),
-                    static_cast<int16_t>(unit.toX),
-                    static_cast<int16_t>(unit.toY)};
-            to = stepCell(to, unit.toNormal);
+            Cell from{static_cast<int16_t>(link.fromMap),
+                      static_cast<int16_t>(link.fromX),
+                      static_cast<int16_t>(link.fromY)};
+            from = stepCell(from, link.fromNormal);
+            Cell to{static_cast<int16_t>(link.toMap),
+                    static_cast<int16_t>(link.toX),
+                    static_cast<int16_t>(link.toY)};
+            to = stepCell(to, link.toNormal);
             if (!walkable(rules_, from) || !walkable(rules_, to))
                 continue;
             addEdge(reverseAdj, rules_.cellId(from), rules_.cellId(to));
@@ -222,8 +222,8 @@ namespace parallel {
         // 7. 地图级连通性（Fast 的跨图回退）
         const int mapCount = static_cast<int>(rules_.maps.size());
         std::vector<std::vector<int>> mapAdj(static_cast<size_t>(mapCount));
-        for (const PortalUnit &unit : rules_.units)
-            addMapEdge(mapAdj, unit.fromMap, unit.toMap);
+        for (const PortalLink &link : rules_.portalLinks)
+            addMapEdge(mapAdj, link.fromMap, link.toMap);
         if (mode_ == Mode::Fast) {
             for (const EntityDef &def : rules_.entities) {
                 if (def.isParabox) {
