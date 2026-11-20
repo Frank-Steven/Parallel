@@ -20,18 +20,19 @@ parallel/
 │   ├── index.html         # Vite 入口
 │   ├── main.ts            # 启动：常驻世界 + 常驻舞台 + 场景管理器，登记各场景
 │   ├── core/              # 游戏核心，纯 TypeScript，不依赖渲染
-│   │   ├── direction.ts   # 方向枚举与向量运算、角色朝向/镜像（Orientation）
-│   │   ├── cell.ts        # 格子寻址（Cell/cellKey/surfaceKey）与地形阻挡判断
-│   │   ├── entity.ts      # 实体联合类型、占用规则、静态分类与关卡对象构建
-│   │   ├── rules.ts       # GameRules：关卡静态数据与静态实体，fromLevel 构建一次
-│   │   ├── entity-view.ts # GameState.entities 的只读合并视图（静态 + 动态）
-│   │   ├── momentum.ts    # 动量与颜色仲裁（MoveType 的赢面优先级）
-│   │   ├── level.ts       # 关卡数据类型、朝向规范化与加载/校验（含传送门单元展开）
-│   │   ├── parabox.ts     # Parabox/克隆的进/出几何、Oracle spawn 与转移辅助
-│   │   ├── signals.ts     # 关联状态推导：信号源激活、门开合、关门切开与切图
-│   │   ├── turn.ts        # 一轮输入的四阶段推进、末位置仲裁与循环检测
-│   │   ├── queries.ts     # 核心查询：落点实体、传送带、传送门、可移动/占格判断
-│   │   └── state.ts       # GameState：每帧动态实体表、锁存/派生状态与对外入口
+│   │   ├── direction.ts      # 方向枚举与向量运算、角色朝向/镜像（Orientation）
+│   │   ├── cell.ts           # 格子寻址（Cell/cellKey/surfaceKey）与地形阻挡判断
+│   │   ├── entity.ts         # 实体联合类型、占用规则、静态分类与关卡对象构建
+│   │   ├── rules.ts          # GameRules：关卡静态数据与静态实体，fromLevel 构建一次
+│   │   ├── entity-view.ts    # GameState.entities 的只读合并视图（静态 + 动态）
+│   │   ├── momentum.ts       # 动量与颜色仲裁（MoveType 的赢面优先级）
+│   │   ├── momentum-chain.ts # 动量链：铺链、抵消、仲裁与第一跳撤回
+│   │   ├── level.ts          # 关卡数据类型、朝向规范化与加载/校验（含传送门单元展开）
+│   │   ├── parabox.ts        # Parabox/克隆的进/出几何、Oracle spawn 与转移辅助
+│   │   ├── signals.ts        # 关联状态推导：信号源激活、门开合、关门切开与切图
+│   │   ├── turn.ts           # 一轮输入的四阶段推进、末位置仲裁与循环检测
+│   │   ├── queries.ts        # 核心查询：落点实体、传送带、传送门、可移动/占格判断
+│   │   └── state.ts          # GameState：每帧动态实体表、锁存/派生状态与对外入口
 │   ├── renderer/          # three.js 显示层：统一的世界渲染与镜头
 │   │   ├── geometry.ts    # Rect：格子空间的矩形——镜头追踪、块覆盖、走位范围的统一表达
 │   │   ├── camera.ts      # 镜头：追踪一个矩形让它合适居中（整图/角色包围盒/角色附近同构）；
