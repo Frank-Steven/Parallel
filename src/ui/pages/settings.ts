@@ -237,21 +237,23 @@ export class SettingsPage extends Page {
       { signal: this.abort.signal },
     );
 
-    const km = this.settings.keymap;
-    this.addHint([
-      kbd(keyName(km.reset)),
-      " 切换区域 · ",
-      kbd(keyName(km.up)),
-      kbd(keyName(km.down)),
-      " 选择 · ",
-      kbd(keyName(km.left)),
-      kbd(keyName(km.right)),
-      " 调整 · ",
-      kbd(keyName(km.confirm)),
-      " 确认 · ",
-      kbd(keyName(km.back)),
-      " 返回",
-    ]);
+    this.addHint(() => {
+      const km = loadSettings().keymap;
+      return [
+        kbd(keyName(km.reset)),
+        " 切换区域 · ",
+        kbd(keyName(km.up)),
+        kbd(keyName(km.down)),
+        " 选择 · ",
+        kbd(keyName(km.left)),
+        kbd(keyName(km.right)),
+        " 调整 · ",
+        kbd(keyName(km.confirm)),
+        " 确认 · ",
+        kbd(keyName(km.back)),
+        " 返回",
+      ];
+    });
   }
 
   protected busy(): boolean {

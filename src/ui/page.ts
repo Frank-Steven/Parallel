@@ -2,7 +2,7 @@ import type { Vec2 } from "../core/direction";
 import { cellsOfRectSnapped } from "../renderer/geometry";
 import type { Scene, SceneManager } from "./scene";
 import type { Stage } from "./stage";
-import { loadSettings } from "./store";
+import { SETTINGS_CHANGED, loadSettings } from "./store";
 import type { KeyAction, Settings } from "./store";
 
 /**
@@ -230,12 +230,15 @@ export abstract class Page implements Scene {
     return 0;
   }
 
-  /** 页面底部的按键指引（各页面都提供，如同主菜单）。 */
-  protected addHint(parts: (string | HTMLElement)[]): void {
+  /** 页面底部的按键指引（各页面都提供，如同主菜单）。parts 是惰性工厂：
+   *  提示里标注的是键位绑定，改键后随 SETTINGS_CHANGED 重建刷新。 */
+  protected addHint(parts: () => (string | HTMLElement)[]): void {
     const hint = document.createElement("div");
     hint.className = "menu-hint";
-    hint.append(...parts);
     this.layer.appendChild(hint);
+    const render = () => hint.replaceChildren(...parts());
+    render();
+    window.addEventListener(SETTINGS_CHANGED, render, { signal: this.abort.signal });
   }
 
   private currentKbItem(): KbItem | null {
@@ -340,7 +343,8 @@ export abstract class Page implements Scene {
   protected kbNavigate(event: KeyboardEvent): boolean {
     if (this.busy()) return false;
     const key = event.key.toLowerCase();
-    const km = this.settings.keymap;
+    // 每次按键重读绑定：设置页改键后立刻生效（页面构造时的副本会过期）
+    const km = loadSettings().keymap;
     const is = (action: KeyAction): boolean => key === km[action].toLowerCase();
     const contexts = this.kbContexts;
     if (contexts.length === 0) return false;

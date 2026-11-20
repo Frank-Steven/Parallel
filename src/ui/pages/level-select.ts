@@ -8,7 +8,7 @@ import { Page, kbd } from "../page";
 import type { SceneManager } from "../scene";
 import type { Stage } from "../stage";
 import { levelIndex, levelName, levelUrl, allLevelUrls } from "../levels";
-import { activeSaveLabel, activeSlot, keyName } from "../store";
+import { activeSaveLabel, activeSlot, keyName, loadSettings } from "../store";
 import { ButtonBlock } from "../blocks/button";
 import { ButtonGroup } from "../blocks/group";
 import { TextBlock } from "../blocks/text";
@@ -125,20 +125,22 @@ export class LevelSelectPage extends Page {
         }),
     );
 
-    const km = this.settings.keymap;
-    this.addHint([
-      kbd(keyName(km.reset)),
-      " 切换区域 · ",
-      kbd(keyName(km.up)),
-      kbd(keyName(km.left)),
-      kbd(keyName(km.down)),
-      kbd(keyName(km.right)),
-      " 选择 · ",
-      kbd(keyName(km.confirm)),
-      " 确认 · ",
-      kbd(keyName(km.back)),
-      " 返回",
-    ]);
+    this.addHint(() => {
+      const km = loadSettings().keymap;
+      return [
+        kbd(keyName(km.reset)),
+        " 切换区域 · ",
+        kbd(keyName(km.up)),
+        kbd(keyName(km.left)),
+        kbd(keyName(km.down)),
+        kbd(keyName(km.right)),
+        " 选择 · ",
+        kbd(keyName(km.confirm)),
+        " 确认 · ",
+        kbd(keyName(km.back)),
+        " 返回",
+      ];
+    });
   }
 
   /** 槽位对应的关卡 URL（超出当前章的关卡数为 null = 空槽）。 */

@@ -7,7 +7,7 @@ import type { CharacterSpec } from "../character";
 import { Page, kbd } from "../page";
 import type { SceneManager } from "../scene";
 import type { Stage } from "../stage";
-import { SAVE_SLOT_COUNT, activeSlot, keyName, loadSaves, recordLevelStarted, setActiveSlot, startNewGame } from "../store";
+import { SAVE_SLOT_COUNT, activeSlot, keyName, loadSaves, loadSettings, recordLevelStarted, setActiveSlot, startNewGame } from "../store";
 import { firstLevelUrl, levelName } from "../levels";
 import { ButtonBlock } from "../blocks/button";
 import { ButtonGroup } from "../blocks/group";
@@ -91,16 +91,18 @@ export class SavesPage extends Page {
       action: () => this.later(() => this.manager.goTo("menu"), 150),
     });
 
-    const km = this.settings.keymap;
-    this.addHint([
-      kbd(keyName(km.up)),
-      kbd(keyName(km.down)),
-      " 选择 · ",
-      kbd(keyName(km.confirm)),
-      " 确认 · ",
-      kbd(keyName(km.back)),
-      " 返回",
-    ]);
+    this.addHint(() => {
+      const km = loadSettings().keymap;
+      return [
+        kbd(keyName(km.up)),
+        kbd(keyName(km.down)),
+        " 选择 · ",
+        kbd(keyName(km.confirm)),
+        " 确认 · ",
+        kbd(keyName(km.back)),
+        " 返回",
+      ];
+    });
   }
 
   /** 槽块文字：名称行 + 进度行（每次亮起随存档刷新）。 */

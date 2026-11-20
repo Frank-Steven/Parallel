@@ -111,7 +111,7 @@ export class LevelPage extends Page {
     this.hud = hud;
     this.layer.append(hud);
 
-    this.addHint([
+    this.addHint(() => [
       kbd(keyName(keymap.up)),
       kbd(keyName(keymap.left)),
       kbd(keyName(keymap.down)),

@@ -7,7 +7,7 @@ import type { CharacterSpec } from "../character";
 import { Page, kbd } from "../page";
 import type { SceneManager } from "../scene";
 import type { Stage } from "../stage";
-import { activeSaveLabel, keyName, latestSave, setActiveSlot } from "../store";
+import { activeSaveLabel, keyName, latestSave, loadSettings, setActiveSlot } from "../store";
 import type { SavesPage } from "./saves";
 import { ButtonBlock } from "../blocks/button";
 import { ButtonGroup } from "../blocks/group";
@@ -95,15 +95,17 @@ export class MainMenuPage extends Page {
         }),
     );
 
-    const km = this.settings.keymap;
-    this.addHint([
-      "点击选择 · ",
-      kbd(keyName(km.up)),
-      kbd(keyName(km.down)),
-      " 移动 · ",
-      kbd(keyName(km.confirm)),
-      " 确认",
-    ]);
+    this.addHint(() => {
+      const km = loadSettings().keymap;
+      return [
+        "点击选择 · ",
+        kbd(keyName(km.up)),
+        kbd(keyName(km.down)),
+        " 移动 · ",
+        kbd(keyName(km.confirm)),
+        " 确认",
+      ];
+    });
   }
 
   cameraTarget() {
@@ -197,7 +199,7 @@ export class MainMenuPage extends Page {
   onKey(event: KeyboardEvent): void {
     // 一段时间无操作后，记住的悬停位置重置为初始位置
     const key = event.key.toLowerCase();
-    const km = this.settings.keymap;
+    const km = loadSettings().keymap;
     const isMove =
       key === "arrowup" ||
       key === "arrowdown" ||
