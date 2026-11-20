@@ -263,12 +263,10 @@ function arbitrateArrivals(
 /**
  * 转移链落点上仍然静止占格的实体
  * @description
- * 按本轮计划判断：已经移动的实体不算占格；仍挂在转移表里的实体乐观视为会腾出原格，
- * 冲突交给第二次仲裁；链实体自身不算占格。
+ * 按本轮计划判断：已经移动的实体不算占格；链实体自身不算占格；未结算的转移实体仍按 blocked 原格挡路。
  * @param state - 当前状态
  * @param final - 本轮末位置计划
  * @param moved - 本轮会移动的实体
- * @param pending - 本轮尚未结算的转移实体
  * @param cell - 落点
  * @param self - 正在解析转移链的实体
  * @param doors - 当前开着的门
@@ -278,7 +276,6 @@ function stationaryOccupants(
   state: GameState,
   final: ReadonlyMap<Entity, MovePlan>,
   moved: ReadonlySet<Entity>,
-  pending: ReadonlySet<Entity>,
   cell: Cell,
   self: Entity,
   doors: ReadonlySet<string>,
@@ -287,7 +284,7 @@ function stationaryOccupants(
   const occupants: Entity[] = [];
 
   for (const [entity, plan] of final) {
-    if (entity === self || pending.has(entity)) continue;
+    if (entity === self) continue;
     if (cellKey(plan.cell) !== key) continue;
     if (moved.has(entity)) continue;
     if (isDoor(entity) ? doors.has(entity.id) : !blocksCell(state, entity)) {
@@ -336,11 +333,25 @@ function chainKey(
 
 /**
  * 生成 Oracle 转移
- * @param sourceMap - 被无限进入/离开的 map
+ * @description 落点按普通移动处理：空则落；恰有一个静止 movable 时沿本轮方向推一格；推格越界或被占则整条 Oracle 转移失败。
+ * @param state - 当前状态
+ * @param final - 本轮末位置计划
+ * @param moved - 本轮会移动的实体
+ * @param doors - 当前开着的门
+ * @param entity - 正在解析转移链的实体
+ * @param direction - 本轮运动方向
+ * @param base - 转移前的移动类型
+ * @param orientation - 转移后的玩家朝向
  * @param kind - epsilon 或 infinity
+ * @param sourceMap - 被无限进入/离开的 map
+ * @returns 最终计划与链中被推的箱子；spawn 不可用时为 `undefined`
  */
 function oraclePlan(
   state: GameState,
+  final: ReadonlyMap<Entity, MovePlan>,
+  moved: ReadonlySet<Entity>,
+  doors: ReadonlySet<string>,
+  entity: Entity,
   direction: Direction,
   base: MoveType,
   orientation: Orientation,
@@ -349,15 +360,61 @@ function oraclePlan(
 ): { plan: MovePlan; pushed: [Entity, MovePlan][] } | undefined {
   const oracleId = state.rules.oracleOf(sourceMap, kind);
   if (!oracleId) return undefined;
+
+  const spawn: Cell = {
+    mapId: oracleId,
+    position: oracleSpawn(kind, direction),
+  };
+  if (blocksTerrain(state, spawn)) return undefined;
+
+  const occupants = stationaryOccupants(
+    state,
+    final,
+    moved,
+    spawn,
+    entity,
+    doors,
+  );
+  if (occupants.length > 1) return undefined;
+
+  const pushed: [Entity, MovePlan][] = [];
+  if (occupants.length === 1) {
+    const occupant = occupants[0];
+    if (!canMove(state, occupant) || final.get(occupant)?.type !== "blocked") {
+      return undefined;
+    }
+
+    const pushCell: Cell = {
+      mapId: spawn.mapId,
+      position: step(spawn.position, direction),
+    };
+    if (blocksTerrain(state, pushCell)) return undefined;
+    if (
+      stationaryOccupants(state, final, moved, pushCell, entity, doors).length >
+      0
+    ) {
+      return undefined;
+    }
+
+    pushed.push([
+      occupant,
+      {
+        cell: pushCell,
+        type: "pushed",
+        direction,
+      },
+    ]);
+  }
+
   return {
     plan: {
-      cell: { mapId: oracleId, position: oracleSpawn(kind, direction) },
+      cell: spawn,
       type: base,
       direction,
       via: "parabox",
       orientation,
     },
-    pushed: [],
+    pushed,
   };
 }
 
@@ -450,8 +507,14 @@ function collectTransfers(
 
 /**
  * 解析一条转移链
- * @description 落点按普通移动处理：空则落；静止容器则继续进入；可推箱子则推一格；否则失败。
- * 链状态回到自己时：纯进入链进 epsilon，纯离开链进 infinity，混合链不判 Oracle。
+ * @description 落点按普通移动处理：空则落；静止容器则继续进入；可推箱子则推一格；转移实体不作为推箱目标；否则失败。
+ * 链重复到同一状态时，按重复键的 action 判 epsilon 或 infinity。
+ * @param state - 当前状态
+ * @param initial - 链头的转移
+ * @param final - 本轮末位置计划
+ * @param moved - 本轮会移动的实体
+ * @param transferEntities - 本轮参与转移的实体，不作为推箱目标
+ * @param doors - 当前开着的门
  * @returns 最终移动计划与链中被推的箱子；失败时为 `undefined`
  */
 function resolveTransferChain(
@@ -459,7 +522,7 @@ function resolveTransferChain(
   initial: Transfer,
   final: ReadonlyMap<Entity, MovePlan>,
   moved: ReadonlySet<Entity>,
-  pending: ReadonlySet<Entity>,
+  transferEntities: ReadonlySet<Entity>,
   doors: ReadonlySet<string>,
 ): { plan: MovePlan; pushed: [Entity, MovePlan][] } | undefined {
   const entity = initial.entity;
@@ -471,13 +534,15 @@ function resolveTransferChain(
   let landing = initial.landing;
   let landingDirection = initial.landingDirection ?? initial.direction;
   let targetId = initial.box?.id ?? initial.parent?.id;
-  let sawEnter = action === "enter";
-  let sawExit = action === "exit" || initial.kind === "infinity";
   const visited = new Set<string>();
 
   if (initial.kind === "infinity") {
     return oraclePlan(
       state,
+      final,
+      moved,
+      doors,
+      entity,
       direction,
       base,
       orientation,
@@ -499,27 +564,18 @@ function resolveTransferChain(
       targetId,
     );
     if (visited.has(key)) {
-      if (sawEnter && !sawExit) {
-        return oraclePlan(
-          state,
-          moveDirection,
-          base,
-          orientation,
-          "epsilon",
-          landing.mapId,
-        );
-      }
-      if (sawExit && !sawEnter) {
-        return oraclePlan(
-          state,
-          moveDirection,
-          base,
-          orientation,
-          "infinity",
-          landing.mapId,
-        );
-      }
-      return undefined;
+      return oraclePlan(
+        state,
+        final,
+        moved,
+        doors,
+        entity,
+        moveDirection,
+        base,
+        orientation,
+        action === "enter" ? "epsilon" : "infinity",
+        landing.mapId,
+      );
     }
     visited.add(key);
 
@@ -533,7 +589,6 @@ function resolveTransferChain(
           state,
           final,
           moved,
-          pending,
           landing,
           entity,
           doors,
@@ -550,6 +605,10 @@ function resolveTransferChain(
             if (parent.mapId === landing.mapId) {
               return oraclePlan(
                 state,
+                final,
+                moved,
+                doors,
+                entity,
                 landingDirection,
                 base,
                 orientation,
@@ -569,7 +628,6 @@ function resolveTransferChain(
             landing = nextLanding;
             landingDirection = exitSide(parent, landingDirection);
             targetId = parent.id;
-            sawExit = true;
             continue;
           }
         }
@@ -580,7 +638,6 @@ function resolveTransferChain(
       state,
       final,
       moved,
-      pending,
       landing,
       entity,
       doors,
@@ -617,7 +674,6 @@ function resolveTransferChain(
       landing = nextLanding;
       action = "enter";
       targetId = occupant.id;
-      sawEnter = true;
       continue;
     }
 
@@ -625,6 +681,7 @@ function resolveTransferChain(
       final.get(occupant)?.type === "blocked" &&
       canMove(state, occupant)
     ) {
+      if (transferEntities.has(occupant)) return undefined;
       const pushCell: Cell = {
         mapId: landing.mapId,
         position: step(occupant.position, moveDirection),
@@ -635,7 +692,6 @@ function resolveTransferChain(
           state,
           final,
           moved,
-          pending,
           pushCell,
           entity,
           doors,
@@ -671,34 +727,39 @@ function resolveTransferChain(
 }
 
 /**
- * 让原本被转移者挡住、因此失败的推手跟进到被腾出的格子
- * @description 这是转移后的局部补位；只处理 attempted 目标正好是腾出格子的实体。
+ * 转移结算后，重试所有仍被挡住的 attempted 移动
+ * @description
+ * 反复扫描没有移动、但有 attempted 方向的实体；目标格现在为空且地形合法时按尝试计划移动。
+ * 每一轮后跑一次落点仲裁，输掉仲裁的实体不再重试，避免死循环。
+ * @param state - 当前状态
+ * @param attempted - 第一次仲裁前的尝试计划
+ * @param final - 本轮末位置计划
+ * @param moved - 本轮会移动的实体
+ * @param doors - 当前开着的门
  */
-function applyFollowers(
+function retryBlockedMoves(
   state: GameState,
   attempted: ReadonlyMap<Entity, MovePlan>,
   final: Map<Entity, MovePlan>,
   moved: Set<Entity>,
-  vacated: Set<string>,
   doors: ReadonlySet<string>,
 ): void {
+  const tried = new Set<Entity>();
   let changed = true;
+
   while (changed) {
     changed = false;
 
-    const occupied = new Set<string>();
-    for (const [entity, plan] of final) {
-      const blocks = isDoor(entity)
-        ? !doors.has(entity.id)
-        : blocksCell(state, entity);
-      if (blocks) occupied.add(cellKey(plan.cell));
-    }
-
     for (const [entity, plan] of attempted) {
-      if (moved.has(entity) || plan.direction === undefined) continue;
-      const key = cellKey(plan.cell);
-      if (!vacated.has(key) || occupied.has(key)) continue;
+      if (moved.has(entity) || tried.has(entity)) continue;
+      if (plan.direction === undefined) continue;
       if (blocksTerrain(state, plan.cell)) continue;
+      if (
+        stationaryOccupants(state, final, moved, plan.cell, entity, doors)
+          .length > 0
+      ) {
+        continue;
+      }
 
       final.set(entity, {
         cell: plan.cell,
@@ -706,9 +767,15 @@ function applyFollowers(
         direction: plan.direction,
       });
       moved.add(entity);
-      occupied.add(key);
-      vacated.add(cellKey(entityCell(entity)));
       changed = true;
+    }
+
+    if (!changed) break;
+
+    const before = new Set(moved);
+    arbitrateArrivals(state, final, moved, doors);
+    for (const entity of before) {
+      if (!moved.has(entity)) tried.add(entity);
     }
   }
 }
@@ -716,31 +783,58 @@ function applyFollowers(
 /**
  * 应用转移链：链成功才提交它和被推的箱子；失败则保持第一次仲裁后的原位
  * @description
- * 先结算被推容器或父箱自己的转移：容器腾出原格时，进入者转为补位；
- * 父箱移动时，离开作废。依赖失败留在原地时，进入者/离开者继续按原规则解析。
- * @returns 腾出的格子 → 原本占着它的实体；供转移后的补位使用
+ * 先结算被推容器或父箱自己的转移。进入者的容器本轮成功转移走时，进入者不再进入容器，
+ * 把 attempted 目标（容器原格）当普通落点；父箱移动时，离开作废。
+ * @param state - 当前状态
+ * @param attempted - 第一次仲裁前的尝试计划
+ * @param final - 本轮末位置计划
+ * @param moved - 本轮会移动的实体
+ * @param doors - 当前开着的门
+ * @param transfers - 本轮收集到的转移
  */
 function applyTransfers(
   state: GameState,
+  attempted: ReadonlyMap<Entity, MovePlan>,
   final: Map<Entity, MovePlan>,
   moved: Set<Entity>,
   doors: ReadonlySet<string>,
   transfers: readonly Transfer[],
-): Map<string, Entity> {
-  const vacated = new Map<string, Entity>();
+): void {
   const byEntity = new Map(
     transfers.map((transfer) => [transfer.entity, transfer]),
   );
-  const pending = new Set(byEntity.keys());
-  const outcomes = new Map<Entity, "moved" | "follow" | "stay">();
+  const outcomes = new Map<Entity, "moved" | "stay">();
   const resolving = new Set<Entity>();
 
-  const resolve = (transfer: Transfer): "moved" | "follow" | "stay" => {
+  /**
+   * 容器本轮转移走后，把进入者的 attempted 目标当普通落点移动
+   * @param entity - 进入者
+   * @returns 落点可用并已移动时为 `true`
+   */
+  const moveToAttempted = (entity: Entity): boolean => {
+    const plan = attempted.get(entity);
+    if (!plan || plan.direction === undefined) return false;
+    if (blocksTerrain(state, plan.cell)) return false;
+    if (
+      stationaryOccupants(state, final, moved, plan.cell, entity, doors).length >
+      0
+    ) {
+      return false;
+    }
+    final.set(entity, {
+      cell: plan.cell,
+      type: plan.type,
+      direction: plan.direction,
+    });
+    moved.add(entity);
+    return true;
+  };
+
+  const resolve = (transfer: Transfer): "moved" | "stay" => {
     const known = outcomes.get(transfer.entity);
     if (known) return known;
     if (resolving.has(transfer.entity)) return "stay";
     resolving.add(transfer.entity);
-    pending.delete(transfer.entity);
 
     const dependency =
       transfer.kind === "enter" ? transfer.box : transfer.parent;
@@ -748,12 +842,27 @@ function applyTransfers(
       const dependencyTransfer = byEntity.get(dependency);
       if (dependencyTransfer) {
         const outcome = resolve(dependencyTransfer);
-        if (outcome !== "stay") {
-          const result = transfer.kind === "enter" ? "follow" : "stay";
-          outcomes.set(transfer.entity, result);
+        if (outcome === "moved") {
+          if (transfer.kind === "enter") {
+            const result = moveToAttempted(transfer.entity)
+              ? "moved"
+              : "stay";
+            outcomes.set(transfer.entity, result);
+            resolving.delete(transfer.entity);
+            return result;
+          }
+          outcomes.set(transfer.entity, "stay");
           resolving.delete(transfer.entity);
-          return result;
+          return "stay";
         }
+      }
+    }
+
+    if (transfer.landing) {
+      for (const occupant of getEntityAt(state, transfer.landing)) {
+        if (occupant === transfer.entity) continue;
+        const occupantTransfer = byEntity.get(occupant);
+        if (occupantTransfer) resolve(occupantTransfer);
       }
     }
 
@@ -762,7 +871,7 @@ function applyTransfers(
       transfer,
       final,
       moved,
-      pending,
+      new Set(byEntity.keys()),
       doors,
     );
     if (!result) {
@@ -771,9 +880,7 @@ function applyTransfers(
       return "stay";
     }
 
-    vacated.set(cellKey(entityCell(transfer.entity)), transfer.entity);
     for (const [entity, plan] of result.pushed) {
-      vacated.set(cellKey(entityCell(entity)), entity);
       final.set(entity, plan);
       moved.add(entity);
     }
@@ -785,8 +892,6 @@ function applyTransfers(
   };
 
   for (const transfer of transfers) resolve(transfer);
-
-  return vacated;
 }
 
 /** 把仲裁后的末位置提交为新状态；只复制本帧的可移动实体 */
@@ -900,15 +1005,13 @@ export function runTurn(start: GameState, direction: Direction): TurnResult {
 
     // 只对最终 blocked 的容器处理进/出
     const transfers = collectTransfers(state, attempted, final, moved);
-    const vacated = applyTransfers(state, final, moved, doors, transfers);
+    applyTransfers(state, attempted, final, moved, doors, transfers);
 
     // 转移落点可能与普通移动或其它转移抢格；用同一套颜色规则再仲裁一次
     arbitrateArrivals(state, final, moved, doors);
-    const vacatedSet = new Set<string>();
-    for (const [key, entity] of vacated) {
-      if (moved.has(entity)) vacatedSet.add(key);
-    }
-    applyFollowers(state, attempted, final, moved, vacatedSet, doors);
+
+    // 转移后统一重试被挡的 attempted 移动
+    retryBlockedMoves(state, attempted, final, moved, doors);
 
     let next = commit(state, final, moved);
     next = applySwitchToggles(next, switchToggles);

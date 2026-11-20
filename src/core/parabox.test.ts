@@ -283,6 +283,18 @@ describe("parabox 关卡数据", () => {
       ),
     ).toThrow();
   });
+
+  it("拒绝把玩家放在墙上", () => {
+    expect(() =>
+      parseLevel({
+        maps: [{ id: "m", tiles: ["WWW", "WWW", "WWW"] }],
+        objects: [
+          { type: "player", id: "A", map: "m", position: { x: 1, y: 1 } },
+        ],
+        conditions: [],
+      }),
+    ).toThrow();
+  });
 });
 
 const OPEN = [".....", ".....", ".....", ".....", "....."];

@@ -172,9 +172,9 @@ profile.md 中的动量处理循环在 `core/turn.ts` 的 `runTurn` 中实现，
 3. **应用动量**：计算末位置、处理落点冲突（含传送带进入规则：从主入口那一侧进来记为 `passive`，其余方向记为 `insert`，出口那一侧进不去；若目标格上有一扇正对着来处的传送门表面，末位置换成配对出口的工作格、类型记为 `passive`，不降级为 `insert`，落点撞墙则整步作废）；
 4. **新动量产生**：传送带上的物体获得出口方向动量。
 
-四个阶段在 `turn.ts` 中分别由这些函数实现：`resolveMomentumChains`（`core/momentum-chain.ts`）负责铺链、抵消、仲裁与断链，`planMoves` / `arbitrateArrivals` 负责应用动量与落点仲裁，`commit` 提交新状态；`stateHash` 与 `seen` 表负责循环检测。传送带上的被动量由动量链的传送带起点产生。
+四个阶段在 `turn.ts` 中分别由这些函数实现：`resolveMomentumChains`（`core/momentum-chain.ts`）负责铺链、抵消、仲裁与断链；源的第一跳在被第一跳目标之外的链抵消时撤回（幻影链），传送门回到同一实体的环路动量也参与仲裁。`planMoves` / `arbitrateArrivals` 负责应用动量与落点仲裁，`commit` 提交新状态；`stateHash` 与 `seen` 表负责循环检测。传送带上的被动量由动量链的传送带起点产生。
 
-四步之后还有**转移阶段**：只对最终 `MoveType` 为 `blocked` 的 parabox/活跃克隆处理进入/离开；落点按普通移动继续推/进；转移移动带 `via: "parabox"`，落点仲裁时无 via 优先于有 via，同组内再按基色比较。转移链回到同一状态时，纯进入链转到 epsilon Oracle，纯离开链转到 infinity Oracle；混合链不判 Oracle。转移会腾出原格，因此成功后再让被挡住的推手补位；容器自己本轮也要转移时先结算容器，推手随后补位，链解析把自己和本轮腾出的格子排除在占格之外，冲突留给第二次仲裁。
+四步之后还有**转移阶段**：只对最终 `MoveType` 为 `blocked` 的 parabox/活跃克隆处理进入/离开；落点按普通移动继续推/进；转移移动带 `via: "parabox"`，落点仲裁时无 via 优先于有 via，同组内再按基色比较。转移链重复到同一状态时，按重复键的 action 决定 epsilon 或 infinity。转移会腾出原格；容器自己本轮也转移时先结算容器，进入者原本的进入尝试降级为走进容器原格的普通移动。所有转移结束后统一重试被挡的 attempted 移动，颜色冲突交给第二次仲裁。未结算的转移实体仍按 blocked 原格占格，所以同一轮一进一出且落点互相占格时两边都不动。
 
 静态数据与位置固定的实体集中在 `GameRules`：`GameState.fromLevel` 构建一次，之后每个 `GameState` 只引用同一份 `rules`，`withEntities` 只替换可移动实体表；`state.entities` 是静态与动态实体的只读合并视图，前端仍按全实体遍历。`GameRules` 还保存 `parentBoxByMap`、parabox/克隆索引，并在 `fromLevel` 时为每张源地图生成 5×5 的 epsilon/infinity Oracle 地图（中心是墙，边界无墙）。克隆的 target 在加载时从父箱解析并保留；`GameState` 额外保存 `cutMaps`，合并视图会过滤被切地图上的实体。开关的挤压计数在动量链仲裁后、落点仲裁前完成，切换在状态提交后应用，锁存态进入状态哈希。钥匙孔的激活态由配对钥匙与钥匙孔的位置重合推导，不单独存储；钥匙位置进入状态哈希，锁存钥匙在规则层视为不存在。
 

@@ -532,7 +532,15 @@ export function parseLevel(data: unknown): LevelData {
 
   const mapById = new Map(maps.map((map) => [map.id, map]));
   for (const object of objects) {
-    if (object.type !== "parabox" && object.type !== "clone") continue;
+    if (
+      object.type !== "player" &&
+      object.type !== "box" &&
+      object.type !== "key" &&
+      object.type !== "parabox" &&
+      object.type !== "clone"
+    ) {
+      continue;
+    }
     const map = mapById.get(object.map ?? maps[0].id);
     if (!map) continue;
     const { x, y } = object.position;
