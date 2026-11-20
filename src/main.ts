@@ -2,7 +2,7 @@ import { WorldRenderer } from "./renderer/world";
 import { Stage } from "./ui/stage";
 import { SceneManager } from "./ui/scene";
 import { loadLevelIndex } from "./ui/levels";
-import { GAMEBOY_FRAMING, gameboyLayout } from "./ui/gameboy";
+import { GAMEBOY_FRAMING, GAMEBOY_SUSPENDED, gameboyLayout, gameboySuspended } from "./ui/gameboy";
 import { VirtualPad } from "./ui/gamepad";
 import { SETTINGS_CHANGED, loadSettings } from "./ui/store";
 import { MainMenuPage } from "./ui/pages/main-menu";
@@ -40,7 +40,8 @@ async function main(): Promise<void> {
   // 虚拟按键（gameboy 模式）：按设置与屏幕比例切换镜头取景有效区 +
   // 容器模式类（虚拟按键呈现的挂载点）；旋转窗口/改动设置时重评估
   const applyGameboy = () => {
-    const layout = gameboyLayout(loadSettings());
+    // 页面级暂停（如键位设置页）：恢复全屏取景、隐藏虚拟按键
+    const layout = gameboySuspended() ? null : gameboyLayout(loadSettings());
     world.setFraming(layout ? GAMEBOY_FRAMING[layout] : null);
     container.classList.toggle("gameboy", layout !== null);
     container.classList.toggle("gameboy-portrait", layout === "portrait");
@@ -49,6 +50,7 @@ async function main(): Promise<void> {
   applyGameboy();
   window.addEventListener("resize", applyGameboy);
   window.addEventListener(SETTINGS_CHANGED, applyGameboy);
+  window.addEventListener(GAMEBOY_SUSPENDED, applyGameboy);
   // 虚拟按键常驻：显隐由容器模式类控制（见 ui/gamepad.ts、ui.css）
   new VirtualPad(container);
 

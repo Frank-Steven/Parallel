@@ -30,6 +30,24 @@ function aspect(): number {
   return window.innerWidth / Math.max(window.innerHeight, 1);
 }
 
+/**
+ * 暂停 gameboy 模式的页面级开关（如设置的键位子页：恢复全屏取景、
+ * 隐藏虚拟按键，回到引入 gameboy 之前的呈现规格）。main.ts 监听
+ * GAMEBOY_SUSPENDED 重评估取景与容器类；离开页面时必须复位。
+ */
+let suspended = false;
+export const GAMEBOY_SUSPENDED = "parallel:gameboy-suspended";
+
+export function gameboySuspended(): boolean {
+  return suspended;
+}
+
+export function setGameboySuspended(value: boolean): void {
+  if (suspended === value) return;
+  suspended = value;
+  window.dispatchEvent(new CustomEvent(GAMEBOY_SUSPENDED));
+}
+
 /** 虚拟按键当前是否生效（显式设置优先；auto 时移动设备 + 竖屏比例范围内启用）。 */
 export function virtualButtonsActive(settings: Settings): boolean {
   if (settings.virtualButtons !== "auto") return settings.virtualButtons;

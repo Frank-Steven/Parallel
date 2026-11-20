@@ -9,9 +9,9 @@ import { Page, kbd } from "../page";
 import type { KbItem } from "../page";
 import type { SceneManager } from "../scene";
 import type { Stage } from "../stage";
-import { KEY_ACTION_LABELS, keyName, saveSettings } from "../store";
+import { KEY_ACTION_LABELS, keyName, loadSettings, saveSettings } from "../store";
 import type { KeyAction, Settings } from "../store";
-import { virtualButtonsActive } from "../gameboy";
+import { setGameboySuspended, virtualButtonsActive } from "../gameboy";
 import { ButtonBlock, SwitchBlock } from "../blocks/button";
 import { ButtonGroup, SliderGroup } from "../blocks/group";
 import { TextBlock } from "../blocks/text";
@@ -216,13 +216,7 @@ export class SettingsPage extends Page {
       const button = document.createElement("button");
       button.className = "key-binding";
       button.textContent = keyName(this.settings.keymap[action]);
-      button.addEventListener(
-        "click",
-        () => {
-          if (this.active() && !this.pageBusy) this.captureKey(action);
-        },
-        { signal },
-      );
+      button.addEventListener("click", () => this.clickKeyRow(action), { signal });
       keysRoot.appendChild(button);
       this.project(button, { x: 13.2, y }, 1.8, "center");
       this.keyRows.push({ action, button });
@@ -340,6 +334,8 @@ export class SettingsPage extends Page {
   }
 
   onDepart(): void {
+    // 离开设置页：恢复 gameboy 模式（键位子页的暂停仅限本页）
+    setGameboySuspended(false);
     this.clearPending();
     this.resetControlHovers();
   }
@@ -385,6 +381,7 @@ export class SettingsPage extends Page {
   private applyPage(page: SubPage, instant: boolean): void {
     this.subPage = page;
     this.applyPageObstacles(page);
+    this.applyGameboySuspension(page);
     for (const p of ["volume", "display", "keys"] as const) {
       const visible = p === page;
       this.subRoots[p].classList.toggle("hidden", !visible);
@@ -410,6 +407,7 @@ export class SettingsPage extends Page {
     this.resetControlHovers();
     const oldPage = this.subPage;
     this.subPage = page;
+    this.applyGameboySuspension(page);
     for (const entry of this.sidebar) entry.block.refresh();
     this.subRoots[oldPage].classList.add("hidden");
     // 淡出与让位同时开始，都完成后新元素淡入
@@ -447,12 +445,22 @@ export class SettingsPage extends Page {
             this.stage.walkAround(rectAround({ x: 13, y: Math.round(2 + rowIndex * 0.85) }, 0));
           },
           leave: () => row.button.classList.remove("kb-focus"),
-          click: () => this.captureKey(row.action),
+          click: () => this.clickKeyRow(row.action),
+          // 键位行也参与空间导航：左右键可在侧栏与本区之间智能跳转（见 page.kbNavigate）
+          pos: { x: 13.2, y: 2 + rowIndex * 0.85 },
         });
       }
     }
     // 两个键盘上下文：Tab 在侧栏与内容区之间切换（见 page.kbNavigate）
     this.kbContexts = [sidebarItems, contentItems];
+  }
+
+  /**
+   * 键位子页暂停 gameboy 模式（全屏取景、隐藏虚拟按键）：8 行密集列表
+   * 在取景有效区里太挤，回到引入 gameboy 之前的呈现规格；触屏改用点击。
+   */
+  private applyGameboySuspension(page: SubPage): void {
+    setGameboySuspended(page === "keys");
   }
 
   private clickSidebar(page: SubPage | "back"): void {
@@ -500,6 +508,13 @@ export class SettingsPage extends Page {
   }
 
   // ---------- 键位捕获 ----------
+
+  /** 点击/确认键位行：进入捕获；捕获中再点同一行则取消（触屏没有 Escape 的出路）。 */
+  private clickKeyRow(action: KeyAction): void {
+    if (!this.active() || this.pageBusy) return;
+    if (this.capturing === action) this.finishCapture(null);
+    else this.captureKey(action);
+  }
 
   private captureKey(action: KeyAction): void {
     if (this.capturing) return;
