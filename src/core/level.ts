@@ -22,6 +22,29 @@ export interface MapData {
 /** Oracle（神谕）空间的类型 */
 export type OracleKind = "epsilon" | "infinity";
 
+/** 运行时 Oracle 模板：5×5，中心是原 Map 箱（墙），边界无墙 */
+const ORACLE_TILES = [".....", ".....", "..W..", ".....", "....."];
+
+/** 源地图的运行时 Oracle map id（JSON 里引用 Oracle 空间也用这个名字） */
+export function oracleMapId(sourceMapId: string, kind: OracleKind): string {
+  return `oracle:${sourceMapId}:${kind}`;
+}
+
+/**
+ * 生成一张源 map 对应的运行时 Oracle map。
+ * 不写在关卡 JSON 的 `maps` 里（由 GameRules 为每张源地图生成），
+ * 但对象的 `map` 可以按 id 引用它，把物体配置进 Oracle 空间。
+ */
+export function makeOracleMap(sourceMapId: string, kind: OracleKind): MapData {
+  return {
+    id: oracleMapId(sourceMapId, kind),
+    tiles: [...ORACLE_TILES],
+    width: 5,
+    height: 5,
+    oracle: { kind, sourceMapId },
+  };
+}
+
 /** 信号组合模式：any = 或模式，all = 且模式，见 docs/profile.md 信号系统 */
 export type SignalMode = "any" | "all";
 
@@ -502,9 +525,18 @@ export function parseLevel(data: unknown): LevelData {
   }
 
   const mapIds = new Set(maps.map((map) => map.id));
+  // 对象的 map 除关卡地图外，还可以引用运行时 Oracle map
+  // （GameRules 为每张源地图生成 epsilon/infinity 两种，见 makeOracleMap）
+  const placeableMaps = new Map(maps.map((map) => [map.id, map]));
+  for (const source of maps) {
+    for (const kind of ["epsilon", "infinity"] as const) {
+      const oracle = makeOracleMap(source.id, kind);
+      if (!placeableMaps.has(oracle.id)) placeableMaps.set(oracle.id, oracle);
+    }
+  }
   for (const object of objects) {
     if (object.type === "portalUnit") continue;
-    if (object.map !== undefined && !mapIds.has(object.map)) {
+    if (object.map !== undefined && !placeableMaps.has(object.map)) {
       fail(`对象 ${object.id} 引用了不存在的地图：${object.map}`);
     }
   }
@@ -530,7 +562,6 @@ export function parseLevel(data: unknown): LevelData {
     }
   }
 
-  const mapById = new Map(maps.map((map) => [map.id, map]));
   for (const object of objects) {
     if (
       object.type !== "player" &&
@@ -541,7 +572,7 @@ export function parseLevel(data: unknown): LevelData {
     ) {
       continue;
     }
-    const map = mapById.get(object.map ?? maps[0].id);
+    const map = placeableMaps.get(object.map ?? maps[0].id);
     if (!map) continue;
     const { x, y } = object.position;
     if (x < 0 || y < 0 || x >= map.width || y >= map.height) {

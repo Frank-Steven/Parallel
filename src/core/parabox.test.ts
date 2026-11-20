@@ -295,6 +295,58 @@ describe("parabox 关卡数据", () => {
       }),
     ).toThrow();
   });
+
+  it("允许把物体配置到 Oracle 空间", () => {
+    const state = GameState.fromLevel(
+      parseLevel(
+        rawLevel([
+          { type: "player", id: "A", map: "m", position: { x: 1, y: 1 } },
+          { type: "box", id: "b", map: "oracle:t:infinity", position: { x: 1, y: 1 } },
+          { type: "flag", id: "f", map: "oracle:t:epsilon", position: { x: 0, y: 0 } },
+        ]),
+      ),
+    );
+
+    expect(state.entities.get("b")?.mapId).toBe("oracle:t:infinity");
+    expect(state.entities.get("f")?.mapId).toBe("oracle:t:epsilon");
+    expect(state.rules.maps.has("oracle:t:infinity")).toBe(true);
+  });
+
+  it("拒绝引用不存在的 Oracle 空间", () => {
+    expect(() =>
+      parseLevel(
+        rawLevel([
+          { type: "box", id: "b", map: "oracle:x:infinity", position: { x: 1, y: 1 } },
+        ]),
+      ),
+    ).toThrow(/不存在的地图/);
+  });
+
+  it("拒绝把物体放在 Oracle 空间的原 Map 箱上", () => {
+    expect(() =>
+      parseLevel(
+        rawLevel([
+          { type: "box", id: "b", map: "oracle:t:infinity", position: { x: 2, y: 2 } },
+        ]),
+      ),
+    ).toThrow(/不能放在墙上/);
+  });
+
+  it("parabox 的 target 不能指向 Oracle 空间", () => {
+    expect(() =>
+      parseLevel(
+        rawLevel([
+          {
+            type: "parabox",
+            id: "p",
+            map: "m",
+            position: { x: 1, y: 1 },
+            target: "oracle:t:infinity",
+          },
+        ]),
+      ),
+    ).toThrow(/target 不是已存在的地图/);
+  });
 });
 
 const OPEN = [".....", ".....", ".....", ".....", "....."];

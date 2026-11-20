@@ -120,7 +120,7 @@ export function exitOrientation(player: Orientation, box: Entity): Orientation {
   return composeOrientation(player, inverseOrientation(box.orientation));
 }
 
-/** Oracle map 的边长；模板由 `rules.ts` 生成 */
+/** Oracle map 的边长；模板见 `level.ts` 的 `makeOracleMap` */
 const ORACLE_SIZE = 5;
 
 /**

@@ -3,6 +3,7 @@ import type { Direction } from "./direction";
 import { surfaceKey } from "./cell";
 import type { Cell } from "./cell";
 import type { Entity } from "./entity";
+import { makeOracleMap } from "./level";
 import type {
   LevelData,
   MapData,
@@ -50,25 +51,6 @@ export function buildParaboxIndex(level: LevelData): ParaboxIndex {
     }
   }
   return { targets, cloneParents, parentBoxByMap };
-}
-
-/** 运行时 Oracle 模板：5×5，中心是原 Map 箱，边界无墙 */
-const ORACLE_TILES = [".....", ".....", "..W..", ".....", "....."];
-
-/**
- * 生成一张源 map 对应的 Oracle map
- * @param sourceMapId - 源 map id
- * @param kind - Oracle 类型
- * @returns 运行时 Oracle map
- */
-function makeOracleMap(sourceMapId: string, kind: OracleKind): MapData {
-  return {
-    id: `oracle:${sourceMapId}:${kind}`,
-    tiles: [...ORACLE_TILES],
-    width: 5,
-    height: 5,
-    oracle: { kind, sourceMapId },
-  };
 }
 
 /**
