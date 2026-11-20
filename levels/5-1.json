@@ -1,0 +1,31 @@
+{
+  "maps": [
+    {
+      "id": "1",
+      "tiles": [
+        "WWWWWWWWW",
+        "W...W...W",
+        "W.......W",
+        "W...W...W",
+        "W.......W",
+        "W...W...W",
+        "W...W...W",
+        "W...W...W",
+        "WWWWWWWWW"
+      ]
+    }
+  ],
+  "objects": [
+    { "type": "player", "id": "A", "position": { "x": 2, "y": 2 } },
+    { "type": "switch", "id": "s1", "position": { "x": 4, "y": 4 } },
+    {
+      "type": "door",
+      "id": "d1",
+      "position": { "x": 4, "y": 2 },
+      "signals": ["s1"],
+      "orientation": { "rotation": 1 }
+    },
+    { "type": "flag", "id": "a", "position": { "x": 6, "y": 2 } }
+  ],
+  "conditions": [{ "type": "match", "player": "A", "flag": "a" }]
+}

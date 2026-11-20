@@ -9,6 +9,21 @@
       "id": "2",
       "title": "第 2 章 · 传送带",
       "levels": ["2-1.json", "2-2.json", "2-3.json", "2-4.json"]
+    },
+    {
+      "id": "3",
+      "title": "第 3 章 · 信号",
+      "levels": ["3-1.json", "3-2.json", "3-3.json", "3-4.json"]
+    },
+    {
+      "id": "4",
+      "title": "第 4 章 · 钥匙与锁",
+      "levels": ["4-1.json", "4-2.json", "4-3.json", "4-4.json"]
+    },
+    {
+      "id": "5",
+      "title": "第 5 章 · 开关",
+      "levels": ["5-1.json", "5-2.json", "5-3.json", "5-4.json"]
     }
   ]
 }

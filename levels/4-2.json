@@ -1,0 +1,46 @@
+{
+  "maps": [
+    {
+      "id": "1",
+      "tiles": [
+        "WWWWWWWWWWW",
+        "W....W....W",
+        "W.........W",
+        "W....W....W",
+        "W....W....W",
+        "W....W....W",
+        "W.........W",
+        "W....W....W",
+        "WWWWWWWWWWW"
+      ]
+    }
+  ],
+  "objects": [
+    { "type": "player", "id": "A", "position": { "x": 3, "y": 5 } },
+    { "type": "key", "id": "k1", "position": { "x": 3, "y": 2 } },
+    { "type": "keyhole", "id": "h1", "position": { "x": 1, "y": 2 }, "key": "k1" },
+    { "type": "key", "id": "k2", "position": { "x": 2, "y": 3 } },
+    { "type": "keyhole", "id": "h2", "position": { "x": 2, "y": 1 }, "key": "k2" },
+    {
+      "type": "door",
+      "id": "d1",
+      "position": { "x": 5, "y": 2 },
+      "signals": ["h1"],
+      "orientation": { "rotation": 1 }
+    },
+    {
+      "type": "door",
+      "id": "d2",
+      "position": { "x": 5, "y": 6 },
+      "signals": ["h2"],
+      "orientation": { "rotation": 1 }
+    },
+    { "type": "box", "id": "O1", "position": { "x": 8, "y": 4 } },
+    { "type": "flag", "id": "a", "position": { "x": 8, "y": 2 } },
+    { "type": "flag", "id": "b", "position": { "x": 8, "y": 6 } }
+  ],
+  "conditions": [
+    { "type": "match", "player": "A", "flag": "a" },
+    { "type": "match", "player": "O1", "flag": "b" }
+  ]
+}

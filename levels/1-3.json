@@ -21,13 +21,15 @@
       "type": "player",
       "id": "B",
       "position": { "x": 6, "y": 6 },
-      "orientation": { "rotation": 2 }
+      "orientation": { "mirrored": true }
     },
-    { "type": "flag", "id": "a", "position": { "x": 2, "y": 6 } },
-    { "type": "flag", "id": "b", "position": { "x": 6, "y": 2 } }
+    { "type": "box", "id": "O1", "position": { "x": 4, "y": 2 } },
+    { "type": "box", "id": "O2", "position": { "x": 4, "y": 6 } },
+    { "type": "flag", "id": "a", "position": { "x": 6, "y": 2 } },
+    { "type": "flag", "id": "b", "position": { "x": 2, "y": 6 } }
   ],
   "conditions": [
-    { "type": "match", "player": "A", "flag": "a" },
-    { "type": "match", "player": "B", "flag": "b" }
+    { "type": "match", "player": "O1", "flag": "a" },
+    { "type": "match", "player": "O2", "flag": "b" }
   ]
 }

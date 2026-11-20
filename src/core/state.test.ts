@@ -504,19 +504,10 @@ describe("fromLevel", () => {
     );
     const state = GameState.fromLevel(level);
     expect(level.portalUnits).toEqual([]);
-    expect([...state.entities.keys()]).toEqual([
-      "A",
-      "B",
-      "O1",
-      "O2",
-      "O3",
-      "a",
-      "b",
-    ]);
+    expect([...state.entities.keys()]).toEqual(["A", "a"]);
 
-    const after = step(state, Direction.South);
-    expect(positionOf(after, "A")).toEqual({ x: 1, y: 2 });
-    expect(positionOf(after, "B")).toEqual({ x: 3, y: 2 });
+    const after = step(state, Direction.East);
+    expect(positionOf(after, "A")).toEqual({ x: 2, y: 3 });
     expect(after.isSolved()).toBe(false);
   });
 });

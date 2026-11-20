@@ -1,0 +1,36 @@
+{
+  "maps": [
+    {
+      "id": "1",
+      "tiles": [
+        "WWWWWWWWWWW",
+        "W....W....W",
+        "W....W....W",
+        "W.W..W....W",
+        "W..W......W",
+        "W.W..W....W",
+        "W....W....W",
+        "W....W....W",
+        "WWWWWWWWWWW"
+      ]
+    }
+  ],
+  "objects": [
+    { "type": "player", "id": "A", "position": { "x": 2, "y": 1 } },
+    { "type": "player", "id": "B", "position": { "x": 1, "y": 6 } },
+    { "type": "plate", "id": "p1", "position": { "x": 2, "y": 4 } },
+    {
+      "type": "door",
+      "id": "d1",
+      "position": { "x": 5, "y": 4 },
+      "signals": ["p1"],
+      "orientation": { "rotation": 1 }
+    },
+    { "type": "flag", "id": "a", "position": { "x": 8, "y": 4 } },
+    { "type": "flag", "id": "b", "position": { "x": 2, "y": 4 } }
+  ],
+  "conditions": [
+    { "type": "match", "player": "A", "flag": "a" },
+    { "type": "match", "player": "B", "flag": "b" }
+  ]
+}
