@@ -23,6 +23,7 @@ export interface EntityCollection {
 /**
  * `GameState.entities` 的只读合并视图
  * @description 按关卡对象顺序输出静态与动态实体；已从动态表切掉的实体与被切掉地图上的实体在遍历时自动跳过。
+ * @internal 仅由 `GameState` 构造
  */
 export class MergedEntities implements EntityCollection {
   /** 静态规则 */

@@ -15,7 +15,7 @@ import type { SignalMode } from "./level";
  * 按或/且模式判断一组信号源当前是否满足条件。
  * 空的信号列表视为不满足；「没有绑定信号的门常开」由 `openDoors` 单独处理。
  */
-export function resolveSignals(
+function resolveSignals(
   signals: string[],
   mode: SignalMode,
   active: ReadonlySet<string>,
@@ -27,7 +27,7 @@ export function resolveSignals(
 }
 
 /** 当前处于「激活」的信号源：压力板看占用，开关看锁存态，钥匙孔看配对钥匙位置 */
-export function activeSignals(state: GameState): Set<string> {
+function activeSignals(state: GameState): Set<string> {
   const active = new Set<string>();
   for (const entity of state.rules.staticEntities.values()) {
     if (state.isMapCut(entity.mapId)) continue;

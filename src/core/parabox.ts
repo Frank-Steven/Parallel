@@ -19,7 +19,7 @@ import type { GameRules } from "./rules";
  * @param moveDirection - 进入者的实际移动方向
  * @returns 它进入的箱子侧
  */
-export function entrySide(moveDirection: Direction): Direction {
+function entrySide(moveDirection: Direction): Direction {
   return opposite(moveDirection);
 }
 
@@ -28,7 +28,7 @@ export function entrySide(moveDirection: Direction): Direction {
  * @param box - parabox 或克隆
  * @returns 目标 map id；不是容器时为 `undefined`
  */
-export function targetOf(box: Entity): string | undefined {
+function targetOf(box: Entity): string | undefined {
   if (isParabox(box) || isClone(box)) return box.target;
   return undefined;
 }

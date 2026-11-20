@@ -35,7 +35,7 @@ export type MoveVia = "parabox";
  * @param move - 移动的基色与转移标记
  * @returns `[无 via 为 1 / 有 via 为 0, 基色赢面]`
  */
-export function arrivalKey(move: {
+function arrivalKey(move: {
   type: MoveType;
   via?: MoveVia;
 }): [number, number] {

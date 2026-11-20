@@ -11,7 +11,10 @@ import type {
   WinCondition,
 } from "./level";
 
-/** 真 parabox / 克隆 / 每图父箱的静态索引 */
+/**
+ * 真 parabox / 克隆 / 每图父箱的静态索引
+ * @internal 仅供 core 内部与测试使用
+ */
 export interface ParaboxIndex {
   /** 真 parabox id → target map id */
   readonly targets: ReadonlyMap<string, string>;
@@ -32,6 +35,7 @@ const EMPTY_PARABOX_INDEX: ParaboxIndex = {
  * 从关卡对象构建 parabox 索引
  * @param level - 关卡数据
  * @returns 真 parabox / 克隆 / 每图父箱的索引
+ * @internal 仅供 core 内部构建静态规则使用
  */
 export function buildParaboxIndex(level: LevelData): ParaboxIndex {
   const targets = new Map<string, string>();
@@ -67,7 +71,10 @@ function makeOracleMap(sourceMapId: string, kind: OracleKind): MapData {
   };
 }
 
-/** 构造 `GameRules` 所需的静态数据 */
+/**
+ * 构造 `GameRules` 所需的静态数据
+ * @internal 仅供 core 内部与测试使用
+ */
 export interface GameRulesOptions {
   /** 地图 id → 地图 */
   maps: ReadonlyMap<string, MapData>;
@@ -87,6 +94,7 @@ export interface GameRulesOptions {
  * 一关的静态规则
  * @description 地图、通关条件、传送门单元与没有本源状态的实体；由 `GameState.fromLevel` 构建一次，之后每个 `GameState` 共享同一个实例。
  * 每张源 map 的 epsilon/infinity Oracle map 在 `fromLevel` 时生成，不写在关卡 JSON 里。
+ * @internal 仅供 core 内部与测试使用
  */
 export class GameRules {
   /** 地图 id → 地图（含运行时生成的 Oracle map） */

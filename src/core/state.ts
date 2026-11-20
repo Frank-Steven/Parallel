@@ -46,6 +46,14 @@ function computeLatchedKeys(
   return latched;
 }
 
+/** 一次玩家输入推进后的帧序列与循环起点 */
+export interface MovementResult {
+  /** 每轮循环后的帧，不含起始帧 */
+  states: GameState[];
+  /** 环在 `states` 里的起点；没有循环时为 `undefined` */
+  loopFrom: number | undefined;
+}
+
 export class GameState {
   /** @internal 本关静态规则，所有帧共享 */
   readonly rules: GameRules;
@@ -272,10 +280,7 @@ export class GameState {
    * `loopFrom`：出现循环时，环在 `states` 里的起始下标（`states[loopFrom..]` 首尾相接），
    * 没有循环则为 `undefined`。
    */
-  applyMovement(direction: Direction): {
-    states: GameState[];
-    loopFrom: number | undefined;
-  } {
+  applyMovement(direction: Direction): MovementResult {
     return runTurn(this, direction);
   }
 }

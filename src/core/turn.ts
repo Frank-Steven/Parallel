@@ -19,7 +19,6 @@ import {
   containerParent,
   getEntityAt,
   isParaboxLike,
-  unitEntering,
 } from "./queries";
 import {
   enterOrientation,
@@ -30,12 +29,7 @@ import {
   oracleSpawn,
 } from "./parabox";
 import { cutClosedDoors } from "./signals";
-import type { GameState } from "./state";
-
-export interface TurnResult {
-  states: GameState[];
-  loopFrom: number | undefined;
-}
+import type { GameState, MovementResult } from "./state";
 
 type Momentums = Map<Entity, Momentum>;
 
@@ -169,7 +163,7 @@ function planMove(state: GameState, from: Cell, momentum: Momentum): MovePlan {
   };
 
   // 传送门：目标格上有正对着来处的表面，就把落点换成配对出口的工作格
-  const unit = unitEntering(state, target, direction);
+  const unit = state.rules.unitEntering(target, direction);
   if (unit) {
     const exitDirection = DIRECTION_BY_NAME[unit.to.direction];
     const landing: Cell = {
@@ -979,8 +973,9 @@ function settleClosedDoors(
  * @returns `states`：每轮循环后的帧，不含起始帧，也不含「回到旧状态」的那一帧；
  * `loopFrom`：出现循环时，环在 `states` 里的起始下标（`states[loopFrom..]` 首尾相接），
  * 没有循环则为 `undefined`。
+ * @internal 仅供 `GameState.applyMovement` 使用
  */
-export function runTurn(start: GameState, direction: Direction): TurnResult {
+export function runTurn(start: GameState, direction: Direction): MovementResult {
   let state = start;
   let momentums = seedMomentums(state.statefulEntities().values(), direction);
   const states: GameState[] = [];

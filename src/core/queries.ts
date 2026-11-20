@@ -1,7 +1,6 @@
 import { entityCell, isBlockedByTerrain } from "./cell";
 import type { Cell } from "./cell";
 import { sameCell } from "./direction";
-import type { Direction } from "./direction";
 import {
   isClone,
   isConveyor,
@@ -11,7 +10,6 @@ import {
   occupiesCell,
 } from "./entity";
 import type { Entity } from "./entity";
-import type { PortalUnitData } from "./level";
 import type { GameState } from "./state";
 
 /**
@@ -35,21 +33,6 @@ export function getEntityAt(state: GameState, cell: Cell): Entity[] {
  */
 export function conveyorAt(state: GameState, cell: Cell) {
   return getEntityAt(state, cell).find(isConveyor);
-}
-
-/**
- * 走进 `cell`（朝 `direction`）时会命中的传送门单元
- * @param state - 当前状态
- * @param cell - 目标格
- * @param direction - 进入方向
- * @returns 命中的单元，没有则为 `undefined`
- */
-export function unitEntering(
-  state: GameState,
-  cell: Cell,
-  direction: Direction,
-): PortalUnitData | undefined {
-  return state.rules.unitEntering(cell, direction);
 }
 
 /**
