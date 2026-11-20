@@ -4,10 +4,20 @@ import { describe, expect, it } from "vitest";
 import { Direction, IDENTITY_ORIENTATION } from "./direction";
 import type { Orientation } from "./direction";
 import { GameState } from "./state";
+import { GameRules } from "./rules";
 import { addMomentum, moveTypePriority, type MoveType } from "./momentum";
+import { isStaticEntity, isSwitch } from "./entity";
 import type { Entity } from "./entity";
-import type { MapData, OrientationSpec, WinCondition } from "./level";
+import { blocksCell } from "./queries";
+import type {
+  LevelData,
+  MapData,
+  OrientationSpec,
+  SignalMode,
+  WinCondition,
+} from "./level";
 import { parseLevel } from "./level";
+import { stateHash } from "./turn";
 
 interface BaseSpec {
   id: string;
@@ -18,8 +28,20 @@ interface BaseSpec {
 
 /** 一个实体的简写描述，`type` 缺省为 player。 */
 type Spec =
-  | (BaseSpec & { type?: "player" | "box" | "flag" })
-  | (BaseSpec & { type: "door"; open?: boolean })
+  | (BaseSpec & {
+      type?: "player" | "box" | "flag" | "plate" | "switch" | "key";
+    })
+  | (BaseSpec & { type: "keyhole"; key: string })
+  | ((
+      | {
+          type: "door";
+          open?: boolean;
+          signals?: string[];
+          signalMode?: SignalMode;
+        }
+      | { type: "lamp"; signals?: string[]; signalMode?: SignalMode }
+    ) &
+      BaseSpec)
   | (BaseSpec & { type: "conveyor"; entrance: Direction; exit: Direction });
 
 /** 手写地图字面量：宽高由 tiles 推导，与 parseLevel 的做法一致。 */
@@ -28,13 +50,35 @@ function mapOf(id: string, tiles: string[]): MapData {
 }
 
 /** 单地图关卡：`tiles` 的字符即格子，实体坐标即格子坐标。 */
-function make(tiles: string[], objects: Spec[]): GameState {
-  const state = new GameState();
-  state.maps.set("1", mapOf("1", tiles));
+function make(
+  tiles: string[],
+  objects: Spec[],
+  conditions: WinCondition[] = [],
+): GameState {
+  const staticEntities = new Map<string, Entity>();
+  const dynamicEntities = new Map<string, Entity>();
+  const order: string[] = [];
+  const latchStates = new Map<string, boolean>();
+
   for (const object of objects) {
-    state.entities.set(object.id, buildEntity(object));
+    const entity = buildEntity(object);
+    order.push(entity.id);
+    if (isStaticEntity(entity)) {
+      staticEntities.set(entity.id, entity);
+      if (isSwitch(entity)) latchStates.set(entity.id, false);
+    } else {
+      dynamicEntities.set(entity.id, entity);
+    }
   }
-  return state;
+
+  const rules = new GameRules({
+    maps: new Map([["1", mapOf("1", tiles)]]),
+    conditions,
+    units: new Map(),
+    staticEntities,
+    order,
+  });
+  return GameState.fromParts(rules, dynamicEntities, latchStates);
 }
 
 function buildEntity(spec: Spec): Entity {
@@ -46,7 +90,19 @@ function buildEntity(spec: Spec): Entity {
   };
   switch (spec.type) {
     case "door":
-      return { ...base, type: "door", open: spec.open ?? false };
+      return {
+        ...base,
+        type: "door",
+        signals: spec.signals ?? [],
+        signalMode: spec.signalMode ?? "any",
+      };
+    case "lamp":
+      return {
+        ...base,
+        type: "lamp",
+        signals: spec.signals ?? [],
+        signalMode: spec.signalMode ?? "any",
+      };
     case "conveyor":
       return {
         ...base,
@@ -54,6 +110,8 @@ function buildEntity(spec: Spec): Entity {
         entrance: spec.entrance,
         exit: spec.exit,
       };
+    case "keyhole":
+      return { ...base, type: "keyhole", key: spec.key };
     default:
       return { ...base, type: spec.type ?? "player" };
   }
@@ -160,12 +218,14 @@ describe("阻塞", () => {
   });
 
   it("关着的门挡住角色", () => {
+    // 绑定了信号、但信号源没被踩住 → 门是关的
     const state = step(
       make(
-        ["WWWW", "W..W", "WWWW"],
+        ["WWWWW", "W...W", "WWWWW"],
         [
           { id: "A", x: 1, y: 1 },
-          { id: "d", x: 2, y: 1, type: "door", open: false },
+          { id: "d", x: 2, y: 1, type: "door", signals: ["p"] },
+          { id: "p", x: 3, y: 1, type: "plate" },
         ],
       ),
       Direction.East,
@@ -173,13 +233,13 @@ describe("阻塞", () => {
     expect(positionOf(state, "A")).toEqual({ x: 1, y: 1 });
   });
 
-  it("开着的门等同空气", () => {
+  it("没有绑定信号的门视为常开", () => {
     const state = step(
       make(
         ["WWWW", "W..W", "WWWW"],
         [
           { id: "A", x: 1, y: 1 },
-          { id: "d", x: 2, y: 1, type: "door", open: true },
+          { id: "d", x: 2, y: 1, type: "door" },
         ],
       ),
       Direction.East,
@@ -279,8 +339,8 @@ describe("通关条件", () => {
         { id: "A", x: 1, y: 1 },
         { id: "f", x: 3, y: 1, type: "flag" },
       ],
+      [match("A", "f")],
     );
-    state.conditions = [match("A", "f")];
     expect(state.isSolved()).toBe(false);
 
     const after = step(step(state, Direction.East), Direction.East);
@@ -297,8 +357,8 @@ describe("通关条件", () => {
         { id: "B", x: 1, y: 2 },
         { id: "f2", x: 2, y: 2, type: "flag" },
       ],
+      [match("A", "f1"), match("B", "f2")],
     );
-    state.conditions = [match("A", "f1"), match("B", "f2")];
     expect(state.isSolved()).toBe(false);
     expect(step(state, Direction.East).isSolved()).toBe(true);
   });
@@ -311,8 +371,8 @@ describe("通关条件", () => {
         { id: "c", x: 2, y: 1, type: "box" },
         { id: "f", x: 3, y: 1, type: "flag" },
       ],
+      [match("c", "f")],
     );
-    state.conditions = [match("c", "f")];
     expect(step(state, Direction.East).isSolved()).toBe(true);
   });
 
@@ -323,10 +383,10 @@ describe("通关条件", () => {
         { id: "A", x: 1, y: 1 },
         { id: "f", x: 3, y: 1, type: "flag" },
       ],
+      [match("A", "f")],
     );
-    state.conditions = [match("A", "f")];
     const after = step(step(state, Direction.East), Direction.East);
-    expect(after.conditions).toEqual(state.conditions);
+    expect(after.rules.conditions).toEqual(state.rules.conditions);
     expect(after.isSolved()).toBe(true);
   });
 });
@@ -344,10 +404,10 @@ describe("fromLevel", () => {
           id: "d",
           position: { x: 1, y: 2 },
           signals: ["A"],
-          open: true,
         },
       ],
       conditions: [{ type: "match", player: "A", flag: "f" }],
+      portalUnits: [],
     });
 
     expect([...state.entities.keys()]).toEqual(["A", "c", "f", "d"]);
@@ -357,9 +417,10 @@ describe("fromLevel", () => {
       position: { x: 1, y: 2 },
       mapId: "1",
       orientation: IDENTITY_ORIENTATION,
-      open: true,
+      signals: ["A"],
+      signalMode: "any",
     });
-    expect(state.maps.get("1")?.height).toBe(4);
+    expect(state.rules.maps.get("1")?.height).toBe(4);
     expect(state.isSolved()).toBe(false);
   });
 
@@ -372,6 +433,7 @@ describe("fromLevel", () => {
         { type: "portal", id: "p2", position: { x: 3, y: 1 }, pair: "p1" },
       ],
       conditions: [],
+      portalUnits: [],
     });
     expect([...state.entities.keys()]).toEqual(["A"]);
   });
@@ -387,6 +449,7 @@ describe("fromLevel", () => {
         { type: "player", id: "B", position: { x: 1, y: 1 }, map: "2" },
       ],
       conditions: [],
+      portalUnits: [],
     });
     expect(state.entities.get("A")?.mapId).toBe("1");
     expect(state.entities.get("B")?.mapId).toBe("2");
@@ -405,6 +468,7 @@ describe("fromLevel", () => {
         { type: "player", id: "B", position: { x: 3, y: 1 } },
       ],
       conditions: [],
+      portalUnits: [],
     });
     expect(state.entities.get("A")?.orientation).toEqual({
       rotation: 1,
@@ -424,7 +488,7 @@ describe("fromLevel", () => {
         conditions: [],
       }),
     );
-    expect(state.maps.get("1")).toMatchObject({ width: 5, height: 3 });
+    expect(state.rules.maps.get("1")).toMatchObject({ width: 5, height: 3 });
     const after = step(state, Direction.East);
     expect(positionOf(after, "c")).toEqual({ x: 3, y: 1 });
   });
@@ -439,6 +503,7 @@ describe("fromLevel", () => {
       ),
     );
     const state = GameState.fromLevel(level);
+    expect(level.portalUnits).toEqual([]);
     expect([...state.entities.keys()]).toEqual([
       "A",
       "B",
@@ -453,6 +518,288 @@ describe("fromLevel", () => {
     expect(positionOf(after, "A")).toEqual({ x: 1, y: 2 });
     expect(positionOf(after, "B")).toEqual({ x: 3, y: 2 });
     expect(after.isSolved()).toBe(false);
+  });
+});
+
+describe("规则与实体分层", () => {
+  it("每一帧共享同一份 GameRules", () => {
+    const state = make(["WWWWW", "W...W", "WWWWW"], [{ id: "A", x: 1, y: 1 }]);
+    const after = step(state, Direction.East);
+    expect(after.rules).toBe(state.rules);
+  });
+
+  it("静态实体在合并视图中可见，但不进入动态表", () => {
+    const state = make(
+      ["WWWWW", "W...W", "WWWWW"],
+      [
+        { id: "A", x: 1, y: 1 },
+        { id: "f", x: 3, y: 1, type: "flag" },
+        { id: "d", x: 2, y: 1, type: "door" },
+      ],
+    );
+    expect(state.entities.has("f")).toBe(true);
+    expect(state.entities.has("d")).toBe(true);
+    expect(state.statefulEntities().has("f")).toBe(false);
+    expect(state.statefulEntities().has("d")).toBe(false);
+    expect(state.statefulEntities().has("A")).toBe(true);
+    expect(state.entities.size).toBe(3);
+  });
+});
+
+describe("开关", () => {
+  it("从关卡载入时初始为未激活", () => {
+    const state = GameState.fromLevel({
+      maps: [mapOf("1", ["WWWWW", "W...W", "WWWWW"])],
+      objects: [{ type: "switch", id: "s", position: { x: 2, y: 1 } }],
+      conditions: [],
+      portalUnits: [],
+    });
+    expect(state.entities.has("s")).toBe(true);
+    expect(state.statefulEntities().has("s")).toBe(false);
+    expect(state.switchActive("s")).toBe(false);
+  });
+
+  it("一次挤压切换开关", () => {
+    const state = step(
+      make(
+        ["WWWWW", "W...W", "WWWWW"],
+        [
+          { id: "A", x: 1, y: 1 },
+          { id: "s", x: 2, y: 1, type: "switch" },
+        ],
+      ),
+      Direction.East,
+    );
+    expect(positionOf(state, "A")).toEqual({ x: 1, y: 1 });
+    expect(state.switchActive("s")).toBe(true);
+    expect(state.entities.has("s")).toBe(true);
+    expect(state.statefulEntities().has("s")).toBe(false);
+  });
+
+  it("两次相反挤压不切换", () => {
+    const state = step(
+      make(
+        ["WWWWW", "W...W", "WWWWW"],
+        [
+          { id: "A", x: 1, y: 1 },
+          {
+            id: "B",
+            x: 3,
+            y: 1,
+            orientation: { rotation: 2, mirrored: false },
+          },
+          { id: "s", x: 2, y: 1, type: "switch" },
+        ],
+      ),
+      Direction.East,
+    );
+    expect(positionOf(state, "A")).toEqual({ x: 1, y: 1 });
+    expect(positionOf(state, "B")).toEqual({ x: 3, y: 1 });
+    expect(state.switchActive("s")).toBe(false);
+  });
+
+  it("三次挤压切换", () => {
+    const state = step(
+      make(
+        ["WWWWW", "W...W", "W...W", "WWWWW"],
+        [
+          { id: "A", x: 1, y: 1 },
+          {
+            id: "B",
+            x: 3,
+            y: 1,
+            orientation: { rotation: 2, mirrored: false },
+          },
+          {
+            id: "C",
+            x: 2,
+            y: 2,
+            orientation: { rotation: 3, mirrored: false },
+          },
+          { id: "s", x: 2, y: 1, type: "switch" },
+        ],
+      ),
+      Direction.East,
+    );
+    expect(state.switchActive("s")).toBe(true);
+  });
+
+  it("开关挡路且不传递动量", () => {
+    const state = step(
+      make(
+        ["WWWWWW", "W....W", "WWWWWW"],
+        [
+          { id: "A", x: 1, y: 1 },
+          { id: "c", x: 2, y: 1, type: "box" },
+          { id: "s", x: 3, y: 1, type: "switch" },
+        ],
+      ),
+      Direction.East,
+    );
+    expect(positionOf(state, "A")).toEqual({ x: 1, y: 1 });
+    expect(positionOf(state, "c")).toEqual({ x: 2, y: 1 });
+    expect(state.switchActive("s")).toBe(true);
+  });
+
+  it("开关作为信号源控制门", () => {
+    const state = step(
+      make(
+        ["WWWWWW", "W....W", "WWWWWW"],
+        [
+          { id: "A", x: 1, y: 1 },
+          { id: "s", x: 2, y: 1, type: "switch" },
+          { id: "d", x: 4, y: 1, type: "door", signals: ["s"] },
+        ],
+      ),
+      Direction.East,
+    );
+    expect(state.openDoors().has("d")).toBe(true);
+
+    const off = step(state, Direction.East);
+    expect(off.switchActive("s")).toBe(false);
+    expect(off.openDoors().has("d")).toBe(false);
+  });
+});
+
+describe("钥匙与钥匙孔", () => {
+  it("钥匙推上钥匙孔后锁存", () => {
+    const state = step(
+      make(
+        ["WWWWWW", "W....W", "WWWWWW"],
+        [
+          { id: "A", x: 1, y: 1 },
+          { id: "k", x: 2, y: 1, type: "key" },
+          { id: "h", x: 3, y: 1, type: "keyhole", key: "k" },
+        ],
+      ),
+      Direction.East,
+    );
+    expect(positionOf(state, "A")).toEqual({ x: 2, y: 1 });
+    expect(positionOf(state, "k")).toEqual({ x: 3, y: 1 });
+    expect(state.isKeyLatched("k")).toBe(true);
+    expect(state.keyholeActive("h")).toBe(true);
+    expect(state.statefulEntities().has("k")).toBe(true);
+  });
+
+  it("锁存后钥匙没有碰撞箱", () => {
+    const latched = step(
+      make(
+        ["WWWWWW", "W....W", "WWWWWW"],
+        [
+          { id: "A", x: 1, y: 1 },
+          { id: "k", x: 2, y: 1, type: "key" },
+          { id: "h", x: 3, y: 1, type: "keyhole", key: "k" },
+        ],
+      ),
+      Direction.East,
+    );
+    const state = step(latched, Direction.East);
+    expect(positionOf(state, "A")).toEqual({ x: 3, y: 1 });
+    expect(positionOf(state, "k")).toEqual({ x: 3, y: 1 });
+    expect(state.isKeyLatched("k")).toBe(true);
+    expect(state.keyholeActive("h")).toBe(true);
+  });
+
+  it("钥匙孔不阻挡通行", () => {
+    const state = step(
+      make(
+        ["WWWWW", "W...W", "WWWWW"],
+        [
+          { id: "A", x: 1, y: 1 },
+          { id: "h", x: 2, y: 1, type: "keyhole", key: "k" },
+          { id: "k", x: 3, y: 1, type: "key" },
+        ],
+      ),
+      Direction.East,
+    );
+    expect(positionOf(state, "A")).toEqual({ x: 2, y: 1 });
+  });
+
+  it("未配对钥匙不激活钥匙孔", () => {
+    const state = make(
+      ["WWWWW", "W...W", "WWWWW"],
+      [
+        { id: "h", x: 2, y: 1, type: "keyhole", key: "other" },
+        { id: "k", x: 2, y: 1, type: "key" },
+      ],
+    );
+    expect(state.keyholeActive("h")).toBe(false);
+    expect(state.isKeyLatched("k")).toBe(false);
+    expect(blocksCell(state, state.entities.get("k")!)).toBe(true);
+  });
+
+  it("钥匙孔作为信号源控制门", () => {
+    const state = step(
+      make(
+        ["WWWWWW", "W....W", "WWWWWW"],
+        [
+          { id: "A", x: 1, y: 1 },
+          { id: "k", x: 2, y: 1, type: "key" },
+          { id: "h", x: 3, y: 1, type: "keyhole", key: "k" },
+          { id: "d", x: 4, y: 1, type: "door", signals: ["h"] },
+        ],
+      ),
+      Direction.East,
+    );
+    expect(state.keyholeActive("h")).toBe(true);
+    expect(state.openDoors().has("d")).toBe(true);
+  });
+
+  it("初始重合时直接锁存", () => {
+    const state = make(
+      ["WWWWW", "W...W", "WWWWW"],
+      [
+        { id: "k", x: 2, y: 1, type: "key" },
+        { id: "h", x: 2, y: 1, type: "keyhole", key: "k" },
+      ],
+    );
+    expect(state.isKeyLatched("k")).toBe(true);
+    expect(state.keyholeActive("h")).toBe(true);
+    expect(blocksCell(state, state.entities.get("k")!)).toBe(false);
+  });
+});
+
+describe("钥匙孔配对校验", () => {
+  const parse = (objects: unknown[]) =>
+    parseLevel({
+      maps: [{ id: "1", tiles: ["WWWWW", "W...W", "WWWWW"] }],
+      objects,
+      conditions: [],
+    });
+
+  it("钥匙孔必须引用钥匙", () => {
+    expect(() =>
+      parse([
+        { type: "keyhole", id: "h", position: { x: 2, y: 1 }, key: "missing" },
+      ]),
+    ).toThrow(/不是钥匙/);
+  });
+
+  it("钥匙孔不能引用非钥匙对象", () => {
+    expect(() =>
+      parse([
+        { type: "box", id: "b", position: { x: 2, y: 1 } },
+        { type: "keyhole", id: "h", position: { x: 3, y: 1 }, key: "b" },
+      ]),
+    ).toThrow(/不是钥匙/);
+  });
+
+  it("同一把钥匙不能被多个钥匙孔引用", () => {
+    expect(() =>
+      parse([
+        { type: "key", id: "k", position: { x: 1, y: 1 } },
+        { type: "keyhole", id: "h1", position: { x: 2, y: 1 }, key: "k" },
+        { type: "keyhole", id: "h2", position: { x: 3, y: 1 }, key: "k" },
+      ]),
+    ).toThrow(/多个钥匙孔/);
+  });
+
+  it("合法配对可以通过", () => {
+    const level = parse([
+      { type: "key", id: "k", position: { x: 1, y: 1 } },
+      { type: "keyhole", id: "h", position: { x: 2, y: 1 }, key: "k" },
+    ]);
+    expect(level.objects).toHaveLength(2);
   });
 });
 
@@ -479,6 +826,7 @@ describe("传送带", () => {
         },
       ],
       conditions: [],
+      portalUnits: [],
     });
     expect(state.entities.get("cv")).toMatchObject({
       type: "conveyor",
@@ -685,6 +1033,7 @@ describe("角色朝向", () => {
         { type: "player", id: "A", position: { x: 2, y: 2 }, orientation },
       ],
       conditions: [],
+      portalUnits: [],
     });
 
   it("旋转 90° 的角色把「上」走成「右」", () => {
@@ -698,7 +1047,10 @@ describe("角色朝向", () => {
   });
 
   it("先旋转后镜像：旋转 90° 的镜像角色把「上」走成「左」", () => {
-    const state = step(oriented({ rotation: 1, mirrored: true }), Direction.North);
+    const state = step(
+      oriented({ rotation: 1, mirrored: true }),
+      Direction.North,
+    );
     expect(positionOf(state, "A")).toEqual({ x: 1, y: 2 });
   });
 
@@ -716,6 +1068,7 @@ describe("角色朝向", () => {
           },
         ],
         conditions: [],
+        portalUnits: [],
       }),
       Direction.North,
     );
@@ -738,10 +1091,537 @@ describe("角色朝向", () => {
           { type: "box", id: "c", position: { x: 2, y: 1 } },
         ],
         conditions: [],
+        portalUnits: [],
       }),
       Direction.North,
     );
     expect(positionOf(state, "A")).toEqual({ x: 2, y: 1 });
     expect(positionOf(state, "c")).toEqual({ x: 3, y: 1 });
+  });
+});
+
+describe("传送门单元", () => {
+  /** 两堵「传送门墙」：(2,2) 与 (6,2)，四周都是空地。 */
+  const levelWith = (objects: unknown[]) =>
+    parseLevel({
+      maps: [
+        {
+          id: "1",
+          tiles: [
+            "WWWWWWWWW",
+            "W.......W",
+            "W.W...W.W",
+            "W.......W",
+            "WWWWWWWWW",
+          ],
+        },
+      ],
+      objects,
+      conditions: [],
+    });
+
+  const unit = (level: LevelData, id: string) =>
+    level.portalUnits.find((each) => each.id === id)!;
+
+  it("pair 展开成 4 个面的通道，端点记墙与其外法线", () => {
+    const level = levelWith([
+      { type: "portal", id: "p1", position: { x: 2, y: 2 }, pair: "p2" },
+      { type: "portal", id: "p2", position: { x: 6, y: 2 }, pair: "p1" },
+    ]);
+
+    expect(level.portalUnits).toHaveLength(8);
+    expect(unit(level, "p1:west")).toEqual({
+      id: "p1:west",
+      from: { mapId: "1", position: { x: 2, y: 2 }, direction: "west" },
+      to: { mapId: "1", position: { x: 6, y: 2 }, direction: "east" },
+    });
+    expect(unit(level, "p2:west").to).toEqual({
+      mapId: "1",
+      position: { x: 2, y: 2 },
+      direction: "east",
+    });
+  });
+
+  it("routes 可以拐弯，也不必覆盖四个面", () => {
+    const level = levelWith([
+      {
+        type: "portal",
+        id: "p1",
+        position: { x: 2, y: 2 },
+        routes: {
+          west: { block: "p2", face: "north" },
+          east: { block: "p2", face: "south" },
+        },
+      },
+      { type: "portal", id: "p2", position: { x: 6, y: 2 }, pair: "p1" },
+    ]);
+
+    expect(unit(level, "p1:west").to).toEqual({
+      mapId: "1",
+      position: { x: 6, y: 2 },
+      direction: "north",
+    });
+    expect(level.portalUnits.map((each) => each.id).sort()).toEqual([
+      "p1:east",
+      "p1:west",
+      "p2:east",
+      "p2:north",
+      "p2:south",
+      "p2:west",
+    ]);
+  });
+
+  it("portalUnit 原样归一化，mapId 缺省为第一张地图", () => {
+    const level = levelWith([
+      {
+        type: "portalUnit",
+        id: "u1",
+        from: { position: { x: 2, y: 2 }, direction: "south" },
+        to: { position: { x: 6, y: 2 }, direction: "north" },
+      },
+    ]);
+
+    expect(level.portalUnits).toEqual([
+      {
+        id: "u1",
+        from: { mapId: "1", position: { x: 2, y: 2 }, direction: "south" },
+        to: { mapId: "1", position: { x: 6, y: 2 }, direction: "north" },
+      },
+    ]);
+  });
+
+  it("portal 必须且只能给出 pair / routes 之一", () => {
+    expect(() =>
+      levelWith([{ type: "portal", id: "p1", position: { x: 2, y: 2 } }]),
+    ).toThrow(/必须提供 pair 或 routes/);
+
+    expect(() =>
+      levelWith([
+        {
+          type: "portal",
+          id: "p1",
+          position: { x: 2, y: 2 },
+          pair: "p2",
+          routes: { west: { block: "p2", face: "east" } },
+        },
+      ]),
+    ).toThrow(/不能同时提供 pair 和 routes/);
+  });
+
+  it("出口必须指向另一个传送门块", () => {
+    expect(() =>
+      levelWith([
+        {
+          type: "portal",
+          id: "p1",
+          position: { x: 2, y: 2 },
+          routes: { west: { block: "p9", face: "east" } },
+        },
+      ]),
+    ).toThrow(/不存在的传送门块/);
+
+    expect(() =>
+      levelWith([
+        { type: "player", id: "A", position: { x: 1, y: 1 } },
+        {
+          type: "portal",
+          id: "p1",
+          position: { x: 2, y: 2 },
+          routes: { west: { block: "A", face: "east" } },
+        },
+      ]),
+    ).toThrow(/不是传送门块/);
+  });
+
+  it("展开出的单元 id 不能与显式 id 撞名", () => {
+    expect(() =>
+      levelWith([
+        { type: "portal", id: "p1", position: { x: 2, y: 2 }, pair: "p2" },
+        { type: "portal", id: "p2", position: { x: 6, y: 2 }, pair: "p1" },
+        {
+          type: "portalUnit",
+          id: "p1:west",
+          from: { position: { x: 2, y: 2 }, direction: "south" },
+          to: { position: { x: 2, y: 3 }, direction: "south" },
+        },
+      ]),
+    ).toThrow(/id 重复/);
+  });
+});
+
+describe("传送门", () => {
+  /**
+   * (2,2) 与 (6,2) 是两堵墙，四周都是空地：
+   *   WWWWWWWWW
+   *   W.......W
+   *   W.W...W.W
+   *   W.......W
+   *   WWWWWWWWW
+   */
+  const WALLS = [
+    "WWWWWWWWW",
+    "W.......W",
+    "W.W...W.W",
+    "W.......W",
+    "WWWWWWWWW",
+  ];
+
+  const stateOf = (objects: unknown[]) =>
+    GameState.fromLevel(
+      parseLevel({
+        maps: [{ id: "1", tiles: WALLS }],
+        objects,
+        conditions: [],
+      }),
+    );
+
+  /** 一对直线对穿的传送门墙 */
+  const walls = [
+    { type: "portal", id: "p1", position: { x: 2, y: 2 }, pair: "p2" },
+    { type: "portal", id: "p2", position: { x: 6, y: 2 }, pair: "p1" },
+  ];
+
+  it("朝传送门走会被送去配对出口的工作格", () => {
+    const state = step(
+      stateOf([
+        { type: "player", id: "A", position: { x: 1, y: 2 } },
+        ...walls,
+      ]),
+      Direction.East,
+    );
+    expect(positionOf(state, "A")).toEqual({ x: 7, y: 2 });
+  });
+
+  it("routes 可以拐弯：落点是出口面的工作格", () => {
+    const state = step(
+      stateOf([
+        { type: "player", id: "A", position: { x: 1, y: 2 } },
+        {
+          type: "portal",
+          id: "p1",
+          position: { x: 2, y: 2 },
+          routes: { west: { block: "p2", face: "north" } },
+        },
+        { type: "portal", id: "p2", position: { x: 6, y: 2 }, pair: "p1" },
+      ]),
+      Direction.East,
+    );
+    expect(positionOf(state, "A")).toEqual({ x: 6, y: 1 });
+  });
+
+  it("表面所在的格不是墙也照样触发", () => {
+    const state = step(
+      stateOf([
+        { type: "player", id: "A", position: { x: 1, y: 3 } },
+        {
+          type: "portalUnit",
+          id: "u1",
+          from: { position: { x: 2, y: 3 }, direction: "west" },
+          to: { position: { x: 6, y: 3 }, direction: "east" },
+        },
+      ]),
+      Direction.East,
+    );
+    expect(positionOf(state, "A")).toEqual({ x: 7, y: 3 });
+  });
+
+  it("落点是墙时整步不动", () => {
+    const state = step(
+      stateOf([
+        { type: "player", id: "A", position: { x: 1, y: 2 } },
+        {
+          type: "portalUnit",
+          id: "u1",
+          from: { position: { x: 2, y: 2 }, direction: "west" },
+          // 落点 (3,4) 是边墙
+          to: { position: { x: 3, y: 3 }, direction: "south" },
+        },
+      ]),
+      Direction.East,
+    );
+    expect(positionOf(state, "A")).toEqual({ x: 1, y: 2 });
+  });
+
+  it("经过传送门的移动算被动，抢不过被推进同一格的箱子", () => {
+    const state = step(
+      stateOf([
+        { type: "player", id: "A", position: { x: 1, y: 3 } },
+        { type: "player", id: "B", position: { x: 2, y: 1 } },
+        { type: "box", id: "c", position: { x: 3, y: 1 } },
+        {
+          type: "portalUnit",
+          id: "u1",
+          // (2,3) 是空地，照样能当作表面
+          from: { position: { x: 2, y: 3 }, direction: "west" },
+          // 落点 (4,1)，正是 B 把箱子推进去的那一格
+          to: { position: { x: 3, y: 1 }, direction: "east" },
+        },
+      ]),
+      Direction.East,
+    );
+    expect(positionOf(state, "A")).toEqual({ x: 1, y: 3 });
+    expect(positionOf(state, "c")).toEqual({ x: 4, y: 1 });
+  });
+
+  it("落点是传送带时算被动，并接着被传送带送走", () => {
+    const state = step(
+      stateOf([
+        { type: "player", id: "A", position: { x: 1, y: 3 } },
+        {
+          type: "conveyor",
+          id: "cv",
+          position: { x: 5, y: 3 },
+          entrance: "west",
+          exit: "east",
+        },
+        {
+          type: "portalUnit",
+          id: "u1",
+          from: { position: { x: 2, y: 3 }, direction: "west" },
+          to: { position: { x: 4, y: 3 }, direction: "east" },
+        },
+      ]),
+      Direction.East,
+    );
+    expect(positionOf(state, "A")).toEqual({ x: 6, y: 3 });
+  });
+
+  it("出来方向就是出口面的法线：从传送带出口那一侧进来会被挡住", () => {
+    const state = step(
+      stateOf([
+        { type: "player", id: "A", position: { x: 1, y: 3 } },
+        {
+          type: "conveyor",
+          id: "cv",
+          position: { x: 4, y: 3 },
+          entrance: "west",
+          exit: "east",
+        },
+        {
+          type: "portalUnit",
+          id: "u1",
+          from: { position: { x: 2, y: 3 }, direction: "west" },
+          // 落点 (4,3)，出来时朝西 —— 正好是传送带的出口那一侧
+          to: { position: { x: 5, y: 3 }, direction: "west" },
+        },
+      ]),
+      Direction.East,
+    );
+    expect(positionOf(state, "A")).toEqual({ x: 1, y: 3 });
+  });
+
+  it("传送带上的物体也会被送进传送门", () => {
+    const state = step(
+      stateOf([
+        { type: "player", id: "A", position: { x: 1, y: 1 } },
+        {
+          type: "conveyor",
+          id: "cv",
+          position: { x: 2, y: 3 },
+          entrance: "west",
+          exit: "east",
+        },
+        { type: "box", id: "c", position: { x: 2, y: 3 } },
+        {
+          type: "portalUnit",
+          id: "u1",
+          from: { position: { x: 3, y: 3 }, direction: "west" },
+          to: { position: { x: 6, y: 3 }, direction: "east" },
+        },
+      ]),
+      Direction.East,
+    );
+    expect(positionOf(state, "c")).toEqual({ x: 7, y: 3 });
+    expect(positionOf(state, "A")).toEqual({ x: 2, y: 1 });
+  });
+});
+
+describe("信号系统", () => {
+  it("箱子压上压力板时门打开", () => {
+    const state = step(
+      make(
+        ["WWWWWWWW", "W......W", "WWWWWWWW"],
+        [
+          { id: "A", x: 1, y: 1 },
+          { id: "c", x: 2, y: 1, type: "box" },
+          { id: "p", x: 3, y: 1, type: "plate" },
+          { id: "d", x: 4, y: 1, type: "door", signals: ["p"] },
+        ],
+      ),
+      Direction.East,
+    );
+    expect(positionOf(state, "c")).toEqual({ x: 3, y: 1 });
+    expect(state.openDoors().has("d")).toBe(true);
+  });
+
+  it("离开压力板后门重新关上", () => {
+    const opened = step(
+      make(
+        ["WWWWWWWW", "W......W", "WWWWWWWW"],
+        [
+          { id: "A", x: 1, y: 1 },
+          { id: "p", x: 2, y: 1, type: "plate" },
+          { id: "d", x: 4, y: 1, type: "door", signals: ["p"] },
+        ],
+      ),
+      Direction.East,
+    );
+    expect(opened.openDoors().has("d")).toBe(true);
+
+    const closed = step(opened, Direction.East);
+    expect(closed.openDoors().has("d")).toBe(false);
+  });
+
+  it("任何模式只要一个信号源激活，且模式要求全部激活", () => {
+    const onPlate = (mode: "any" | "all") =>
+      step(
+        make(
+          ["WWWWWWWWW", "W.......W", "WWWWWWWWW"],
+          [
+            { id: "A", x: 1, y: 1 },
+            { id: "p1", x: 2, y: 1, type: "plate" },
+            { id: "p2", x: 5, y: 1, type: "plate" },
+            {
+              id: "d",
+              x: 7,
+              y: 1,
+              type: "door",
+              signals: ["p1", "p2"],
+              signalMode: mode,
+            },
+          ],
+        ),
+        Direction.East,
+      );
+
+    expect(onPlate("any").openDoors().has("d")).toBe(true);
+    expect(onPlate("all").openDoors().has("d")).toBe(false);
+  });
+
+  it("门关上时切开里面的物体", () => {
+    const state = step(
+      make(
+        ["WWWWWW", "W....W", "W....W", "WWWWWW"],
+        [
+          { id: "A", x: 3, y: 1 },
+          { id: "p", x: 3, y: 1, type: "plate" },
+          { id: "c", x: 2, y: 1, type: "box" },
+          { id: "d", x: 2, y: 1, type: "door", signals: ["p"] },
+        ],
+      ),
+      Direction.South,
+    );
+    expect(positionOf(state, "A")).toEqual({ x: 3, y: 2 });
+    expect(state.openDoors().has("d")).toBe(false);
+    expect(state.entities.has("c")).toBe(false);
+    expect(state.entities.has("d")).toBe(true);
+  });
+
+  it("开局箱子就压在板上时，门一开始就是开的（开合是推导出来的）", () => {
+    const state = make(
+      ["WWWWWW", "W....W", "WWWWWW"],
+      [
+        { id: "c", x: 2, y: 1, type: "box" },
+        { id: "p", x: 2, y: 1, type: "plate" },
+        { id: "d", x: 3, y: 1, type: "door", signals: ["p"] },
+      ],
+    );
+    expect(state.openDoors().has("d")).toBe(true);
+  });
+
+  it("门的开合每轮循环按当前状态重算", () => {
+    // 箱子被传送带两步推上压力板、再推进门：门在第二轮循环依新的位置打开，
+    // 箱子因此进得了门；第三轮它离开压力板，门关上，当场把它切开。
+    const state = step(
+      make(
+        ["WWWWWWW", "W.....W", "WWWWWWW"],
+        [
+          {
+            id: "cv1",
+            x: 1,
+            y: 1,
+            type: "conveyor",
+            entrance: Direction.West,
+            exit: Direction.East,
+          },
+          { id: "c", x: 1, y: 1, type: "box" },
+          { id: "p", x: 2, y: 1, type: "plate" },
+          {
+            id: "cv2",
+            x: 2,
+            y: 1,
+            type: "conveyor",
+            entrance: Direction.West,
+            exit: Direction.East,
+          },
+          { id: "d", x: 3, y: 1, type: "door", signals: ["p"] },
+        ],
+      ),
+      Direction.East,
+    );
+    expect(state.entities.has("c")).toBe(false);
+    expect(state.openDoors().has("d")).toBe(false);
+  });
+
+  it("灯等同墙", () => {
+    const state = step(
+      make(
+        ["WWWWW", "W...W", "WWWWW"],
+        [
+          { id: "A", x: 1, y: 1 },
+          { id: "l", x: 2, y: 1, type: "lamp" },
+        ],
+      ),
+      Direction.East,
+    );
+    expect(positionOf(state, "A")).toEqual({ x: 1, y: 1 });
+  });
+});
+
+describe("stateHash", () => {
+  it("忽略被切地图上的幽灵实体", () => {
+    const state = GameState.fromLevel(
+      parseLevel({
+        maps: [
+          {
+            id: "m",
+            tiles: ["WWWWW", "W...W", "W...W", "W...W", "WWWWW"],
+          },
+          {
+            id: "t",
+            tiles: ["WWWWW", "W...W", "W...W", "W...W", "WWWWW"],
+          },
+        ],
+        objects: [
+          { type: "box", id: "b", map: "t", position: { x: 1, y: 1 } },
+        ],
+        conditions: [],
+      }),
+    );
+
+    const ghost: Entity = {
+      type: "box",
+      id: "ghost",
+      mapId: "t",
+      position: { x: 2, y: 2 },
+      orientation: { rotation: 0, mirrored: false },
+    };
+    const entities = new Map(state.statefulEntities());
+    entities.set("ghost", ghost);
+
+    const withGhost = GameState.fromParts(
+      state.rules,
+      entities,
+      new Map(),
+      new Set(["t"]),
+    );
+    const withoutGhost = GameState.fromParts(
+      state.rules,
+      new Map(state.statefulEntities()),
+      new Map(),
+      new Set(["t"]),
+    );
+
+    expect(stateHash(withGhost)).toBe(stateHash(withoutGhost));
   });
 });

@@ -25,6 +25,10 @@ export const DIRECTION_BY_NAME: Record<DirectionName, Direction> = {
   west: Direction.West,
 };
 
+const NAME_BY_DIRECTION = Object.fromEntries(
+  Object.entries(DIRECTION_BY_NAME).map(([name, direction]) => [direction, name]),
+) as Record<Direction, DirectionName>;
+
 export interface Vec2 {
   x: number;
   y: number;
@@ -48,6 +52,10 @@ export function opposite(direction: Direction): Direction {
     case Direction.East:
       return Direction.West;
   }
+}
+
+export function oppositeName(name: DirectionName): DirectionName {
+  return NAME_BY_DIRECTION[opposite(DIRECTION_BY_NAME[name])];
 }
 
 export function rotateDirectionCW(direction: Direction): Direction {
@@ -128,4 +136,16 @@ export function sameOrientation(a: Orientation, b: Orientation): boolean {
 export function composeOrientation(a: Orientation, b: Orientation): Orientation {
   const rotation = (((a.rotation + (a.mirrored ? -b.rotation : b.rotation)) % 4) + 4) % 4;
   return { rotation: rotation as Orientation["rotation"], mirrored: a.mirrored !== b.mirrored };
+}
+
+/**
+ * 求朝向的逆
+ * @param orientation - 朝向
+ * @returns 与之组合后回到恒等的朝向
+ */
+export function inverseOrientation(orientation: Orientation): Orientation {
+  const rotation = orientation.mirrored
+    ? orientation.rotation
+    : ((4 - orientation.rotation) % 4) as Orientation["rotation"];
+  return { rotation, mirrored: orientation.mirrored };
 }
