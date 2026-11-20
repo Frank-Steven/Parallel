@@ -1,0 +1,706 @@
+import { describe, expect, it } from "vitest";
+import { Direction } from "./direction";
+import { isMovableEntity, occupiesCell } from "./entity";
+import { parseLevel } from "./level";
+import type { LevelData } from "./level";
+import { compareArrivalKey } from "./momentum";
+import { canMove, isParaboxLike } from "./queries";
+import { cutClosedDoors } from "./signals";
+import { GameState } from "./state";
+
+const ROOM = ["WWWWW", "W...W", "W...W", "W...W", "WWWWW"];
+
+function rawLevel(
+  objects: unknown[],
+  maps: unknown[] = [
+    { id: "m", tiles: ROOM },
+    { id: "t", tiles: ROOM },
+  ],
+) {
+  return { maps, objects, conditions: [] };
+}
+
+function level(extra: unknown[] = []): LevelData {
+  return parseLevel(
+    rawLevel([
+      {
+        type: "parabox",
+        id: "p",
+        map: "m",
+        position: { x: 1, y: 1 },
+        target: "t",
+      },
+      {
+        type: "clone",
+        id: "c",
+        of: "p",
+        map: "m",
+        position: { x: 2, y: 2 },
+      },
+      ...extra,
+    ]),
+  );
+}
+
+function behaviorLevel(): LevelData {
+  return parseLevel(
+    rawLevel([
+      { type: "player", id: "A", map: "m", position: { x: 1, y: 2 } },
+      {
+        type: "parabox",
+        id: "p",
+        map: "m",
+        position: { x: 2, y: 2 },
+        target: "t",
+      },
+    ]),
+  );
+}
+
+describe("parabox 作为 movable", () => {
+  it("可以被角色推动", () => {
+    const state = GameState.fromLevel(behaviorLevel());
+    const next = state.applyMovement(Direction.East).states.at(-1) ?? state;
+
+    expect(next.entities.get("p")?.position).toEqual({ x: 3, y: 2 });
+    expect(next.entities.get("A")?.position).toEqual({ x: 2, y: 2 });
+  });
+
+  it("玩家可以推动克隆，父箱留在原地", () => {
+    const state = GameState.fromLevel(
+      parseLevel(
+        rawLevel([
+          { type: "player", id: "A", map: "m", position: { x: 1, y: 2 } },
+          {
+            type: "parabox",
+            id: "p",
+            map: "m",
+            position: { x: 1, y: 1 },
+            target: "t",
+          },
+          {
+            type: "clone",
+            id: "c",
+            of: "p",
+            map: "m",
+            position: { x: 2, y: 2 },
+          },
+        ]),
+      ),
+    );
+    const next = state.applyMovement(Direction.East).states.at(-1) ?? state;
+
+    expect(next.entities.get("c")?.position).toEqual({ x: 3, y: 2 });
+    expect(next.entities.get("A")?.position).toEqual({ x: 2, y: 2 });
+    expect(next.entities.get("p")?.position).toEqual({ x: 1, y: 1 });
+    expect(isMovableEntity(next.entities.get("c")!)).toBe(true);
+    expect(occupiesCell(next.entities.get("c")!)).toBe(true);
+  });
+});
+
+describe("via 颜色比较", () => {
+  it("无 via 赢有 via", () => {
+    expect(
+      compareArrivalKey(
+        { type: "insert" },
+        { type: "blocked", via: "parabox" },
+      ),
+    ).toBeGreaterThan(0);
+  });
+
+  it("同为 via 时比基色", () => {
+    expect(
+      compareArrivalKey(
+        { type: "operated", via: "parabox" },
+        { type: "passive", via: "parabox" },
+      ),
+    ).toBeGreaterThan(0);
+  });
+
+  it("operated 与 pushed 在 via 组内平局", () => {
+    expect(
+      compareArrivalKey(
+        { type: "operated", via: "parabox" },
+        { type: "pushed", via: "parabox" },
+      ),
+    ).toBe(0);
+  });
+});
+
+describe("parabox 关卡数据", () => {
+  it("构建父箱、克隆与解析出的 target", () => {
+    const state = GameState.fromLevel(level());
+
+    const parent = state.entities.get("p");
+    expect(parent?.type).toBe("parabox");
+    if (parent?.type === "parabox") expect(parent.target).toBe("t");
+
+    const clone = state.entities.get("c");
+    expect(clone?.type).toBe("clone");
+    if (clone?.type === "clone") {
+      expect(clone.of).toBe("p");
+      expect(clone.target).toBe("t");
+    }
+
+    expect(state.rules.parentOfMap("t")).toBe("p");
+    expect(state.rules.targetOf("p")).toBe("t");
+    expect(state.rules.cloneParent("c")).toBe("p");
+  });
+
+  it("每张源 map 生成 epsilon / infinity Oracle", () => {
+    const state = GameState.fromLevel(level());
+    const epsilonId = state.rules.oracleOf("m", "epsilon");
+    const infinityId = state.rules.oracleOf("t", "infinity");
+
+    expect(epsilonId).toBeDefined();
+    expect(infinityId).toBeDefined();
+    expect(epsilonId).not.toBe(infinityId);
+
+    const epsilon = state.rules.maps.get(epsilonId!);
+    expect(epsilon?.width).toBe(5);
+    expect(epsilon?.height).toBe(5);
+    expect(epsilon?.tiles[2][2]).toBe("W");
+    expect(epsilon?.tiles[0][0]).toBe(".");
+
+    expect(state.rules.parentOfMap(epsilonId!)).toBeUndefined();
+  });
+
+  it("拒绝缺少 target 的 parabox", () => {
+    expect(() =>
+      parseLevel(
+        rawLevel([
+          {
+            type: "parabox",
+            id: "p",
+            map: "m",
+            position: { x: 1, y: 1 },
+          },
+        ]),
+      ),
+    ).toThrow();
+  });
+
+  it("拒绝偶数宽高的地图", () => {
+    expect(() =>
+      parseLevel(
+        rawLevel([], [{ id: "m", tiles: ["WWWW", "W..W", "W..W", "WWWW"] }]),
+      ),
+    ).toThrow();
+  });
+
+  it("拒绝同一张地图有两个父箱", () => {
+    expect(() =>
+      parseLevel(
+        rawLevel([
+          {
+            type: "parabox",
+            id: "p1",
+            map: "m",
+            position: { x: 1, y: 1 },
+            target: "t",
+          },
+          {
+            type: "parabox",
+            id: "p2",
+            map: "m",
+            position: { x: 3, y: 1 },
+            target: "t",
+          },
+        ]),
+      ),
+    ).toThrow();
+  });
+
+  it("拒绝引用普通箱子的克隆", () => {
+    expect(() =>
+      parseLevel(
+        rawLevel([
+          { type: "box", id: "b", map: "m", position: { x: 3, y: 1 } },
+          {
+            type: "clone",
+            id: "c",
+            of: "b",
+            map: "m",
+            position: { x: 2, y: 2 },
+          },
+        ]),
+      ),
+    ).toThrow();
+  });
+
+  it("拒绝带 target 的克隆", () => {
+    expect(() =>
+      parseLevel(
+        rawLevel([
+          {
+            type: "parabox",
+            id: "p",
+            map: "m",
+            position: { x: 1, y: 1 },
+            target: "t",
+          },
+          {
+            type: "clone",
+            id: "c",
+            of: "p",
+            map: "m",
+            position: { x: 2, y: 2 },
+            target: "t",
+          },
+        ]),
+      ),
+    ).toThrow();
+  });
+
+  it("拒绝不存在的 target map", () => {
+    expect(() =>
+      parseLevel(
+        rawLevel([
+          {
+            type: "parabox",
+            id: "p",
+            map: "m",
+            position: { x: 1, y: 1 },
+            target: "x",
+          },
+        ]),
+      ),
+    ).toThrow();
+  });
+
+  it("拒绝放在墙上的 parabox", () => {
+    expect(() =>
+      parseLevel(
+        rawLevel([
+          {
+            type: "parabox",
+            id: "p",
+            map: "m",
+            position: { x: 0, y: 0 },
+            target: "t",
+          },
+        ]),
+      ),
+    ).toThrow();
+  });
+});
+
+const OPEN = [".....", ".....", ".....", ".....", "....."];
+const WALL_EAST = [".....", ".....", "...W.", ".....", "....."];
+
+function pushState(): GameState {
+  return GameState.fromLevel(
+    parseLevel(
+      rawLevel(
+        [
+          { type: "player", id: "A", map: "m", position: { x: 1, y: 2 } },
+          {
+            type: "parabox",
+            id: "p",
+            map: "m",
+            position: { x: 2, y: 2 },
+            target: "t",
+          },
+        ],
+        [
+          { id: "m", tiles: OPEN },
+          { id: "t", tiles: OPEN },
+        ],
+      ),
+    ),
+  );
+}
+
+function entryState(orientation?: unknown): GameState {
+  return GameState.fromLevel(
+    parseLevel(
+      rawLevel(
+        [
+          { type: "player", id: "A", map: "m", position: { x: 1, y: 2 } },
+          {
+            type: "parabox",
+            id: "p",
+            map: "m",
+            position: { x: 2, y: 2 },
+            target: "t",
+            orientation,
+          },
+        ],
+        [
+          { id: "m", tiles: WALL_EAST },
+          { id: "t", tiles: OPEN },
+        ],
+      ),
+    ),
+  );
+}
+
+function exitState(orientation?: unknown): GameState {
+  return GameState.fromLevel(
+    parseLevel(
+      rawLevel(
+        [
+          {
+            type: "parabox",
+            id: "p",
+            map: "m",
+            position: { x: 2, y: 2 },
+            target: "t",
+            orientation,
+          },
+          { type: "player", id: "A", map: "t", position: { x: 0, y: 2 } },
+        ],
+        [
+          { id: "m", tiles: OPEN },
+          { id: "t", tiles: OPEN },
+        ],
+      ),
+    ),
+  );
+}
+
+describe("单跳进出", () => {
+  it("容器静止时，角色进入目标空间", () => {
+    const state = entryState();
+    const next = state.applyMovement(Direction.East).states.at(-1) ?? state;
+    const player = next.entities.get("A")!;
+
+    expect(player.mapId).toBe("t");
+    expect(player.position).toEqual({ x: 0, y: 2 });
+    expect(next.entities.get("p")?.position).toEqual({ x: 2, y: 2 });
+  });
+
+  it("容器被推走时，角色跟进而不进入", () => {
+    const state = pushState();
+    const next = state.applyMovement(Direction.East).states.at(-1) ?? state;
+
+    expect(next.entities.get("p")?.position).toEqual({ x: 3, y: 2 });
+    expect(next.entities.get("A")?.mapId).toBe("m");
+    expect(next.entities.get("A")?.position).toEqual({ x: 2, y: 2 });
+  });
+
+  it("进入时按容器朝向变换落点与玩家朝向", () => {
+    const state = entryState({ rotation: 1 });
+    const next = state.applyMovement(Direction.East).states.at(-1) ?? state;
+    const player = next.entities.get("A")!;
+
+    expect(player.mapId).toBe("t");
+    expect(player.position).toEqual({ x: 2, y: 0 });
+    expect(player.orientation.rotation).toBe(1);
+  });
+
+  it("从内部边界向外走时离开父箱", () => {
+    const state = exitState();
+    const next = state.applyMovement(Direction.West).states.at(-1) ?? state;
+    const player = next.entities.get("A")!;
+
+    expect(player.mapId).toBe("m");
+    expect(player.position).toEqual({ x: 1, y: 2 });
+  });
+
+  it("离开时按父箱朝向的逆变换落点与玩家朝向", () => {
+    const state = exitState({ rotation: 1 });
+    const next = state.applyMovement(Direction.West).states.at(-1) ?? state;
+    const player = next.entities.get("A")!;
+
+    expect(player.mapId).toBe("m");
+    expect(player.position).toEqual({ x: 2, y: 3 });
+    expect(player.orientation.rotation).toBe(3);
+  });
+});
+
+const USER_MAP = ["WWWWW", "....W", ".W..W", "....W", "WWWWW"];
+
+function infiniteEnterState(): GameState {
+  return GameState.fromLevel(
+    parseLevel({
+      maps: [{ id: "m", tiles: USER_MAP }],
+      objects: [
+        {
+          type: "parabox",
+          id: "p",
+          map: "m",
+          position: { x: 0, y: 2 },
+          target: "m",
+        },
+        {
+          type: "clone",
+          id: "pc",
+          of: "p",
+          map: "m",
+          position: { x: 3, y: 3 },
+        },
+        { type: "player", id: "A", map: "m", position: { x: 2, y: 3 } },
+      ],
+      conditions: [],
+    }),
+  );
+}
+
+function infiniteExitState(): GameState {
+  return GameState.fromLevel(
+    parseLevel({
+      maps: [{ id: "m", tiles: USER_MAP }],
+      objects: [
+        {
+          type: "parabox",
+          id: "p",
+          map: "m",
+          position: { x: 0, y: 2 },
+          target: "m",
+        },
+        { type: "player", id: "A", map: "m", position: { x: 0, y: 3 } },
+      ],
+      conditions: [],
+    }),
+  );
+}
+
+function followLevel(): GameState {
+  return GameState.fromLevel(
+    parseLevel({
+      maps: [
+        { id: "m", tiles: [".W...", ".....", ".....", ".....", "....."] },
+        { id: "t", tiles: OPEN },
+      ],
+      objects: [
+        {
+          type: "parabox",
+          id: "p",
+          map: "m",
+          position: { x: 2, y: 0 },
+          target: "t",
+        },
+        { type: "box", id: "B", map: "m", position: { x: 3, y: 0 } },
+        { type: "player", id: "A", map: "m", position: { x: 4, y: 0 } },
+      ],
+      conditions: [],
+    }),
+  );
+}
+
+describe("转移链与 Oracle", () => {
+  it("自指容器 + 克隆：无限进入进 epsilon", () => {
+    const state = infiniteEnterState();
+    const oracle = state.rules.oracleOf("m", "epsilon");
+    const next = state.applyMovement(Direction.East).states.at(-1) ?? state;
+    const player = next.entities.get("A")!;
+
+    expect(oracle).toBeDefined();
+    expect(player.mapId).toBe(oracle);
+    expect(player.position).toEqual({ x: 4, y: 2 });
+  });
+
+  it("自指父箱：无限离开进 infinity", () => {
+    const state = infiniteExitState();
+    const oracle = state.rules.oracleOf("m", "infinity");
+    const next = state.applyMovement(Direction.West).states.at(-1) ?? state;
+    const player = next.entities.get("A")!;
+
+    expect(oracle).toBeDefined();
+    expect(player.mapId).toBe(oracle);
+    expect(player.position).toEqual({ x: 1, y: 2 });
+  });
+
+  it("箱子被推进静止容器后，推手跟进", () => {
+    const state = followLevel();
+    const next = state.applyMovement(Direction.West).states.at(-1) ?? state;
+
+    expect(next.entities.get("B")?.mapId).toBe("t");
+    expect(next.entities.get("B")?.position).toEqual({ x: 4, y: 2 });
+    expect(next.entities.get("A")?.mapId).toBe("m");
+    expect(next.entities.get("A")?.position).toEqual({ x: 3, y: 0 });
+  });
+});
+
+describe("切割", () => {
+  it("切真 parabox 会切 target map，克隆退化为箱子", () => {
+    const state = GameState.fromLevel(
+      parseLevel({
+        maps: [
+          { id: "m", tiles: OPEN },
+          { id: "t", tiles: OPEN },
+        ],
+        objects: [
+          { type: "switch", id: "s", map: "m", position: { x: 1, y: 1 } },
+          {
+            type: "door",
+            id: "d",
+            map: "m",
+            position: { x: 2, y: 2 },
+            signals: ["s"],
+          },
+          {
+            type: "parabox",
+            id: "p",
+            map: "m",
+            position: { x: 2, y: 2 },
+            target: "t",
+          },
+          {
+            type: "clone",
+            id: "pc",
+            of: "p",
+            map: "m",
+            position: { x: 3, y: 2 },
+          },
+          { type: "box", id: "b", map: "t", position: { x: 1, y: 1 } },
+        ],
+        conditions: [],
+      }),
+    );
+
+    const cut = cutClosedDoors(state);
+    expect(cut.isMapCut("t")).toBe(true);
+    expect(cut.entities.get("p")).toBeUndefined();
+    expect(cut.entities.get("b")).toBeUndefined();
+
+    const clone = cut.entities.get("pc")!;
+    expect(clone.type).toBe("clone");
+    if (clone.type === "clone") expect(clone.target).toBe("t");
+    expect(isParaboxLike(cut, clone)).toBe(false);
+    expect(canMove(cut, clone)).toBe(true);
+  });
+
+  it("切克隆只删克隆，不切 target map 与父箱", () => {
+    const state = GameState.fromLevel(
+      parseLevel({
+        maps: [
+          { id: "m", tiles: OPEN },
+          { id: "t", tiles: OPEN },
+        ],
+        objects: [
+          { type: "switch", id: "s", map: "m", position: { x: 1, y: 1 } },
+          {
+            type: "door",
+            id: "d",
+            map: "m",
+            position: { x: 2, y: 2 },
+            signals: ["s"],
+          },
+          {
+            type: "parabox",
+            id: "p",
+            map: "m",
+            position: { x: 3, y: 2 },
+            target: "t",
+          },
+          {
+            type: "clone",
+            id: "pc",
+            of: "p",
+            map: "m",
+            position: { x: 2, y: 2 },
+          },
+          { type: "box", id: "b", map: "t", position: { x: 1, y: 1 } },
+        ],
+        conditions: [],
+      }),
+    );
+
+    const cut = cutClosedDoors(state);
+    expect(cut.entities.get("pc")).toBeUndefined();
+    expect(cut.entities.get("p")).toBeDefined();
+    expect(cut.isMapCut("t")).toBe(false);
+    expect(cut.entities.get("b")).toBeDefined();
+  });
+
+  it("自指容器被切时，整张 map 与玩家一起被切", () => {
+    const state = GameState.fromLevel(
+      parseLevel({
+        maps: [{ id: "m", tiles: OPEN }],
+        objects: [
+          { type: "switch", id: "s", map: "m", position: { x: 1, y: 1 } },
+          {
+            type: "door",
+            id: "d",
+            map: "m",
+            position: { x: 2, y: 2 },
+            signals: ["s"],
+          },
+          {
+            type: "parabox",
+            id: "p",
+            map: "m",
+            position: { x: 2, y: 2 },
+            target: "m",
+          },
+          { type: "player", id: "A", map: "m", position: { x: 3, y: 3 } },
+        ],
+        conditions: [],
+      }),
+    );
+
+    const cut = cutClosedDoors(state);
+    expect(cut.isMapCut("m")).toBe(true);
+    expect(cut.entities.get("A")).toBeUndefined();
+    expect(cut.entities.get("p")).toBeUndefined();
+  });
+
+  it("切父箱会递归切 target map 里的子 parabox", () => {
+    const state = GameState.fromLevel(
+      parseLevel({
+        maps: [
+          { id: "m", tiles: OPEN },
+          { id: "t", tiles: OPEN },
+          { id: "u", tiles: OPEN },
+        ],
+        objects: [
+          { type: "switch", id: "s", map: "m", position: { x: 1, y: 1 } },
+          {
+            type: "door",
+            id: "d",
+            map: "m",
+            position: { x: 2, y: 2 },
+            signals: ["s"],
+          },
+          {
+            type: "parabox",
+            id: "p",
+            map: "m",
+            position: { x: 2, y: 2 },
+            target: "t",
+          },
+          {
+            type: "parabox",
+            id: "q",
+            map: "t",
+            position: { x: 1, y: 1 },
+            target: "u",
+          },
+          { type: "box", id: "b", map: "t", position: { x: 2, y: 1 } },
+          { type: "box", id: "c", map: "u", position: { x: 1, y: 1 } },
+        ],
+        conditions: [],
+      }),
+    );
+
+    const cut = cutClosedDoors(state);
+    expect(cut.isMapCut("t")).toBe(true);
+    expect(cut.isMapCut("u")).toBe(true);
+    expect(cut.entities.get("p")).toBeUndefined();
+    expect(cut.entities.get("q")).toBeUndefined();
+    expect(cut.entities.get("b")).toBeUndefined();
+    expect(cut.entities.get("c")).toBeUndefined();
+  });
+});
+
+describe("被切掉的地图", () => {
+  it("过滤地图上的实体，但保留其它地图", () => {
+    const state = GameState.fromLevel(
+      level([{ type: "box", id: "b", map: "t", position: { x: 1, y: 1 } }]),
+    );
+    const cut = GameState.fromParts(
+      state.rules,
+      new Map(state.statefulEntities()),
+      new Map(),
+      new Set(["t"]),
+    );
+
+    expect(state.entities.get("b")).toBeDefined();
+    expect(cut.entities.get("b")).toBeUndefined();
+    expect(cut.entities.get("p")).toBeDefined();
+    expect(cut.isMapCut("t")).toBe(true);
+    expect(cut.entities.size).toBeLessThan(state.entities.size);
+  });
+});

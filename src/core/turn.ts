@@ -4,14 +4,31 @@ import {
   applyOrientation,
   step,
 } from "./direction";
-import { cellKey, entityCell, isBlockedByTerrain } from "./cell";
+import type { Orientation } from "./direction";
+import { cellKey, entityCell, isBoundaryCell } from "./cell";
 import type { Cell } from "./cell";
 import { isDoor, isSwitch } from "./entity";
 import type { Entity } from "./entity";
-import { moveTypePriority } from "./momentum";
-import type { Momentum, MoveType } from "./momentum";
+import { compareArrivalKey } from "./momentum";
+import type { Momentum, MoveType, MoveVia } from "./momentum";
 import { conveyorEntry, resolveMomentumChains } from "./momentum-chain";
-import { blocksCell, getEntityAt, unitEntering } from "./queries";
+import {
+  blocksCell,
+  blocksTerrain,
+  canMove,
+  containerParent,
+  getEntityAt,
+  isParaboxLike,
+  unitEntering,
+} from "./queries";
+import {
+  enterOrientation,
+  entryLanding,
+  exitLanding,
+  exitOrientation,
+  exitSide,
+  oracleSpawn,
+} from "./parabox";
 import { cutClosedDoors } from "./signals";
 import type { GameState } from "./state";
 
@@ -25,6 +42,24 @@ type Momentums = Map<Entity, Momentum>;
 interface MovePlan {
   cell: Cell;
   type: MoveType;
+  /** 这次移动的实际方向；没有单一动量时为 `undefined` */
+  direction?: Direction;
+  /** 跨 parabox 边界的转移标记 */
+  via?: MoveVia;
+  /** 进/出后需要应用的玩家朝向 */
+  orientation?: Orientation;
+}
+
+interface Transfer {
+  entity: Entity;
+  kind: "enter" | "exit" | "infinity";
+  landing?: Cell;
+  landingDirection?: Direction;
+  box?: Entity;
+  parent?: Entity;
+  direction: Direction;
+  base: MoveType;
+  orientation?: Orientation;
 }
 
 interface PlannedTurn {
@@ -145,12 +180,12 @@ function planMove(state: GameState, from: Cell, momentum: Momentum): MovePlan {
     if (conveyorEntry(state, landing, exitDirection) === "blocked") {
       return { cell: from, type: "blocked" };
     }
-    return { cell: landing, type: "passive" };
+    return { cell: landing, type: "passive", direction: exitDirection };
   }
 
   const entering = conveyorEntry(state, target, direction);
   if (entering === "blocked") return { cell: from, type: "blocked" };
-  return { cell: target, type: entering ?? type };
+  return { cell: target, type: entering ?? type, direction };
 }
 
 /**
@@ -190,30 +225,32 @@ function arbitrateArrivals(
   while (changed) {
     changed = false;
 
-    const arrivals = new Map<string, { entity: Entity; type: MoveType }[]>();
+    const arrivals = new Map<
+      string,
+      { entity: Entity; type: MoveType; via?: MoveVia }[]
+    >();
 
-    for (const [entity, { cell, type }] of final) {
+    for (const [entity, { cell, type, via }] of final) {
       if (!occupies(entity)) continue;
       const key = cellKey(cell);
       const list = arrivals.get(key);
-      if (list) list.push({ entity, type });
-      else arrivals.set(key, [{ entity, type }]);
+      if (list) list.push({ entity, type, via });
+      else arrivals.set(key, [{ entity, type, via }]);
     }
 
     for (const entity of [...moved]) {
       const { cell } = final.get(entity)!;
       const candidates = arrivals.get(cellKey(cell)) ?? [];
 
-      const topPriority = candidates.reduce(
-        (max, candidate) => Math.max(max, moveTypePriority(candidate.type)),
-        -Infinity,
+      const top = candidates.reduce((max, candidate) =>
+        compareArrivalKey(candidate, max) > 0 ? candidate : max,
       );
       const winners = candidates.filter(
-        (candidate) => moveTypePriority(candidate.type) === topPriority,
+        (candidate) => compareArrivalKey(candidate, top) === 0,
       );
       const winner = winners.length === 1 ? winners[0] : undefined;
       const isLoser =
-        isBlockedByTerrain(state.rules.maps, cell) || winner?.entity !== entity;
+        blocksTerrain(state, cell) || winner?.entity !== entity;
 
       if (!isLoser) continue;
       moved.delete(entity);
@@ -221,6 +258,535 @@ function arbitrateArrivals(
       changed = true;
     }
   }
+}
+
+/**
+ * 转移链落点上仍然静止占格的实体
+ * @description
+ * 按本轮计划判断：已经移动的实体不算占格；仍挂在转移表里的实体乐观视为会腾出原格，
+ * 冲突交给第二次仲裁；链实体自身不算占格。
+ * @param state - 当前状态
+ * @param final - 本轮末位置计划
+ * @param moved - 本轮会移动的实体
+ * @param pending - 本轮尚未结算的转移实体
+ * @param cell - 落点
+ * @param self - 正在解析转移链的实体
+ * @param doors - 当前开着的门
+ * @returns 仍然静止占格的实体
+ */
+function stationaryOccupants(
+  state: GameState,
+  final: ReadonlyMap<Entity, MovePlan>,
+  moved: ReadonlySet<Entity>,
+  pending: ReadonlySet<Entity>,
+  cell: Cell,
+  self: Entity,
+  doors: ReadonlySet<string>,
+): Entity[] {
+  const key = cellKey(cell);
+  const occupants: Entity[] = [];
+
+  for (const [entity, plan] of final) {
+    if (entity === self || pending.has(entity)) continue;
+    if (cellKey(plan.cell) !== key) continue;
+    if (moved.has(entity)) continue;
+    if (isDoor(entity) ? doors.has(entity.id) : !blocksCell(state, entity)) {
+      continue;
+    }
+    occupants.push(entity);
+  }
+
+  return occupants;
+}
+
+/**
+ * 转移链的循环检测键
+ * @description 链实体自身的 map/格/方向/朝向/动作，加上其它动态实体的位置与 cutMaps；
+ * 不含链实体自己的位置快照，避免把“落点相同”误判成别的状态。
+ */
+function chainKey(
+  state: GameState,
+  entity: Entity,
+  action: "enter" | "exit",
+  cell: Cell,
+  direction: Direction,
+  orientation: Orientation,
+  targetId: string | undefined,
+): string {
+  const background = [...state.statefulEntities().values()]
+    .filter((other) => other.id !== entity.id)
+    .map(
+      (other) =>
+        `${other.id}@${other.mapId}:${other.position.x},${other.position.y}`,
+    )
+    .sort()
+    .join("|");
+  return [
+    entity.id,
+    action,
+    cell.mapId,
+    `${cell.position.x},${cell.position.y}`,
+    direction,
+    `${orientation.rotation}${orientation.mirrored ? "m" : ""}`,
+    targetId ?? "",
+    background,
+    [...state.cutMaps].sort().join(","),
+  ].join(";");
+}
+
+/**
+ * 生成 Oracle 转移
+ * @param sourceMap - 被无限进入/离开的 map
+ * @param kind - epsilon 或 infinity
+ */
+function oraclePlan(
+  state: GameState,
+  direction: Direction,
+  base: MoveType,
+  orientation: Orientation,
+  kind: "epsilon" | "infinity",
+  sourceMap: string,
+): { plan: MovePlan; pushed: [Entity, MovePlan][] } | undefined {
+  const oracleId = state.rules.oracleOf(sourceMap, kind);
+  if (!oracleId) return undefined;
+  return {
+    plan: {
+      cell: { mapId: oracleId, position: oracleSpawn(kind, direction) },
+      type: base,
+      direction,
+      via: "parabox",
+      orientation,
+    },
+    pushed: [],
+  };
+}
+
+/**
+ * 收集本轮可以穿过静止容器的进/出转移
+ * @description 只有最终 MoveType 为 `blocked` 的容器才允许被进/出；进入者/离开者的原移动已经被仲裁撤销。
+ * 父箱与离开者在同一张 map 时，离开是自指包含关系，直接走 infinity。
+ */
+function collectTransfers(
+  state: GameState,
+  attempted: ReadonlyMap<Entity, MovePlan>,
+  final: ReadonlyMap<Entity, MovePlan>,
+  moved: ReadonlySet<Entity>,
+): Transfer[] {
+  const transfers: Transfer[] = [];
+  for (const [entity, plan] of attempted) {
+    if (plan.direction === undefined || moved.has(entity)) continue;
+
+    const box = getEntityAt(state, plan.cell).find((occupant) =>
+      isParaboxLike(state, occupant),
+    );
+    if (box && final.get(box)?.type === "blocked") {
+      const landing = entryLanding(
+        state.rules,
+        state.cutMaps,
+        box,
+        plan.direction,
+      );
+      if (landing) {
+        transfers.push({
+          entity,
+          kind: "enter",
+          landing,
+          box,
+          direction: plan.direction,
+          base: plan.type,
+          orientation:
+            entity.type === "player"
+              ? enterOrientation(entity.orientation, box)
+              : undefined,
+        });
+      }
+      continue;
+    }
+
+    const map = state.rules.maps.get(entity.mapId);
+    if (!map || !isBoundaryCell(map, entity.position, plan.direction)) {
+      continue;
+    }
+    const parent = containerParent(state, entity);
+    if (!parent || final.get(parent)?.type !== "blocked") continue;
+
+    const orientation =
+      entity.type === "player"
+        ? exitOrientation(entity.orientation, parent)
+        : undefined;
+
+    if (parent.mapId === entity.mapId) {
+      transfers.push({
+        entity,
+        kind: "infinity",
+        parent,
+        direction: plan.direction,
+        base: plan.type,
+        orientation,
+      });
+      continue;
+    }
+
+    const landing = exitLanding(
+      state.rules,
+      state.cutMaps,
+      parent,
+      plan.direction,
+    );
+    if (!landing) continue;
+    transfers.push({
+      entity,
+      kind: "exit",
+      landing,
+      landingDirection: exitSide(parent, plan.direction),
+      parent,
+      direction: plan.direction,
+      base: plan.type,
+      orientation,
+    });
+  }
+  return transfers;
+}
+
+/**
+ * 解析一条转移链
+ * @description 落点按普通移动处理：空则落；静止容器则继续进入；可推箱子则推一格；否则失败。
+ * 链状态回到自己时：纯进入链进 epsilon，纯离开链进 infinity，混合链不判 Oracle。
+ * @returns 最终移动计划与链中被推的箱子；失败时为 `undefined`
+ */
+function resolveTransferChain(
+  state: GameState,
+  initial: Transfer,
+  final: ReadonlyMap<Entity, MovePlan>,
+  moved: ReadonlySet<Entity>,
+  pending: ReadonlySet<Entity>,
+  doors: ReadonlySet<string>,
+): { plan: MovePlan; pushed: [Entity, MovePlan][] } | undefined {
+  const entity = initial.entity;
+  const base = initial.base;
+  let orientation = initial.orientation ?? entity.orientation;
+  let direction = initial.direction;
+  let action: "enter" | "exit" =
+    initial.kind === "enter" ? "enter" : "exit";
+  let landing = initial.landing;
+  let landingDirection = initial.landingDirection ?? initial.direction;
+  let targetId = initial.box?.id ?? initial.parent?.id;
+  let sawEnter = action === "enter";
+  let sawExit = action === "exit" || initial.kind === "infinity";
+  const visited = new Set<string>();
+
+  if (initial.kind === "infinity") {
+    return oraclePlan(
+      state,
+      direction,
+      base,
+      orientation,
+      "infinity",
+      entity.mapId,
+    );
+  }
+
+  while (landing) {
+    const moveDirection =
+      action === "enter" ? direction : landingDirection;
+    const key = chainKey(
+      state,
+      entity,
+      action,
+      landing,
+      moveDirection,
+      orientation,
+      targetId,
+    );
+    if (visited.has(key)) {
+      if (sawEnter && !sawExit) {
+        return oraclePlan(
+          state,
+          moveDirection,
+          base,
+          orientation,
+          "epsilon",
+          landing.mapId,
+        );
+      }
+      if (sawExit && !sawEnter) {
+        return oraclePlan(
+          state,
+          moveDirection,
+          base,
+          orientation,
+          "infinity",
+          landing.mapId,
+        );
+      }
+      return undefined;
+    }
+    visited.add(key);
+
+    // 离开落点正好在父层的边界上：继续往外出，直到落到内部格或自指 infinity
+    if (action === "exit") {
+      const landingMap = state.rules.maps.get(landing.mapId);
+      if (
+        landingMap &&
+        isBoundaryCell(landingMap, landing.position, landingDirection) &&
+        stationaryOccupants(
+          state,
+          final,
+          moved,
+          pending,
+          landing,
+          entity,
+          doors,
+        ).length === 0
+      ) {
+        const parentId = state.rules.parentOfMap(landing.mapId);
+        if (parentId !== undefined) {
+          const parent = state.entities.get(parentId);
+          if (
+            parent &&
+            isParaboxLike(state, parent) &&
+            final.get(parent)?.type === "blocked"
+          ) {
+            if (parent.mapId === landing.mapId) {
+              return oraclePlan(
+                state,
+                landingDirection,
+                base,
+                orientation,
+                "infinity",
+                landing.mapId,
+              );
+            }
+            const nextLanding = exitLanding(
+              state.rules,
+              state.cutMaps,
+              parent,
+              landingDirection,
+            );
+            if (!nextLanding) return undefined;
+            orientation = exitOrientation(orientation, parent);
+            direction = landingDirection;
+            landing = nextLanding;
+            landingDirection = exitSide(parent, landingDirection);
+            targetId = parent.id;
+            sawExit = true;
+            continue;
+          }
+        }
+      }
+    }
+
+    const occupants = stationaryOccupants(
+      state,
+      final,
+      moved,
+      pending,
+      landing,
+      entity,
+      doors,
+    );
+    if (occupants.length > 1) return undefined;
+
+    const occupant = occupants[0];
+    if (!occupant) {
+      return {
+        plan: {
+          cell: landing,
+          type: base,
+          direction: moveDirection,
+          via: "parabox",
+          orientation,
+        },
+        pushed: [],
+      };
+    }
+
+    if (
+      isParaboxLike(state, occupant) &&
+      final.get(occupant)?.type === "blocked"
+    ) {
+      orientation = enterOrientation(orientation, occupant);
+      const nextLanding = entryLanding(
+        state.rules,
+        state.cutMaps,
+        occupant,
+        moveDirection,
+      );
+      if (!nextLanding) return undefined;
+      direction = moveDirection;
+      landing = nextLanding;
+      action = "enter";
+      targetId = occupant.id;
+      sawEnter = true;
+      continue;
+    }
+
+    if (
+      final.get(occupant)?.type === "blocked" &&
+      canMove(state, occupant)
+    ) {
+      const pushCell: Cell = {
+        mapId: landing.mapId,
+        position: step(occupant.position, moveDirection),
+      };
+      if (blocksTerrain(state, pushCell)) return undefined;
+      if (
+        stationaryOccupants(
+          state,
+          final,
+          moved,
+          pending,
+          pushCell,
+          entity,
+          doors,
+        ).length > 0
+      ) {
+        return undefined;
+      }
+      return {
+        plan: {
+          cell: landing,
+          type: base,
+          direction: moveDirection,
+          via: "parabox",
+          orientation,
+        },
+        pushed: [
+          [
+            occupant,
+            {
+              cell: pushCell,
+              type: "pushed",
+              direction: moveDirection,
+            },
+          ],
+        ],
+      };
+    }
+
+    return undefined;
+  }
+
+  return undefined;
+}
+
+/**
+ * 让原本被转移者挡住、因此失败的推手跟进到被腾出的格子
+ * @description 这是转移后的局部补位；只处理 attempted 目标正好是腾出格子的实体。
+ */
+function applyFollowers(
+  state: GameState,
+  attempted: ReadonlyMap<Entity, MovePlan>,
+  final: Map<Entity, MovePlan>,
+  moved: Set<Entity>,
+  vacated: Set<string>,
+  doors: ReadonlySet<string>,
+): void {
+  let changed = true;
+  while (changed) {
+    changed = false;
+
+    const occupied = new Set<string>();
+    for (const [entity, plan] of final) {
+      const blocks = isDoor(entity)
+        ? !doors.has(entity.id)
+        : blocksCell(state, entity);
+      if (blocks) occupied.add(cellKey(plan.cell));
+    }
+
+    for (const [entity, plan] of attempted) {
+      if (moved.has(entity) || plan.direction === undefined) continue;
+      const key = cellKey(plan.cell);
+      if (!vacated.has(key) || occupied.has(key)) continue;
+      if (blocksTerrain(state, plan.cell)) continue;
+
+      final.set(entity, {
+        cell: plan.cell,
+        type: plan.type,
+        direction: plan.direction,
+      });
+      moved.add(entity);
+      occupied.add(key);
+      vacated.add(cellKey(entityCell(entity)));
+      changed = true;
+    }
+  }
+}
+
+/**
+ * 应用转移链：链成功才提交它和被推的箱子；失败则保持第一次仲裁后的原位
+ * @description
+ * 先结算被推容器或父箱自己的转移：容器腾出原格时，进入者转为补位；
+ * 父箱移动时，离开作废。依赖失败留在原地时，进入者/离开者继续按原规则解析。
+ * @returns 腾出的格子 → 原本占着它的实体；供转移后的补位使用
+ */
+function applyTransfers(
+  state: GameState,
+  final: Map<Entity, MovePlan>,
+  moved: Set<Entity>,
+  doors: ReadonlySet<string>,
+  transfers: readonly Transfer[],
+): Map<string, Entity> {
+  const vacated = new Map<string, Entity>();
+  const byEntity = new Map(
+    transfers.map((transfer) => [transfer.entity, transfer]),
+  );
+  const pending = new Set(byEntity.keys());
+  const outcomes = new Map<Entity, "moved" | "follow" | "stay">();
+  const resolving = new Set<Entity>();
+
+  const resolve = (transfer: Transfer): "moved" | "follow" | "stay" => {
+    const known = outcomes.get(transfer.entity);
+    if (known) return known;
+    if (resolving.has(transfer.entity)) return "stay";
+    resolving.add(transfer.entity);
+    pending.delete(transfer.entity);
+
+    const dependency =
+      transfer.kind === "enter" ? transfer.box : transfer.parent;
+    if (dependency) {
+      const dependencyTransfer = byEntity.get(dependency);
+      if (dependencyTransfer) {
+        const outcome = resolve(dependencyTransfer);
+        if (outcome !== "stay") {
+          const result = transfer.kind === "enter" ? "follow" : "stay";
+          outcomes.set(transfer.entity, result);
+          resolving.delete(transfer.entity);
+          return result;
+        }
+      }
+    }
+
+    const result = resolveTransferChain(
+      state,
+      transfer,
+      final,
+      moved,
+      pending,
+      doors,
+    );
+    if (!result) {
+      outcomes.set(transfer.entity, "stay");
+      resolving.delete(transfer.entity);
+      return "stay";
+    }
+
+    vacated.set(cellKey(entityCell(transfer.entity)), transfer.entity);
+    for (const [entity, plan] of result.pushed) {
+      vacated.set(cellKey(entityCell(entity)), entity);
+      final.set(entity, plan);
+      moved.add(entity);
+    }
+    final.set(transfer.entity, result.plan);
+    moved.add(transfer.entity);
+    outcomes.set(transfer.entity, "moved");
+    resolving.delete(transfer.entity);
+    return "moved";
+  };
+
+  for (const transfer of transfers) resolve(transfer);
+
+  return vacated;
 }
 
 /** 把仲裁后的末位置提交为新状态；只复制本帧的可移动实体 */
@@ -232,8 +798,13 @@ function commit(
   const entities = new Map(state.statefulEntities());
   for (const [id, entity] of entities) {
     if (!moved.has(entity)) continue;
-    const { cell } = final.get(entity)!;
-    entities.set(id, { ...entity, mapId: cell.mapId, position: cell.position });
+    const plan = final.get(entity)!;
+    entities.set(id, {
+      ...entity,
+      mapId: plan.cell.mapId,
+      position: plan.cell.position,
+      orientation: plan.orientation ?? entity.orientation,
+    });
   }
   return state.withEntities(entities);
 }
@@ -254,9 +825,21 @@ function stateHash(state: GameState): string {
     parts.push(
       `${entity.id}@${entity.mapId}:${entity.position.x},${entity.position.y}`,
     );
+    if (entity.type === "player") {
+      parts.push(
+        `${entity.id}@o:${entity.orientation.rotation}${
+          entity.orientation.mirrored ? "m" : ""
+        }`,
+      );
+    }
   }
   for (const [id, active] of state.switchLatches()) {
+    const entity = state.rules.staticEntities.get(id);
+    if (entity && state.isMapCut(entity.mapId)) continue;
     parts.push(`${id}@latch:${active ? 1 : 0}`);
+  }
+  for (const mapId of state.cutMaps) {
+    parts.push(`cut:${mapId}`);
   }
   parts.sort();
   return parts.join("|");
@@ -312,7 +895,20 @@ export function runTurn(start: GameState, direction: Direction): TurnResult {
 
     // 应用动量：求出末位置并处理落点冲突
     const { final, moved } = planMoves(state, momentums);
+    const attempted = new Map(final);
     arbitrateArrivals(state, final, moved, doors);
+
+    // 只对最终 blocked 的容器处理进/出
+    const transfers = collectTransfers(state, attempted, final, moved);
+    const vacated = applyTransfers(state, final, moved, doors, transfers);
+
+    // 转移落点可能与普通移动或其它转移抢格；用同一套颜色规则再仲裁一次
+    arbitrateArrivals(state, final, moved, doors);
+    const vacatedSet = new Set<string>();
+    for (const [key, entity] of vacated) {
+      if (moved.has(entity)) vacatedSet.add(key);
+    }
+    applyFollowers(state, attempted, final, moved, vacatedSet, doors);
 
     let next = commit(state, final, moved);
     next = applySwitchToggles(next, switchToggles);

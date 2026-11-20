@@ -137,3 +137,15 @@ export function composeOrientation(a: Orientation, b: Orientation): Orientation 
   const rotation = (((a.rotation + (a.mirrored ? -b.rotation : b.rotation)) % 4) + 4) % 4;
   return { rotation: rotation as Orientation["rotation"], mirrored: a.mirrored !== b.mirrored };
 }
+
+/**
+ * 求朝向的逆
+ * @param orientation - 朝向
+ * @returns 与之组合后回到恒等的朝向
+ */
+export function inverseOrientation(orientation: Orientation): Orientation {
+  const rotation = orientation.mirrored
+    ? orientation.rotation
+    : ((4 - orientation.rotation) % 4) as Orientation["rotation"];
+  return { rotation, mirrored: orientation.mirrored };
+}

@@ -42,7 +42,19 @@ export type Entity =
       /** 配对的钥匙 id */
       key: string;
     })
-  | (BaseEntity & Signalled & { type: "lamp" });
+  | (BaseEntity & Signalled & { type: "lamp" })
+  | (BaseEntity & {
+      type: "parabox";
+      /** 目标空间的 id */
+      target: string;
+    })
+  | (BaseEntity & {
+      type: "clone";
+      /** 父箱 id */
+      of: string;
+      /** 从父箱解析出的目标空间 id；退化后仍保留 */
+      target: string;
+    });
 
 export type EntityType = Entity["type"];
 
@@ -52,7 +64,8 @@ function assertNever(value: never): never {
 
 /**
  * 把关卡对象转成运行时实体
- * @description 未建模的对象（`portal`/`parabox`）返回 `undefined`；传送门单元由两端的表面定位、不占格，也不会成为实体。
+ * @description 未建模的对象（`portal`）返回 `undefined`；传送门单元由两端的表面定位、不占格，也不会成为实体。
+ * 克隆的 `target` 先留空，由 `GameState.fromLevel` 从父箱解析。
  */
 export function buildEntity(
   object: LevelObject,
@@ -100,8 +113,11 @@ export function buildEntity(
         signals: object.signals,
         signalMode: object.signalMode ?? "any",
       };
-    case "portal":
     case "parabox":
+      return { ...base, type: "parabox", target: object.target };
+    case "clone":
+      return { ...base, type: "clone", of: object.of, target: "" };
+    case "portal":
       return undefined;
     default:
       return assertNever(object);
@@ -110,9 +126,16 @@ export function buildEntity(
 
 export function isMovableEntity(
   entity: Entity,
-): entity is Extract<Entity, { type: "player" | "box" | "key" }> {
+): entity is Extract<
+  Entity,
+  { type: "player" | "box" | "key" | "parabox" | "clone" }
+> {
   return (
-    entity.type === "player" || entity.type === "box" || entity.type === "key"
+    entity.type === "player" ||
+    entity.type === "box" ||
+    entity.type === "key" ||
+    entity.type === "parabox" ||
+    entity.type === "clone"
   );
 }
 
@@ -133,6 +156,8 @@ export function isStaticEntity(entity: Entity): boolean {
     case "player":
     case "box":
     case "key":
+    case "parabox":
+    case "clone":
       return false;
     default:
       return assertNever(entity);
@@ -165,6 +190,20 @@ export function isKey(
   return entity.type === "key";
 }
 
+/** 真 parabox：拥有 target map 的父箱 */
+export function isParabox(
+  entity: Entity,
+): entity is Extract<Entity, { type: "parabox" }> {
+  return entity.type === "parabox";
+}
+
+/** 克隆：共享父箱的 target，但不是父箱 */
+export function isClone(
+  entity: Entity,
+): entity is Extract<Entity, { type: "clone" }> {
+  return entity.type === "clone";
+}
+
 /** 钥匙孔：配对钥匙与其重合时激活 */
 export function isKeyhole(
   entity: Entity,
@@ -194,6 +233,8 @@ export function occupiesCell(entity: Entity): boolean {
     case "lamp":
     case "switch":
     case "key":
+    case "parabox":
+    case "clone":
       return true;
     case "flag":
     case "conveyor":

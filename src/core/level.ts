@@ -12,7 +12,15 @@ export interface MapData {
   width: number;
   /** 行数，由 `tiles` 推导，不写在 JSON 里 */
   height: number;
+  /** 运行时生成的 Oracle map 元数据；关卡 JSON 不写 */
+  oracle?: {
+    kind: OracleKind;
+    sourceMapId: string;
+  };
 }
+
+/** Oracle（神谕）空间的类型 */
+export type OracleKind = "epsilon" | "infinity";
 
 /** 信号组合模式：any = 或模式，all = 且模式，见 docs/profile.md 信号系统 */
 export type SignalMode = "any" | "all";
@@ -117,7 +125,8 @@ export type LevelObject =
   | (BaseObject & { type: "switch" })
   | (BaseObject & { type: "keyhole"; key: string })
   | (BaseObject & { type: "key" })
-  | (BaseObject & { type: "parabox"; target?: string });
+  | (BaseObject & { type: "parabox"; target: string })
+  | (BaseObject & { type: "clone"; of: string });
 
 export type ObjectType = LevelObject["type"];
 
@@ -350,11 +359,13 @@ function parseObject(raw: unknown, index: number): LevelObject {
       return {
         ...base,
         type,
-        target:
-          raw.target === undefined
-            ? undefined
-            : requireString(raw.target, `${where}.target`),
+        target: requireString(raw.target, `${where}.target`),
       };
+    case "clone":
+      if (raw.target !== undefined) {
+        fail(`${where} 是克隆，不能有 target`);
+      }
+      return { ...base, type, of: requireString(raw.of, `${where}.of`) };
     default:
       return fail(`${where}.type 未知：${type}`);
   }
@@ -475,6 +486,12 @@ export function parseLevel(data: unknown): LevelData {
   }
   const maps = rawMaps.map((map, index) => parseMap(map, index));
 
+  for (const map of maps) {
+    if (map.width % 2 === 0 || map.height % 2 === 0) {
+      fail(`地图 ${map.id} 的宽高必须是奇数：${map.width}×${map.height}`);
+    }
+  }
+
   if (!Array.isArray(rawObjects)) fail("关卡缺少 objects");
   const objects = rawObjects.map((object, index) => parseObject(object, index));
 
@@ -489,6 +506,41 @@ export function parseLevel(data: unknown): LevelData {
     if (object.type === "portalUnit") continue;
     if (object.map !== undefined && !mapIds.has(object.map)) {
       fail(`对象 ${object.id} 引用了不存在的地图：${object.map}`);
+    }
+  }
+
+  const parentByMap = new Map<string, string>();
+  for (const object of objects) {
+    if (object.type !== "parabox") continue;
+    if (!mapIds.has(object.target)) {
+      fail(`parabox ${object.id} 的 target 不是已存在的地图：${object.target}`);
+    }
+    const existing = parentByMap.get(object.target);
+    if (existing !== undefined) {
+      fail(`地图 ${object.target} 有多个父箱：${existing} 和 ${object.id}`);
+    }
+    parentByMap.set(object.target, object.id);
+  }
+
+  for (const object of objects) {
+    if (object.type !== "clone") continue;
+    const parent = byId.get(object.of);
+    if (parent?.type !== "parabox") {
+      fail(`克隆 ${object.id} 的 of 不是 parabox：${object.of}`);
+    }
+  }
+
+  const mapById = new Map(maps.map((map) => [map.id, map]));
+  for (const object of objects) {
+    if (object.type !== "parabox" && object.type !== "clone") continue;
+    const map = mapById.get(object.map ?? maps[0].id);
+    if (!map) continue;
+    const { x, y } = object.position;
+    if (x < 0 || y < 0 || x >= map.width || y >= map.height) {
+      fail(`对象 ${object.id} 的位置超出地图 ${map.id}`);
+    }
+    if (map.tiles[y][x] === "W") {
+      fail(`对象 ${object.id} 不能放在墙上`);
     }
   }
 

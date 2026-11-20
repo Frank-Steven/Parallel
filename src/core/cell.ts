@@ -1,4 +1,5 @@
-import type { Direction, Vec2 } from "./direction";
+import { Direction } from "./direction";
+import type { Vec2 } from "./direction";
 import type { MapData } from "./level";
 
 /** 地图上的一格：所在空间 + 坐标 */
@@ -21,6 +22,52 @@ export function entityCell(source: { mapId: string; position: Vec2 }): Cell {
     mapId: source.mapId,
     position: source.position,
   };
+}
+
+/**
+ * 地图某条边的中心格
+ * @description 容器 map 的宽高都是奇数，所以中心格唯一。
+ * @param map - 地图
+ * @param side - 边的外法线方向
+ * @returns 该边的中心格
+ */
+export function centerCell(map: MapData, side: Direction): Vec2 {
+  const cx = Math.floor((map.width - 1) / 2);
+  const cy = Math.floor((map.height - 1) / 2);
+  switch (side) {
+    case Direction.North:
+      return { x: cx, y: 0 };
+    case Direction.South:
+      return { x: cx, y: map.height - 1 };
+    case Direction.West:
+      return { x: 0, y: cy };
+    case Direction.East:
+      return { x: map.width - 1, y: cy };
+  }
+}
+
+/**
+ * `position` 是否在 `direction` 对应的边界上
+ * @param map - 地图
+ * @param position - 格子坐标
+ * @param direction - 朝外的方向
+ * @returns 在该方向的边界上时为 `true`
+ */
+export function isBoundaryCell(
+  map: MapData,
+  position: Vec2,
+  direction: Direction,
+): boolean {
+  switch (direction) {
+    case Direction.North:
+      return position.y === 0;
+    case Direction.South:
+      return position.y === map.height - 1;
+    case Direction.West:
+      return position.x === 0;
+    case Direction.East:
+      return position.x === map.width - 1;
+  }
 }
 
 /**

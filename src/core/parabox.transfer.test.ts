@@ -1,0 +1,984 @@
+import { describe, expect, it } from "vitest";
+import { Direction } from "./direction";
+import type { Vec2 } from "./direction";
+import { parseLevel } from "./level";
+import { oracleSpawn } from "./parabox";
+import { isParaboxLike } from "./queries";
+import { GameState } from "./state";
+
+const OPEN5 = [".....", ".....", ".....", ".....", "....."];
+const WALL5 = ["WWWWW", "WWWWW", "W...W", "WWWWW", "WWWWW"];
+const HALL7 = ["WWWWWWW", "W.....W", "W.....W", "W.....W", "WWWWWWW"];
+const HALL7_WALL = ["WWWWWWW", "W.....W", "W....WW", "W.....W", "WWWWWWW"];
+
+function load(maps: unknown[], objects: unknown[]): GameState {
+  return GameState.fromLevel(parseLevel({ maps, objects, conditions: [] }));
+}
+
+function step(state: GameState, direction: Direction): GameState {
+  return state.applyMovement(direction).states.at(-1) ?? state;
+}
+
+const positionOf = (state: GameState, id: string) =>
+  state.entities.get(id)?.position;
+
+describe("parabox 动量链", () => {
+  it("两侧推同一 parabox：两边都进入", () => {
+    const state = load(
+      [
+        { id: "m", tiles: HALL7 },
+        { id: "t", tiles: OPEN5 },
+      ],
+      [
+        { type: "player", id: "A", map: "m", position: { x: 2, y: 2 } },
+        {
+          type: "parabox",
+          id: "p",
+          map: "m",
+          position: { x: 3, y: 2 },
+          target: "t",
+        },
+        {
+          type: "player",
+          id: "B",
+          map: "m",
+          position: { x: 4, y: 2 },
+          orientation: { rotation: 2 },
+        },
+      ],
+    );
+
+    const next = step(state, Direction.East);
+
+    expect(next.entities.get("A")?.mapId).toBe("t");
+    expect(positionOf(next, "A")).toEqual({ x: 0, y: 2 });
+    expect(next.entities.get("B")?.mapId).toBe("t");
+    expect(positionOf(next, "B")).toEqual({ x: 4, y: 2 });
+    expect(positionOf(next, "p")).toEqual({ x: 3, y: 2 });
+  });
+
+  it("垂直两边推同一 parabox：各进各的入口", () => {
+    const state = load(
+      [
+        { id: "m", tiles: HALL7 },
+        { id: "t", tiles: OPEN5 },
+      ],
+      [
+        { type: "player", id: "A", map: "m", position: { x: 2, y: 2 } },
+        {
+          type: "parabox",
+          id: "p",
+          map: "m",
+          position: { x: 3, y: 2 },
+          target: "t",
+        },
+        {
+          type: "player",
+          id: "B",
+          map: "m",
+          position: { x: 3, y: 3 },
+          orientation: { rotation: 3 },
+        },
+      ],
+    );
+
+    const next = step(state, Direction.East);
+
+    expect(next.entities.get("A")?.mapId).toBe("t");
+    expect(positionOf(next, "A")).toEqual({ x: 0, y: 2 });
+    expect(next.entities.get("B")?.mapId).toBe("t");
+    expect(positionOf(next, "B")).toEqual({ x: 2, y: 4 });
+    expect(positionOf(next, "p")).toEqual({ x: 3, y: 2 });
+  });
+
+  it("容器能移动时链不断：A、p、O 一起前进", () => {
+    const state = load(
+      [
+        { id: "m", tiles: HALL7 },
+        { id: "t", tiles: OPEN5 },
+      ],
+      [
+        { type: "player", id: "A", map: "m", position: { x: 2, y: 2 } },
+        {
+          type: "parabox",
+          id: "p",
+          map: "m",
+          position: { x: 3, y: 2 },
+          target: "t",
+        },
+        { type: "box", id: "O", map: "m", position: { x: 4, y: 2 } },
+      ],
+    );
+
+    const next = step(state, Direction.East);
+
+    expect(positionOf(next, "A")).toEqual({ x: 3, y: 2 });
+    expect(positionOf(next, "p")).toEqual({ x: 4, y: 2 });
+    expect(positionOf(next, "O")).toEqual({ x: 5, y: 2 });
+    expect(next.entities.get("A")?.mapId).toBe("m");
+  });
+});
+
+describe("转移顺序", () => {
+  const LINE9 = [
+    "WWWWWWWWW",
+    "W.......W",
+    "W.....W.W",
+    "W.......W",
+    "WWWWWWWWW",
+  ];
+
+  it("A p1 p2 #：p1 进 p2，A 补 p1 原格", () => {
+    const state = load(
+      [
+        { id: "m", tiles: LINE9 },
+        { id: "t1", tiles: OPEN5 },
+        { id: "t2", tiles: OPEN5 },
+      ],
+      [
+        { type: "player", id: "A", map: "m", position: { x: 3, y: 2 } },
+        {
+          type: "parabox",
+          id: "p1",
+          map: "m",
+          position: { x: 4, y: 2 },
+          target: "t1",
+        },
+        {
+          type: "parabox",
+          id: "p2",
+          map: "m",
+          position: { x: 5, y: 2 },
+          target: "t2",
+        },
+      ],
+    );
+
+    const next = step(state, Direction.East);
+
+    expect(positionOf(next, "A")).toEqual({ x: 4, y: 2 });
+    expect(next.entities.get("A")?.mapId).toBe("m");
+    expect(next.entities.get("p1")?.mapId).toBe("t2");
+    expect(positionOf(next, "p1")).toEqual({ x: 0, y: 2 });
+    expect(positionOf(next, "p2")).toEqual({ x: 5, y: 2 });
+  });
+
+  it("p2 入口是墙时：p1 留下，A 进 p1", () => {
+    const state = load(
+      [
+        { id: "m", tiles: LINE9 },
+        { id: "t1", tiles: OPEN5 },
+        { id: "t2", tiles: WALL5 },
+      ],
+      [
+        { type: "player", id: "A", map: "m", position: { x: 3, y: 2 } },
+        {
+          type: "parabox",
+          id: "p1",
+          map: "m",
+          position: { x: 4, y: 2 },
+          target: "t1",
+        },
+        {
+          type: "parabox",
+          id: "p2",
+          map: "m",
+          position: { x: 5, y: 2 },
+          target: "t2",
+        },
+      ],
+    );
+
+    const next = step(state, Direction.East);
+
+    expect(next.entities.get("A")?.mapId).toBe("t1");
+    expect(positionOf(next, "A")).toEqual({ x: 0, y: 2 });
+    expect(positionOf(next, "p1")).toEqual({ x: 4, y: 2 });
+    expect(positionOf(next, "p2")).toEqual({ x: 5, y: 2 });
+  });
+
+  const LINE9_WIDE = [
+    "WWWWWWWWW",
+    "W.......W",
+    "W......WW",
+    "W.......W",
+    "WWWWWWWWW",
+  ];
+
+  it("三容器一线：p2 进 p3，p1 与 A 依次补位", () => {
+    const state = load(
+      [
+        { id: "m", tiles: LINE9_WIDE },
+        { id: "t1", tiles: OPEN5 },
+        { id: "t2", tiles: OPEN5 },
+        { id: "t3", tiles: OPEN5 },
+      ],
+      [
+        { type: "player", id: "A", map: "m", position: { x: 3, y: 2 } },
+        {
+          type: "parabox",
+          id: "p1",
+          map: "m",
+          position: { x: 4, y: 2 },
+          target: "t1",
+        },
+        {
+          type: "parabox",
+          id: "p2",
+          map: "m",
+          position: { x: 5, y: 2 },
+          target: "t2",
+        },
+        {
+          type: "parabox",
+          id: "p3",
+          map: "m",
+          position: { x: 6, y: 2 },
+          target: "t3",
+        },
+      ],
+    );
+
+    const next = step(state, Direction.East);
+
+    expect(next.entities.get("p2")?.mapId).toBe("t3");
+    expect(positionOf(next, "p2")).toEqual({ x: 0, y: 2 });
+    expect(positionOf(next, "p1")).toEqual({ x: 5, y: 2 });
+    expect(positionOf(next, "A")).toEqual({ x: 4, y: 2 });
+    expect(positionOf(next, "p3")).toEqual({ x: 6, y: 2 });
+  });
+
+  it("三容器一线末端入口是墙：p2 留下，p1 进 p2，A 补位", () => {
+    const state = load(
+      [
+        { id: "m", tiles: LINE9_WIDE },
+        { id: "t1", tiles: OPEN5 },
+        { id: "t2", tiles: OPEN5 },
+        { id: "t3", tiles: WALL5 },
+      ],
+      [
+        { type: "player", id: "A", map: "m", position: { x: 3, y: 2 } },
+        {
+          type: "parabox",
+          id: "p1",
+          map: "m",
+          position: { x: 4, y: 2 },
+          target: "t1",
+        },
+        {
+          type: "parabox",
+          id: "p2",
+          map: "m",
+          position: { x: 5, y: 2 },
+          target: "t2",
+        },
+        {
+          type: "parabox",
+          id: "p3",
+          map: "m",
+          position: { x: 6, y: 2 },
+          target: "t3",
+        },
+      ],
+    );
+
+    const next = step(state, Direction.East);
+
+    expect(next.entities.get("p1")?.mapId).toBe("t2");
+    expect(positionOf(next, "p1")).toEqual({ x: 0, y: 2 });
+    expect(positionOf(next, "p2")).toEqual({ x: 5, y: 2 });
+    expect(positionOf(next, "A")).toEqual({ x: 4, y: 2 });
+    expect(positionOf(next, "p3")).toEqual({ x: 6, y: 2 });
+  });
+
+  it("箱子推进静止容器：多级推手依次补位", () => {
+    const state = load(
+      [
+        { id: "m", tiles: HALL7_WALL },
+        { id: "t", tiles: OPEN5 },
+      ],
+      [
+        { type: "player", id: "A", map: "m", position: { x: 1, y: 2 } },
+        { type: "box", id: "B1", map: "m", position: { x: 2, y: 2 } },
+        { type: "box", id: "B2", map: "m", position: { x: 3, y: 2 } },
+        {
+          type: "parabox",
+          id: "p",
+          map: "m",
+          position: { x: 4, y: 2 },
+          target: "t",
+        },
+      ],
+    );
+
+    const next = step(state, Direction.East);
+
+    expect(next.entities.get("A")?.mapId).toBe("m");
+    expect(next.entities.get("B2")?.mapId).toBe("t");
+    expect(positionOf(next, "B2")).toEqual({ x: 0, y: 2 });
+    expect(positionOf(next, "B1")).toEqual({ x: 3, y: 2 });
+    expect(positionOf(next, "A")).toEqual({ x: 2, y: 2 });
+    expect(positionOf(next, "p")).toEqual({ x: 4, y: 2 });
+  });
+});
+
+describe("多玩家进入仲裁", () => {
+  const TWO_ROWS = ["WWWWW", "W..WW", "W..WW", "W...W", "WWWWW"];
+
+  it("同一入口的两名玩家：operated+via 平局，全体不动", () => {
+    const state = load(
+      [
+        { id: "m", tiles: TWO_ROWS },
+        { id: "t", tiles: OPEN5 },
+      ],
+      [
+        { type: "player", id: "A", map: "m", position: { x: 1, y: 1 } },
+        {
+          type: "parabox",
+          id: "p",
+          map: "m",
+          position: { x: 2, y: 1 },
+          target: "t",
+        },
+        { type: "player", id: "B", map: "m", position: { x: 1, y: 2 } },
+        {
+          type: "clone",
+          id: "c",
+          of: "p",
+          map: "m",
+          position: { x: 2, y: 2 },
+        },
+      ],
+    );
+
+    const next = step(state, Direction.East);
+
+    expect(positionOf(next, "A")).toEqual({ x: 1, y: 1 });
+    expect(positionOf(next, "B")).toEqual({ x: 1, y: 2 });
+    expect(positionOf(next, "p")).toEqual({ x: 2, y: 1 });
+    expect(positionOf(next, "c")).toEqual({ x: 2, y: 2 });
+  });
+
+  it("克隆镜像后入口分开：两名玩家各进各的", () => {
+    const state = load(
+      [
+        { id: "m", tiles: TWO_ROWS },
+        { id: "t", tiles: OPEN5 },
+      ],
+      [
+        { type: "player", id: "A", map: "m", position: { x: 1, y: 1 } },
+        {
+          type: "parabox",
+          id: "p",
+          map: "m",
+          position: { x: 2, y: 1 },
+          target: "t",
+        },
+        { type: "player", id: "B", map: "m", position: { x: 1, y: 2 } },
+        {
+          type: "clone",
+          id: "c",
+          of: "p",
+          map: "m",
+          position: { x: 2, y: 2 },
+          orientation: { mirrored: true },
+        },
+      ],
+    );
+
+    const next = step(state, Direction.East);
+
+    expect(next.entities.get("A")?.mapId).toBe("t");
+    expect(positionOf(next, "A")).toEqual({ x: 0, y: 2 });
+    expect(next.entities.get("B")?.mapId).toBe("t");
+    expect(positionOf(next, "B")).toEqual({ x: 4, y: 2 });
+    expect(next.entities.get("B")?.orientation).toEqual({
+      rotation: 0,
+      mirrored: true,
+    });
+  });
+
+  it("operated+via 与 pushed+via 平局", () => {
+    const state = load(
+      [
+        { id: "m", tiles: ["WWWWW", "W..WW", "W...W", "WWWWW", "WWWWW"] },
+        { id: "t", tiles: OPEN5 },
+      ],
+      [
+        { type: "player", id: "A", map: "m", position: { x: 1, y: 1 } },
+        {
+          type: "parabox",
+          id: "p",
+          map: "m",
+          position: { x: 2, y: 1 },
+          target: "t",
+        },
+        { type: "player", id: "B", map: "m", position: { x: 1, y: 2 } },
+        { type: "box", id: "b", map: "m", position: { x: 2, y: 2 } },
+        {
+          type: "clone",
+          id: "c",
+          of: "p",
+          map: "m",
+          position: { x: 3, y: 2 },
+        },
+      ],
+    );
+
+    const next = step(state, Direction.East);
+
+    expect(positionOf(next, "A")).toEqual({ x: 1, y: 1 });
+    expect(positionOf(next, "B")).toEqual({ x: 1, y: 2 });
+    expect(positionOf(next, "b")).toEqual({ x: 2, y: 2 });
+    expect(positionOf(next, "p")).toEqual({ x: 2, y: 1 });
+    expect(positionOf(next, "c")).toEqual({ x: 3, y: 2 });
+  });
+
+  it("转移落点输给同格的非 via 移动", () => {
+    const state = load(
+      [
+        { id: "m", tiles: ["WWWWW", "W...W", "W..WW", "WWWWW", "WWWWW"] },
+        { id: "t", tiles: OPEN5 },
+      ],
+      [
+        { type: "player", id: "A", map: "m", position: { x: 1, y: 2 } },
+        {
+          type: "parabox",
+          id: "p",
+          map: "m",
+          position: { x: 2, y: 2 },
+          target: "t",
+        },
+        {
+          type: "player",
+          id: "C",
+          map: "t",
+          position: { x: 1, y: 2 },
+          orientation: { rotation: 2 },
+        },
+      ],
+    );
+
+    const next = step(state, Direction.East);
+
+    expect(next.entities.get("C")?.mapId).toBe("t");
+    expect(positionOf(next, "C")).toEqual({ x: 0, y: 2 });
+    expect(positionOf(next, "A")).toEqual({ x: 1, y: 2 });
+    expect(positionOf(next, "p")).toEqual({ x: 2, y: 2 });
+  });
+});
+
+describe("同轮进出与离开链", () => {
+  const SWAP_TILES = ["WWWWWWW", "W.....W", "W..W..W", "W.....W", "WWWWWWW"];
+
+  function swapState(order: "A-first" | "B-first"): GameState {
+    const A = { type: "player", id: "A", map: "m", position: { x: 1, y: 2 } };
+    const p = {
+      type: "parabox",
+      id: "p",
+      map: "m",
+      position: { x: 2, y: 2 },
+      target: "t",
+    };
+    const B = {
+      type: "player",
+      id: "B",
+      map: "t",
+      position: { x: 0, y: 2 },
+      orientation: { rotation: 2 },
+    };
+    return load(
+      [
+        { id: "m", tiles: SWAP_TILES },
+        { id: "t", tiles: OPEN5 },
+      ],
+      order === "A-first" ? [A, p, B] : [B, p, A],
+    );
+  }
+
+  it("同一轮一进一出：A 与 B 交换位置", () => {
+    const next = step(swapState("A-first"), Direction.East);
+
+    expect(next.entities.get("A")?.mapId).toBe("t");
+    expect(positionOf(next, "A")).toEqual({ x: 0, y: 2 });
+    expect(next.entities.get("B")?.mapId).toBe("m");
+    expect(positionOf(next, "B")).toEqual({ x: 1, y: 2 });
+    expect(positionOf(next, "p")).toEqual({ x: 2, y: 2 });
+  });
+
+  it("交换结果与对象声明顺序无关", () => {
+    for (const order of ["A-first", "B-first"] as const) {
+      const next = step(swapState(order), Direction.East);
+      expect(next.entities.get("A")?.mapId).toBe("t");
+      expect(positionOf(next, "A")).toEqual({ x: 0, y: 2 });
+      expect(next.entities.get("B")?.mapId).toBe("m");
+      expect(positionOf(next, "B")).toEqual({ x: 1, y: 2 });
+    }
+  });
+
+  it("纯离开环回到起点：进入 infinity (1,2)", () => {
+    const state = load(
+      [
+        { id: "m", tiles: OPEN5 },
+        { id: "t", tiles: OPEN5 },
+      ],
+      [
+        {
+          type: "parabox",
+          id: "p",
+          map: "m",
+          position: { x: 1, y: 2 },
+          target: "t",
+        },
+        {
+          type: "parabox",
+          id: "q",
+          map: "t",
+          position: { x: 1, y: 2 },
+          target: "m",
+        },
+        { type: "player", id: "A", map: "t", position: { x: 0, y: 2 } },
+      ],
+    );
+
+    const next = step(state, Direction.West);
+
+    expect(next.entities.get("A")?.mapId).toBe(
+      next.rules.oracleOf("m", "infinity"),
+    );
+    expect(positionOf(next, "A")).toEqual({ x: 1, y: 2 });
+    expect(positionOf(next, "p")).toEqual({ x: 1, y: 2 });
+    expect(positionOf(next, "q")).toEqual({ x: 1, y: 2 });
+  });
+
+  it("两级嵌套离开：连续穿到最外层", () => {
+    const state = load(
+      [
+        { id: "m", tiles: OPEN5 },
+        { id: "s", tiles: OPEN5 },
+        { id: "t", tiles: OPEN5 },
+        { id: "u", tiles: OPEN5 },
+      ],
+      [
+        {
+          type: "parabox",
+          id: "r",
+          map: "m",
+          position: { x: 2, y: 2 },
+          target: "s",
+        },
+        {
+          type: "parabox",
+          id: "q",
+          map: "s",
+          position: { x: 1, y: 2 },
+          target: "t",
+        },
+        {
+          type: "parabox",
+          id: "p",
+          map: "t",
+          position: { x: 1, y: 2 },
+          target: "u",
+        },
+        { type: "player", id: "A", map: "u", position: { x: 0, y: 2 } },
+      ],
+    );
+
+    const next = step(state, Direction.West);
+
+    expect(next.entities.get("A")?.mapId).toBe("m");
+    expect(positionOf(next, "A")).toEqual({ x: 1, y: 2 });
+  });
+
+  it("离开落点被本轮移动的实体腾出：可以落", () => {
+    const state = load(
+      [
+        { id: "m", tiles: HALL7 },
+        { id: "t", tiles: OPEN5 },
+        { id: "s", tiles: OPEN5 },
+      ],
+      [
+        {
+          type: "parabox",
+          id: "q",
+          map: "m",
+          position: { x: 3, y: 2 },
+          target: "t",
+        },
+        {
+          type: "conveyor",
+          id: "cv",
+          map: "m",
+          position: { x: 2, y: 2 },
+          entrance: "south",
+          exit: "north",
+        },
+        {
+          type: "parabox",
+          id: "p",
+          map: "m",
+          position: { x: 2, y: 2 },
+          target: "s",
+        },
+        {
+          type: "player",
+          id: "A",
+          map: "t",
+          position: { x: 0, y: 2 },
+          orientation: { rotation: 2 },
+        },
+      ],
+    );
+
+    const result = state.applyMovement(Direction.East);
+    const first = result.states[0] ?? state;
+
+    expect(first.entities.get("A")?.mapId).toBe("m");
+    expect(positionOf(first, "A")).toEqual({ x: 2, y: 2 });
+    expect(positionOf(first, "p")).toEqual({ x: 2, y: 1 });
+    expect(positionOf(first, "q")).toEqual({ x: 3, y: 2 });
+  });
+});
+
+describe("克隆退化与切割", () => {
+  it("父箱被切后克隆退化：可推、target 保留", () => {
+    const state = load(
+      [
+        { id: "m", tiles: HALL7 },
+        { id: "t", tiles: OPEN5 },
+      ],
+      [
+        { type: "switch", id: "s", map: "m", position: { x: 1, y: 1 } },
+        {
+          type: "door",
+          id: "d",
+          map: "m",
+          position: { x: 5, y: 2 },
+          signals: ["s"],
+        },
+        {
+          type: "parabox",
+          id: "p",
+          map: "m",
+          position: { x: 5, y: 2 },
+          target: "t",
+        },
+        {
+          type: "clone",
+          id: "c",
+          of: "p",
+          map: "m",
+          position: { x: 3, y: 3 },
+        },
+        { type: "player", id: "B", map: "m", position: { x: 2, y: 3 } },
+        { type: "box", id: "b", map: "t", position: { x: 1, y: 1 } },
+      ],
+    );
+
+    const next = step(state, Direction.East);
+    const clone = next.entities.get("c")!;
+
+    expect(next.isMapCut("t")).toBe(true);
+    expect(next.entities.get("p")).toBeUndefined();
+    expect(next.entities.get("b")).toBeUndefined();
+    expect(positionOf(next, "B")).toEqual({ x: 3, y: 3 });
+    expect(positionOf(next, "c")).toEqual({ x: 4, y: 3 });
+    expect(clone.type).toBe("clone");
+    if (clone.type === "clone") expect(clone.target).toBe("t");
+    expect(isParaboxLike(next, clone)).toBe(false);
+  });
+
+  it("切割端到端：目标空间里的玩家随父箱一起消失", () => {
+    const state = load(
+      [
+        { id: "m", tiles: ["WWWWW", "W...W", "W...W", "W...W", "WWWWW"] },
+        { id: "t", tiles: OPEN5 },
+      ],
+      [
+        { type: "switch", id: "s", map: "m", position: { x: 1, y: 1 } },
+        {
+          type: "door",
+          id: "d",
+          map: "m",
+          position: { x: 3, y: 2 },
+          signals: ["s"],
+        },
+        {
+          type: "parabox",
+          id: "p",
+          map: "m",
+          position: { x: 3, y: 2 },
+          target: "t",
+        },
+        { type: "box", id: "b", map: "t", position: { x: 1, y: 1 } },
+        { type: "player", id: "A", map: "t", position: { x: 2, y: 2 } },
+        { type: "player", id: "B", map: "m", position: { x: 1, y: 2 } },
+      ],
+    );
+
+    const result = state.applyMovement(Direction.East);
+    const next = result.states.at(-1) ?? state;
+
+    expect(result.states).toHaveLength(2);
+    expect(next.isMapCut("t")).toBe(true);
+    expect(next.entities.get("A")).toBeUndefined();
+    expect(next.entities.get("p")).toBeUndefined();
+    expect(next.entities.get("b")).toBeUndefined();
+    expect(positionOf(next, "B")).toEqual({ x: 2, y: 2 });
+  });
+
+  it("切割递归：父箱、子 parabox 与子空间一起消失", () => {
+    const state = load(
+      [
+        { id: "m", tiles: ["WWWWW", "W...W", "W...W", "W...W", "WWWWW"] },
+        { id: "t", tiles: OPEN5 },
+        { id: "u", tiles: OPEN5 },
+      ],
+      [
+        { type: "switch", id: "s", map: "m", position: { x: 1, y: 1 } },
+        {
+          type: "door",
+          id: "d",
+          map: "m",
+          position: { x: 2, y: 2 },
+          signals: ["s"],
+        },
+        {
+          type: "parabox",
+          id: "p",
+          map: "m",
+          position: { x: 2, y: 2 },
+          target: "t",
+        },
+        {
+          type: "parabox",
+          id: "q",
+          map: "t",
+          position: { x: 1, y: 1 },
+          target: "u",
+        },
+        { type: "box", id: "b", map: "t", position: { x: 2, y: 1 } },
+        { type: "box", id: "c", map: "u", position: { x: 1, y: 1 } },
+      ],
+    );
+
+    const result = state.applyMovement(Direction.North);
+    const next = result.states.at(-1) ?? state;
+
+    expect(next.isMapCut("t")).toBe(true);
+    expect(next.isMapCut("u")).toBe(true);
+    expect(next.entities.get("p")).toBeUndefined();
+    expect(next.entities.get("q")).toBeUndefined();
+    expect(next.entities.get("b")).toBeUndefined();
+    expect(next.entities.get("c")).toBeUndefined();
+  });
+
+  it("被切地图上的压力板不再开门", () => {
+    const state = load(
+      [
+        { id: "m", tiles: HALL7 },
+        { id: "t", tiles: OPEN5 },
+      ],
+      [
+        { type: "switch", id: "s", map: "m", position: { x: 1, y: 1 } },
+        {
+          type: "door",
+          id: "d2",
+          map: "m",
+          position: { x: 4, y: 2 },
+          signals: ["s"],
+        },
+        {
+          type: "parabox",
+          id: "p",
+          map: "m",
+          position: { x: 4, y: 2 },
+          target: "t",
+        },
+        { type: "plate", id: "pl", map: "t", position: { x: 2, y: 1 } },
+        { type: "box", id: "b", map: "t", position: { x: 2, y: 1 } },
+        {
+          type: "door",
+          id: "d",
+          map: "m",
+          position: { x: 3, y: 1 },
+          signals: ["pl"],
+        },
+        { type: "player", id: "A", map: "m", position: { x: 1, y: 3 } },
+      ],
+    );
+
+    expect(state.openDoors().has("d")).toBe(true);
+
+    const next = step(state, Direction.East);
+
+    expect(next.isMapCut("t")).toBe(true);
+    expect(next.entities.get("pl")).toBeUndefined();
+    expect(next.entities.get("b")).toBeUndefined();
+    expect(next.openDoors().has("d")).toBe(false);
+  });
+});
+
+describe("Oracle spawn", () => {
+  it("infinity 相邻、epsilon 远端边中心", () => {
+    expect(oracleSpawn("infinity", Direction.North)).toEqual({ x: 2, y: 1 });
+    expect(oracleSpawn("infinity", Direction.South)).toEqual({ x: 2, y: 3 });
+    expect(oracleSpawn("infinity", Direction.West)).toEqual({ x: 1, y: 2 });
+    expect(oracleSpawn("infinity", Direction.East)).toEqual({ x: 3, y: 2 });
+    expect(oracleSpawn("epsilon", Direction.North)).toEqual({ x: 2, y: 0 });
+    expect(oracleSpawn("epsilon", Direction.South)).toEqual({ x: 2, y: 4 });
+    expect(oracleSpawn("epsilon", Direction.West)).toEqual({ x: 0, y: 2 });
+    expect(oracleSpawn("epsilon", Direction.East)).toEqual({ x: 4, y: 2 });
+  });
+
+  interface EpsilonCase {
+    name: string;
+    direction: Direction;
+    tiles: string[];
+    player: Vec2;
+    clone: Vec2;
+    box: Vec2;
+    spawn: Vec2;
+  }
+
+  const EPSILON_CASES: EpsilonCase[] = [
+    {
+      name: "东",
+      direction: Direction.East,
+      tiles: [".....", ".....", "....W", ".....", "....."],
+      player: { x: 2, y: 2 },
+      clone: { x: 3, y: 2 },
+      box: { x: 0, y: 2 },
+      spawn: { x: 4, y: 2 },
+    },
+    {
+      name: "西",
+      direction: Direction.West,
+      tiles: [".....", ".....", "W....", ".....", "....."],
+      player: { x: 2, y: 2 },
+      clone: { x: 1, y: 2 },
+      box: { x: 4, y: 2 },
+      spawn: { x: 0, y: 2 },
+    },
+    {
+      name: "北",
+      direction: Direction.North,
+      tiles: [".....", "..W..", ".....", ".....", "....."],
+      player: { x: 2, y: 3 },
+      clone: { x: 2, y: 2 },
+      box: { x: 2, y: 4 },
+      spawn: { x: 2, y: 0 },
+    },
+    {
+      name: "南",
+      direction: Direction.South,
+      tiles: [".....", ".....", ".....", "..W..", "....."],
+      player: { x: 2, y: 1 },
+      clone: { x: 2, y: 2 },
+      box: { x: 2, y: 0 },
+      spawn: { x: 2, y: 4 },
+    },
+  ];
+
+  for (const test of EPSILON_CASES) {
+    it(`epsilon：从${test.name}进入`, () => {
+      const state = load(
+        [{ id: "m", tiles: test.tiles }],
+        [
+          {
+            type: "parabox",
+            id: "p",
+            map: "m",
+            position: test.box,
+            target: "m",
+          },
+          {
+            type: "clone",
+            id: "c",
+            of: "p",
+            map: "m",
+            position: test.clone,
+          },
+          {
+            type: "player",
+            id: "A",
+            map: "m",
+            position: test.player,
+          },
+        ],
+      );
+
+      const next = step(state, test.direction);
+
+      expect(next.entities.get("A")?.mapId).toBe(
+        next.rules.oracleOf("m", "epsilon"),
+      );
+      expect(positionOf(next, "A")).toEqual(test.spawn);
+    });
+  }
+
+  interface InfinityCase {
+    name: string;
+    direction: Direction;
+    player: Vec2;
+    spawn: Vec2;
+  }
+
+  const INFINITY_CASES: InfinityCase[] = [
+    {
+      name: "东",
+      direction: Direction.East,
+      player: { x: 4, y: 2 },
+      spawn: { x: 3, y: 2 },
+    },
+    {
+      name: "西",
+      direction: Direction.West,
+      player: { x: 0, y: 2 },
+      spawn: { x: 1, y: 2 },
+    },
+    {
+      name: "北",
+      direction: Direction.North,
+      player: { x: 2, y: 0 },
+      spawn: { x: 2, y: 1 },
+    },
+    {
+      name: "南",
+      direction: Direction.South,
+      player: { x: 2, y: 4 },
+      spawn: { x: 2, y: 3 },
+    },
+  ];
+
+  for (const test of INFINITY_CASES) {
+    it(`infinity：从${test.name}离开`, () => {
+      const state = load(
+        [{ id: "m", tiles: OPEN5 }],
+        [
+          {
+            type: "parabox",
+            id: "p",
+            map: "m",
+            position: { x: 2, y: 2 },
+            target: "m",
+          },
+          {
+            type: "player",
+            id: "A",
+            map: "m",
+            position: test.player,
+          },
+        ],
+      );
+
+      const next = step(state, test.direction);
+
+      expect(next.entities.get("A")?.mapId).toBe(
+        next.rules.oracleOf("m", "infinity"),
+      );
+      expect(positionOf(next, "A")).toEqual(test.spawn);
+    });
+  }
+});

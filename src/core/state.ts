@@ -2,6 +2,7 @@ import { Direction, sameCell } from "./direction";
 import type { Entity } from "./entity";
 import {
   buildEntity,
+  isClone,
   isKey,
   isKeyhole,
   isStaticEntity,
@@ -9,7 +10,7 @@ import {
 } from "./entity";
 import { MergedEntities } from "./entity-view";
 import type { EntityCollection } from "./entity-view";
-import { GameRules } from "./rules";
+import { GameRules, buildParaboxIndex } from "./rules";
 import { openDoors as computeOpenDoors } from "./signals";
 import { runTurn } from "./turn";
 import type { LevelData } from "./level";
@@ -19,20 +20,23 @@ import type { LevelData } from "./level";
  * @description 配对钥匙与钥匙孔在地图和格子上重合时，钥匙视为锁存；状态不单独存储。
  * @param rules - 静态规则
  * @param dynamicEntities - 本帧的动态实体表
+ * @param cutMaps - 本帧已被切掉的地图 id
  * @returns 已锁存的钥匙 id
  */
 function computeLatchedKeys(
   rules: GameRules,
   dynamicEntities: ReadonlyMap<string, Entity>,
+  cutMaps: ReadonlySet<string>,
 ): ReadonlySet<string> {
   const keyholes = new Map<string, Entity>();
   for (const entity of rules.staticEntities.values()) {
-    if (isKeyhole(entity)) keyholes.set(entity.key, entity);
+    if (!isKeyhole(entity) || cutMaps.has(entity.mapId)) continue;
+    keyholes.set(entity.key, entity);
   }
 
   const latched = new Set<string>();
   for (const [id, entity] of dynamicEntities) {
-    if (!isKey(entity)) continue;
+    if (!isKey(entity) || cutMaps.has(entity.mapId)) continue;
     const keyhole = keyholes.get(id);
     if (!keyhole) continue;
     if (keyhole.mapId !== entity.mapId) continue;
@@ -51,6 +55,8 @@ export class GameState {
   private readonly latchStates: Map<string, boolean>;
   /** 由钥匙位置推导出的锁存钥匙 id */
   private readonly latchedKeys: ReadonlySet<string>;
+  /** 本帧已被切掉的地图 id */
+  readonly cutMaps: ReadonlySet<string>;
   /** 前端看到的所有实体：静态 + 动态，只读 */
   readonly entities: EntityCollection;
 
@@ -58,27 +64,32 @@ export class GameState {
    * @param rules - 静态规则
    * @param dynamicEntities - 本帧的动态实体表
    * @param latchStates - 有历史依赖的锁存态
+   * @param cutMaps - 本帧已被切掉的地图 id
    */
   private constructor(
     rules: GameRules,
     dynamicEntities: Map<string, Entity>,
     latchStates: Map<string, boolean>,
+    cutMaps: ReadonlySet<string>,
   ) {
     this.rules = rules;
     this.dynamicEntities = dynamicEntities;
     this.latchStates = latchStates;
-    this.latchedKeys = computeLatchedKeys(rules, dynamicEntities);
-    this.entities = new MergedEntities(rules, dynamicEntities);
+    this.cutMaps = cutMaps;
+    this.latchedKeys = computeLatchedKeys(rules, dynamicEntities, cutMaps);
+    this.entities = new MergedEntities(rules, dynamicEntities, cutMaps);
   }
 
   /**
    * 从关卡数据构建初始状态
    * @description 静态数据与位置固定的实体进入 `GameRules`，只构建一次；非单态实体进入本帧的动态表，开关的锁存态初始化为未激活，钥匙孔激活态由初始位置推导。
+   * 克隆的 target 在这里从父箱解析并写入实体；初始没有地图被切掉。
    * @param level - 关卡数据
    * @returns 初始状态
    */
   static fromLevel(level: LevelData): GameState {
     const defaultMap = level.maps[0].id;
+    const parabox = buildParaboxIndex(level);
     const staticEntities = new Map<string, Entity>();
     const dynamicEntities = new Map<string, Entity>();
     const order: string[] = [];
@@ -91,13 +102,22 @@ export class GameState {
       else dynamicEntities.set(entity.id, entity);
     }
 
+    for (const [id, entity] of dynamicEntities) {
+      if (!isClone(entity)) continue;
+      const target = parabox.targets.get(entity.of);
+      if (target === undefined) {
+        throw new Error(`克隆 ${id} 的父箱不存在：${entity.of}`);
+      }
+      dynamicEntities.set(id, { ...entity, target });
+    }
+
     const latchStates = new Map<string, boolean>();
     for (const entity of staticEntities.values()) {
       if (isSwitch(entity)) latchStates.set(entity.id, false);
     }
 
-    const rules = GameRules.fromLevel(level, staticEntities, order);
-    return new GameState(rules, dynamicEntities, latchStates);
+    const rules = GameRules.fromLevel(level, staticEntities, order, parabox);
+    return new GameState(rules, dynamicEntities, latchStates, new Set());
   }
 
   /**
@@ -106,14 +126,16 @@ export class GameState {
    * @param rules - 静态规则
    * @param dynamicEntities - 本帧的动态实体表
    * @param latchStates - 有历史依赖的锁存态
+   * @param cutMaps - 本帧已被切掉的地图 id
    * @returns 新状态
    */
   static fromParts(
     rules: GameRules,
     dynamicEntities: Map<string, Entity>,
     latchStates: Map<string, boolean> = new Map(),
+    cutMaps: ReadonlySet<string> = new Set(),
   ): GameState {
-    return new GameState(rules, dynamicEntities, latchStates);
+    return new GameState(rules, dynamicEntities, latchStates, cutMaps);
   }
 
   isSolved(): boolean {
@@ -173,6 +195,8 @@ export class GameState {
    * @returns 当前是否激活；未记录的 id 视为未激活
    */
   switchActive(id: string): boolean {
+    const entity = this.entities.get(id);
+    if (!entity || !isSwitch(entity)) return false;
     return this.latchStates.get(id) ?? false;
   }
 
@@ -189,7 +213,34 @@ export class GameState {
    * @internal 仅供 core 内部应用开关切换使用
    */
   withLatches(latchStates: Map<string, boolean>): GameState {
-    return new GameState(this.rules, this.dynamicEntities, latchStates);
+    return new GameState(
+      this.rules,
+      this.dynamicEntities,
+      latchStates,
+      this.cutMaps,
+    );
+  }
+
+  /**
+   * 共享同一份规则与实体表，只换被切掉的地图
+   * @internal 仅供 core 内部的切割结算使用
+   */
+  withCutMaps(cutMaps: ReadonlySet<string>): GameState {
+    return new GameState(
+      this.rules,
+      this.dynamicEntities,
+      this.latchStates,
+      cutMaps,
+    );
+  }
+
+  /**
+   * 地图是否已被切掉
+   * @param mapId - 地图 id
+   * @returns 已被切掉时为 `true`
+   */
+  isMapCut(mapId: string): boolean {
+    return this.cutMaps.has(mapId);
   }
 
   /**
@@ -197,7 +248,12 @@ export class GameState {
    * @internal 仅供 core 内部的信号结算与回合推进使用
    */
   withEntities(dynamicEntities: Map<string, Entity>): GameState {
-    return new GameState(this.rules, dynamicEntities, this.latchStates);
+    return new GameState(
+      this.rules,
+      dynamicEntities,
+      this.latchStates,
+      this.cutMaps,
+    );
   }
 
   /**

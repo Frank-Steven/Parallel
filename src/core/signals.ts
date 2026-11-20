@@ -1,5 +1,12 @@
 import { entityCell } from "./cell";
-import { isDoor, isKeyhole, isSignalSource, isSwitch } from "./entity";
+import {
+  isDoor,
+  isKeyhole,
+  isParabox,
+  isSignalSource,
+  isSwitch,
+} from "./entity";
+import type { Entity } from "./entity";
 import { canMove, getEntityAt } from "./queries";
 import type { GameState } from "./state";
 import type { SignalMode } from "./level";
@@ -23,6 +30,7 @@ export function resolveSignals(
 export function activeSignals(state: GameState): Set<string> {
   const active = new Set<string>();
   for (const entity of state.rules.staticEntities.values()) {
+    if (state.isMapCut(entity.mapId)) continue;
     if (!isSignalSource(entity)) continue;
     if (isSwitch(entity)) {
       if (state.switchActive(entity.id)) active.add(entity.id);
@@ -49,6 +57,7 @@ export function openDoors(state: GameState): ReadonlySet<string> {
   const active = activeSignals(state);
   const open = new Set<string>();
   for (const entity of state.rules.staticEntities.values()) {
+    if (state.isMapCut(entity.mapId)) continue;
     if (!isDoor(entity)) continue;
     if (
       entity.signals.length === 0 ||
@@ -61,23 +70,70 @@ export function openDoors(state: GameState): ReadonlySet<string> {
 }
 
 /**
+ * 切掉一个动态实体
+ * @description 真 parabox 继续切它的 target map；克隆与普通实体只删自己。
+ */
+function cutEntity(
+  state: GameState,
+  entity: Entity,
+  removed: Set<string>,
+  cutMaps: Set<string>,
+): void {
+  if (removed.has(entity.id)) return;
+  removed.add(entity.id);
+  if (isParabox(entity)) cutMap(state, entity.target, removed, cutMaps);
+}
+
+/**
+ * 切掉一张 map
+ * @description 删除 map 上的所有动态实体、标记 map、切它的父箱；map 上的真 parabox 递归切 target map。
+ */
+function cutMap(
+  state: GameState,
+  mapId: string,
+  removed: Set<string>,
+  cutMaps: Set<string>,
+): void {
+  if (cutMaps.has(mapId)) return;
+  cutMaps.add(mapId);
+
+  for (const entity of state.statefulEntities().values()) {
+    if (entity.mapId === mapId) cutEntity(state, entity, removed, cutMaps);
+  }
+
+  const parentId = state.rules.parentOfMap(mapId);
+  if (parentId === undefined) return;
+  const parent = state.entities.get(parentId);
+  if (parent) cutEntity(state, parent, removed, cutMaps);
+}
+
+/**
  * 把「落在关门格里」的可移动实体切开。门的开合按当前本源推导，所以这一步同样是
  * 纯函数：只要门是关的，里面就不该有东西。没有实体被切开时返回原状态。
  *
- * 切开可能让别的信号源失效、进而关掉别的门，所以调用方要循环到不再变化。
+ * 切到真 parabox 会切它的 target map；切到 clone 只删 clone。切开可能让别的
+ * 信号源失效、进而关掉别的门，所以调用方要循环到不再变化。
  */
 export function cutClosedDoors(state: GameState): GameState {
   const open = openDoors(state);
-  const cut = new Set<string>();
+  const removed = new Set<string>();
+  const cutMaps = new Set(state.cutMaps);
+
   for (const entity of state.rules.staticEntities.values()) {
     if (!isDoor(entity) || open.has(entity.id)) continue;
+    if (cutMaps.has(entity.mapId)) continue;
     for (const other of getEntityAt(state, entityCell(entity))) {
-      if (canMove(state, other)) cut.add(other.id);
+      if (canMove(state, other)) {
+        cutEntity(state, other, removed, cutMaps);
+      }
     }
   }
-  if (cut.size === 0) return state;
+
+  if (removed.size === 0 && cutMaps.size === state.cutMaps.size) {
+    return state;
+  }
 
   const entities = new Map(state.statefulEntities());
-  for (const id of cut) entities.delete(id);
-  return state.withEntities(entities);
+  for (const id of removed) entities.delete(id);
+  return state.withEntities(entities).withCutMaps(cutMaps);
 }
