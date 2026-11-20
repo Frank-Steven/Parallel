@@ -152,19 +152,27 @@ namespace parallel {
                 ArrivalKey key;
             };
 
+            int arrivalSlots[kMaxEntities];
+            int arrivalSlotCount = 0;
+            // occupiesSlot 只看 planned/doors/静态占格，与循环内的 final 无关，
+            // 可以只算一次
+            for (int other = 0; other < rules.entityCount; ++other) {
+                if (((scratch.planned >> other) & 1) == 0)
+                    continue;
+                if (!occupiesSlot(rules, world, doors, other))
+                    continue;
+                arrivalSlots[arrivalSlotCount++] = other;
+            }
+
             bool changed = true;
             while (changed) {
                 changed = false;
 
                 // 与 core 一致：每轮扫描开始时重建一次落点表，本轮内不再更新
                 Arrival arrivals[kMaxEntities];
-                int arrivalCount = 0;
-                for (int other = 0; other < rules.entityCount; ++other) {
-                    if (((scratch.planned >> other) & 1) == 0)
-                        continue;
-                    if (!occupiesSlot(rules, world, doors, other))
-                        continue;
-                    arrivals[arrivalCount++] = Arrival{
+                for (int i = 0; i < arrivalSlotCount; ++i) {
+                    const int other = arrivalSlots[i];
+                    arrivals[i] = Arrival{
                         other, scratch.final[other].cell,
                         arrivalKey(scratch.final[other].type,
                                    scratch.final[other].via)};
@@ -179,7 +187,7 @@ namespace parallel {
                     ArrivalKey top{-2, -2};
                     int winner = -1;
                     int winnerCount = 0;
-                    for (int k = 0; k < arrivalCount; ++k) {
+                    for (int k = 0; k < arrivalSlotCount; ++k) {
                         if (!(arrivals[k].cell == plan.cell))
                             continue;
                         if (arrivals[k].key > top) {

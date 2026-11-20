@@ -63,7 +63,7 @@ namespace parallel {
         const int map = cell[slot].map;
         if (map < 0 || map >= static_cast<int>(rules.maps.size()))
             return false;
-        return ((cut >> map) & 1) == 0;
+        return cut == 0 || ((cut >> map) & 1) == 0;
     }
 
     void World::syncLatchedKeys(const RuleSet &rules) {
@@ -176,6 +176,53 @@ namespace parallel {
     Key packKey(const RuleSet &rules, const World &world) {
         Key key;
         const KeyLayout &layout = rules.layout;
+        // 单字关卡直接累加到一个 64 位字，避免 writeBits 的跨字检查
+        if (layout.wordCount == 1) {
+            uint64_t word = 0;
+            uint64_t visibleMask = 0;
+            const uint64_t cellMask =
+                (uint64_t{1} << layout.cellBits) - 1;
+            int offset = layout.cellBase;
+            for (int slot : rules.dynamicSlots) {
+                const bool visible = world.visible(rules, slot);
+                if (visible)
+                    visibleMask |= uint64_t{1} << static_cast<uint64_t>(slot);
+                const uint64_t value =
+                    visible ? static_cast<uint64_t>(rules.cellId(world.cell[slot]))
+                            : 0;
+                word |= (value & cellMask) << offset;
+                offset += layout.cellBits;
+            }
+            offset = layout.orientBase;
+            for (int slot : rules.playerSlots) {
+                const bool visible =
+                    ((visibleMask >> slot) & 1) != 0;
+                word |= (visible ? uint64_t{world.orient[slot]} : 0) << offset;
+                offset += 3;
+            }
+            offset = layout.latchBase;
+            for (int slot : rules.switchSlots) {
+                const bool visible = world.visible(rules, slot);
+                const uint64_t value =
+                    visible && ((world.latch >> slot) & 1) != 0 ? 1 : 0;
+                word |= value << offset;
+                ++offset;
+            }
+            offset = layout.cutBase;
+            for (size_t map = 0; map < rules.maps.size(); ++map) {
+                word |= ((world.cut >> static_cast<uint32_t>(map)) & 1)
+                        << offset;
+                ++offset;
+            }
+            offset = layout.aliveBase;
+            for (int slot : rules.dynamicSlots) {
+                word |= ((visibleMask >> slot) & 1) << offset;
+                ++offset;
+            }
+            key.words[0] = word;
+            return key;
+        }
+
         int offset = layout.cellBase;
         for (int slot : rules.dynamicSlots) {
             const bool visible = world.visible(rules, slot);
@@ -229,6 +276,54 @@ namespace parallel {
                 continue;
             alive |= uint64_t{1} << static_cast<uint64_t>(slot);
         }
+        if (layout.wordCount == 1) {
+            // 单字关卡直接读一个 64 位字，跳过 readBits 的跨字检查
+            const uint64_t word = key.words[0];
+            int offset = layout.aliveBase;
+            for (int slot : rules.dynamicSlots) {
+                if (((word >> offset) & 1) != 0)
+                    alive |= uint64_t{1} << static_cast<uint64_t>(slot);
+                ++offset;
+            }
+            world.alive = alive;
+
+            const uint64_t cellMask =
+                (uint64_t{1} << layout.cellBits) - 1;
+            offset = layout.cellBase;
+            for (int slot : rules.dynamicSlots) {
+                const int id =
+                    static_cast<int>((word >> offset) & cellMask);
+                offset += layout.cellBits;
+                if (((alive >> slot) & 1) != 0)
+                    world.cell[slot] = rules.cellAt(id);
+            }
+
+            offset = layout.orientBase;
+            for (int slot : rules.playerSlots) {
+                world.orient[slot] =
+                    static_cast<uint8_t>((word >> offset) & 7);
+                offset += 3;
+            }
+
+            world.latch = 0;
+            offset = layout.latchBase;
+            for (int slot : rules.switchSlots) {
+                if (((word >> offset) & 1) != 0)
+                    world.latch |= uint64_t{1} << static_cast<uint64_t>(slot);
+                ++offset;
+            }
+
+            world.cut = 0;
+            offset = layout.cutBase;
+            for (size_t map = 0; map < rules.maps.size(); ++map) {
+                if (((word >> offset) & 1) != 0)
+                    world.cut |= uint32_t{1} << static_cast<uint32_t>(map);
+                ++offset;
+            }
+            world.syncLatchedKeys(rules);
+            return;
+        }
+
         int offset = layout.aliveBase;
         for (int slot : rules.dynamicSlots) {
             if (readBits(key.words, offset, 1) != 0) {
@@ -345,39 +440,47 @@ namespace parallel {
             return count;
         }
 
-        int statics[kMaxEntities];
-        int staticCount = 0;
-        for (int i = rules.staticCellStart[static_cast<size_t>(cellId)];
-             i < rules.staticCellStart[static_cast<size_t>(cellId) + 1]; ++i) {
-            const int slot = rules.staticCellSlots[static_cast<size_t>(i)];
-            if (!world.visible(rules, slot))
-                continue;
-            statics[staticCount++] = slot;
-        }
-
-        int dynamics[kMaxEntities];
-        int dynamicCount = 0;
-        for (int slot : rules.dynamicSlots) {
-            if (!world.visible(rules, slot))
-                continue;
-            const Cell &position = world.cell[slot];
-            if (position.map != cell.map || position.x != cell.x ||
-                position.y != cell.y) {
-                continue;
-            }
-            dynamics[dynamicCount++] = slot;
-        }
-
-        int i = 0;
-        int j = 0;
+        const int dynamicCount = static_cast<int>(rules.dynamicSlots.size());
+        // 没有切图时静态实体全部可见，省掉逐槽 visible 检查
+        const bool noCut = world.cut == 0;
+        size_t staticIndex = static_cast<size_t>(
+            rules.staticCellStart[static_cast<size_t>(cellId)]);
+        const size_t staticEnd = static_cast<size_t>(
+            rules.staticCellStart[static_cast<size_t>(cellId) + 1]);
+        int dynamicIndex = 0;
         int count = 0;
-        while (i < staticCount || j < dynamicCount) {
+
+        while (true) {
+            while (staticIndex < staticEnd &&
+                   !noCut &&
+                   !world.visible(
+                       rules, rules.staticCellSlots[staticIndex])) {
+                ++staticIndex;
+            }
+            while (dynamicIndex < dynamicCount) {
+                const int slot =
+                    rules.dynamicSlots[static_cast<size_t>(dynamicIndex)];
+                const bool alive =
+                    noCut ? (((world.alive >> slot) & 1) != 0)
+                          : world.visible(rules, slot);
+                if (alive && world.cell[slot] == cell)
+                    break;
+                ++dynamicIndex;
+            }
+
+            const bool hasStatic = staticIndex < staticEnd;
+            const bool hasDynamic = dynamicIndex < dynamicCount;
+            if (!hasStatic && !hasDynamic)
+                break;
+
             int slot;
-            if (j >= dynamicCount ||
-                (i < staticCount && statics[i] < dynamics[j])) {
-                slot = statics[i++];
+            if (!hasDynamic ||
+                (hasStatic &&
+                 rules.staticCellSlots[staticIndex] <
+                     rules.dynamicSlots[static_cast<size_t>(dynamicIndex)])) {
+                slot = rules.staticCellSlots[staticIndex++];
             } else {
-                slot = dynamics[j++];
+                slot = rules.dynamicSlots[static_cast<size_t>(dynamicIndex++)];
             }
             if (count < capacity)
                 out[count] = slot;

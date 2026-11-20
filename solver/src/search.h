@@ -68,6 +68,14 @@ namespace parallel {
         bool heuristicSafe_ = false;
 
         const Heuristic &heuristic(bool safe);
+        /** 1 字 key 的 FNV-1a 快路径；多字回退到 hashKey */
+        uint64_t hashOf(const Key &key) const {
+            if (wordCount_ == 1) {
+                return (14695981039346656037ull ^ key.words[0]) *
+                       1099511628211ull;
+            }
+            return hashKey(key, wordCount_);
+        }
         uint32_t lookup(const Key &key) const;
         void insertKey(const Key &key, uint32_t nodeIndex);
         void rehash(size_t capacity);

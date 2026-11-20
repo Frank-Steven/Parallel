@@ -31,13 +31,16 @@ namespace parallel {
     }
 
     uint32_t Solver::lookup(const Key &key) const {
-        size_t index = static_cast<size_t>(hashKey(key, wordCount_)) & mask_;
+        size_t index = static_cast<size_t>(hashOf(key)) & mask_;
         while (true) {
             const uint32_t entry = table_[index];
             if (entry == 0)
                 return std::numeric_limits<uint32_t>::max();
             const Node &node = nodes_[entry - 1];
-            if (keyEquals(node.key, key, wordCount_))
+            const bool equal =
+                wordCount_ == 1 ? node.key.words[0] == key.words[0]
+                                : keyEquals(node.key, key, wordCount_);
+            if (equal)
                 return entry - 1;
             index = (index + 1) & mask_;
         }
@@ -47,7 +50,7 @@ namespace parallel {
         if ((tableCount_ + 1) * 10 >= table_.size() * 7) {
             rehash(table_.size() * 2);
         }
-        size_t index = static_cast<size_t>(hashKey(key, wordCount_)) & mask_;
+        size_t index = static_cast<size_t>(hashOf(key)) & mask_;
         while (table_[index] != 0)
             index = (index + 1) & mask_;
         table_[index] = nodeIndex + 1;
