@@ -60,3 +60,34 @@ TEST(solve_全部关卡可解且与golden等长) {
     }
     EXPECT_EQ(solved, names.size());
 }
+
+TEST(solve_深度上限标记limited) {
+    const RuleSet rules = loadRepoRules("levels/1-1.json");
+    SearchOptions options;
+    options.maxDepth = 1;
+    for (int mode = 0; mode < 3; ++mode) {
+        Solver solver(rules);
+        options.astar = mode != 0;
+        options.safeHeuristic = mode == 2;
+        const SearchResult result = solver.solve(options);
+        EXPECT_FALSE(result.solved);
+        EXPECT_TRUE(result.limited);
+    }
+}
+
+TEST(solve_真无解不标记limited) {
+    const RuleSet rules = parseRules(R"({
+        "maps": [{"id": "m", "tiles": ["WWWWWWW", "W..W..W", "WWWWWWW"]}],
+        "objects": [
+            {"type": "player", "id": "A", "position": {"x": 1, "y": 1}},
+            {"type": "flag", "id": "a", "position": {"x": 5, "y": 1}}
+        ],
+        "conditions": [{"type": "match", "player": "A", "flag": "a"}]
+    })");
+    Solver solver(rules);
+    SearchOptions options;
+    options.maxDepth = 40;
+    const SearchResult result = solver.solve(options);
+    EXPECT_FALSE(result.solved);
+    EXPECT_FALSE(result.limited);
+}

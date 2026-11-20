@@ -392,6 +392,8 @@ namespace parallel {
             printJsonString(run.name);
             std::cout << ",\"solved\":"
                       << (run.result.solved ? "true" : "false");
+            std::cout << ",\"limited\":"
+                      << (run.result.limited ? "true" : "false");
             std::cout << ",\"length\":" << run.result.length;
             std::cout << ",\"moves\":";
             printJsonString(run.result.moves);

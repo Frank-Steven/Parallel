@@ -121,8 +121,10 @@ namespace parallel {
                     break;
                 }
                 const uint16_t depth = nodes_[index].depth;
-                if (depth >= options.maxDepth)
+                if (depth >= options.maxDepth) {
+                    limited = true;
                     continue;
+                }
 
                 World base;
                 unpackKey(rules_, nodes_[index].key, base);
@@ -220,8 +222,10 @@ namespace parallel {
                 }
 
                 const uint16_t depth = nodes_[index].depth;
-                if (depth >= options.maxDepth)
+                if (depth >= options.maxDepth) {
+                    limited = true;
                     continue;
+                }
 
                 for (Direction direction : kOrder) {
                     if (nodes_.size() >= options.maxStates) {
@@ -312,8 +316,10 @@ namespace parallel {
                 const uint32_t index = queue.top().index;
                 queue.pop();
                 const uint16_t depth = nodes_[index].depth;
-                if (depth >= options.maxDepth)
+                if (depth >= options.maxDepth) {
+                    limited = true;
                     continue;
+                }
 
                 World base;
                 unpackKey(rules_, nodes_[index].key, base);
