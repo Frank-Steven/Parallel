@@ -45,7 +45,7 @@ export function kbd(label: string): HTMLElement {
 export abstract class Page implements Scene {
   readonly layer = document.createElement("div");
   protected readonly projected: Projected[] = [];
-  /** 键盘导航的上下文列表：Tab 在上下文之间切换（如设置页的侧栏与内容区），上下文内上下移动 */
+  /** 键盘导航的上下文列表：重置键在上下文之间切换（如设置页的侧栏与内容区），上下文内上下移动 */
   protected kbContexts: KbItem[][] = [];
   protected kbContext = 0;
   protected kbIndex: number | null = null;
@@ -331,7 +331,7 @@ export abstract class Page implements Scene {
   }
 
   /**
-   * 键盘导航：Tab 切换上下文（Shift+Tab 反向；只有一个上下文时充当上下移动）、
+   * 键盘导航：重置键切换上下文（Shift 反向；只有一个上下文时充当上下移动）、
    * 方向键按控件实际位置空间移动（区域内到头可跳往该方向上的其他区域；
    * 定义了 left/right 的项左右键是调整语义）、确认点击；返回 true = 已处理。
    * 页面忙（如设置页内容切换中）时导航整体忽略——此时 kbContexts 正要被替换，
@@ -344,7 +344,8 @@ export abstract class Page implements Scene {
     const is = (action: KeyAction): boolean => key === km[action].toLowerCase();
     const contexts = this.kbContexts;
     if (contexts.length === 0) return false;
-    if (key === "tab") {
+    // 切换上下文复用键位定义中的「重置」键（菜单里它原本无作用；关卡不经过这里）
+    if (is("reset")) {
       event.preventDefault();
       const dir = event.shiftKey ? -1 : 1;
       if (contexts.length > 1) {
@@ -387,7 +388,8 @@ export abstract class Page implements Scene {
     }
     const item = this.currentKbItem();
     if (!item) return false;
-    if (is("confirm") || event.key === "Enter") {
+    // 确认只用键位定义中的绑定键（备选键只有方向键与 Escape，见 store.ts）
+    if (is("confirm")) {
       event.preventDefault();
       item.click();
       return true;

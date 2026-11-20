@@ -127,7 +127,7 @@ export class LevelSelectPage extends Page {
 
     const km = this.settings.keymap;
     this.addHint([
-      kbd(keyName("tab")),
+      kbd(keyName(km.reset)),
       " 切换区域 · ",
       kbd(keyName(km.up)),
       kbd(keyName(km.left)),

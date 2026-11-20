@@ -97,7 +97,7 @@ export class MainMenuPage extends Page {
 
     const km = this.settings.keymap;
     this.addHint([
-      "鼠标选择 · ",
+      "点击选择 · ",
       kbd(keyName(km.up)),
       kbd(keyName(km.down)),
       " 移动 · ",
