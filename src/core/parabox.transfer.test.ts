@@ -1246,3 +1246,99 @@ describe("pending 失败后仍作为容器", () => {
     expect(positionOf(next, "B")).toEqual({ x: 2, y: 2 });
   });
 });
+
+describe("cut 帧循环", () => {
+  const R5 = ["WWWWW", "W...W", "W...W", "W...W", "WWWWW"];
+
+  it("cut 帧重复时只保留一帧，loopFrom 指向它", () => {
+    const state = load(
+      [
+        { id: "m", tiles: R5 },
+        { id: "t", tiles: R5 },
+      ],
+      [
+        { type: "switch", id: "s", map: "m", position: { x: 1, y: 1 } },
+        {
+          type: "door",
+          id: "d",
+          map: "m",
+          position: { x: 3, y: 2 },
+          signals: ["s"],
+        },
+        {
+          type: "parabox",
+          id: "p",
+          map: "m",
+          position: { x: 3, y: 2 },
+          target: "t",
+        },
+        { type: "box", id: "b", map: "t", position: { x: 1, y: 1 } },
+        { type: "player", id: "A", map: "m", position: { x: 2, y: 2 } },
+      ],
+    );
+
+    const result = state.applyMovement(Direction.East);
+
+    expect(result.states).toHaveLength(1);
+    expect(result.loopFrom).toBe(0);
+    expect(result.states[0].isMapCut("t")).toBe(true);
+    expect(result.states[0].entities.get("A")).toBeDefined();
+    expect(positionOf(result.states[0], "A")).toEqual({ x: 2, y: 2 });
+  });
+
+  it("cut 帧加开关振荡时 loopFrom 指向 cut 帧", () => {
+    const state = load(
+      [
+        { id: "m", tiles: HALL7 },
+        { id: "t", tiles: OPEN5 },
+      ],
+      [
+        {
+          type: "switch",
+          id: "s_cut",
+          map: "m",
+          position: { x: 1, y: 3 },
+        },
+        {
+          type: "door",
+          id: "d_cut",
+          map: "m",
+          position: { x: 5, y: 2 },
+          signals: ["s_cut"],
+        },
+        {
+          type: "parabox",
+          id: "p",
+          map: "m",
+          position: { x: 5, y: 2 },
+          target: "t",
+        },
+        {
+          type: "conveyor",
+          id: "cv",
+          map: "m",
+          position: { x: 1, y: 1 },
+          entrance: "west",
+          exit: "east",
+        },
+        { type: "box", id: "b", map: "m", position: { x: 1, y: 1 } },
+        { type: "switch", id: "s", map: "m", position: { x: 2, y: 1 } },
+        {
+          type: "door",
+          id: "d",
+          map: "m",
+          position: { x: 4, y: 1 },
+          signals: ["s"],
+        },
+      ],
+    );
+
+    const result = state.applyMovement(Direction.North);
+
+    expect(result.states).toHaveLength(2);
+    expect(result.loopFrom).toBe(0);
+    expect(result.states[0].isMapCut("t")).toBe(true);
+    expect(result.states[0].switchActive("s")).toBe(false);
+    expect(result.states[1].switchActive("s")).toBe(true);
+  });
+});

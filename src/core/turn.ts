@@ -923,10 +923,12 @@ function commit(
  * 激活态由钥匙位置推导，钥匙位置已经在下面的位置段中，不单独入哈希。
  *
  * 各段排序后拼接，使哈希与实体表的插入顺序无关
+ * @internal 仅供 core 内部循环检测与测试使用
  */
-function stateHash(state: GameState): string {
+export function stateHash(state: GameState): string {
   const parts: string[] = [];
   for (const entity of state.statefulEntities().values()) {
+    if (state.isMapCut(entity.mapId)) continue;
     parts.push(
       `${entity.id}@${entity.mapId}:${entity.position.x},${entity.position.y}`,
     );
@@ -987,7 +989,13 @@ export function runTurn(start: GameState, direction: Direction): TurnResult {
   while (true) {
     const settled = settleClosedDoors(state, momentums);
     state = settled.state;
-    states.push(...settled.frames);
+    for (const frame of settled.frames) {
+      const hash = stateHash(frame);
+      const loopFrom = seen.get(hash);
+      if (loopFrom !== undefined) return { states, loopFrom };
+      states.push(frame);
+      seen.set(hash, states.length - 1);
+    }
 
     const doors = state.openDoors();
 

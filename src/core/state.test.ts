@@ -17,6 +17,7 @@ import type {
   WinCondition,
 } from "./level";
 import { parseLevel } from "./level";
+import { stateHash } from "./turn";
 
 interface BaseSpec {
   id: string;
@@ -1574,5 +1575,53 @@ describe("信号系统", () => {
       Direction.East,
     );
     expect(positionOf(state, "A")).toEqual({ x: 1, y: 1 });
+  });
+});
+
+describe("stateHash", () => {
+  it("忽略被切地图上的幽灵实体", () => {
+    const state = GameState.fromLevel(
+      parseLevel({
+        maps: [
+          {
+            id: "m",
+            tiles: ["WWWWW", "W...W", "W...W", "W...W", "WWWWW"],
+          },
+          {
+            id: "t",
+            tiles: ["WWWWW", "W...W", "W...W", "W...W", "WWWWW"],
+          },
+        ],
+        objects: [
+          { type: "box", id: "b", map: "t", position: { x: 1, y: 1 } },
+        ],
+        conditions: [],
+      }),
+    );
+
+    const ghost: Entity = {
+      type: "box",
+      id: "ghost",
+      mapId: "t",
+      position: { x: 2, y: 2 },
+      orientation: { rotation: 0, mirrored: false },
+    };
+    const entities = new Map(state.statefulEntities());
+    entities.set("ghost", ghost);
+
+    const withGhost = GameState.fromParts(
+      state.rules,
+      entities,
+      new Map(),
+      new Set(["t"]),
+    );
+    const withoutGhost = GameState.fromParts(
+      state.rules,
+      new Map(state.statefulEntities()),
+      new Map(),
+      new Set(["t"]),
+    );
+
+    expect(stateHash(withGhost)).toBe(stateHash(withoutGhost));
   });
 });
