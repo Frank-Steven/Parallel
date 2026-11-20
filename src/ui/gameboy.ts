@@ -61,3 +61,13 @@ export function gameboyLayout(settings: Settings): GameboyLayout | null {
   if (!virtualButtonsActive(settings)) return null;
   return aspect() < 1 ? "portrait" : "landscape";
 }
+
+/** 横屏按键的竖直居中系数：屏幕比例越接近正方形，按键越靠竖直
+ *  中央。返回 0（≥ 2:1 的宽屏，按键收在屏幕上方 3/5 区域）到 1
+ *  （正方形，按键居中于侧带）；main.ts 下发为 CSS 变量 --gb-center。 */
+export function landscapeCenterBias(): number {
+  const a = aspect();
+  const WIDE = 2;
+  const SQUARE = 1;
+  return Math.min(1, Math.max(0, (WIDE - a) / (WIDE - SQUARE)));
+}

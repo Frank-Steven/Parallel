@@ -606,7 +606,20 @@
   bottom: 21%;
 }
 
-/* 横屏：按键组不靠屏幕外缘，整体向画面一侧内移 */
+/* 横屏：按键组不靠屏幕外缘，整体向画面一侧内移；垂直方向随屏幕
+   比例调整——宽屏（--gb-center = 0）收进屏幕上方 3/5 区域，比例越
+   接近正方形（--gb-center → 1，main.ts 按屏幕比例下发）越向竖直
+   中央靠拢（十字/圆钮 30%→50%，小键同步下移 20%） */
+.gameboy-landscape .vpad-dpad,
+.gameboy-landscape .vpad-actions {
+  top: calc(30% + var(--gb-center, 0) * 20%);
+}
+
+.gameboy-landscape .vpad-small {
+  top: calc(50% + var(--gb-center, 0) * 20%);
+  bottom: auto;
+}
+
 .gameboy-landscape .vpad-left .vpad-dpad,
 .gameboy-landscape .vpad-left .vpad-small {
   left: 64%;

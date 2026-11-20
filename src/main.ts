@@ -2,7 +2,13 @@ import { WorldRenderer } from "./renderer/world";
 import { Stage } from "./ui/stage";
 import { SceneManager } from "./ui/scene";
 import { loadLevelIndex } from "./ui/levels";
-import { GAMEBOY_FRAMING, GAMEBOY_SUSPENDED, gameboyLayout, gameboySuspended } from "./ui/gameboy";
+import {
+  GAMEBOY_FRAMING,
+  GAMEBOY_SUSPENDED,
+  gameboyLayout,
+  gameboySuspended,
+  landscapeCenterBias,
+} from "./ui/gameboy";
 import { VirtualPad } from "./ui/gamepad";
 import { SETTINGS_CHANGED, loadSettings } from "./ui/store";
 import { MainMenuPage } from "./ui/pages/main-menu";
@@ -46,6 +52,11 @@ async function main(): Promise<void> {
     container.classList.toggle("gameboy", layout !== null);
     container.classList.toggle("gameboy-portrait", layout === "portrait");
     container.classList.toggle("gameboy-landscape", layout === "landscape");
+    // 横屏按键居中系数：比例越接近正方形按键越靠屏幕中央（见 ui.css）
+    container.style.setProperty(
+      "--gb-center",
+      layout === "landscape" ? landscapeCenterBias().toFixed(3) : "0",
+    );
   };
   applyGameboy();
   window.addEventListener("resize", applyGameboy);
