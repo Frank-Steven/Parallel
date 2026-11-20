@@ -1,6 +1,7 @@
 #include "heuristic.h"
 
 #include <algorithm>
+#include <deque>
 #include <queue>
 #include <vector>
 
@@ -15,11 +16,18 @@ namespace parallel {
             return !rules.blocked(cell);
         }
 
+        /** 反向表里的一条边：前驱与穿越代价（0/1） */
+        struct Edge {
+            int from = -1;
+            uint8_t cost = 1;
+        };
+
         /** 前向边 u→v 写进 v 的反向邻接表 */
-        void addEdge(std::vector<std::vector<int>> &reverseAdj, int from, int to) {
+        void addEdge(std::vector<std::vector<Edge>> &reverseAdj, int from, int to,
+                     uint8_t cost = 1) {
             if (from < 0 || to < 0 || from == to)
                 return;
-            reverseAdj[static_cast<size_t>(to)].push_back(from);
+            reverseAdj[static_cast<size_t>(to)].push_back(Edge{from, cost});
         }
 
         void addMapEdge(std::vector<std::vector<int>> &adj, int from, int to) {
@@ -37,7 +45,7 @@ namespace parallel {
     Heuristic::Heuristic(const RuleSet &rules, Mode mode)
         : rules_(rules), mode_(mode) {
         const int totalCells = rules_.totalCells;
-        std::vector<std::vector<int>> reverseAdj(
+        std::vector<std::vector<Edge>> reverseAdj(
             static_cast<size_t>(totalCells));
 
         // 1. 相邻可行走格
@@ -144,6 +152,101 @@ namespace parallel {
                         const int spawnId = rules_.cellId(spawn);
                         for (int source : sources)
                             addEdge(reverseAdj, source, spawnId);
+                    }
+                }
+            }
+        }
+
+        if (mode_ == Mode::Safe) {
+            // 3. 容器进入：一次输入可以连进多个容器，边代价取 0 才是下界。
+            //    转移链可能直接落在容器格上，所以 home 也作为 source。
+            for (const EntityDef &def : rules_.entities) {
+                if (!(def.isParabox || def.isClone) || def.targetMap < 0)
+                    continue;
+                std::vector<int> sources;
+                sources.push_back(rules_.cellId(def.home));
+                for (Direction direction : kDirections) {
+                    const Cell neighbor = stepCell(def.home, direction);
+                    if (!walkable(rules_, neighbor))
+                        continue;
+                    sources.push_back(rules_.cellId(neighbor));
+                }
+                std::vector<int> landings;
+                for (Direction side : kDirections) {
+                    const Cell landing = rules_.centerCell(def.targetMap, side);
+                    if (!walkable(rules_, landing))
+                        continue;
+                    landings.push_back(rules_.cellId(landing));
+                }
+                for (int source : sources) {
+                    for (int landing : landings)
+                        addEdge(reverseAdj, source, landing, 0);
+                }
+            }
+
+            // 4. 容器离开：目标图边界 → 父箱外侧
+            for (int map = 0; map < rules_.declaredMapCount; ++map) {
+                const int parent = rules_.parentOfMap(map);
+                if (parent < 0)
+                    continue;
+                const EntityDef &box =
+                    rules_.entities[static_cast<size_t>(parent)];
+                const MapInfo &info = rules_.maps[static_cast<size_t>(map)];
+                for (int y = 0; y < info.height; ++y) {
+                    for (int x = 0; x < info.width; ++x) {
+                        Cell boundary{static_cast<int16_t>(map),
+                                      static_cast<int16_t>(x),
+                                      static_cast<int16_t>(y)};
+                        if (!walkable(rules_, boundary))
+                            continue;
+                        for (Direction direction : kDirections) {
+                            if (!rules_.boundaryCell(boundary, direction))
+                                continue;
+                            const Direction outer = applyOrientation(
+                                inverseOrientation(box.orientation), direction);
+                            const Cell landing = stepCell(box.home, outer);
+                            if (!walkable(rules_, landing))
+                                continue;
+                            addEdge(reverseAdj, rules_.cellId(boundary),
+                                    rules_.cellId(landing), 0);
+                        }
+                    }
+                }
+            }
+
+            // 5. 神谕：有容器时，从每张声明地图的任意格连到 spawn。
+            //    一次神谕转移消耗一次输入，所以代价为 1。
+            if (rules_.hasContainers) {
+                for (int map = 0; map < rules_.declaredMapCount; ++map) {
+                    const MapInfo &info = rules_.maps[static_cast<size_t>(map)];
+                    const int epsilon = rules_.oracleOf(map, true);
+                    const int infinity = rules_.oracleOf(map, false);
+                    if (epsilon < 0 && infinity < 0)
+                        continue;
+                    for (int y = 0; y < info.height; ++y) {
+                        for (int x = 0; x < info.width; ++x) {
+                            const Cell source{static_cast<int16_t>(map),
+                                              static_cast<int16_t>(x),
+                                              static_cast<int16_t>(y)};
+                            const int sourceId = rules_.cellId(source);
+                            if (sourceId < 0)
+                                continue;
+                            for (bool isEpsilon : {true, false}) {
+                                const int oracle =
+                                    isEpsilon ? epsilon : infinity;
+                                if (oracle < 0)
+                                    continue;
+                                for (Direction direction : kDirections) {
+                                    Cell spawn =
+                                        oracleSpawn(isEpsilon, direction);
+                                    spawn.map = static_cast<int16_t>(oracle);
+                                    if (!walkable(rules_, spawn))
+                                        continue;
+                                    addEdge(reverseAdj, sourceId,
+                                            rules_.cellId(spawn), 1);
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -276,7 +379,7 @@ namespace parallel {
             }
         }
 
-        // 8. 每个条件 flag 的反向 BFS
+        // 8. 每个条件 flag 的反向 0-1 BFS
         distances_.assign(rules_.conditions.size(), {});
         for (size_t index = 0; index < rules_.conditions.size(); ++index) {
             const RuleSet::Condition &condition = rules_.conditions[index];
@@ -287,18 +390,27 @@ namespace parallel {
             const int flagId = rules_.cellId(flag.home);
             if (flagId < 0)
                 continue;
-            std::queue<int> queue;
+            std::deque<int> queue;
             distance[static_cast<size_t>(flagId)] = 0;
-            queue.push(flagId);
+            queue.push_back(flagId);
             while (!queue.empty()) {
                 const int current = queue.front();
-                queue.pop();
-                for (int previous : reverseAdj[static_cast<size_t>(current)]) {
-                    if (distance[static_cast<size_t>(previous)] >= 0)
+                queue.pop_front();
+                const int currentDistance =
+                    distance[static_cast<size_t>(current)];
+                for (const Edge &edge : reverseAdj[static_cast<size_t>(current)]) {
+                    const int previous = edge.from;
+                    const int candidate = currentDistance + edge.cost;
+                    if (distance[static_cast<size_t>(previous)] >= 0 &&
+                        candidate >= distance[static_cast<size_t>(previous)]) {
                         continue;
-                    distance[static_cast<size_t>(previous)] =
-                        distance[static_cast<size_t>(current)] + 1;
-                    queue.push(previous);
+                    }
+                    distance[static_cast<size_t>(previous)] = candidate;
+                    if (edge.cost == 0) {
+                        queue.push_front(previous);
+                    } else {
+                        queue.push_back(previous);
+                    }
                 }
             }
         }

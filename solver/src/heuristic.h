@@ -10,8 +10,9 @@ namespace parallel {
     /**
      * A* 的静态启发式
      * @description 在关卡静态数据上建一张「单次输入可完成的移动」导航图，
-     * 对每个条件 flag 做反向 BFS；Fast 模式把传送带整链、传送门、parabox
-     * 进出与神谕都算成捷径并用 sum 合并，Safe 模式只保留可采纳的下界并用 max。
+     * 对每个条件 flag 做反向 0-1 BFS；Fast 模式把传送带整链、传送门、parabox
+     * 进出与神谕都算成 1 步捷径并用 sum 合并；Safe 模式用 max 合并，
+     * 并对容器进出使用 0 代价边（一次输入可以连穿多个容器），保证可采纳。
      */
     class Heuristic {
     public:

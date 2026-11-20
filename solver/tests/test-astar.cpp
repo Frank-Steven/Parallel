@@ -58,6 +58,19 @@ namespace {
         return names;
     }
 
+    std::vector<std::string> syntheticLevelFiles() {
+        std::vector<std::string> files;
+        const std::string dir = repoPath("solver/tests/levels");
+        if (!std::filesystem::exists(dir))
+            return files;
+        for (const auto &entry : std::filesystem::directory_iterator(dir)) {
+            if (entry.path().extension() == ".json")
+                files.push_back(entry.path().string());
+        }
+        std::sort(files.begin(), files.end());
+        return files;
+    }
+
 } // namespace
 
 TEST(astar_基准关卡) {
@@ -75,6 +88,35 @@ TEST(astar_基准关卡) {
         std::cout << "  " << std::filesystem::path(file).filename().string()
                   << ": BFS " << bfs.length << "/" << bfs.expanded
                   << "  fast " << fast.length << "/" << fast.expanded
+                  << "  safe " << safe.length << "/" << safe.expanded << "\n";
+    }
+}
+
+TEST(astar_安全启发式为下界) {
+    for (const std::string &file : astarLevelFiles()) {
+        const RuleSet rules = RuleSet::fromLevel(loadLevelFile(file));
+        const Outcome bfs = run(rules, false, false);
+        const Heuristic heuristic(rules, Heuristic::Mode::Safe);
+        const int estimate = heuristic.estimate(World::initial(rules));
+        EXPECT_TRUE(estimate <= bfs.length);
+        std::cout << "  " << std::filesystem::path(file).filename().string()
+                  << ": safe h " << estimate << " <= BFS " << bfs.length
+                  << "\n";
+    }
+}
+
+TEST(astar_合成关卡) {
+    const std::vector<std::string> files = syntheticLevelFiles();
+    EXPECT_FALSE(files.empty());
+    for (const std::string &file : files) {
+        const RuleSet rules = RuleSet::fromLevel(loadLevelFile(file));
+        const Outcome bfs = run(rules, false, false);
+        const Outcome safe = run(rules, true, true);
+        EXPECT_TRUE(bfs.solved);
+        EXPECT_TRUE(safe.solved);
+        EXPECT_EQ(safe.length, bfs.length);
+        std::cout << "  " << std::filesystem::path(file).filename().string()
+                  << ": BFS " << bfs.length << "/" << bfs.expanded
                   << "  safe " << safe.length << "/" << safe.expanded << "\n";
     }
 }

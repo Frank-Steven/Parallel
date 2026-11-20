@@ -59,7 +59,7 @@ namespace parallel {
                 << "\n"
                 << "求解：\n"
                 << "  --astar             A* 快速模式（静态捷径启发式，可能非最短解）\n"
-                << "  --astar-safe        A* 保守模式（容器关卡退回 BFS，其余可采纳）\n"
+                << "  --astar-safe        A* 保守模式（可采纳下界，解最短）\n"
                 << "  --weight W          A* 启发式权重（默认 1.0，仅快速模式）\n"
                 << "  --max-depth N       最大步数（默认 40）\n"
                 << "  --max-states N      最大状态数（默认 2000000）\n"

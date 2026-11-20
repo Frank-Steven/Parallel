@@ -110,9 +110,7 @@ namespace parallel {
         constexpr Direction kOrder[4] = {Direction::North, Direction::South,
                                          Direction::East, Direction::West};
 
-        const bool useAstar =
-            options.astar &&
-            !(options.safeHeuristic && rules_.hasContainers);
+        const bool useAstar = options.astar;
         if (!useAstar) {
             for (uint32_t index = 0; index < nodes_.size(); ++index) {
                 if (nodes_.size() >= options.maxStates) {

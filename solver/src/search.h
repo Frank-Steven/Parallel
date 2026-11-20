@@ -15,7 +15,7 @@ namespace parallel {
     struct SearchOptions {
         /** A* 加速模式；Fast 启发式可能返回非最短解 */
         bool astar = false;
-        /** 保守启发式：容器关卡退回 BFS，其余使用可采纳下界 */
+        /** 保守启发式：可采纳下界；容器/神谕用 0/1 代价边建模 */
         bool safeHeuristic = false;
         /** f = g + weight * h；仅 Fast 模式生效 */
         double weight = 1.0;
