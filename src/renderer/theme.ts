@@ -231,6 +231,27 @@ function conveyorAngle(direction: Direction, exit: Direction): number {
   return Math.atan2(Math.sin(raw), Math.cos(raw));
 }
 
+/**
+ * 转角带面：满格裁掉外弧以外的转角区——外栏（绕 C、半径至 R+0.5）与两格缘
+ * 相切，切点之外不再是皮带，露出下方地面（直带保持满格：格缘外栏外仍是皮带，
+ * 与相邻带连成一片）。
+ */
+function cornerBeltGeometry(theta: number): THREE.ShapeGeometry {
+  const ey = Math.sin(theta);
+  const cx = CONVEYOR_ARC_R * (1 + Math.cos(theta));
+  const cy = CONVEYOR_ARC_R * Math.sin(theta);
+  const ro = CONVEYOR_ARC_R + 0.5; // 外栏外缘半径（与格缘相切）
+  const shape = new THREE.Shape();
+  shape.moveTo(-0.5, cy); // 外栏与左格缘的切点
+  shape.lineTo(-0.5, 0.5 * ey);
+  shape.lineTo(0.5, 0.5 * ey);
+  shape.lineTo(0.5, -0.5 * ey);
+  shape.lineTo(cx, -0.5 * ey); // 外栏与底/顶格缘的切点
+  shape.absarc(cx, cy, ro, (-ey * Math.PI) / 2, Math.PI, ey > 0);
+  shape.closePath();
+  return new THREE.ShapeGeometry(shape, 24);
+}
+
 /** 一条护栏（形状平面内：长沿 +x、宽 0.12 的条），可绕平面法线旋转。 */
 function makeRail(length: number, offsetX: number, offsetY: number, rotate: number): THREE.Mesh {
   const mat = new THREE.MeshBasicMaterial({
@@ -254,7 +275,12 @@ export function makeConveyor(
     transparent: true,
     side: THREE.DoubleSide,
   });
-  const base = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), baseMat);
+  const corner = entrance !== opposite(exit);
+  const theta = corner ? conveyorAngle(entrance, exit) : 0;
+  const base = new THREE.Mesh(
+    corner ? cornerBeltGeometry(theta) : new THREE.PlaneGeometry(1, 1),
+    baseMat,
+  );
   base.rotation.x = -Math.PI / 2;
   base.position.y = LAYER.body;
   // 粗人字条纹指向局部 +x（整组按出口方向旋转），均布在回绕周期上
@@ -267,8 +293,6 @@ export function makeConveyor(
   chevron.lineTo(0.04, -0.12);
   chevron.closePath();
   const chevronGeo = new THREE.ShapeGeometry(chevron);
-  const corner = entrance !== opposite(exit);
-  const theta = corner ? conveyorAngle(entrance, exit) : 0;
   // 转弯中心（局部坐标）：出口轴 + 入口轴方向的角内侧点，转弯弧线绕它且与两条直道相切
   const arcCx = CONVEYOR_ARC_R * (1 + Math.cos(theta));
   const arcCy = CONVEYOR_ARC_R * Math.sin(theta);
