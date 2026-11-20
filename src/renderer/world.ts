@@ -12,19 +12,32 @@ import type { Rect } from "./geometry";
 import { MAIN_MAP_ID, localToWorld, makeMapView } from "./map-view";
 import type { MapView, TerrainSpec } from "./map-view";
 import {
+  ACCENT,
   BOX_COLOR,
   CONVEYOR_WRAP,
   CONVEYOR_CORNER_PATH,
   EYE_COLOR,
   FLAG_COLOR,
+  FLOOR_COLOR,
+  KNOB_OFF,
   LAYER,
+  PLATE_PAD,
+  PLATE_PAD_PRESS,
   PLAYER_COLORS,
   PUPIL_COLOR,
   conveyorArcPose,
   makeConveyor,
+  makeDoor,
+  makeKeyhole,
+  makeKeyMesh,
+  makeLamp,
+  makePlate,
+  makeSwitch,
   roundedRectGeometry,
+  BLADE_OFF_Z,
+  BLADE_ON_Z,
 } from "./theme";
-import type { ConveyorArc } from "./theme";
+import type { ConveyorArc, DoorRig, KeyholeRig, KeyShape, LampRig, PlateMats, SwitchMats } from "./theme";
 
 // 运动手感（Q 弹，见 docs/vision.md 角色造型）
 const TWEEN_SPEED = 20; // 位移趋近速度，越大越利落
@@ -47,6 +60,7 @@ const CONVEYOR_SPEED = 1.2; // 传送带条纹滚动速度（格/秒）
 const CONVEYOR_END_FADE = 0.16; // 皮带断头处条纹淡入淡出的宽度（格）
 
 const PLAYER_BODY_GEOMETRY = roundedRectGeometry(0.72, 0.72, 0.12);
+const FLOOR = new THREE.Color(FLOOR_COLOR);
 const EYE_GEOMETRY = new THREE.CircleGeometry(0.085, 20);
 const PUPIL_GEOMETRY = new THREE.CircleGeometry(0.04, 16);
 const SHINE_GEOMETRY = new THREE.PlaneGeometry(0.2, 0.62);
@@ -125,6 +139,27 @@ export class WorldRenderer {
   private conveyorGroups = new Map<string, THREE.Group>();
   /** 各传送带的条纹（滚动动画每帧逐根回绕推进） */
   private conveyorBelts: THREE.Mesh[] = [];
+  /** 各视框下的静态机关组（门/压力板/开关/灯/钥匙孔，随场景重建） */
+  private readonly deviceGroups = new Map<string, THREE.Group>();
+  /** 门的开合动画（openT 趋近 open ? 1 : 0） */
+  private readonly doorRigs = new Map<string, { rig: DoorRig; openT: number; open: boolean }>();
+  /** 压力板的激活动画（activeT 趋近 active ? 1 : 0） */
+  private readonly plateRigs = new Map<string, { mats: PlateMats; activeT: number; active: boolean }>();
+  /** 开关：刀闸滑动走 effects.slide，这里只记锁存态做颜色切换 */
+  private readonly switchRigs = new Map<string, { rig: SwitchMats & { group: THREE.Group }; on: boolean }>();
+  /** 灯的亮灭动画（litT 趋近 lit ? 1 : 0） */
+  private readonly lampRigs = new Map<string, { rig: LampRig; litT: number; lit: boolean }>();
+  /** 钥匙孔的填实/辉光动画（activeT 趋近 active ? 1 : 0） */
+  private readonly keyholeRigs = new Map<
+    string,
+    { rig: KeyholeRig; color: THREE.Color; activeT: number; active: boolean }
+  >();
+  /** 进行中的切割动画（碎块分离 + 粒子烟雾，见 playCut） */
+  private readonly cutAnims: {
+    t: number;
+    duration: number;
+    pieces: { obj: THREE.Object3D; mat: THREE.MeshBasicMaterial; base: number; vx: number; vy: number }[];
+  }[] = [];
   private readonly clock = new THREE.Clock();
   private readonly frameListeners = new Set<() => void>();
 
@@ -176,6 +211,12 @@ export class WorldRenderer {
     this.flagsGroups.clear();
     this.conveyorGroups.clear();
     this.conveyorBelts = [];
+    this.deviceGroups.clear();
+    this.doorRigs.clear();
+    this.plateRigs.clear();
+    this.switchRigs.clear();
+    this.lampRigs.clear();
+    this.keyholeRigs.clear();
     this.defaultMapId = terrains[0]?.mapId ?? MAIN_MAP_ID;
     for (const { mapId, group } of terrains) {
       const view = makeMapView(mapId);
@@ -391,13 +432,15 @@ export class WorldRenderer {
     this.scene.add(mesh);
   }
 
-  /** 移除不在保留列表中的箱子（角色常驻不由这里移除；黑场掩护下调用）。 */
+  /** 移除不在保留列表中的箱子/钥匙（角色常驻不由这里移除；黑场掩护下调用）。 */
   removeBoxesExcept(keep: ReadonlySet<string>): void {
     for (const [id, mesh] of this.entityMeshes) {
       if (this.playerRigs.has(id) || keep.has(id)) continue;
       this.scene.remove(mesh);
-      (mesh as THREE.Mesh).geometry?.dispose();
-      ((mesh as THREE.Mesh).material as THREE.Material | undefined)?.dispose();
+      mesh.traverse((obj) => {
+        (obj as THREE.Mesh).geometry?.dispose();
+        ((obj as THREE.Mesh).material as THREE.Material | undefined)?.dispose?.();
+      });
       this.entityMeshes.delete(id);
     }
   }
@@ -511,6 +554,152 @@ export class WorldRenderer {
         this.deviceGroup(this.flagsGroups, flag.mapId).add(arc);
       }
     }
+  }
+
+  /** 重建钥匙实体：配对形状的小图形（见 theme.keyShapeGeometry），随状态移动。
+   *  与箱子共用实体表（sync 驱动位移、removeBoxesExcept 统一清理）。 */
+  setKeys(keys: { id: string; position: Vec2; shape: KeyShape; color: number; mapId?: string }[]): void {
+    for (const key of keys) {
+      if (this.entityMeshes.has(key.id)) continue;
+      const group = makeKeyMesh(key.shape, key.color);
+      const position = this.worldPos(key.position, key.mapId);
+      group.position.set(position.x, 0, position.y);
+      group.userData.pos = { x: position.x, y: position.y };
+      this.entityMeshes.set(key.id, group);
+      this.scene.add(group);
+    }
+  }
+
+  /** 重建静态机关层（门/压力板/开关/灯/钥匙孔；位置不变、状态由 updateDevices 驱动）。 */
+  setDevices(spec: {
+    doors?: { id: string; position: Vec2; rotation?: number; mapId?: string }[];
+    plates?: { id: string; position: Vec2; mapId?: string }[];
+    switches?: { id: string; position: Vec2; mapId?: string }[];
+    lamps?: { id: string; position: Vec2; mapId?: string }[];
+    keyholes?: { id: string; position: Vec2; shape: KeyShape; color: number; mapId?: string }[];
+  }): void {
+    for (const group of this.deviceGroups.values()) disposeGroup(group);
+    this.deviceGroups.clear();
+    this.doorRigs.clear();
+    this.plateRigs.clear();
+    this.switchRigs.clear();
+    this.lampRigs.clear();
+    this.keyholeRigs.clear();
+    for (const door of spec.doors ?? []) {
+      const rig = makeDoor(door.rotation ?? 0);
+      rig.group.position.set(door.position.x, 0, door.position.y);
+      this.deviceGroup(this.deviceGroups, door.mapId).add(rig.group);
+      this.doorRigs.set(door.id, { rig, openT: 0, open: false });
+    }
+    for (const plate of spec.plates ?? []) {
+      const made = makePlate();
+      made.group.position.set(plate.position.x, 0, plate.position.y);
+      this.deviceGroup(this.deviceGroups, plate.mapId).add(made.group);
+      this.plateRigs.set(plate.id, { mats: made, activeT: 0, active: false });
+    }
+    for (const sw of spec.switches ?? []) {
+      const rig = makeSwitch(false);
+      rig.group.position.set(sw.position.x, 0, sw.position.y);
+      this.deviceGroup(this.deviceGroups, sw.mapId).add(rig.group);
+      this.switchRigs.set(sw.id, { rig, on: false });
+    }
+    for (const lamp of spec.lamps ?? []) {
+      const rig = makeLamp();
+      rig.group.position.set(lamp.position.x, 0, lamp.position.y);
+      this.deviceGroup(this.deviceGroups, lamp.mapId).add(rig.group);
+      this.lampRigs.set(lamp.id, { rig, litT: 0, lit: false });
+    }
+    for (const keyhole of spec.keyholes ?? []) {
+      const rig = makeKeyhole(keyhole.shape, keyhole.color);
+      rig.group.position.set(keyhole.position.x, 0, keyhole.position.y);
+      this.deviceGroup(this.deviceGroups, keyhole.mapId).add(rig.group);
+      this.keyholeRigs.set(keyhole.id, {
+        rig,
+        color: new THREE.Color(keyhole.color),
+        activeT: 0,
+        active: false,
+      });
+    }
+  }
+
+  /** 驱动机关的开合/激活状态；snap 时立即就位（黑场掩护下），否则平滑过渡。 */
+  updateDevices(
+    state: {
+      doorsOpen?: ReadonlySet<string>;
+      platesActive?: ReadonlySet<string>;
+      switchesActive?: ReadonlySet<string>;
+      lampsLit?: ReadonlySet<string>;
+      keyholesActive?: ReadonlySet<string>;
+    },
+    snap = false,
+  ): void {
+    for (const [id, door] of this.doorRigs) {
+      door.open = state.doorsOpen?.has(id) ?? door.open;
+      if (snap) door.openT = door.open ? 1 : 0;
+    }
+    for (const [id, plate] of this.plateRigs) {
+      plate.active = state.platesActive?.has(id) ?? plate.active;
+      if (snap) plate.activeT = plate.active ? 1 : 0;
+    }
+    for (const [id, sw] of this.switchRigs) {
+      const on = state.switchesActive?.has(id) ?? sw.on;
+      if (on !== sw.on || snap) {
+        sw.on = on;
+        sw.rig.bladeMat.color.copy(on ? ACCENT : KNOB_OFF);
+        if (snap) sw.rig.blade.position.z = on ? BLADE_ON_Z : BLADE_OFF_Z;
+        else this.effects.slide(sw.rig.blade, { z: on ? BLADE_ON_Z : BLADE_OFF_Z });
+      }
+    }
+    for (const [id, lamp] of this.lampRigs) {
+      lamp.lit = state.lampsLit?.has(id) ?? lamp.lit;
+      if (snap) lamp.litT = lamp.lit ? 1 : 0;
+    }
+    for (const [id, keyhole] of this.keyholeRigs) {
+      keyhole.active = state.keyholesActive?.has(id) ?? keyhole.active;
+      if (snap) keyhole.activeT = keyhole.active ? 1 : 0;
+    }
+  }
+
+  /** 切割视觉：物体裂成两半向两侧分离淡出，伴随一小团粒子烟雾（见 docs/vision.md）。
+   *  原实体立即隐藏（状态恢复时由界面层重新置为可见）；delay 用于连锁切割的错拍播放。 */
+  playCut(id: string, delay = 0): void {
+    const mesh = this.entityMeshes.get(id);
+    if (!mesh || !mesh.visible) return;
+    const pos = mesh.userData.pos as Vec2;
+    let color = this.playerColors.get(id) ?? BOX_COLOR;
+    if (!this.playerColors.has(id)) {
+      mesh.traverse((obj) => {
+        const mat = (obj as THREE.Mesh).material as THREE.MeshBasicMaterial | undefined;
+        if (mat?.isMeshBasicMaterial) color = mat.color.getHex();
+      });
+    }
+    mesh.visible = false;
+    const pieces: { obj: THREE.Object3D; mat: THREE.MeshBasicMaterial; base: number; vx: number; vy: number }[] = [];
+    const halfGeometry = new THREE.PlaneGeometry(0.34, 0.66);
+    for (const side of [-1, 1]) {
+      const mat = new THREE.MeshBasicMaterial({ color, transparent: true, side: THREE.DoubleSide });
+      const half = new THREE.Mesh(halfGeometry, mat);
+      half.rotation.x = -Math.PI / 2;
+      half.position.set(pos.x + side * 0.17, LAYER.player, pos.y);
+      this.scene.add(half);
+      pieces.push({ obj: half, mat, base: 1, vx: side * 1.4, vy: 0 });
+    }
+    for (let i = 0; i < 8; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0x8b93b8,
+        transparent: true,
+        side: THREE.DoubleSide,
+      });
+      const puff = new THREE.Mesh(new THREE.PlaneGeometry(0.12, 0.12), mat);
+      puff.rotation.x = -Math.PI / 2;
+      puff.rotation.z = Math.random() * Math.PI;
+      puff.position.set(pos.x, LAYER.player - 0.005, pos.y);
+      this.scene.add(puff);
+      const angle = Math.random() * Math.PI * 2;
+      const speed = 0.9 + Math.random() * 1.4;
+      pieces.push({ obj: puff, mat, base: 0.65, vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed });
+    }
+    this.cutAnims.push({ t: -delay, duration: 0.45, pieces });
   }
 
   /** 显式改变角色的注视方向（移动或挤压时），并重置闲置计时。 */
@@ -752,6 +941,55 @@ export class WorldRenderer {
       if (stripe.userData.fadeOut) alpha = Math.min(alpha, (CONVEYOR_WRAP / 2 - x) / CONVEYOR_END_FADE);
       if (stripe.userData.fadeIn) alpha = Math.min(alpha, (x + CONVEYOR_WRAP / 2) / CONVEYOR_END_FADE);
       (stripe.material as THREE.MeshBasicMaterial).opacity = Math.max(0, Math.min(1, alpha));
+    }
+
+    // 机关状态动画：开合/激活参数指数趋近目标，材质随参数插值
+    const deviceEase = 1 - Math.exp(-10 * dt);
+    for (const door of this.doorRigs.values()) {
+      door.openT += ((door.open ? 1 : 0) - door.openT) * deviceEase;
+      const [left, right] = door.rig.halves;
+      left.position.x = -0.25 - door.openT * 0.38;
+      right.position.x = 0.25 + door.openT * 0.38;
+      const opacity = 1 - door.openT * 0.85;
+      door.rig.mats[0].opacity = opacity;
+      door.rig.mats[1].opacity = opacity;
+      door.rig.seamMat.opacity = 1 - door.openT;
+    }
+    for (const plate of this.plateRigs.values()) {
+      plate.activeT += ((plate.active ? 1 : 0) - plate.activeT) * deviceEase;
+      plate.mats.padMat.color.copy(PLATE_PAD).lerp(PLATE_PAD_PRESS, plate.activeT);
+    }
+    for (const lamp of this.lampRigs.values()) {
+      lamp.litT += ((lamp.lit ? 1 : 0) - lamp.litT) * deviceEase;
+      lamp.rig.coreMat.color.copy(KNOB_OFF).lerp(ACCENT, lamp.litT);
+      lamp.rig.glowMat.opacity = lamp.litT * 0.4;
+    }
+    for (const keyhole of this.keyholeRigs.values()) {
+      keyhole.activeT += ((keyhole.active ? 1 : 0) - keyhole.activeT) * deviceEase;
+      keyhole.rig.fillMat.color.copy(FLOOR).lerp(keyhole.color, keyhole.activeT);
+      keyhole.rig.glowMat.opacity = keyhole.activeT * 0.35;
+    }
+
+    // 切割动画：碎块分离加速淡出，烟雾四散
+    for (let i = this.cutAnims.length - 1; i >= 0; i--) {
+      const anim = this.cutAnims[i];
+      anim.t += dt;
+      if (anim.t < 0) continue;
+      const p = Math.min(anim.t / anim.duration, 1);
+      const fade = 1 - p * p; // 加速淡出
+      for (const piece of anim.pieces) {
+        piece.obj.position.x += piece.vx * dt;
+        piece.obj.position.z += piece.vy * dt;
+        piece.mat.opacity = piece.base * fade;
+      }
+      if (p >= 1) {
+        for (const piece of anim.pieces) {
+          piece.obj.removeFromParent();
+          (piece.obj as THREE.Mesh).geometry?.dispose();
+          piece.mat.dispose();
+        }
+        this.cutAnims.splice(i, 1);
+      }
     }
 
     this.rig.render(this.renderer, this.scene, w, h);

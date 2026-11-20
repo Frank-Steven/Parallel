@@ -27,7 +27,7 @@ function resolveSignals(
 }
 
 /** 当前处于「激活」的信号源：压力板看占用，开关看锁存态，钥匙孔看配对钥匙位置 */
-function activeSignals(state: GameState): Set<string> {
+export function activeSignalSources(state: GameState): Set<string> {
   const active = new Set<string>();
   for (const entity of state.rules.staticEntities.values()) {
     if (state.isMapCut(entity.mapId)) continue;
@@ -54,7 +54,7 @@ function activeSignals(state: GameState): Set<string> {
  * 没有绑定信号的门视为常开；绑定信号的门按或/且模式判定。
  */
 export function openDoors(state: GameState): ReadonlySet<string> {
-  const active = activeSignals(state);
+  const active = activeSignalSources(state);
   const open = new Set<string>();
   for (const entity of state.rules.staticEntities.values()) {
     if (state.isMapCut(entity.mapId)) continue;
@@ -67,6 +67,23 @@ export function openDoors(state: GameState): ReadonlySet<string> {
     }
   }
   return open;
+}
+
+/** 按当前本源推导「现在亮着」的灯（与门同为关联状态；未绑定信号的灯视为常亮） */
+export function litLamps(state: GameState): ReadonlySet<string> {
+  const active = activeSignalSources(state);
+  const lit = new Set<string>();
+  for (const entity of state.rules.staticEntities.values()) {
+    if (state.isMapCut(entity.mapId)) continue;
+    if (entity.type !== "lamp") continue;
+    if (
+      entity.signals.length === 0 ||
+      resolveSignals(entity.signals, entity.signalMode, active)
+    ) {
+      lit.add(entity.id);
+    }
+  }
+  return lit;
 }
 
 /**

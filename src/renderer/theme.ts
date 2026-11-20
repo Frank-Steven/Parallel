@@ -426,6 +426,178 @@ export function makeSwitch(on: boolean): SwitchMats & { group: THREE.Group } {
   return { frameMat, baseMat, blade, bladeMat, group };
 }
 
+/** 钥匙/钥匙孔的配对形状：形状即配对标识，按关卡中钥匙的声明顺序分配（见 docs/vision.md） */
+export type KeyShape = "circle" | "triangle" | "square" | "star" | "diamond";
+export const KEY_SHAPES: KeyShape[] = ["circle", "triangle", "square", "star", "diamond"];
+
+/** 钥匙配色：与角色/箱子用色错开的点缀色，按声明顺序取 */
+export const KEY_COLORS = [0xff5d8f, 0x4cc9f0, 0xc77dff, 0x80ed99, 0xff9f1c];
+
+/** 配对形状的几何体（size 为外接圆半径；星形/菱形等以中心为原点）。 */
+export function keyShapeGeometry(shape: KeyShape, size: number): THREE.ShapeGeometry {
+  const path = new THREE.Shape();
+  switch (shape) {
+    case "circle":
+      path.absarc(0, 0, size, 0, Math.PI * 2, false);
+      break;
+    case "triangle":
+      for (let i = 0; i < 3; i++) {
+        const angle = -Math.PI / 2 + (i * Math.PI * 2) / 3;
+        const x = Math.cos(angle) * size;
+        const y = Math.sin(angle) * size;
+        if (i === 0) path.moveTo(x, y);
+        else path.lineTo(x, y);
+      }
+      path.closePath();
+      break;
+    case "square":
+      path.moveTo(-size * 0.8, -size * 0.8);
+      path.lineTo(size * 0.8, -size * 0.8);
+      path.lineTo(size * 0.8, size * 0.8);
+      path.lineTo(-size * 0.8, size * 0.8);
+      path.closePath();
+      break;
+    case "star":
+      for (let i = 0; i < 10; i++) {
+        const radius = i % 2 === 0 ? size : size * 0.45;
+        const angle = -Math.PI / 2 + (i * Math.PI) / 5;
+        const x = Math.cos(angle) * radius;
+        const y = Math.sin(angle) * radius;
+        if (i === 0) path.moveTo(x, y);
+        else path.lineTo(x, y);
+      }
+      path.closePath();
+      break;
+    case "diamond":
+      path.moveTo(0, -size);
+      path.lineTo(size * 0.7, 0);
+      path.lineTo(0, size);
+      path.lineTo(-size * 0.7, 0);
+      path.closePath();
+      break;
+  }
+  return new THREE.ShapeGeometry(path);
+}
+
+function flatMesh(
+  geometry: THREE.BufferGeometry,
+  color: THREE.ColorRepresentation,
+  layer: number,
+  opacity = 1,
+): THREE.Mesh {
+  const mat = new THREE.MeshBasicMaterial({
+    color,
+    transparent: true,
+    opacity,
+    side: THREE.DoubleSide,
+  });
+  const mesh = new THREE.Mesh(geometry, mat);
+  mesh.rotation.x = -Math.PI / 2;
+  mesh.position.y = layer;
+  return mesh;
+}
+
+/** 钥匙：浮在格内的同形实心小图形，带本色微光光晕。 */
+export function makeKeyMesh(shape: KeyShape, color: number): THREE.Group {
+  const group = new THREE.Group();
+  const halo = flatMesh(keyShapeGeometry(shape, 0.3), color, LAYER.device - 0.002, 0.22);
+  const body = flatMesh(keyShapeGeometry(shape, 0.21), color, LAYER.device);
+  group.add(halo, body);
+  return group;
+}
+
+/** 钥匙孔：同形凹槽描边（暗淡），配对钥匙推入后图形填实并发出同色辉光。 */
+export interface KeyholeRig {
+  group: THREE.Group;
+  /** 凹槽描边（外圈形状，暗淡） */
+  grooveMat: THREE.MeshBasicMaterial;
+  /** 填实层（默认地面色=凹槽；激活时变为钥匙本色） */
+  fillMat: THREE.MeshBasicMaterial;
+  /** 辉光层（激活时淡入） */
+  glowMat: THREE.MeshBasicMaterial;
+}
+
+export function makeKeyhole(shape: KeyShape, color: number): KeyholeRig {
+  const dim = new THREE.Color(color).lerp(BLOCK_BG, 0.55);
+  const groove = flatMesh(keyShapeGeometry(shape, 0.3), dim, LAYER.body);
+  const fill = flatMesh(keyShapeGeometry(shape, 0.2), FLOOR_COLOR, LAYER.body + 0.002);
+  const glow = flatMesh(keyShapeGeometry(shape, 0.38), color, LAYER.body - 0.002, 0);
+  const group = new THREE.Group();
+  group.add(glow, groove, fill);
+  return {
+    group,
+    grooveMat: groove.material as THREE.MeshBasicMaterial,
+    fillMat: fill.material as THREE.MeshBasicMaterial,
+    glowMat: glow.material as THREE.MeshBasicMaterial,
+  };
+}
+
+/** 门：两片门闸，关闭时合拢封住格子（与墙无别），打开时向两侧收回淡出。
+ *  沿门体方向剖开——rotation 为偶数时门闸沿 x 对开，奇数时整组旋转 90°。 */
+export interface DoorRig {
+  group: THREE.Group;
+  halves: [THREE.Mesh, THREE.Mesh];
+  mats: [THREE.MeshBasicMaterial, THREE.MeshBasicMaterial];
+  /** 中缝（关闭时的一道强调色亮缝，打开时随门闸淡出） */
+  seamMat: THREE.MeshBasicMaterial;
+}
+
+export function makeDoor(rotation: number): DoorRig {
+  const halfGeometry = new THREE.PlaneGeometry(0.48, 0.94);
+  const halves: THREE.Mesh[] = [];
+  const mats: THREE.MeshBasicMaterial[] = [];
+  for (const side of [-1, 1]) {
+    const mat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(WALL_COLOR).lerp(new THREE.Color(FLOOR_COLOR), 0.15),
+      transparent: true,
+      side: THREE.DoubleSide,
+    });
+    const half = new THREE.Mesh(halfGeometry, mat);
+    half.rotation.x = -Math.PI / 2;
+    half.position.set(side * 0.25, LAYER.device, 0);
+    halves.push(half);
+    mats.push(mat);
+  }
+  // 中缝：关闭时的一道强调色亮缝，门是「装置」而非墙的识别点
+  const seam = flatMesh(new THREE.PlaneGeometry(0.05, 0.7), RING_DIM.clone(), LAYER.device + 0.002);
+  const group = new THREE.Group();
+  group.add(halves[0], halves[1], seam);
+  if (rotation % 2 === 1) group.rotation.y = Math.PI / 2;
+  return {
+    group,
+    halves: [halves[0], halves[1]],
+    mats: [mats[0], mats[1]],
+    seamMat: seam.material as THREE.MeshBasicMaterial,
+  };
+}
+
+/** 灯：底座 + 发光芯 + 辉光；亮灭主要靠光表达（见 docs/vision.md）。 */
+export interface LampRig {
+  group: THREE.Group;
+  coreMat: THREE.MeshBasicMaterial;
+  glowMat: THREE.MeshBasicMaterial;
+}
+
+export function makeLamp(): LampRig {
+  const base = flatMesh(roundedRectGeometry(0.86, 0.86, 0.14), BLOCK_BORDER.clone(), LAYER.border);
+  const body = flatMesh(roundedRectGeometry(0.7, 0.7, 0.1), BLOCK_BG.clone(), LAYER.body);
+  const core = flatMesh(new THREE.CircleGeometry(0.16, 20), KNOB_OFF.clone(), LAYER.device);
+  const glowMat = new THREE.MeshBasicMaterial({
+    color: ACCENT.clone(),
+    transparent: true,
+    opacity: 0,
+    side: THREE.DoubleSide,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const glow = new THREE.Mesh(new THREE.CircleGeometry(0.42, 24), glowMat);
+  glow.rotation.x = -Math.PI / 2;
+  glow.position.y = LAYER.device - 0.002;
+  const group = new THREE.Group();
+  group.add(glow, base, body, core);
+  return { group, coreMat: core.material as THREE.MeshBasicMaterial, glowMat };
+}
+
 /**
  * 岛屿地形：按字符画搭建地板 + 实心格，一个分组。所有场景的地形都这样
  * 搭建；字符画中 solid 里的字符为实心（默认 "#"/"W"，页面与关卡同一规则）。

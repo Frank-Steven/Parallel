@@ -4,10 +4,12 @@ import type { Vec2 } from "../../core/direction";
 import type { LevelData } from "../../core/level";
 import { GameState, normalizeOrientation } from "../../core/state";
 import { isConveyor } from "../../core/entity";
+import { activeSignalSources, litLamps, openDoors } from "../../core/signals";
 import { boundsOfTiles, solidCellsOfTiles } from "../tiles";
 import type { Rect } from "../../renderer/geometry";
 import type { TerrainSpec } from "../../renderer/map-view";
-import { makeTerrain, PLAYER_COLORS } from "../../renderer/theme";
+import { KEY_COLORS, KEY_SHAPES, makeTerrain, PLAYER_COLORS } from "../../renderer/theme";
+import type { KeyShape } from "../../renderer/theme";
 import type { CharacterSpec } from "../character";
 import { Page, kbd } from "../page";
 import type { SceneManager } from "../scene";
@@ -186,9 +188,94 @@ export class LevelPage extends Page {
           .map((c) => boxColors.get(c.player) ?? stage.charColor(c.player)),
       })),
     );
+    // 钥匙/钥匙孔：形状即配对标识，按钥匙声明顺序分配形状与配色（docs/vision.md）
+    const keyStyles = this.keyStyles();
+    stage.world.setKeys(
+      entities
+        .filter((e) => e.type === "key")
+        .map((e) => ({
+          id: e.id,
+          position: e.position,
+          mapId: e.mapId,
+          shape: keyStyles.get(e.id)!.shape,
+          color: keyStyles.get(e.id)!.color,
+        })),
+    );
+    stage.world.setDevices({
+      doors: entities
+        .filter((e) => e.type === "door")
+        .map((e) => ({ id: e.id, position: e.position, rotation: e.orientation.rotation, mapId: e.mapId })),
+      plates: entities
+        .filter((e) => e.type === "plate")
+        .map((e) => ({ id: e.id, position: e.position, mapId: e.mapId })),
+      switches: entities
+        .filter((e) => e.type === "switch")
+        .map((e) => ({ id: e.id, position: e.position, mapId: e.mapId })),
+      lamps: entities
+        .filter((e) => e.type === "lamp")
+        .map((e) => ({ id: e.id, position: e.position, mapId: e.mapId })),
+      keyholes: entities
+        .filter((e) => e.type === "keyhole")
+        .map((e) => ({
+          id: e.id,
+          position: e.position,
+          mapId: e.mapId,
+          shape: keyStyles.get(e.key)!.shape,
+          color: keyStyles.get(e.key)!.color,
+        })),
+    });
+    // 机关开合/激活与实体可见性在黑场掩护下立即就位
+    this.applyDeviceState(this.state, true);
     // HUD 随揭示就位（黑场掩护下淡入，不等角色进场走完——否则揭示后长时间没有关卡名）
     this.renderConds(stage, boxColors);
     this.hud.style.opacity = "1";
+  }
+
+  /** 各钥匙的配对形状与配色：按关卡中钥匙的声明顺序从形状表/配色表取。 */
+  private keyStyles(): Map<string, { shape: KeyShape; color: number }> {
+    const styles = new Map<string, { shape: KeyShape; color: number }>();
+    for (const object of this.level.objects) {
+      if (object.type !== "key") continue;
+      const index = styles.size;
+      styles.set(object.id, {
+        shape: KEY_SHAPES[index % KEY_SHAPES.length],
+        color: KEY_COLORS[index % KEY_COLORS.length],
+      });
+    }
+    return styles;
+  }
+
+  /** 机关的开合/激活状态 + 实体可见性（被切/被吃掉的隐藏，状态恢复时重新可见）。 */
+  private applyDeviceState(state: GameState, snap = false): void {
+    const sources = activeSignalSources(state);
+    const statics = [...state.rules.staticEntities.values()];
+    this.stage.world.updateDevices(
+      {
+        doorsOpen: openDoors(state),
+        platesActive: new Set(statics.filter((e) => e.type === "plate" && sources.has(e.id)).map((e) => e.id)),
+        switchesActive: new Set(statics.filter((e) => e.type === "switch" && state.switchActive(e.id)).map((e) => e.id)),
+        lampsLit: litLamps(state),
+        keyholesActive: new Set(
+          statics.filter((e) => e.type === "keyhole" && state.keyholeActive(e.id)).map((e) => e.id),
+        ),
+      },
+      snap,
+    );
+    for (const object of this.level.objects) {
+      if (object.type !== "player" && object.type !== "box" && object.type !== "key") continue;
+      this.stage.world.setEntityVisible(
+        object.id,
+        state.entities.has(object.id) && !state.isKeyLatched(object.id),
+      );
+    }
+  }
+
+  /** 对比相邻两帧状态，消失的实体播放切割裂解（连锁切割按顺序错拍）。 */
+  private playCuts(before: GameState, after: GameState): void {
+    let order = 0;
+    for (const id of before.entities.keys()) {
+      if (!after.entities.has(id)) this.stage.world.playCut(id, order++ * 0.06);
+    }
   }
 
   /** 通关条件图标：绑定实体的小图形（角色=带眼睛的圆角方块、箱子=方块）→ 同色目标圆环。 */
@@ -237,6 +324,10 @@ export class LevelPage extends Page {
   onDepart(): void {
     this.hud.style.opacity = "0";
     document.getElementById("overlay")!.classList.remove("show");
+    // 被切角色的网格只是隐藏（舞台角色常驻），离开时恢复可见，不影响后续场景
+    for (const object of this.level.objects) {
+      if (object.type === "player") this.stage.world.setEntityVisible(object.id, true);
+    }
   }
 
   private playerPositions(): Map<string, Vec2> {
@@ -314,9 +405,11 @@ export class LevelPage extends Page {
     this.playing = true;
     states.forEach((state, index) => {
       this.later(() => {
+        this.playCuts(index === 0 ? previous : states[index - 1], state);
         this.state = state;
         this.stage.world.sync(state);
         this.stage.syncCharPositions(this.playerPositions());
+        this.applyDeviceState(state);
         this.updateConds();
         if (index === states.length - 1) {
           this.playing = false;
@@ -370,6 +463,7 @@ export class LevelPage extends Page {
     document.getElementById("overlay")!.classList.remove("show");
     this.stage.world.sync(this.state);
     this.stage.syncCharPositions(this.playerPositions());
+    this.applyDeviceState(this.state);
     this.updateConds();
   }
 
@@ -383,6 +477,7 @@ export class LevelPage extends Page {
     document.getElementById("overlay")!.classList.remove("show");
     this.stage.world.sync(this.state);
     this.stage.syncCharPositions(this.playerPositions());
+    this.applyDeviceState(this.state);
     this.updateConds();
   }
 
