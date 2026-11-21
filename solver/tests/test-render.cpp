@@ -144,6 +144,18 @@ TEST(render_宽格箱子钥匙) {
     EXPECT_TRUE(has(text, "  k  "));
 }
 
+TEST(render_宽格条件主体箱子颜色) {
+    const RuleSet rules = RuleSet::fromLevel(
+        loadLevelFile(repoPath("levels/4-7.json")));
+    RenderOptions options;
+    options.cellWidth = 5;
+    options.cellHeight = 3;
+    options.color = true;
+    const std::string text =
+        renderWorld(rules, World::initial(rules), options);
+    EXPECT_TRUE(has(text, "\x1b[31m|///|\x1b[0m"));
+}
+
 TEST(render_宽格压力板) {
     const RuleSet rules = parseRules(R"({
         "maps": [{"id": "m", "tiles": ["WWWWW", "W...W", "WWWWW"]}],

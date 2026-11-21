@@ -97,6 +97,7 @@ namespace parallel {
                           char glyph, std::string_view color) {
             const EntityDef &def = rules.entities[static_cast<size_t>(slot)];
             CellArt art;
+            art.rowColors = {color, color, color};
             const auto solidBlock = [&](const std::string &top,
                                         const std::string &middle,
                                         const std::string &bottom) {
