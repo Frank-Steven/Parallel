@@ -1,7 +1,8 @@
+#include "engine/turn.h"
 #include "harness.h"
 #include "test-util.h"
-#include "engine/turn.h"
 
+#include <cstdlib>
 #include <filesystem>
 #include <iostream>
 #include <stdexcept>
@@ -47,6 +48,10 @@ TEST(trace_逐节点对拍) {
         }
     }
     if (files.empty()) {
+        if (std::getenv("SOLVER_REQUIRE_TRACE") != nullptr) {
+            throw std::runtime_error(
+                "未生成 golden trace；请先运行 solver-trace.test.ts");
+        }
         std::cout << "  [跳过] 未生成 golden trace，生成命令：\n"
                   << "    SOLVER_TRACE=1 SOLVER_TRACE_SOLVE=1 "
                      "SOLVER_TRACE_DEPTH=7 yarn test "
