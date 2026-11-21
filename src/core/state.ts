@@ -53,7 +53,11 @@ function computeLatchedKeys(
 export interface MovementResult {
   /** 每轮循环后的帧，不含起始帧 */
   states: GameState[];
-  /** 环在 `states` 里的起点；没有循环时为 `undefined` */
+  /**
+   * 环在 `states` 里的起点；没有循环时为 `undefined`
+   * @description 单帧自环（`loopFrom === states.length - 1`）表示装置把物体顶住，
+   * 是否算无限循环由消费方判断
+   */
   loopFrom: number | undefined;
 }
 
@@ -290,7 +294,7 @@ export class GameState {
    * @param direction - 玩家输入方向
    * @returns `states`：每轮循环后的帧，不含起始帧，也不含「回到旧状态」的那一帧；
    * `loopFrom`：出现循环时，环在 `states` 里的起始下标（`states[loopFrom..]` 首尾相接），
-   * 没有循环则为 `undefined`。
+   * 没有循环则为 `undefined`；单帧自环同样返回下标，由消费方判断是否为无限循环。
    */
   applyMovement(direction: Direction): MovementResult {
     return runTurn(this, direction);

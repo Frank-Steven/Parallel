@@ -107,3 +107,39 @@ TEST(session_完整通关) {
     EXPECT_TRUE(session.solved());
     EXPECT_EQ(session.steps(), 6);
 }
+
+TEST(session_真循环可撤销) {
+    const RuleSet rules = parseRules(R"({
+        "maps": [{"id": "m",
+                  "tiles": ["WWWWWWWWW", "W.......W", "W.......W",
+                            "W.......W", "WWWWWWWWW"]}],
+        "objects": [
+            {"type": "conveyor", "id": "c0", "position": {"x": 1, "y": 1},
+             "entrance": "west", "exit": "east"},
+            {"type": "conveyor", "id": "c1", "position": {"x": 2, "y": 1},
+             "entrance": "west", "exit": "east"},
+            {"type": "conveyor", "id": "a", "position": {"x": 3, "y": 1},
+             "entrance": "west", "exit": "east"},
+            {"type": "conveyor", "id": "b", "position": {"x": 4, "y": 1},
+             "entrance": "west", "exit": "south"},
+            {"type": "conveyor", "id": "c", "position": {"x": 4, "y": 2},
+             "entrance": "north", "exit": "west"},
+            {"type": "conveyor", "id": "d", "position": {"x": 3, "y": 2},
+             "entrance": "east", "exit": "north"},
+            {"type": "box", "id": "x", "position": {"x": 1, "y": 1}}
+        ],
+        "conditions": []
+    })");
+    GameSession session(rules);
+    const std::string initial = debugStateHash(rules, session.world());
+
+    const TurnResult turn = session.apply(Direction::North);
+
+    EXPECT_EQ(turn.frames, 5);
+    EXPECT_EQ(turn.loopFrom, 1);
+    EXPECT_EQ(turn.frames - turn.loopFrom, 4);
+    EXPECT_EQ(session.steps(), 1);
+    EXPECT_TRUE(session.undo());
+    EXPECT_EQ(session.steps(), 0);
+    EXPECT_EQ(debugStateHash(rules, session.world()), initial);
+}

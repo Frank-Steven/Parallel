@@ -15,7 +15,7 @@ namespace parallel {
     struct TurnResult {
         /** 每轮循环后的帧数（不含起始帧，也不含回到旧状态的那一帧） */
         int frames = 0;
-        /** 出现循环时，环在帧序列里的起点；没有循环为 -1 */
+        /** 出现循环时，环在帧序列里的起点；没有循环为 -1；单帧自环时为 frames - 1 */
         int loopFrom = -1;
     };
 

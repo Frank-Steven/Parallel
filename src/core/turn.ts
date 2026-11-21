@@ -975,7 +975,8 @@ function settleClosedDoors(
  *
  * @returns `states`：每轮循环后的帧，不含起始帧，也不含「回到旧状态」的那一帧；
  * `loopFrom`：出现循环时，环在 `states` 里的起始下标（`states[loopFrom..]` 首尾相接），
- * 没有循环则为 `undefined`。
+ * 没有循环则为 `undefined`；单帧自环（`loopFrom === states.length - 1`）表示装置顶住物体，
+ * 是否算无限循环由消费方判断。
  * @internal 仅供 `GameState.applyMovement` 使用
  */
 export function runTurn(start: GameState, direction: Direction): MovementResult {

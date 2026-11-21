@@ -1045,9 +1045,16 @@ namespace parallel {
                 invalidate();
                 for (Direction direction : moves) {
                     const TurnResult turn = session.apply(direction);
-                    const std::string header =
+                    std::string header =
                         "第 " + std::to_string(session.steps()) + " 步: " +
                         encodeMove(direction, options.notation);
+                    const int cycleLength =
+                        turn.loopFrom >= 0 ? turn.frames - turn.loopFrom : 0;
+                    if (cycleLength >= 2) {
+                        header += "（进入无限循环：环长 ";
+                        header += std::to_string(cycleLength);
+                        header += "，:u 可撤销）";
+                    }
                     if (turn.frames == 0) {
                         std::cout << header << "（无移动）\n";
                         continue;
