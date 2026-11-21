@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { Direction } from "./direction";
 import { parseLevel } from "./level";
+import type { WinCondition } from "./level";
 import { GameState } from "./state";
 
 const OPEN5 = ["WWWWW", "W...W", "W...W", "W...W", "WWWWW"];
@@ -261,5 +262,180 @@ describe("通关条件判定", () => {
     const result = ring.applyMovement(Direction.North);
     const next = result.states.at(-1)!;
     expect(next.isSolved(result)).toBe(true);
+  });
+});
+
+
+describe("通关条件边界", () => {
+  it("缺少字段的加载期失败", () => {
+    const object = { type: "player", id: "A", position: { x: 1, y: 1 } };
+    expect(() =>
+      parse([object], [{ type: "enter-oracle", player: "A", source: "m" }]),
+    ).toThrow();
+    expect(() =>
+      parse([object], [{ type: "enter-oracle", player: "A", kind: "epsilon" }]),
+    ).toThrow();
+    expect(() =>
+      parse([object], [{ type: "enter-oracle", source: "m", kind: "epsilon" }]),
+    ).toThrow();
+    expect(() => parse([object], [{ type: "map-cut", map: "" }])).toThrow();
+    expect(() => parse([object], [{ type: "self-contain" }])).toThrow();
+    expect(() => parse([object], [{ type: "entity-cut" }])).toThrow();
+  });
+
+  it("enter-oracle 的 infinity 与被切的实体", () => {
+    const onInfinity = state(
+      [
+        {
+          type: "player",
+          id: "A",
+          map: "oracle:m:infinity",
+          position: { x: 1, y: 1 },
+        },
+      ],
+      [{ type: "enter-oracle", player: "A", source: "m", kind: "infinity" }],
+    );
+    expect(onInfinity.isSolved()).toBe(true);
+
+    const cutState = state(
+      [
+        {
+          type: "player",
+          id: "A",
+          map: "oracle:m:epsilon",
+          position: { x: 1, y: 1 },
+        },
+        { type: "switch", id: "s", position: { x: 3, y: 1 } },
+        {
+          type: "door",
+          id: "d",
+          map: "oracle:m:epsilon",
+          position: { x: 1, y: 1 },
+          signals: ["s"],
+        },
+      ],
+      [{ type: "enter-oracle", player: "A", source: "m", kind: "epsilon" }],
+    );
+    expect(cutState.isSolved()).toBe(true);
+    const result = cutState.applyMovement(Direction.East);
+    const cut = result.states.at(-1) ?? cutState;
+    expect(cut.isSolved()).toBe(false);
+  });
+
+  it("lamps 支持只写 off，且被切的灯不满足任何状态", () => {
+    const maps = [
+      { id: "m", tiles: ["WWWWW", "W...W", "W...W", "W...W", "WWWWW"] },
+      { id: "t", tiles: ["WWWWW", "W...W", "WWWWW"] },
+    ];
+    const objects = [
+      { type: "switch", id: "s", map: "m", position: { x: 1, y: 1 } },
+      {
+        type: "lamp",
+        id: "l",
+        map: "t",
+        position: { x: 1, y: 1 },
+        signals: ["s"],
+      },
+      { type: "door", id: "d", map: "m", position: { x: 3, y: 2 }, signals: ["s"] },
+      { type: "parabox", id: "p", map: "m", position: { x: 3, y: 2 }, target: "t" },
+      { type: "player", id: "A", map: "m", position: { x: 2, y: 2 } },
+    ];
+    const off: WinCondition = { type: "lamps", on: [], off: ["l"] };
+    const on: WinCondition = { type: "lamps", on: ["l"], off: [] };
+    const base = state(objects, [off], maps);
+    expect(base.isConditionMet(off)).toBe(true);
+    expect(base.isConditionMet(on)).toBe(false);
+
+    const result = base.applyMovement(Direction.East);
+    const cut = result.states.at(-1) ?? base;
+    expect(cut.isConditionMet(off)).toBe(false);
+    expect(cut.isConditionMet(on)).toBe(false);
+  });
+
+  it("lamps 多灯与未列出的灯", () => {
+    const objects = [
+      { type: "lamp", id: "l1", position: { x: 1, y: 1 }, signals: ["plate"] },
+      { type: "plate", id: "plate", position: { x: 2, y: 1 } },
+      { type: "box", id: "b", position: { x: 2, y: 1 } },
+      { type: "lamp", id: "l2", position: { x: 3, y: 1 }, signals: ["s"] },
+      { type: "switch", id: "s", position: { x: 4, y: 1 } },
+      { type: "lamp", id: "free", position: { x: 1, y: 2 }, signals: ["plate"] },
+    ];
+    const condition: WinCondition = {
+      type: "lamps",
+      on: ["l1"],
+      off: ["l2"],
+    };
+    expect(state(objects, [condition]).isConditionMet(condition)).toBe(true);
+  });
+
+  it("loop 识别 loopFrom > 0 与无移动回合", () => {
+    const maps = [
+      {
+        id: "m",
+        tiles: ["WWWWWWWWW", "W.......W", "W.......W", "W.......W", "WWWWWWWWW"],
+      },
+    ];
+    const objects = [
+      { type: "conveyor", id: "c0", position: { x: 1, y: 1 }, entrance: "west", exit: "east" },
+      { type: "conveyor", id: "c1", position: { x: 2, y: 1 }, entrance: "west", exit: "east" },
+      { type: "conveyor", id: "a", position: { x: 3, y: 1 }, entrance: "west", exit: "east" },
+      { type: "conveyor", id: "b", position: { x: 4, y: 1 }, entrance: "west", exit: "south" },
+      { type: "conveyor", id: "c", position: { x: 4, y: 2 }, entrance: "north", exit: "west" },
+      { type: "conveyor", id: "d", position: { x: 3, y: 2 }, entrance: "east", exit: "north" },
+      { type: "box", id: "x", position: { x: 1, y: 1 } },
+    ];
+    const ring = state(objects, [{ type: "loop" }], maps);
+    const result = ring.applyMovement(Direction.North);
+    expect(result.loopFrom).toBe(1);
+    expect(result.states.length - result.loopFrom!).toBe(4);
+    const next = result.states.at(-1)!;
+    expect(next.isSolved(result)).toBe(true);
+
+    const still = state(
+      [{ type: "box", id: "b", position: { x: 1, y: 1 } }],
+      [{ type: "loop" }],
+    );
+    const noMove = still.applyMovement(Direction.East);
+    expect(noMove.states).toHaveLength(0);
+    expect(noMove.loopFrom).toBeUndefined();
+    expect(still.isSolved(noMove)).toBe(false);
+  });
+
+  it("cut 帧的固定点不算真循环", () => {
+    const maps = [
+      { id: "m", tiles: ["WWWWW", "W...W", "W...W", "W...W", "WWWWW"] },
+      { id: "t", tiles: ["WWWWW", "W...W", "WWWWW"] },
+    ];
+    const objects = [
+      { type: "switch", id: "s", map: "m", position: { x: 1, y: 1 } },
+      { type: "door", id: "d", map: "m", position: { x: 3, y: 2 }, signals: ["s"] },
+      { type: "parabox", id: "p", map: "m", position: { x: 3, y: 2 }, target: "t" },
+      { type: "player", id: "A", map: "m", position: { x: 2, y: 2 } },
+    ];
+    const base = state(objects, [{ type: "loop" }], maps);
+    const result = base.applyMovement(Direction.East);
+    expect(result.states).toHaveLength(1);
+    expect(result.loopFrom).toBe(0);
+    expect(result.states[0].isSolved(result)).toBe(false);
+  });
+
+  it("AND 的失败路径", () => {
+    const objects = [
+      { type: "box", id: "x", position: { x: 1, y: 1 } },
+      { type: "flag", id: "f", position: { x: 1, y: 1 } },
+      { type: "lamp", id: "l", position: { x: 2, y: 1 }, signals: ["s"] },
+      { type: "switch", id: "s", position: { x: 3, y: 1 } },
+    ];
+    const match: WinCondition = { type: "match", player: "x", flag: "f" };
+    const lampOn: WinCondition = { type: "lamps", on: ["l"], off: [] };
+    const lampOff: WinCondition = { type: "lamps", on: [], off: ["l"] };
+    const base = state(objects, [match, lampOn]);
+    expect(base.isConditionMet(match)).toBe(true);
+    expect(base.isConditionMet(lampOn)).toBe(false);
+    expect(base.isSolved()).toBe(false);
+
+    const ok = state(objects, [match, lampOff]);
+    expect(ok.isSolved()).toBe(true);
   });
 });

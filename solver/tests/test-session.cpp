@@ -146,4 +146,9 @@ TEST(session_真循环可撤销) {
     EXPECT_FALSE(session.solved());
     EXPECT_EQ(session.steps(), 0);
     EXPECT_EQ(debugStateHash(rules, session.world()), initial);
+
+    session.apply(Direction::North);
+    EXPECT_TRUE(session.solved());
+    session.reset();
+    EXPECT_FALSE(session.solved());
 }

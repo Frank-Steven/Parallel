@@ -223,3 +223,104 @@ TEST(solve_新通关条件判定) {
         EXPECT_TRUE(isSolved(rules, world, true));
     }
 }
+
+TEST(solve_新通关条件边界) {
+    // enter-oracle：infinity 成立，epsilon 不成立
+    {
+        const auto level = [](const char *kind) {
+            return std::string(R"({
+                "maps": [{"id": "m", "tiles": ["WWWWW", "W...W", "WWWWW"]}],
+                "objects": [
+                    {"type": "player", "id": "A", "map": "oracle:m:infinity",
+                     "position": {"x": 1, "y": 1}}
+                ],
+                "conditions": [
+                    {"type": "enter-oracle", "player": "A", "source": "m",
+                     "kind": ")") +
+                   kind + R"("}
+                ]
+            })";
+        };
+        const RuleSet inf = parseRules(level("infinity"));
+        const RuleSet eps = parseRules(level("epsilon"));
+        EXPECT_TRUE(isSolved(inf, World::initial(inf)));
+        EXPECT_FALSE(isSolved(eps, World::initial(eps)));
+    }
+    // 被切地图上的灯：cut 前 off 成立，cut 后 on/off 都不成立
+    {
+        const RuleSet rules = parseRules(R"({
+            "maps": [
+                {"id": "m", "tiles": ["WWWWW", "W...W", "W...W", "W...W",
+                                       "WWWWW"]},
+                {"id": "t", "tiles": ["WWWWW", "W...W", "WWWWW"]}
+            ],
+            "objects": [
+                {"type": "switch", "id": "s", "map": "m",
+                 "position": {"x": 1, "y": 1}},
+                {"type": "lamp", "id": "l", "map": "t",
+                 "position": {"x": 1, "y": 1}, "signals": ["s"]},
+                {"type": "door", "id": "d", "map": "m",
+                 "position": {"x": 3, "y": 2}, "signals": ["s"]},
+                {"type": "parabox", "id": "p", "map": "m",
+                 "position": {"x": 3, "y": 2}, "target": "t"},
+                {"type": "player", "id": "A", "map": "m",
+                 "position": {"x": 2, "y": 2}}
+            ],
+            "conditions": [{"type": "lamps", "off": ["l"]}]
+        })");
+        World world = World::initial(rules);
+        EXPECT_TRUE(isSolved(rules, world));
+        TurnScratch scratch;
+        runTurn(rules, world, Direction::East, scratch);
+        EXPECT_FALSE(isSolved(rules, world));
+    }
+    // loopFrom > 0 的真循环
+    {
+        const RuleSet rules = parseRules(R"({
+            "maps": [{"id": "m",
+                      "tiles": ["WWWWWWWWW", "W.......W", "W.......W",
+                                "W.......W", "WWWWWWWWW"]}],
+            "objects": [
+                {"type": "conveyor", "id": "c0", "position": {"x": 1, "y": 1},
+                 "entrance": "west", "exit": "east"},
+                {"type": "conveyor", "id": "c1", "position": {"x": 2, "y": 1},
+                 "entrance": "west", "exit": "east"},
+                {"type": "conveyor", "id": "a", "position": {"x": 3, "y": 1},
+                 "entrance": "west", "exit": "east"},
+                {"type": "conveyor", "id": "b", "position": {"x": 4, "y": 1},
+                 "entrance": "west", "exit": "south"},
+                {"type": "conveyor", "id": "c", "position": {"x": 4, "y": 2},
+                 "entrance": "north", "exit": "west"},
+                {"type": "conveyor", "id": "d", "position": {"x": 3, "y": 2},
+                 "entrance": "east", "exit": "north"},
+                {"type": "box", "id": "x", "position": {"x": 1, "y": 1}}
+            ],
+            "conditions": [{"type": "loop"}]
+        })");
+        World world = World::initial(rules);
+        TurnScratch scratch;
+        const TurnResult turn =
+            runTurn(rules, world, Direction::North, scratch);
+        EXPECT_TRUE(turn.loopFrom > 0);
+        EXPECT_TRUE(hasRealCycle(turn));
+        EXPECT_TRUE(isSolved(rules, world, hasRealCycle(turn)));
+    }
+    // 单帧自环不算真循环
+    {
+        const RuleSet rules = parseRules(R"({
+            "maps": [{"id": "m", "tiles": ["WWWWW", "W...W", "WWWWW"]}],
+            "objects": [
+                {"type": "conveyor", "id": "c", "position": {"x": 2, "y": 1},
+                 "entrance": "west", "exit": "north"},
+                {"type": "box", "id": "b", "position": {"x": 2, "y": 1}}
+            ],
+            "conditions": [{"type": "loop"}]
+        })");
+        World world = World::initial(rules);
+        TurnScratch scratch;
+        const TurnResult turn =
+            runTurn(rules, world, Direction::East, scratch);
+        EXPECT_FALSE(hasRealCycle(turn));
+        EXPECT_FALSE(isSolved(rules, world, hasRealCycle(turn)));
+    }
+}

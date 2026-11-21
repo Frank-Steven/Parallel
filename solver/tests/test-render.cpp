@@ -463,3 +463,42 @@ TEST(render_颜色开关) {
     EXPECT_FALSE(has(plain, "\x1b["));
     EXPECT_TRUE(has(colored, "\x1b["));
 }
+
+TEST(render_新条件文本) {
+    const RuleSet rules = parseRules(R"({
+        "maps": [
+            {"id": "m", "tiles": ["WWWWW", "W...W", "W...W", "W...W",
+                                   "WWWWW"]},
+            {"id": "t", "tiles": ["WWWWW", "W...W", "WWWWW"]}
+        ],
+        "objects": [
+            {"type": "player", "id": "A", "map": "m",
+             "position": {"x": 1, "y": 1}},
+            {"type": "lamp", "id": "l", "map": "m",
+             "position": {"x": 2, "y": 1}, "signals": ["s"]},
+            {"type": "switch", "id": "s", "map": "m",
+             "position": {"x": 3, "y": 1}},
+            {"type": "box", "id": "b", "map": "m",
+             "position": {"x": 1, "y": 2}},
+            {"type": "parabox", "id": "p", "map": "m",
+             "position": {"x": 2, "y": 2}, "target": "m"}
+        ],
+        "conditions": [
+            {"type": "enter-oracle", "player": "A", "source": "m",
+             "kind": "epsilon"},
+            {"type": "lamps", "on": ["l"]},
+            {"type": "map-cut", "map": "t"},
+            {"type": "entity-cut", "player": "b"},
+            {"type": "self-contain", "player": "p"},
+            {"type": "loop"}
+        ]
+    })");
+    const std::string text =
+        renderWorld(rules, World::initial(rules), RenderOptions{});
+    EXPECT_TRUE(has(text, "A -> oracle:m:epsilon"));
+    EXPECT_TRUE(has(text, "灯 l 亮"));
+    EXPECT_TRUE(has(text, "切地图 t"));
+    EXPECT_TRUE(has(text, "b 被切"));
+    EXPECT_TRUE(has(text, "p 在自己空间"));
+    EXPECT_TRUE(has(text, "构造循环"));
+}

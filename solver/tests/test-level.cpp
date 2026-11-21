@@ -180,3 +180,54 @@ TEST(level_新通关条件引用校验) {
     EXPECT_TRUE(throws(R"([{"type": "self-contain", "player": "pc"}])"));
     EXPECT_TRUE(throws(R"([{"type": "bogus"}])"));
 }
+
+TEST(level_新通关条件边界) {
+    const auto level = parallel::parseLevel(parallel::parseJson(R"({
+        "maps": [{"id": "m", "tiles": ["WWWWW", "W...W", "WWWWW"]}],
+        "objects": [
+            {"type": "player", "id": "A", "position": {"x": 1, "y": 1}},
+            {"type": "lamp", "id": "l", "position": {"x": 2, "y": 1},
+             "signals": ["s"]},
+            {"type": "switch", "id": "s", "position": {"x": 3, "y": 1}}
+        ],
+        "conditions": [
+            {"type": "enter-oracle", "player": "A", "source": "m",
+             "kind": "infinity"},
+            {"type": "lamps", "off": ["l"]},
+            {"type": "map-cut", "map": "oracle:m:epsilon"}
+        ]
+    })"));
+    EXPECT_FALSE(level.conditions[0].oracleEpsilon);
+    EXPECT_EQ(level.conditions[1].off.size(), size_t{1});
+
+    const RuleSet rules = RuleSet::fromLevel(level);
+    auto oracle = rules.mapIndexById.find("oracle:m:epsilon");
+    EXPECT_TRUE(oracle != rules.mapIndexById.end());
+    EXPECT_EQ(rules.conditions[2].mapIndex, oracle->second);
+}
+
+TEST(level_新通关条件缺少字段) {
+    const auto throws = [](const std::string &condition) {
+        const std::string json =
+            R"({"maps": [{"id": "m", "tiles": ["WWWWW", "W...W", "WWWWW"]}],
+                "objects": [{"type": "player", "id": "A",
+                             "position": {"x": 1, "y": 1}}],
+                "conditions": )" +
+            condition + "}";
+        try {
+            parallel::parseLevel(parallel::parseJson(json));
+            return false;
+        } catch (const std::runtime_error &) {
+            return true;
+        }
+    };
+    EXPECT_TRUE(throws(
+        R"([{"type": "enter-oracle", "player": "A", "source": "m"}])"));
+    EXPECT_TRUE(throws(
+        R"([{"type": "enter-oracle", "player": "A", "kind": "epsilon"}])"));
+    EXPECT_TRUE(throws(
+        R"([{"type": "enter-oracle", "source": "m", "kind": "epsilon"}])"));
+    EXPECT_TRUE(throws(R"([{"type": "map-cut", "map": ""}])"));
+    EXPECT_TRUE(throws(R"([{"type": "self-contain"}])"));
+    EXPECT_TRUE(throws(R"([{"type": "entity-cut"}])"));
+}
