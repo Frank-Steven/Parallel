@@ -28,6 +28,7 @@ namespace parallel::tui {
             None,
             Details,
             Help,
+            Log,
         };
 
         std::string trimText(const std::string &value) {
@@ -72,11 +73,25 @@ namespace parallel::tui {
             return -1;
         }
 
+        char canonicalOf(Direction direction) {
+            switch (direction) {
+            case Direction::North:
+                return 'N';
+            case Direction::South:
+                return 'S';
+            case Direction::West:
+                return 'W';
+            case Direction::East:
+                return 'E';
+            }
+            return 'N';
+        }
+
         std::string keyHelp(bool ascii) {
             return tr(ascii,
-                      "Tab:切图  Z:撤销  I:提示  M:详情  V:宽格  Q:退出  ?:帮助",
-                      "Tab:map  Z:undo  I:hint  M:detail  V:wide  Q:quit  "
-                      "?:help");
+                      "Tab:切图 Z:撤销 Y:重做 G:历史 M:详情 I:提示 V:宽格 Q:退出",
+                      "Tab:map Z:undo Y:redo G:log M:detail I:hint V:wide "
+                      "Q:quit");
         }
 
         std::vector<std::string> helpLines(bool ascii, Notation notation) {
@@ -91,8 +106,9 @@ namespace parallel::tui {
                     "Tab / Shift-Tab cycle the focused map; 1-9 jump to a "
                     "map.");
                 lines.push_back(
-                    "Z undo   X reset   M details   V wide   I hint   C "
-                    "animation   Q quit");
+                    "Z undo   Y redo   X reset   M details   V wide   I hint");
+                lines.push_back(
+                    "G history (Up/Down scroll)   C animation   Q quit");
                 lines.push_back(
                     "Animation plays multi-frame turns; Space/Esc skips.");
                 lines.push_back(
@@ -109,7 +125,9 @@ namespace parallel::tui {
                 lines.push_back(
                     "Tab / Shift-Tab 切换焦点地图；1-9 直达某张地图。");
                 lines.push_back(
-                    "Z 撤销   X 重置   M 详情   V 宽格   I 提示   C 动画   Q 退出");
+                    "Z 撤销   Y 重做   X 重置   M 详情   V 宽格   I 提示");
+                lines.push_back(
+                    "G 历史（上下键翻看）   C 动画   Q 退出");
                 lines.push_back("动画会播放多帧回合；空格 / Esc 跳过。");
                 lines.push_back("Esc 关闭浮层；? 打开本帮助。");
                 lines.push_back("");
@@ -175,6 +193,9 @@ namespace parallel::tui {
         bool focusPinned = false;
         bool hintEnabled = false;
         bool animate = true;
+        int logScroll = 0;
+        std::vector<Direction> appliedMoves;
+        std::vector<Direction> redoStack;
         std::deque<KeyEvent> deferred;
         std::string command;
         std::string message;
@@ -202,6 +223,7 @@ namespace parallel::tui {
             view.message = message;
             view.showDetails = overlay == Overlay::Details;
             view.showHelp = overlay == Overlay::Help;
+            view.showLog = overlay == Overlay::Log;
             view.overlayLines.clear();
             if (overlay == Overlay::Details) {
                 view.overlayLines =
@@ -209,6 +231,29 @@ namespace parallel::tui {
                                 session.looped());
             } else if (overlay == Overlay::Help) {
                 view.overlayLines = helpLines(options.ascii, options.notation);
+            } else if (overlay == Overlay::Log) {
+                std::vector<std::string> lines;
+                lines.push_back(
+                    tr(options.ascii, "历史（", "history (") +
+                    std::to_string(appliedMoves.size()) +
+                    tr(options.ascii, " 步）", " steps)"));
+                for (size_t i = 0; i < appliedMoves.size(); ++i) {
+                    lines.push_back(
+                        std::to_string(i + 1) + "  " +
+                        encodeMoves(std::string(1, canonicalOf(
+                                                       appliedMoves[i])),
+                                    options.notation, options.ascii));
+                }
+                const int maxRows = std::max(1, terminal.rows - 6);
+                const int maxScroll =
+                    std::max(0, static_cast<int>(lines.size()) - maxRows);
+                if (logScroll > maxScroll)
+                    logScroll = maxScroll;
+                const int end =
+                    static_cast<int>(lines.size()) - logScroll;
+                const int begin = std::max(0, end - maxRows);
+                view.overlayLines.assign(
+                    lines.begin() + begin, lines.begin() + end);
             }
             const Frame frame =
                 composeFrame(rules, session.world(), view, terminal.cols,
@@ -239,6 +284,18 @@ namespace parallel::tui {
             if (hintEnabled)
                 hint.request(session.world(),
                              debugStateHash(rules, session.world()));
+        };
+
+        const auto undoOne = [&]() -> bool {
+            if (!session.undo())
+                return false;
+            if (!appliedMoves.empty()) {
+                redoStack.push_back(appliedMoves.back());
+                appliedMoves.pop_back();
+            }
+            view.hintLine.clear();
+            requestHint();
+            return true;
         };
 
         const auto drawWorld = [&](const World &world) {
@@ -331,6 +388,8 @@ namespace parallel::tui {
                              "no movement");
                 return;
             }
+            appliedMoves.push_back(direction);
+            redoStack.clear();
             if (hasRealCycle(turn)) {
                 const int cycle = turn.frames - turn.loopFrom;
                 message = tr(options.ascii, "进入无限循环（环长 ",
@@ -353,6 +412,17 @@ namespace parallel::tui {
                     focusMap = followed;
             }
             requestHint();
+        };
+
+        const auto redoOne = [&]() -> bool {
+            if (redoStack.empty())
+                return false;
+            const Direction direction = redoStack.back();
+            std::vector<Direction> rest = redoStack;
+            rest.pop_back();
+            applyMove(direction);
+            redoStack = std::move(rest);
+            return true;
         };
 
         const auto analyze = [&]() {
@@ -544,11 +614,11 @@ namespace parallel::tui {
                     }
                 }
                 int undone = 0;
-                for (int i = 0; i < steps && session.undo(); ++i)
+                for (int i = 0; i < steps; ++i) {
+                    if (!undoOne())
+                        break;
                     ++undone;
-                view.hintLine.clear();
-                if (undone > 0)
-                    requestHint();
+                }
                 message = undone == 0
                               ? tr(options.ascii, "没有可撤销的步",
                                    "nothing to undo")
@@ -559,6 +629,8 @@ namespace parallel::tui {
             }
             if (name == "r" || name == "reset") {
                 session.reset();
+                appliedMoves.clear();
+                redoStack.clear();
                 view.hintLine.clear();
                 requestHint();
                 message = tr(options.ascii, "已重置", "reset");
@@ -615,6 +687,22 @@ namespace parallel::tui {
                 continue;
             }
 
+            if (overlay == Overlay::Log) {
+                if (key->kind == KeyKind::Escape) {
+                    overlay = Overlay::None;
+                } else if (key->kind == KeyKind::ArrowUp) {
+                    ++logScroll;
+                } else if (key->kind == KeyKind::ArrowDown) {
+                    if (logScroll > 0)
+                        --logScroll;
+                } else if (key->kind == KeyKind::Char &&
+                           (key->ch == 'g' || key->ch == 'G')) {
+                    logScroll = 0;
+                }
+                redraw();
+                continue;
+            }
+
             if (confirmReset) {
                 if (key->kind == KeyKind::Escape) {
                     confirmReset = false;
@@ -623,6 +711,8 @@ namespace parallel::tui {
                            (key->ch == 'y' || key->ch == 'Y')) {
                     confirmReset = false;
                     session.reset();
+                    appliedMoves.clear();
+                    redoStack.clear();
                     view.hintLine.clear();
                     requestHint();
                     message = tr(options.ascii, "已重置", "reset");
@@ -643,12 +733,9 @@ namespace parallel::tui {
             } else if (key->kind == KeyKind::BackTab) {
                 focusStep(-1);
             } else if (key->kind == KeyKind::Backspace) {
-                view.hintLine.clear();
-                if (!session.undo()) {
+                if (!undoOne()) {
                     message = tr(options.ascii, "没有可撤销的步",
                                  "nothing to undo");
-                } else {
-                    requestHint();
                 }
             } else if (key->kind == KeyKind::ArrowLeft ||
                        key->kind == KeyKind::ArrowUp) {
@@ -694,14 +781,19 @@ namespace parallel::tui {
                         const char lower = static_cast<char>(
                             std::tolower(static_cast<unsigned char>(ch)));
                         if (lower == 'z') {
-                            view.hintLine.clear();
-                            if (!session.undo()) {
+                            if (!undoOne()) {
                                 message = tr(options.ascii,
                                              "没有可撤销的步",
                                              "nothing to undo");
-                            } else {
-                                requestHint();
                             }
+                        } else if (lower == 'y') {
+                            if (!redoOne()) {
+                                message = tr(options.ascii, "没有可重做的步",
+                                             "nothing to redo");
+                            }
+                        } else if (lower == 'g') {
+                            overlay = Overlay::Log;
+                            logScroll = 0;
                         } else if (lower == 'x') {
                             confirmReset = true;
                             message = tr(
