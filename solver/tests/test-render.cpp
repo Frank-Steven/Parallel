@@ -748,3 +748,17 @@ TEST(render_宽格重叠角标) {
         renderWorld(switchBox, World::initial(switchBox), options);
     EXPECT_TRUE(has(switchText, "+s--+"));
 }
+
+TEST(render_关联信息着色) {
+    const std::string text = renderInitial("levels/3-7.json", true);
+    EXPECT_TRUE(has(text, "\x1b[33mk1\x1b[0m"));
+    EXPECT_TRUE(has(text, "\x1b[33mh1\x1b[0m"));
+    EXPECT_TRUE(has(text, "\x1b[90mp1\x1b[0m"));
+    EXPECT_TRUE(has(text, "条件: \x1b[31mA\x1b[0m"));
+    EXPECT_TRUE(has(text, "条件: \x1b[31mA\x1b[0m -> \x1b[31ma\x1b[0m"));
+    EXPECT_TRUE(has(text, "\x1b[32mB\x1b[0m -> \x1b[32mb\x1b[0m"));
+
+    const std::string portals = renderInitial("levels/4-5.json", true);
+    EXPECT_TRUE(has(portals, "\x1b[31mp1\x1b[0m (1):"));
+    EXPECT_TRUE(has(portals, "\x1b[32mp2\x1b[0m (2):"));
+}

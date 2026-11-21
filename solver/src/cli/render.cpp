@@ -645,34 +645,62 @@ namespace parallel {
             return line;
         }
 
-        std::string signalSourceNames(const RuleSet &rules,
-                                      const EntityDef &def) {
-            std::string names;
-            for (int slot = 0; slot < rules.entityCount; ++slot) {
-                if (((def.signalMask >> slot) & 1) == 0)
-                    continue;
-                if (!names.empty())
-                    names += ", ";
-                names += rules.entities[static_cast<size_t>(slot)].id;
-            }
-            return names;
-        }
-
         std::vector<std::string> relationshipLines(
             const RuleSet &rules, const World &world, uint64_t doors,
             uint64_t lamps,
-            const std::map<std::string, int> &portalIndices) {
+            const std::map<std::string, int> &portalIndices,
+            const std::vector<std::string_view> &slotColors, bool color) {
             std::vector<std::string> lines;
+
+            const auto colorForSlot = [&](int slot) -> std::string_view {
+                if (slot < 0)
+                    return {};
+                const EntityDef &def =
+                    rules.entities[static_cast<size_t>(slot)];
+                if (def.isPlate) {
+                    return movableAt(rules, world, world.cell[slot])
+                               ? kPlatePressed
+                               : kPlateUnpressed;
+                }
+                return slotColors[static_cast<size_t>(slot)];
+            };
+            const auto entityName = [&](int slot) -> std::string {
+                if (slot < 0)
+                    return "?";
+                const std::string &id =
+                    rules.entities[static_cast<size_t>(slot)].id;
+                if (!color)
+                    return id;
+                const std::string_view slotColor = colorForSlot(slot);
+                if (slotColor.empty())
+                    return id;
+                std::string out;
+                out.reserve(slotColor.size() + id.size() + 4);
+                out += slotColor;
+                out += id;
+                out += "\x1b[0m";
+                return out;
+            };
+            const auto signalSourceNames = [&](const EntityDef &def) {
+                std::string names;
+                for (int slot = 0; slot < rules.entityCount; ++slot) {
+                    if (((def.signalMask >> static_cast<uint64_t>(slot)) & 1) ==
+                        0) {
+                        continue;
+                    }
+                    if (!names.empty())
+                        names += ", ";
+                    names += entityName(slot);
+                }
+                return names;
+            };
 
             for (int keyholeSlot : rules.keyholeSlots) {
                 const EntityDef &keyhole =
                     rules.entities[static_cast<size_t>(keyholeSlot)];
-                const std::string keyId =
-                    keyhole.keySlot >= 0
-                        ? rules.entities[static_cast<size_t>(keyhole.keySlot)].id
-                        : "?";
                 lines.push_back(
-                    "钥匙 " + keyId + " -> 钥匙孔 " + keyhole.id +
+                    "钥匙 " + entityName(keyhole.keySlot) + " -> 钥匙孔 " +
+                    entityName(keyholeSlot) +
                     (world.keyholeActive(rules, keyholeSlot) ? "（已激活）"
                                                              : "（未激活）"));
             }
@@ -680,17 +708,18 @@ namespace parallel {
                 const EntityDef &key =
                     rules.entities[static_cast<size_t>(keySlot)];
                 if (key.keyholeSlot < 0)
-                    lines.push_back("钥匙 " + key.id + " -> 无钥匙孔");
+                    lines.push_back("钥匙 " + entityName(keySlot) +
+                                    " -> 无钥匙孔");
             }
 
             for (int slot : rules.doorSlots) {
                 const EntityDef &door =
                     rules.entities[static_cast<size_t>(slot)];
-                std::string line = "门 " + door.id + " <- ";
+                std::string line = "门 " + entityName(slot) + " <- ";
                 if (!door.hasSignals) {
                     line += "常开";
                 } else {
-                    line += signalSourceNames(rules, door);
+                    line += signalSourceNames(door);
                     line += door.signalAll ? "（全部，当前" : "（任一，当前";
                     line += ((doors >> slot) & 1) != 0 ? "开）" : "关）";
                 }
@@ -700,11 +729,11 @@ namespace parallel {
             for (int slot : rules.lampSlots) {
                 const EntityDef &lamp =
                     rules.entities[static_cast<size_t>(slot)];
-                std::string line = "灯 " + lamp.id + " <- ";
+                std::string line = "灯 " + entityName(slot) + " <- ";
                 if (!lamp.hasSignals) {
                     line += "常亮";
                 } else {
-                    line += signalSourceNames(rules, lamp);
+                    line += signalSourceNames(lamp);
                     line += lamp.signalAll ? "（全部，当前" : "（任一，当前";
                     line += ((lamps >> slot) & 1) != 0 ? "亮）" : "灭）";
                 }
@@ -728,8 +757,13 @@ namespace parallel {
                     indexIt == portalIndices.end()
                         ? "?"
                         : portalLabel(indexIt->second);
+                std::string portalId = link.id;
+                if (color && indexIt != portalIndices.end()) {
+                    portalId = std::string(portalColor(indexIt->second)) +
+                               link.id + "\x1b[0m";
+                }
                 lines.push_back(
-                    "传送门 " + link.id + " (" + label + "): " +
+                    "传送门 " + portalId + " (" + label + "): " +
                     endText(link.fromMap, link.fromX, link.fromY,
                             link.fromNormal) +
                     " <-> " +
@@ -742,9 +776,6 @@ namespace parallel {
                     if (i > 0)
                         line += ", ";
                     const RuleSet::Condition &condition = rules.conditions[i];
-                    const auto entityName = [&](int slot) {
-                        return rules.entities[static_cast<size_t>(slot)].id;
-                    };
                     switch (condition.kind) {
                     case WinConditionType::Match:
                         line += entityName(condition.subjectSlot) +
@@ -1218,8 +1249,9 @@ namespace parallel {
                     out += '\n';
                 }
             }
-            const std::vector<std::string> relations =
-                relationshipLines(rules, world, doors, lamps, portalIndices);
+            const std::vector<std::string> relations = relationshipLines(
+                rules, world, doors, lamps, portalIndices, slotColors,
+                options.color);
             if (!relations.empty()) {
                 out += "关联:\n";
                 for (const std::string &line : relations) {
