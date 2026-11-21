@@ -24,6 +24,25 @@ namespace {
         return renderWorld(rules, world, options);
     }
 
+    std::string renderAscii(const std::string &path, bool wide = false) {
+        const RuleSet rules =
+            RuleSet::fromLevel(loadLevelFile(repoPath(path)));
+        const World world = World::initial(rules);
+        RenderOptions options;
+        options.ascii = true;
+        options.cellWidth = wide ? 5 : 1;
+        options.cellHeight = wide ? 3 : 1;
+        return renderWorld(rules, world, options);
+    }
+
+    bool pureAscii(const std::string &text) {
+        for (unsigned char c : text) {
+            if (c >= 0x80)
+                return false;
+        }
+        return true;
+    }
+
 } // namespace
 
 TEST(render_1_1初始棋盘) {
@@ -761,4 +780,33 @@ TEST(render_关联信息着色) {
     const std::string portals = renderInitial("levels/4-5.json", true);
     EXPECT_TRUE(has(portals, "\x1b[31mp1\x1b[0m (1):"));
     EXPECT_TRUE(has(portals, "\x1b[32mp2\x1b[0m (2):"));
+}
+
+TEST(render_ascii英文图例与关联) {
+    const std::string text = renderAscii("levels/3-7.json");
+    EXPECT_TRUE(has(text, "[map 1 11x9]"));
+    EXPECT_TRUE(has(text, "A player A @ 1(2,4) facing N"));
+    EXPECT_TRUE(has(text, "k key k1 @ 1(3,2)"));
+    EXPECT_TRUE(has(text, "h keyhole h1 @ 1(1,2) (inactive)"));
+    EXPECT_TRUE(has(text, "D door d1 @ 1(5,4) (closed)"));
+    EXPECT_TRUE(has(text, "legend: # wall  @ portal(wall)"));
+    EXPECT_TRUE(has(text, "relations:"));
+    EXPECT_TRUE(has(text, "key k1 -> keyhole h1 (inactive)"));
+    EXPECT_TRUE(has(text, "door d1 <- h1, p1 (all, now closed)"));
+    EXPECT_TRUE(has(text, "lamp l1 <- h1 (any, now off)"));
+    EXPECT_TRUE(has(text, "conditions: A -> a, B -> b"));
+    EXPECT_TRUE(pureAscii(text));
+}
+
+TEST(render_ascii宽格与传送带详情) {
+    const std::string wide = renderAscii("levels/5-5.json", true);
+    EXPECT_TRUE(has(wide, "[map m 5x5 parent:p [1]]"));
+    EXPECT_TRUE(has(wide, "[oracle m:epsilon 5x5]"));
+    EXPECT_TRUE(has(wide, "parabox p @ m(0,2) -> m"));
+    EXPECT_TRUE(has(wide, "x target fb @ oracle:m:epsilon(1,1)"));
+    EXPECT_TRUE(pureAscii(wide));
+
+    const std::string conveyors = renderAscii("levels/2-1.json");
+    EXPECT_TRUE(has(conveyors, "(in: west -> out: east)"));
+    EXPECT_TRUE(pureAscii(conveyors));
 }

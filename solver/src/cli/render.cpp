@@ -1,5 +1,7 @@
 #include "cli/render.h"
 
+#include "cli/text.h"
+
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -481,20 +483,20 @@ namespace parallel {
             return '?';
         }
 
-        std::string_view facingName(Orientation orientation) {
+        std::string_view facingName(Orientation orientation, bool ascii) {
             const Direction facing =
                 applyOrientation(orientation, Direction::North);
             switch (facing) {
             case Direction::North:
-                return "北";
+                return tr(ascii, "北", "N");
             case Direction::South:
-                return "南";
+                return tr(ascii, "南", "S");
             case Direction::West:
-                return "西";
+                return tr(ascii, "西", "W");
             case Direction::East:
-                return "东";
+                return tr(ascii, "东", "E");
             }
-            return "北";
+            return tr(ascii, "北", "N");
         }
 
         /** 地图所属父箱：Oracle 看它的源地图 */
@@ -508,7 +510,7 @@ namespace parallel {
                               int mapIndex,
                               const std::vector<char> &dynamicGlyphs,
                               const std::vector<std::string_view> &slotColors,
-                              bool color) {
+                              bool color, bool ascii) {
             const MapInfo &map = rules.maps[static_cast<size_t>(mapIndex)];
             std::string header;
             if (map.oracle) {
@@ -516,12 +518,12 @@ namespace parallel {
                     rules.maps[static_cast<size_t>(map.sourceMap)].id;
                 header = "[oracle " + source + ":" +
                          (map.oracleEpsilon ? "epsilon" : "infinity") + " " +
-                         std::to_string(map.width) + "×" +
+                         std::to_string(map.width) + tr(ascii, "×", "x") +
                          std::to_string(map.height) + "]";
                 return header;
             }
-            header = "[map " + map.id + " " + std::to_string(map.width) + "×" +
-                     std::to_string(map.height);
+            header = "[map " + map.id + " " + std::to_string(map.width) +
+                     tr(ascii, "×", "x") + std::to_string(map.height);
             const int parent = rules.parentOfMap(mapIndex);
             if (parent >= 0) {
                 header += " parent:";
@@ -558,7 +560,7 @@ namespace parallel {
         std::string entityLegendLine(const RuleSet &rules, const World &world,
                                      uint64_t doors, uint64_t lamps,
                                      const std::vector<char> &dynamicGlyphs,
-                                     int slot) {
+                                     int slot, bool ascii) {
             const EntityDef &def = rules.entities[static_cast<size_t>(slot)];
             const Cell &cell = world.cell[slot];
             std::string line;
@@ -566,29 +568,29 @@ namespace parallel {
                                  slot);
             line += ' ';
             if (def.isPlayer)
-                line += "玩家 ";
+                line += tr(ascii, "玩家 ", "player ");
             else if (def.isBox)
-                line += "箱子 ";
+                line += tr(ascii, "箱子 ", "box ");
             else if (def.isKey)
-                line += "钥匙 ";
+                line += tr(ascii, "钥匙 ", "key ");
             else if (def.isParabox)
                 line += "parabox ";
             else if (def.isClone)
-                line += "克隆 ";
+                line += tr(ascii, "克隆 ", "clone ");
             else if (def.isFlag)
-                line += "目标 ";
+                line += tr(ascii, "目标 ", "target ");
             else if (def.isDoor)
-                line += "门 ";
+                line += tr(ascii, "门 ", "door ");
             else if (def.isPlate)
-                line += "压力板 ";
+                line += tr(ascii, "压力板 ", "plate ");
             else if (def.isSwitch)
-                line += "开关 ";
+                line += tr(ascii, "开关 ", "switch ");
             else if (def.isKeyhole)
-                line += "钥匙孔 ";
+                line += tr(ascii, "钥匙孔 ", "keyhole ");
             else if (def.isLamp)
-                line += "灯 ";
+                line += tr(ascii, "灯 ", "lamp ");
             else if (def.isConveyor)
-                line += "传送带 ";
+                line += tr(ascii, "传送带 ", "conveyor ");
             else
                 return {};
             line += def.id;
@@ -598,17 +600,17 @@ namespace parallel {
                         std::to_string(cell.y) + ")";
             }
             if (def.isPlayer) {
-                line += " 朝";
-                line += facingName(Orientation{world.orient[slot]});
+                line += tr(ascii, " 朝", " facing ");
+                line += facingName(Orientation{world.orient[slot]}, ascii);
                 if (orientationMirrored(Orientation{world.orient[slot]}))
-                    line += " 镜像";
+                    line += tr(ascii, " 镜像", " mirrored");
             } else if (def.isParabox) {
                 if (def.targetMap >= 0) {
                     line += " -> " +
                             rules.maps[static_cast<size_t>(def.targetMap)].id;
                 }
                 if (orientationMirrored(Orientation{world.orient[slot]}))
-                    line += " 镜像";
+                    line += tr(ascii, " 镜像", " mirrored");
             } else if (def.isClone) {
                 if (def.parentSlot >= 0) {
                     line += " of " +
@@ -620,27 +622,36 @@ namespace parallel {
                             rules.maps[static_cast<size_t>(def.targetMap)].id;
                 }
                 if (orientationMirrored(Orientation{world.orient[slot]}))
-                    line += " 镜像";
+                    line += tr(ascii, " 镜像", " mirrored");
             } else if (def.isDoor) {
-                line += ((doors >> slot) & 1) != 0 ? "（开）" : "（关）";
+                line += ((doors >> slot) & 1) != 0
+                            ? tr(ascii, "（开）", " (open)")
+                            : tr(ascii, "（关）", " (closed)");
             } else if (def.isPlate) {
-                line += movableAt(rules, world, cell) ? "（已压）" : "（未压）";
+                line += movableAt(rules, world, cell)
+                            ? tr(ascii, "（已压）", " (pressed)")
+                            : tr(ascii, "（未压）", " (unpressed)");
             } else if (def.isSwitch) {
-                line += ((world.latch >> slot) & 1) != 0 ? "（开）" : "（关）";
+                line += ((world.latch >> slot) & 1) != 0
+                            ? tr(ascii, "（开）", " (on)")
+                            : tr(ascii, "（关）", " (off)");
             } else if (def.isKeyhole) {
-                line += world.keyholeActive(rules, slot) ? "（已激活）"
-                                                         : "（未激活）";
+                line += world.keyholeActive(rules, slot)
+                            ? tr(ascii, "（已激活）", " (active)")
+                            : tr(ascii, "（未激活）", " (inactive)");
             } else if (def.isLamp) {
-                line += ((lamps >> slot) & 1) != 0 ? "（亮）" : "（灭）";
+                line += ((lamps >> slot) & 1) != 0
+                            ? tr(ascii, "（亮）", " (lit)")
+                            : tr(ascii, "（灭）", " (off)");
             } else if (def.isConveyor) {
-                line += "（入口 ";
+                line += tr(ascii, "（入口 ", " (in: ");
                 line += std::string(directionName(def.entrance));
-                line += " → 出口 ";
+                line += tr(ascii, " → 出口 ", " -> out: ");
                 line += std::string(directionName(def.exit));
-                line += "）";
+                line += tr(ascii, "）", ")");
             } else if (def.isKey) {
                 if (((world.latchedKeys >> slot) & 1) != 0)
-                    line += "（已锁存）";
+                    line += tr(ascii, "（已锁存）", " (latched)");
             }
             return line;
         }
@@ -649,7 +660,8 @@ namespace parallel {
             const RuleSet &rules, const World &world, uint64_t doors,
             uint64_t lamps,
             const std::map<std::string, int> &portalIndices,
-            const std::vector<std::string_view> &slotColors, bool color) {
+            const std::vector<std::string_view> &slotColors, bool color,
+            bool ascii) {
             std::vector<std::string> lines;
 
             const auto colorForSlot = [&](int slot) -> std::string_view {
@@ -699,29 +711,37 @@ namespace parallel {
                 const EntityDef &keyhole =
                     rules.entities[static_cast<size_t>(keyholeSlot)];
                 lines.push_back(
-                    "钥匙 " + entityName(keyhole.keySlot) + " -> 钥匙孔 " +
+                    tr(ascii, "钥匙 ", "key ") +
+                    entityName(keyhole.keySlot) +
+                    tr(ascii, " -> 钥匙孔 ", " -> keyhole ") +
                     entityName(keyholeSlot) +
-                    (world.keyholeActive(rules, keyholeSlot) ? "（已激活）"
-                                                             : "（未激活）"));
+                    (world.keyholeActive(rules, keyholeSlot)
+                         ? tr(ascii, "（已激活）", " (active)")
+                         : tr(ascii, "（未激活）", " (inactive)")));
             }
             for (int keySlot : rules.keySlots) {
                 const EntityDef &key =
                     rules.entities[static_cast<size_t>(keySlot)];
                 if (key.keyholeSlot < 0)
-                    lines.push_back("钥匙 " + entityName(keySlot) +
-                                    " -> 无钥匙孔");
+                    lines.push_back(tr(ascii, "钥匙 ", "key ") +
+                                    entityName(keySlot) +
+                                    tr(ascii, " -> 无钥匙孔", " -> no keyhole"));
             }
 
             for (int slot : rules.doorSlots) {
                 const EntityDef &door =
                     rules.entities[static_cast<size_t>(slot)];
-                std::string line = "门 " + entityName(slot) + " <- ";
+                std::string line =
+                    tr(ascii, "门 ", "door ") + entityName(slot) + " <- ";
                 if (!door.hasSignals) {
-                    line += "常开";
+                    line += tr(ascii, "常开", "always open");
                 } else {
                     line += signalSourceNames(door);
-                    line += door.signalAll ? "（全部，当前" : "（任一，当前";
-                    line += ((doors >> slot) & 1) != 0 ? "开）" : "关）";
+                    line += door.signalAll ? tr(ascii, "（全部，当前", " (all, now ")
+                                           : tr(ascii, "（任一，当前", " (any, now ");
+                    line += ((doors >> slot) & 1) != 0
+                                ? tr(ascii, "开）", "open)")
+                                : tr(ascii, "关）", "closed)");
                 }
                 lines.push_back(std::move(line));
             }
@@ -729,13 +749,17 @@ namespace parallel {
             for (int slot : rules.lampSlots) {
                 const EntityDef &lamp =
                     rules.entities[static_cast<size_t>(slot)];
-                std::string line = "灯 " + entityName(slot) + " <- ";
+                std::string line =
+                    tr(ascii, "灯 ", "lamp ") + entityName(slot) + " <- ";
                 if (!lamp.hasSignals) {
-                    line += "常亮";
+                    line += tr(ascii, "常亮", "always lit");
                 } else {
                     line += signalSourceNames(lamp);
-                    line += lamp.signalAll ? "（全部，当前" : "（任一，当前";
-                    line += ((lamps >> slot) & 1) != 0 ? "亮）" : "灭）";
+                    line += lamp.signalAll ? tr(ascii, "（全部，当前", " (all, now ")
+                                           : tr(ascii, "（任一，当前", " (any, now ");
+                    line += ((lamps >> slot) & 1) != 0
+                                ? tr(ascii, "亮）", "lit)")
+                                : tr(ascii, "灭）", "off)");
                 }
                 lines.push_back(std::move(line));
             }
@@ -763,7 +787,8 @@ namespace parallel {
                                link.id + "\x1b[0m";
                 }
                 lines.push_back(
-                    "传送门 " + portalId + " (" + label + "): " +
+                    tr(ascii, "传送门 ", "portal ") + portalId + " (" + label +
+                    "): " +
                     endText(link.fromMap, link.fromX, link.fromY,
                             link.fromNormal) +
                     " <-> " +
@@ -771,7 +796,7 @@ namespace parallel {
             }
 
             if (!rules.conditions.empty()) {
-                std::string line = "条件: ";
+                std::string line = tr(ascii, "条件: ", "conditions: ");
                 for (size_t i = 0; i < rules.conditions.size(); ++i) {
                     if (i > 0)
                         line += ", ";
@@ -791,7 +816,7 @@ namespace parallel {
                                                          : ":infinity");
                         break;
                     case WinConditionType::Lamps:
-                        line += "灯 ";
+                        line += tr(ascii, "灯 ", "lamp ");
                         for (size_t lamp = 0;
                              lamp < condition.lampStates.size(); ++lamp) {
                             if (lamp > 0)
@@ -799,25 +824,26 @@ namespace parallel {
                             line += entityName(
                                 condition.lampStates[lamp].first);
                             line += condition.lampStates[lamp].second
-                                        ? " 亮"
-                                        : " 灭";
+                                        ? tr(ascii, " 亮", " on")
+                                        : tr(ascii, " 灭", " off");
                         }
                         break;
                     case WinConditionType::MapCut:
-                        line += "切地图 " +
+                        line += tr(ascii, "切地图 ", "cut map ") +
                                 rules.maps[static_cast<size_t>(
                                                condition.mapIndex)]
                                     .id;
                         break;
                     case WinConditionType::EntityCut:
-                        line += entityName(condition.subjectSlot) + " 被切";
+                        line += entityName(condition.subjectSlot) +
+                                tr(ascii, " 被切", " cut");
                         break;
                     case WinConditionType::SelfContain:
                         line += entityName(condition.subjectSlot) +
-                                " 在自己空间";
+                                tr(ascii, " 在自己空间", " self-contained");
                         break;
                     case WinConditionType::Loop:
-                        line += "构造循环";
+                        line += tr(ascii, "构造循环", "loop");
                         break;
                     }
                 }
@@ -922,7 +948,7 @@ namespace parallel {
                     out += '\n';
                 firstMap = false;
                 out += mapHeader(rules, world, mapIndex, dynamicGlyphs,
-                                 slotColors, options.color);
+                                 slotColors, options.color, options.ascii);
                 out += '\n';
 
                 const size_t cellCount =
@@ -1214,9 +1240,13 @@ namespace parallel {
         }
 
         if (options.legend) {
-            out += "图例: # 墙  @ 传送门(墙)  . 空地  O 箱子  k 钥匙  x 目标  "
-                   "^>v< 传送带  ~ 传送带(重叠)  D/d 门  _/= 压力板  "
-                   "s/S 开关  h/H 钥匙孔  l/L 灯\n";
+            out += tr(options.ascii,
+                      "图例: # 墙  @ 传送门(墙)  . 空地  O 箱子  k 钥匙  x 目标  "
+                      "^>v< 传送带  ~ 传送带(重叠)  D/d 门  _/= 压力板  "
+                      "s/S 开关  h/H 钥匙孔  l/L 灯\n",
+                      "legend: # wall  @ portal(wall)  . floor  O box  k key  "
+                      "x target  ^>v< conveyor  ~ conveyor(overlap)  D/d door  "
+                      "_/= plate  s/S switch  h/H keyhole  l/L lamp\n");
             for (int slot = 0; slot < rules.entityCount; ++slot) {
                 if (!world.visible(rules, slot))
                     continue;
@@ -1229,7 +1259,8 @@ namespace parallel {
                     continue;
                 }
                 const std::string line = entityLegendLine(
-                    rules, world, doors, lamps, dynamicGlyphs, slot);
+                    rules, world, doors, lamps, dynamicGlyphs, slot,
+                    options.ascii);
                 if (!line.empty()) {
                     std::string_view color =
                         slotColors[static_cast<size_t>(slot)];
@@ -1251,9 +1282,9 @@ namespace parallel {
             }
             const std::vector<std::string> relations = relationshipLines(
                 rules, world, doors, lamps, portalIndices, slotColors,
-                options.color);
+                options.color, options.ascii);
             if (!relations.empty()) {
-                out += "关联:\n";
+                out += tr(options.ascii, "关联:\n", "relations:\n");
                 for (const std::string &line : relations) {
                     out += "  ";
                     out += line;

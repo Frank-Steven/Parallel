@@ -4,6 +4,7 @@
 #include "cli/render.h"
 #include "cli/session.h"
 #include "cli/terminal.h"
+#include "cli/text.h"
 #include "engine/level.h"
 #include "engine/rules.h"
 #include "engine/world.h"
@@ -44,6 +45,7 @@ namespace parallel {
             bool step = false;
             bool hash = false;
             bool wide = false;
+            bool ascii = false;
 
             int maxDepth = 40;
             size_t maxStates = 2000000;
@@ -59,7 +61,78 @@ namespace parallel {
             ColorMode color = ColorMode::Auto;
         };
 
-        void printUsage() {
+        void printUsage(bool ascii) {
+            if (ascii) {
+                std::cout
+                    << "Usage:\n"
+                    << "  parallel_solver <level file or directory>... [options]\n"
+                    << "\n"
+                    << "Paths:\n"
+                    << "  Directories are scanned recursively for *.json "
+                       "(index.json is ignored);\n"
+                    << "  multiple files or directories may be given\n"
+                    << "  With multiple files, --json emits an array and "
+                       "--bench prints totals\n"
+                    << "\n"
+                    << "Solving:\n"
+                    << "  --astar             A* fast mode (static shortcut "
+                       "heuristic; may be non-optimal)\n"
+                    << "  --astar-safe        A* safe mode (admissible lower "
+                       "bounds; optimal)\n"
+                    << "  --weight W          A* heuristic weight (default 1.0, "
+                       "fast mode only)\n"
+                    << "  --max-depth N       maximum steps (default 40)\n"
+                    << "  --max-states N      maximum states (default 2000000)\n"
+                    << "  --repeat N          solve a single level N times; print "
+                       "min/median/mean\n"
+                    << "  --all-solution      enumerate every shortest solution "
+                       "(BFS only)\n"
+                    << "  --solution-at N     enumerate every solution of "
+                       "exactly N steps (BFS only)\n"
+                    << "  --solution-under N  enumerate every solution shorter "
+                       "than N steps (BFS only)\n"
+                    << "  --max-solutions N   cap output at N solutions "
+                       "(default 1000, 0 = unlimited)\n"
+                    << "  The three collection modes are mutually exclusive and "
+                       "cannot be combined\n"
+                    << "  with --astar/--astar-safe\n"
+                    << "  --bench             print per-level stats and totals\n"
+                    << "  --emit-hash         print the initial state debug "
+                       "hash\n"
+                    << "\n"
+                    << "Output:\n"
+                    << "  --notation <nsew|vim|emacs|arrows|wasd|lrud>\n"
+                    << "                      move keys (default nsew; --play "
+                       "defaults to wasd;\n"
+                    << "                      npfb is an emacs alias)\n"
+                    << "  --out <file>        write the single-level solution to "
+                       "a file\n"
+                    << "  --json              JSON output (with notation and "
+                       "keys)\n"
+                    << "  --dump              print the initial board\n"
+                    << "  --dump-final        print the final board\n"
+                    << "  --hash              attach the debug hash to boards\n"
+                    << "  --wide              5x3 wide cells; show facing and "
+                       "portal faces\n"
+                    << "  --ascii             English output with pure ASCII "
+                       "glyphs\n"
+                    << "  --color <auto|always|never>\n"
+                    << "                      ANSI colors (default auto)\n"
+                    << "\n"
+                    << "Replay and verify:\n"
+                    << "  --verify <moves>    replay and verify the given "
+                       "solution (single level)\n"
+                    << "  --replay            replay the solution step by step "
+                       "(single level)\n"
+                    << "  --step              wait for Enter at every replay "
+                       "step\n"
+                    << "\n"
+                    << "Play:\n"
+                    << "  --play              line-based play "
+                       "(:check/:next/:map/:u/:r/:q)\n"
+                    << "  --help              show this help\n";
+                return;
+            }
             std::cout
                 << "用法：\n"
                 << "  parallel_solver <关卡文件或目录>... [选项]\n"
@@ -92,6 +165,7 @@ namespace parallel {
                 << "  --dump-final        打印最终棋盘\n"
                 << "  --hash              棋盘附带调试哈希\n"
                 << "  --wide              5×3 宽格，显示方向与传送门面\n"
+                << "  --ascii             英文 + 纯 ASCII 输出（含帮助、错误、棋盘与游玩）\n"
                 << "  --color <auto|always|never>\n"
                 << "                      ANSI 颜色（默认 auto）\n"
                 << "\n"
@@ -105,13 +179,24 @@ namespace parallel {
                 << "  --help              显示本帮助\n";
         }
 
-        Options parseArgs(int argc, char **argv) {
+        bool hasFlag(int argc, char **argv, const char *flag) {
+            for (int i = 1; i < argc; ++i) {
+                if (std::string_view(argv[i]) == flag)
+                    return true;
+            }
+            return false;
+        }
+
+        Options parseArgs(int argc, char **argv, bool ascii) {
             Options options;
+            options.ascii = ascii;
             for (int i = 1; i < argc; ++i) {
                 const std::string arg = argv[i];
                 if (arg == "--help" || arg == "-h") {
-                    printUsage();
+                    printUsage(ascii);
                     std::exit(0);
+                } else if (arg == "--ascii") {
+                    options.ascii = true;
                 } else if (arg == "--astar") {
                     options.astar = true;
                 } else if (arg == "--astar-safe") {
@@ -150,30 +235,35 @@ namespace parallel {
                     if (options.allSolutions || options.solutionAt >= 0 ||
                         options.solutionUnder >= 0) {
                         throw std::runtime_error(
-                            "只能指定一种解收集模式");
+                            tr(ascii, "只能指定一种解收集模式",
+                               "only one collection mode may be specified"));
                     }
                     options.allSolutions = true;
                 } else if (arg == "--solution-at" && i + 1 < argc) {
                     if (options.allSolutions || options.solutionAt >= 0 ||
                         options.solutionUnder >= 0) {
                         throw std::runtime_error(
-                            "只能指定一种解收集模式");
+                            tr(ascii, "只能指定一种解收集模式",
+                               "only one collection mode may be specified"));
                     }
                     const int value = std::stoi(argv[++i]);
                     if (value < 0 || value > 65535)
                         throw std::runtime_error(
-                            "--solution-at 必须在 0 到 65535 之间");
+                            tr(ascii, "--solution-at 必须在 0 到 65535 之间",
+                               "--solution-at must be between 0 and 65535"));
                     options.solutionAt = value;
                 } else if (arg == "--solution-under" && i + 1 < argc) {
                     if (options.allSolutions || options.solutionAt >= 0 ||
                         options.solutionUnder >= 0) {
                         throw std::runtime_error(
-                            "只能指定一种解收集模式");
+                            tr(ascii, "只能指定一种解收集模式",
+                               "only one collection mode may be specified"));
                     }
                     const int value = std::stoi(argv[++i]);
                     if (value < 1 || value > 65535)
                         throw std::runtime_error(
-                            "--solution-under 必须在 1 到 65535 之间");
+                            tr(ascii, "--solution-under 必须在 1 到 65535 之间",
+                               "--solution-under must be between 1 and 65535"));
                     options.solutionUnder = value;
                 } else if (arg == "--max-solutions" && i + 1 < argc) {
                     options.maxSolutions =
@@ -186,61 +276,93 @@ namespace parallel {
                 } else if (arg == "--notation" && i + 1 < argc) {
                     const std::string name = argv[++i];
                     if (!parseNotation(name, options.notation)) {
-                        throw std::runtime_error("未知键位：" + name);
+                        throw std::runtime_error(
+                            std::string(tr(ascii, "未知键位：",
+                                           "unknown notation: ")) +
+                            name);
                     }
                     options.notationExplicit = true;
                 } else if (arg == "--color" && i + 1 < argc) {
                     const std::string name = argv[++i];
                     if (!parseColorMode(name, options.color)) {
-                        throw std::runtime_error("未知颜色模式：" + name);
+                        throw std::runtime_error(
+                            std::string(tr(ascii, "未知颜色模式：",
+                                           "unknown color mode: ")) +
+                            name);
                     }
                 } else if (arg == "--all") {
                     throw std::runtime_error(
-                        "--all 已移除；直接传文件或目录路径即可");
+                        tr(ascii, "--all 已移除；直接传文件或目录路径即可",
+                           "--all was removed; pass file or directory paths "
+                           "directly"));
                 } else if (!arg.empty() && arg[0] == '-') {
-                    throw std::runtime_error("未知选项：" + arg);
+                    throw std::runtime_error(
+                        std::string(tr(ascii, "未知选项：", "unknown option: ")) +
+                        arg);
                 } else {
                     options.paths.push_back(arg);
                 }
             }
 
             if (options.paths.empty()) {
-                throw std::runtime_error("缺少关卡文件或目录");
+                throw std::runtime_error(
+                    tr(ascii, "缺少关卡文件或目录",
+                       "no level files or directories given"));
             }
             if (options.play) {
                 if (options.json || options.bench)
-                    throw std::runtime_error("--play 不能与 --json/--bench 组合");
+                    throw std::runtime_error(
+                        tr(ascii, "--play 不能与 --json/--bench 组合",
+                           "--play cannot be combined with --json/--bench"));
                 if (!options.verifyMoves.empty())
-                    throw std::runtime_error("--play 不能与 --verify 组合");
+                    throw std::runtime_error(
+                        tr(ascii, "--play 不能与 --verify 组合",
+                           "--play cannot be combined with --verify"));
                 if (!options.outPath.empty())
-                    throw std::runtime_error("--play 不能与 --out 组合");
+                    throw std::runtime_error(
+                        tr(ascii, "--play 不能与 --out 组合",
+                           "--play cannot be combined with --out"));
                 if (options.replay || options.dump || options.dumpFinal ||
                     options.step) {
                     throw std::runtime_error(
-                        "--play 不能与 --replay/--dump/--dump-final/--step 组合");
+                        tr(ascii,
+                           "--play 不能与 --replay/--dump/--dump-final/--step 组合",
+                           "--play cannot be combined with "
+                           "--replay/--dump/--dump-final/--step"));
                 }
             }
             if (options.json && options.replay) {
-                throw std::runtime_error("--json 不能与 --replay 组合");
+                throw std::runtime_error(
+                    tr(ascii, "--json 不能与 --replay 组合",
+                       "--json cannot be combined with --replay"));
             }
             if (!options.verifyMoves.empty() && !options.outPath.empty()) {
-                throw std::runtime_error("--verify 不能与 --out 组合");
+                throw std::runtime_error(
+                    tr(ascii, "--verify 不能与 --out 组合",
+                       "--verify cannot be combined with --out"));
             }
             if (options.step && !options.replay) {
-                throw std::runtime_error("--step 只能与 --replay 组合");
+                throw std::runtime_error(
+                    tr(ascii, "--step 只能与 --replay 组合",
+                       "--step requires --replay"));
             }
             if (options.repeat < 1) {
-                throw std::runtime_error("--repeat 必须是正整数");
+                throw std::runtime_error(
+                    tr(ascii, "--repeat 必须是正整数",
+                       "--repeat must be a positive integer"));
             }
             if (options.weight < 1.0) {
-                throw std::runtime_error("--weight 必须 >= 1.0");
+                throw std::runtime_error(
+                    tr(ascii, "--weight 必须 >= 1.0", "--weight must be >= 1.0"));
             }
             if (options.astarSafe)
                 options.weight = 1.0;
             if (options.repeat > 1 &&
                 (options.play || options.replay ||
                  !options.verifyMoves.empty())) {
-                throw std::runtime_error("--repeat 只支持单关求解");
+                throw std::runtime_error(
+                    tr(ascii, "--repeat 只支持单关求解",
+                       "--repeat only supports single-level solving"));
             }
             const bool collectEnabled =
                 options.allSolutions || options.solutionAt >= 0 ||
@@ -248,28 +370,38 @@ namespace parallel {
             if (collectEnabled) {
                 if (options.astar || options.astarSafe) {
                     throw std::runtime_error(
-                        "--all-solution/--solution-at/--solution-under "
-                        "只支持 BFS，不能与 --astar/--astar-safe 同时使用");
+                        tr(ascii,
+                           "--all-solution/--solution-at/--solution-under "
+                           "只支持 BFS，不能与 --astar/--astar-safe 同时使用",
+                           "--all-solution/--solution-at/--solution-under only "
+                           "support BFS and cannot be combined with "
+                           "--astar/--astar-safe"));
                 }
                 if (options.play || options.replay ||
                     !options.verifyMoves.empty() || options.dump ||
                     options.dumpFinal || options.step || options.bench ||
                     options.repeat > 1 || !options.outPath.empty()) {
                     throw std::runtime_error(
-                        "--all-solution/--solution-at/--solution-under "
-                        "不能与 --play/--replay/--verify/--dump/"
-                        "--dump-final/--step/--bench/--repeat/--out 组合");
+                        tr(ascii,
+                           "--all-solution/--solution-at/--solution-under "
+                           "不能与 --play/--replay/--verify/--dump/"
+                           "--dump-final/--step/--bench/--repeat/--out 组合",
+                           "--all-solution/--solution-at/--solution-under "
+                           "cannot be combined with "
+                           "--play/--replay/--verify/--dump/--dump-final/"
+                           "--step/--bench/--repeat/--out"));
                 }
             }
             if (options.maxSolutionsExplicit && !collectEnabled) {
                 throw std::runtime_error(
-                    "--max-solutions 只能与解收集模式一起使用");
+                    tr(ascii, "--max-solutions 只能与解收集模式一起使用",
+                       "--max-solutions only applies to collection modes"));
             }
             return options;
         }
 
         std::vector<std::string> collectLevelFiles(
-            const std::vector<std::string> &paths) {
+            const std::vector<std::string> &paths, bool ascii) {
             std::vector<std::string> files;
             for (const std::string &raw : paths) {
                 const std::filesystem::path path(raw);
@@ -277,6 +409,11 @@ namespace parallel {
                 const bool directory =
                     std::filesystem::is_directory(path, error);
                 if (error) {
+                    if (ascii) {
+                        throw std::runtime_error(
+                            "cannot access path " + raw + " (error " +
+                            std::to_string(error.value()) + ")");
+                    }
                     throw std::runtime_error("无法访问路径 " + raw + "：" +
                                              error.message());
                 }
@@ -300,6 +437,11 @@ namespace parallel {
                         found.push_back(it->path().string());
                     }
                     if (iterError) {
+                        if (ascii) {
+                            throw std::runtime_error(
+                                "cannot scan directory " + raw + " (error " +
+                                std::to_string(iterError.value()) + ")");
+                        }
                         throw std::runtime_error("遍历目录 " + raw + " 失败：" +
                                                  iterError.message());
                     }
@@ -312,12 +454,19 @@ namespace parallel {
                 const bool regular =
                     std::filesystem::is_regular_file(path, error);
                 if (error) {
+                    if (ascii) {
+                        throw std::runtime_error(
+                            "cannot access path " + raw + " (error " +
+                            std::to_string(error.value()) + ")");
+                    }
                     throw std::runtime_error("无法访问路径 " + raw + "：" +
                                              error.message());
                 }
                 if (!regular) {
-                    throw std::runtime_error("路径不存在或不是文件/目录：" +
-                                             raw);
+                    throw std::runtime_error(
+                        tr(ascii, "路径不存在或不是文件/目录：",
+                           "path does not exist or is not a file/directory: ") +
+                        raw);
                 }
                 files.push_back(path.string());
             }
@@ -330,15 +479,20 @@ namespace parallel {
                     unique.push_back(file);
             }
             if (unique.empty()) {
-                throw std::runtime_error("没有找到关卡文件");
+                throw std::runtime_error(
+                    tr(ascii, "没有找到关卡文件", "no level files found"));
             }
             return unique;
         }
 
         void requireSingleFile(const std::vector<std::string> &files,
-                               const std::string &option) {
+                               const char *zhLabel, const char *enLabel,
+                               bool ascii) {
             if (files.size() != 1) {
-                throw std::runtime_error(option + " 只支持单个关卡文件");
+                throw std::runtime_error(
+                    std::string(ascii ? enLabel : zhLabel) +
+                    tr(ascii, " 只支持单个关卡文件",
+                       " only supports a single level file"));
             }
         }
 
@@ -383,6 +537,7 @@ namespace parallel {
                                     bool legend, int mapFilter = -1) {
             RenderOptions result;
             result.color = color;
+            result.ascii = options.ascii;
             result.legend = legend;
             result.hash = options.hash;
             result.mapFilter = mapFilter;
@@ -410,9 +565,11 @@ namespace parallel {
             std::cout << "\n";
         }
 
-        void printVictory(const GameSession &session) {
-            std::cout << "通关！步数 " << session.steps() << "，撤销 "
-                      << session.undoCount() << " 次\n";
+        void printVictory(const GameSession &session, bool ascii) {
+            std::cout << tr(ascii, "通关！步数 ", "solved in ")
+                      << session.steps() << tr(ascii, "，撤销 ", " steps, ")
+                      << session.undoCount() << tr(ascii, " 次", " undos")
+                      << "\n";
         }
 
         std::string canonicalFromDirections(
@@ -476,18 +633,24 @@ namespace parallel {
             GameSession session(rules);
             bool stepping = options.step;
 
-            printState(rules, session.world(), options, "初始状态");
+            printState(rules, session.world(), options,
+                       tr(options.ascii, "初始状态", "initial state"));
             if (stepping && !waitEnter())
                 stepping = false;
 
             for (size_t i = 0; i < moves.size(); ++i) {
                 const TurnResult turn = session.apply(moves[i]);
                 const std::string header =
-                    "第 " + std::to_string(i + 1) + "/" +
-                    std::to_string(moves.size()) + " 步: " +
-                    encodeMove(moves[i], options.notation);
+                    std::string(tr(options.ascii, "第 ", "step ")) +
+                    std::to_string(i + 1) + "/" +
+                    std::to_string(moves.size()) +
+                    tr(options.ascii, " 步: ", ": ") +
+                    encodeMove(moves[i], options.notation, options.ascii);
                 if (turn.frames == 0) {
-                    std::cout << header << "（无移动）\n";
+                    std::cout
+                        << header
+                        << tr(options.ascii, "（无移动）", " (no movement)")
+                        << "\n";
                     continue;
                 }
                 printState(rules, session.world(), options, header);
@@ -496,9 +659,9 @@ namespace parallel {
             }
 
             if (session.solved()) {
-                printVictory(session);
+                printVictory(session, options.ascii);
             } else {
-                std::cout << "未通关\n";
+                std::cout << tr(options.ascii, "未通关", "not solved") << "\n";
             }
         }
 
@@ -530,7 +693,8 @@ namespace parallel {
             if (options.dump) {
                 run.initialState = renderToString(rules, initial, options, true);
                 if (!options.json) {
-                    std::cout << "初始状态\n"
+                    std::cout << tr(options.ascii, "初始状态", "initial state")
+                              << "\n"
                               << renderWorld(rules, initial,
                                              renderOptions(
                                                  options,
@@ -558,7 +722,7 @@ namespace parallel {
 
         void printJsonResult(const LevelRun &run, const Options &options) {
             const std::string keys =
-                encodeMoves(run.result.moves, options.notation);
+                encodeMoves(run.result.moves, options.notation, options.ascii);
             std::cout << "{";
             std::cout << "\"level\":";
             printJsonString(run.name);
@@ -611,14 +775,16 @@ namespace parallel {
             if (!run.hash.empty())
                 std::cout << "hash: " << run.hash << "\n";
             const std::string keys =
-                encodeMoves(run.result.moves, options.notation);
+                encodeMoves(run.result.moves, options.notation, options.ascii);
             std::cout << run.name << ": ";
             if (run.result.solved) {
-                std::cout << run.result.length << " 步 " << keys;
+                std::cout << run.result.length
+                          << tr(options.ascii, " 步 ", " steps ") << keys;
             } else if (run.result.limited) {
-                std::cout << "未找到解（达到搜索上限）";
+                std::cout << tr(options.ascii, "未找到解（达到搜索上限）",
+                                "no solution within limits");
             } else {
-                std::cout << "无解";
+                std::cout << tr(options.ascii, "无解", "unsolvable");
             }
             if (options.bench) {
                 std::cout << "  [expanded " << run.result.expanded
@@ -635,7 +801,7 @@ namespace parallel {
             }
             if (options.dumpFinal && !options.replay &&
                 !run.finalState.empty()) {
-                std::cout << "最终状态\n"
+                std::cout << tr(options.ascii, "最终状态", "final state") << "\n"
                           << run.finalState;
             }
         }
@@ -647,8 +813,11 @@ namespace parallel {
             std::vector<Direction> moves;
             std::string error;
             if (!decodeMoves(options.verifyMoves, options.notation, moves,
-                             error)) {
-                throw std::runtime_error("解路径解析失败：" + error);
+                             error, options.ascii)) {
+                throw std::runtime_error(
+                    std::string(tr(options.ascii, "解路径解析失败：",
+                                   "cannot parse moves: ")) +
+                    error);
             }
 
             std::string initialState;
@@ -657,7 +826,7 @@ namespace parallel {
                     rules, World::initial(rules), options, true);
                 if (!options.json && !options.replay)
                     printState(rules, World::initial(rules), options,
-                               "初始状态");
+                               tr(options.ascii, "初始状态", "initial state"));
             }
             if (options.replay)
                 replayMoves(rules, moves, options);
@@ -688,7 +857,7 @@ namespace parallel {
                 printJsonString(std::string(notationName(options.notation)));
                 std::cout << ",\"keys\":";
                 printJsonString(encodeMoves(canonicalFromDirections(moves),
-                                            options.notation));
+                                            options.notation, options.ascii));
                 if (!initialState.empty()) {
                     std::cout << ",\"state\":";
                     printJsonString(initialState);
@@ -699,14 +868,21 @@ namespace parallel {
                 }
                 std::cout << "}\n";
             } else {
-                std::cout << (solved ? "验证通过：" : "验证失败：未满足通关条件，")
-                          << moves.size() << " 步";
+                std::cout << (solved
+                                  ? tr(options.ascii, "验证通过：", "verified: ")
+                                  : tr(options.ascii,
+                                       "验证失败：未满足通关条件，",
+                                       "not solved: win conditions unmet, "))
+                          << moves.size() << tr(options.ascii, " 步", " steps");
                 if (noOps > 0)
-                    std::cout << "（其中 " << noOps << " 步无移动）";
+                    std::cout << tr(options.ascii, "（其中 ", " (")
+                              << noOps
+                              << tr(options.ascii, " 步无移动）", " no-op steps)");
                 std::cout << "\n";
             }
             if (!options.json && !options.replay && options.dumpFinal) {
-                printState(rules, session.world(), options, "最终状态");
+                printState(rules, session.world(), options,
+                           tr(options.ascii, "最终状态", "final state"));
             }
             return solved ? 0 : 2;
         }
@@ -728,7 +904,8 @@ namespace parallel {
                 run.initialState = renderToString(rules, initial, options,
                                                   true);
                 if (!options.json)
-                    printState(rules, initial, options, "初始状态");
+                    printState(rules, initial, options,
+                               tr(options.ascii, "初始状态", "initial state"));
             }
 
             SearchOptions searchOptions;
@@ -773,21 +950,28 @@ namespace parallel {
 
             if (!options.outPath.empty()) {
                 if (!run.result.solved) {
-                    std::cerr << "未找到解，未写入 " << options.outPath << "\n";
+                    std::cerr << tr(options.ascii, "未找到解，未写入 ",
+                                    "no solution, nothing written to ")
+                              << options.outPath << "\n";
                 } else {
                     std::ofstream output(options.outPath);
                     if (!output) {
-                        throw std::runtime_error("无法写入文件：" +
-                                                 options.outPath);
+                        throw std::runtime_error(
+                            std::string(tr(options.ascii, "无法写入文件：",
+                                           "cannot write file: ")) +
+                            options.outPath);
                     }
-                    output << encodeMoves(run.result.moves, options.notation)
+                    output << encodeMoves(run.result.moves, options.notation,
+                                          options.ascii)
                            << "\n";
                 }
             }
 
             if (options.replay) {
                 if (!run.result.solved) {
-                    std::cerr << "未找到解，无法回放\n";
+                    std::cerr << tr(options.ascii, "未找到解，无法回放",
+                                    "no solution to replay")
+                              << "\n";
                     return 2;
                 }
                 replayMoves(rules, moves, options);
@@ -821,16 +1005,34 @@ namespace parallel {
             if (options.json)
                 std::cout << "]\n";
             if (options.bench && !options.json) {
-                std::cout << "总计：" << solvedCount << "/" << files.size()
-                          << " 关有解，expanded " << totalExpanded
-                          << ", visited " << totalVisited << "，"
-                          << std::fixed << std::setprecision(3)
-                          << totalSeconds << "s\n";
+                std::cout << tr(options.ascii, "总计：", "total: ")
+                          << solvedCount << "/" << files.size()
+                          << tr(options.ascii, " 关有解，expanded ",
+                                " levels solved, expanded ")
+                          << totalExpanded << ", visited " << totalVisited
+                          << tr(options.ascii, "，", ", ") << std::fixed
+                          << std::setprecision(3) << totalSeconds << "s\n";
             }
             return solvedCount == files.size() ? 0 : 2;
         }
 
         void printPlayHelp(const Options &options) {
+            if (options.ascii) {
+                std::cout << "Enter moves for the current notation "
+                          << notationName(options.notation)
+                          << "; several moves may be given at once, e.g. "
+                          << encodeMoves("ESSEEE", options.notation, true)
+                          << "\n";
+                std::cout << "Commands: :check can the current state still be "
+                             "solved   :next [n|all] next move hint\n";
+                std::cout << "      :map [wide|compact] [id] show only the "
+                             "map\n";
+                std::cout << "      :detail show only the legend and entity "
+                             "details\n";
+                std::cout << "      :u [n] undo n steps   :r reset   :q quit   "
+                             ":help help\n";
+                return;
+            }
             std::cout << "输入一行走法（当前键位 "
                       << notationName(options.notation) << "），可一次输入多个，例如 "
                       << encodeMoves("ESSEEE", options.notation) << "\n";
@@ -891,7 +1093,8 @@ namespace parallel {
                         if (i > 0)
                             std::cout << ",";
                         printJsonString(encodeMoves(
-                            result.solutions[i], options.notation));
+                            result.solutions[i], options.notation,
+                            options.ascii));
                     }
                     std::cout << "]";
                     if (mode == CollectMode::Under) {
@@ -910,45 +1113,69 @@ namespace parallel {
 
             if (!result.solved) {
                 if (result.limited) {
-                    std::cout << name << ": 在搜索上限内未找到解\n";
+                    std::cout << name
+                              << tr(options.ascii, ": 在搜索上限内未找到解",
+                                    ": no solution within limits")
+                              << "\n";
                 } else if (mode == CollectMode::Exact) {
-                    std::cout << name << ": 恰好 " << depth
-                              << " 步没有解\n";
+                    std::cout << name
+                              << tr(options.ascii, ": 恰好 ", ": no solution of exactly ")
+                              << depth << tr(options.ascii, " 步没有解", " steps")
+                              << "\n";
                 } else if (mode == CollectMode::Under) {
-                    std::cout << name << ": 小于 " << depth
-                              << " 步没有解\n";
+                    std::cout << name
+                              << tr(options.ascii, ": 小于 ", ": no solution shorter than ")
+                              << depth << tr(options.ascii, " 步没有解", " steps")
+                              << "\n";
                 } else {
-                    std::cout << name << ": 无解\n";
+                    std::cout << name << tr(options.ascii, ": 无解", ": unsolvable")
+                              << "\n";
                 }
                 return 2;
             }
 
             if (mode == CollectMode::Shortest) {
-                std::cout << name << ": " << result.length << " 步，"
-                          << result.solutions.size() << " 条最短解";
+                std::cout << name << ": " << result.length
+                          << tr(options.ascii, " 步，", " steps, ")
+                          << result.solutions.size()
+                          << tr(options.ascii, " 条最短解",
+                                " shortest solution(s)");
             } else if (mode == CollectMode::Exact) {
-                std::cout << name << ": 恰好 " << depth << " 步，"
-                          << result.solutions.size() << " 条解";
+                std::cout << name << tr(options.ascii, ": 恰好 ", ": exactly ")
+                          << depth << tr(options.ascii, " 步，", " steps, ")
+                          << result.solutions.size()
+                          << tr(options.ascii, " 条解", " solution(s)");
             } else {
-                std::cout << name << ": 小于 " << depth << " 步，共 "
-                          << result.solutions.size() << " 条解";
+                std::cout << name << tr(options.ascii, ": 小于 ", ": shorter than ")
+                          << depth << tr(options.ascii, " 步，共 ", " steps, ")
+                          << result.solutions.size()
+                          << tr(options.ascii, " 条解", " solution(s)");
             }
             if (result.truncated) {
-                std::cout << "（达到上限 " << options.maxSolutions
-                          << "，可能还有更多）";
+                std::cout << tr(options.ascii, "（达到上限 ",
+                                " (limit reached: ")
+                          << options.maxSolutions
+                          << tr(options.ascii, "，可能还有更多）",
+                                "; there may be more)");
             }
             if (result.limited) {
-                std::cout << "（搜索上限内结果可能不完整）";
+                std::cout << tr(options.ascii,
+                                "（搜索上限内结果可能不完整）",
+                                " (results may be incomplete within limits)");
             }
             std::cout << "\n";
             for (const std::string &moves : result.solutions) {
                 if (mode == CollectMode::Under) {
-                    std::cout << moves.size() << "步: ";
+                    std::cout << moves.size()
+                              << tr(options.ascii, "步: ", " steps: ");
                 }
                 if (moves.empty()) {
-                    std::cout << "（空路径）\n";
+                    std::cout << tr(options.ascii, "（空路径）\n",
+                                    "(empty path)\n");
                 } else {
-                    std::cout << encodeMoves(moves, options.notation) << "\n";
+                    std::cout << encodeMoves(moves, options.notation,
+                                             options.ascii)
+                              << "\n";
                 }
             }
             return 0;
@@ -979,23 +1206,33 @@ namespace parallel {
                 }
                 return analysis;
             };
-            const auto printAnalysis = [](const SearchResult &result) {
+            const auto printAnalysis = [ascii = options.ascii](
+                                           const SearchResult &result) {
                 if (result.solved) {
-                    std::cout << "当前状态可通关，最少剩余 "
-                              << result.length << " 步\n";
+                    std::cout << tr(ascii, "当前状态可通关，最少剩余 ",
+                                    "current state is solvable; at least ")
+                              << result.length
+                              << tr(ascii, " 步", " steps remain") << "\n";
                 } else if (result.limited) {
-                    std::cout << "当前状态在搜索上限内未找到解"
-                                 "（max-depth/max-states）\n";
+                    std::cout << tr(ascii,
+                                    "当前状态在搜索上限内未找到解"
+                                    "（max-depth/max-states）",
+                                    "no solution within limits "
+                                    "(max-depth/max-states)")
+                              << "\n";
                 } else {
-                    std::cout << "当前状态无解\n";
+                    std::cout << tr(ascii, "当前状态无解",
+                                    "current state is unsolvable")
+                              << "\n";
                 }
             };
 
             const bool interactive = stdinIsTty();
 
-            printState(rules, session.world(), options, "初始状态");
+            printState(rules, session.world(), options,
+                       tr(options.ascii, "初始状态", "initial state"));
             if (session.solved()) {
-                printVictory(session);
+                printVictory(session, options.ascii);
                 return 0;
             }
             printPlayHelp(options);
@@ -1033,11 +1270,16 @@ namespace parallel {
                         break;
                     if (name == "check") {
                         if (!argument.empty()) {
-                            std::cout << "未知命令：" << line << "\n";
+                            std::cout
+                                << tr(options.ascii, "未知命令：",
+                                      "unknown command: ")
+                                << line << "\n";
                             continue;
                         }
                         if (session.solved()) {
-                            std::cout << "当前状态已经通关\n";
+                            std::cout << tr(options.ascii, "当前状态已经通关",
+                                            "current state is already solved")
+                                      << "\n";
                         } else {
                             printAnalysis(analyze());
                         }
@@ -1058,13 +1300,19 @@ namespace parallel {
                                         throw std::invalid_argument("count");
                                     wantSteps = parsed;
                                 } catch (const std::exception &) {
-                                    std::cout << "用法：:next [n|all]\n";
+                                    std::cout << tr(options.ascii,
+                                                    "用法：:next [n|all]\n",
+                                                    "usage: :next [n|all]\n");
                                     continue;
                                 }
                             }
                         }
                         if (session.solved()) {
-                            std::cout << "当前状态已经通关，没有下一步\n";
+                            std::cout
+                                << tr(options.ascii,
+                                      "当前状态已经通关，没有下一步\n",
+                                      "current state is already solved; no "
+                                      "next move\n");
                             continue;
                         }
                         const SearchResult &result = analyze();
@@ -1075,7 +1323,11 @@ namespace parallel {
                         const std::vector<Direction> remaining =
                             canonicalMoves(result.moves);
                         if (remaining.empty()) {
-                            std::cout << "当前状态已经通关，没有下一步\n";
+                            std::cout
+                                << tr(options.ascii,
+                                      "当前状态已经通关，没有下一步\n",
+                                      "current state is already solved; no "
+                                      "next move\n");
                             continue;
                         }
                         const size_t take =
@@ -1090,17 +1342,33 @@ namespace parallel {
                                     remaining.begin(),
                                     remaining.begin() +
                                         static_cast<std::ptrdiff_t>(take))),
-                            options.notation);
+                            options.notation, options.ascii);
                         if (wantAll) {
-                            std::cout << "完整剩余路径：" << path << "（"
-                                      << remaining.size() << " 步）\n";
+                            std::cout << tr(options.ascii, "完整剩余路径：",
+                                            "full remaining path: ")
+                                      << path
+                                      << tr(options.ascii, "（", " (")
+                                      << remaining.size()
+                                      << tr(options.ascii, " 步）", " steps)")
+                                      << "\n";
                         } else if (take == 1) {
-                            std::cout << "建议下一步：" << path << "（剩余 "
-                                      << result.length << " 步）\n";
+                            std::cout << tr(options.ascii, "建议下一步：",
+                                            "next move: ")
+                                      << path
+                                      << tr(options.ascii, "（剩余 ", " (")
+                                      << result.length
+                                      << tr(options.ascii, " 步）", " steps left)")
+                                      << "\n";
                         } else {
-                            std::cout << "建议接下来 " << take << " 步："
-                                      << path << "（剩余 " << result.length
-                                      << " 步）\n";
+                            std::cout << tr(options.ascii, "建议接下来 ",
+                                            "next ")
+                                      << take
+                                      << tr(options.ascii, " 步：", " moves: ")
+                                      << path
+                                      << tr(options.ascii, "（剩余 ", " (")
+                                      << result.length
+                                      << tr(options.ascii, " 步）", " steps left)")
+                                      << "\n";
                         }
                         continue;
                     }
@@ -1115,8 +1383,12 @@ namespace parallel {
                                     throw std::invalid_argument("count");
                                 steps = parsed;
                             } catch (const std::exception &) {
-                                std::cout << "撤销步数必须是正整数："
-                                          << argument << "\n";
+                                std::cout
+                                    << tr(options.ascii,
+                                          "撤销步数必须是正整数：",
+                                          "undo count must be a positive "
+                                          "integer: ")
+                                    << argument << "\n";
                                 continue;
                             }
                         }
@@ -1124,12 +1396,17 @@ namespace parallel {
                         for (int i = 0; i < steps && session.undo(); ++i)
                             ++undone;
                         if (undone == 0) {
-                            std::cout << "没有可撤销的步\n";
+                            std::cout << tr(options.ascii, "没有可撤销的步",
+                                            "nothing to undo")
+                                      << "\n";
                             continue;
                         }
                         invalidate();
                         printState(rules, session.world(), options,
-                                   "撤销 " + std::to_string(undone) + " 步");
+                                   std::string(tr(options.ascii, "撤销 ",
+                                                  "undo ")) +
+                                       std::to_string(undone) +
+                                       tr(options.ascii, " 步", " steps"));
                         continue;
                     }
                     if (name == "map") {
@@ -1155,15 +1432,22 @@ namespace parallel {
                             }
                         }
                         if (!valid) {
-                            std::cout << "用法：:map [wide|compact] [地图 id]\n";
+                            std::cout
+                                << tr(options.ascii,
+                                      "用法：:map [wide|compact] [地图 id]\n",
+                                      "usage: :map [wide|compact] [map id]\n");
                             continue;
                         }
                         int filter = -1;
                         if (!mapId.empty()) {
                             auto it = rules.mapIndexById.find(mapId);
                             if (it == rules.mapIndexById.end()) {
-                                std::cout << "未知地图：" << mapId
-                                          << "\n可用地图：";
+                                std::cout
+                                    << tr(options.ascii, "未知地图：",
+                                          "unknown map: ")
+                                    << mapId
+                                    << tr(options.ascii, "\n可用地图：",
+                                          "\navailable maps: ");
                                 for (size_t i = 0; i < rules.maps.size(); ++i) {
                                     if (i > 0)
                                         std::cout << ", ";
@@ -1188,7 +1472,10 @@ namespace parallel {
                     }
                     if (name == "detail") {
                         if (!argument.empty()) {
-                            std::cout << "未知命令：" << line << "\n";
+                            std::cout
+                                << tr(options.ascii, "未知命令：",
+                                      "unknown command: ")
+                                << line << "\n";
                             continue;
                         }
                         RenderOptions render =
@@ -1205,20 +1492,23 @@ namespace parallel {
                     if (name == "r" || name == "reset") {
                         session.reset();
                         invalidate();
-                        printState(rules, session.world(), options, "重置");
+                        printState(rules, session.world(), options,
+                                   tr(options.ascii, "重置", "reset"));
                         continue;
                     }
                     if (name == "help" || name == "h" || name == "?") {
                         printPlayHelp(options);
                         continue;
                     }
-                    std::cout << "未知命令：" << line << "\n";
+                    std::cout << tr(options.ascii, "未知命令：", "unknown command: ")
+                              << line << "\n";
                     continue;
                 }
 
                 std::vector<Direction> moves;
                 std::string error;
-                if (!decodeMoves(line, options.notation, moves, error)) {
+                if (!decodeMoves(line, options.notation, moves, error,
+                                 options.ascii)) {
                     std::cout << error << "\n";
                     continue;
                 }
@@ -1226,22 +1516,29 @@ namespace parallel {
                 for (Direction direction : moves) {
                     const TurnResult turn = session.apply(direction);
                     std::string header =
-                        "第 " + std::to_string(session.steps()) + " 步: " +
-                        encodeMove(direction, options.notation);
+                        std::string(tr(options.ascii, "第 ", "step ")) +
+                        std::to_string(session.steps()) +
+                        tr(options.ascii, " 步: ", ": ") +
+                        encodeMove(direction, options.notation, options.ascii);
                     const int cycleLength =
                         turn.loopFrom >= 0 ? turn.frames - turn.loopFrom : 0;
                     if (hasRealCycle(turn)) {
-                        header += "（进入无限循环：环长 ";
+                        header += tr(options.ascii, "（进入无限循环：环长 ",
+                                     " (entered an infinite loop: cycle ");
                         header += std::to_string(cycleLength);
-                        header += "，:u 可撤销）";
+                        header += tr(options.ascii, "，:u 可撤销）",
+                                     ", :u to undo)");
                     }
                     if (turn.frames == 0) {
-                        std::cout << header << "（无移动）\n";
+                        std::cout
+                            << header
+                            << tr(options.ascii, "（无移动）", " (no movement)")
+                            << "\n";
                         continue;
                     }
                     printState(rules, session.world(), options, header);
                     if (session.solved()) {
-                        printVictory(session);
+                        printVictory(session, options.ascii);
                         return 0;
                     }
                 }
@@ -1252,40 +1549,42 @@ namespace parallel {
     } // namespace
 
     int runCli(int argc, char **argv) {
+        const bool ascii = hasFlag(argc, argv, "--ascii");
         try {
             prepareTerminal();
-            const Options options = parseArgs(argc, argv);
+            const Options options = parseArgs(argc, argv, ascii);
             const std::vector<std::string> files =
-                collectLevelFiles(options.paths);
+                collectLevelFiles(options.paths, options.ascii);
 
             if (options.allSolutions || options.solutionAt >= 0 ||
                 options.solutionUnder >= 0) {
-                requireSingleFile(files, "解收集模式");
+                requireSingleFile(files, "解收集模式", "solution collection mode",
+                                  options.ascii);
                 return runAllSolutions(files.front(), options);
             }
 
             if (options.play) {
-                requireSingleFile(files, "--play");
+                requireSingleFile(files, "--play", "--play", options.ascii);
                 return runPlay(files.front(), options);
             }
 
             if (!options.verifyMoves.empty()) {
-                requireSingleFile(files, "--verify");
+                requireSingleFile(files, "--verify", "--verify", options.ascii);
                 return runVerify(files.front(), options);
             }
 
             if (options.replay)
-                requireSingleFile(files, "--replay");
+                requireSingleFile(files, "--replay", "--replay", options.ascii);
             if (!options.outPath.empty())
-                requireSingleFile(files, "--out");
+                requireSingleFile(files, "--out", "--out", options.ascii);
             if (options.repeat > 1)
-                requireSingleFile(files, "--repeat");
+                requireSingleFile(files, "--repeat", "--repeat", options.ascii);
 
             if (files.size() == 1)
                 return runSingle(files.front(), options);
             return runMany(files, options);
         } catch (const std::exception &error) {
-            std::cerr << "错误：" << error.what() << "\n";
+            std::cerr << tr(ascii, "错误：", "error: ") << error.what() << "\n";
             return 1;
         }
     }

@@ -9,6 +9,8 @@ namespace parallel {
 
     struct RenderOptions {
         bool color = false;
+        /** 是否输出英文纯 ASCII 文案 */
+        bool ascii = false;
         bool legend = true;
         bool hash = false;
         /** 是否输出地图本体 */
