@@ -15,6 +15,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <unordered_set>
@@ -765,7 +766,8 @@ namespace parallel {
                       << notationName(options.notation) << "），可一次输入多个，例如 "
                       << encodeMoves("ESSEEE", options.notation) << "\n";
             std::cout << "命令：:check 当前状态是否能通关   :next 下一步建议\n";
-            std::cout << "      :map [id] 查看当前地图（无 id 为全部）\n";
+            std::cout << "      :map [wide|compact] [id] 只看地图\n";
+            std::cout << "      :detail 只看图例与实例信息\n";
             std::cout << "      :u [n] 撤销 n 步   :r 重置   :q 退出   :help 帮助\n";
         }
 
@@ -911,25 +913,72 @@ namespace parallel {
                         continue;
                     }
                     if (name == "map") {
-                        if (argument.empty()) {
-                            printState(rules, session.world(), options,
-                                       "当前状态");
-                            continue;
-                        }
-                        auto it = rules.mapIndexById.find(argument);
-                        if (it == rules.mapIndexById.end()) {
-                            std::cout << "未知地图：" << argument
-                                      << "\n可用地图：";
-                            for (size_t i = 0; i < rules.maps.size(); ++i) {
-                                if (i > 0)
-                                    std::cout << ", ";
-                                std::cout << rules.maps[i].id;
+                        bool modeSpecified = false;
+                        bool useWide = options.wide;
+                        std::string mapId;
+                        std::istringstream tokens(argument);
+                        std::string token;
+                        bool valid = true;
+                        while (tokens >> token) {
+                            if (token == "wide" || token == "compact") {
+                                if (modeSpecified) {
+                                    valid = false;
+                                    break;
+                                }
+                                modeSpecified = true;
+                                useWide = token == "wide";
+                            } else if (mapId.empty()) {
+                                mapId = token;
+                            } else {
+                                valid = false;
+                                break;
                             }
-                            std::cout << "\n";
+                        }
+                        if (!valid) {
+                            std::cout << "用法：:map [wide|compact] [地图 id]\n";
                             continue;
                         }
-                        printState(rules, session.world(), options,
-                                   "地图 " + argument, it->second);
+                        int filter = -1;
+                        if (!mapId.empty()) {
+                            auto it = rules.mapIndexById.find(mapId);
+                            if (it == rules.mapIndexById.end()) {
+                                std::cout << "未知地图：" << mapId
+                                          << "\n可用地图：";
+                                for (size_t i = 0; i < rules.maps.size(); ++i) {
+                                    if (i > 0)
+                                        std::cout << ", ";
+                                    std::cout << rules.maps[i].id;
+                                }
+                                std::cout << "\n";
+                                continue;
+                            }
+                            filter = it->second;
+                        }
+                        RenderOptions render =
+                            renderOptions(options, useColor(options.color),
+                                          false, filter);
+                        render.showMap = true;
+                        render.legend = false;
+                        render.hash = false;
+                        render.cellWidth = useWide ? 5 : 1;
+                        render.cellHeight = useWide ? 3 : 1;
+                        std::cout << renderWorld(rules, session.world(), render)
+                                  << "\n";
+                        continue;
+                    }
+                    if (name == "detail") {
+                        if (!argument.empty()) {
+                            std::cout << "未知命令：" << line << "\n";
+                            continue;
+                        }
+                        RenderOptions render =
+                            renderOptions(options, useColor(options.color),
+                                          true, -1);
+                        render.showMap = false;
+                        render.legend = true;
+                        render.hash = options.hash;
+                        std::cout << renderWorld(rules, session.world(), render)
+                                  << "\n";
                         continue;
                     }
                     if (name == "r" || name == "reset") {

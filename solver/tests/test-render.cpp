@@ -162,6 +162,25 @@ TEST(render_宽格压力板) {
     EXPECT_TRUE(has(text, "+===+"));
 }
 
+TEST(render_宽格钥匙压板) {
+    const RuleSet rules = parseRules(R"({
+        "maps": [{"id": "m", "tiles": ["WWWWW", "W...W", "W...W", "W...W", "WWWWW"]}],
+        "objects": [
+            {"type": "player", "id": "A", "position": {"x": 1, "y": 1}},
+            {"type": "plate", "id": "p", "position": {"x": 2, "y": 1}},
+            {"type": "key", "id": "k", "position": {"x": 2, "y": 1}}
+        ],
+        "conditions": []
+    })");
+    RenderOptions options;
+    options.cellWidth = 5;
+    options.cellHeight = 3;
+    const std::string text =
+        renderWorld(rules, World::initial(rules), options);
+    EXPECT_TRUE(has(text, "  k  "));
+    EXPECT_TRUE(has(text, "+===+"));
+}
+
 TEST(render_宽格镜像) {
     const RuleSet rules = RuleSet::fromLevel(
         loadLevelFile(repoPath("levels/1-3.json")));
@@ -240,6 +259,32 @@ TEST(render_宽格钥匙孔激活) {
     const std::string text =
         renderWorld(rules, World::initial(rules), options);
     EXPECT_TRUE(has(text, "|[H]|"));
+}
+
+TEST(render_只有地图) {
+    const RuleSet rules = RuleSet::fromLevel(
+        loadLevelFile(repoPath("levels/3-6.json")));
+    RenderOptions options;
+    options.legend = false;
+    const std::string text =
+        renderWorld(rules, World::initial(rules), options);
+    EXPECT_TRUE(has(text, "[map 1"));
+    EXPECT_FALSE(has(text, "图例:"));
+    EXPECT_FALSE(has(text, "A 玩家"));
+    EXPECT_FALSE(has(text, "关联:"));
+}
+
+TEST(render_只有详情) {
+    const RuleSet rules = RuleSet::fromLevel(
+        loadLevelFile(repoPath("levels/3-6.json")));
+    RenderOptions options;
+    options.showMap = false;
+    const std::string text =
+        renderWorld(rules, World::initial(rules), options);
+    EXPECT_FALSE(has(text, "[map "));
+    EXPECT_TRUE(has(text, "图例:"));
+    EXPECT_TRUE(has(text, "A 玩家"));
+    EXPECT_TRUE(has(text, "关联:"));
 }
 
 TEST(render_单地图过滤) {

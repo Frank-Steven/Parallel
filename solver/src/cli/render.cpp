@@ -167,7 +167,7 @@ namespace parallel {
 
         void markPlatePressed(CellArt &art) {
             for (char &c : art.rows[2]) {
-                if (c == '-')
+                if (c == '-' || c == ' ')
                     c = '=';
             }
         }
@@ -685,185 +685,187 @@ namespace parallel {
 
         std::string out;
         bool firstMap = true;
-        for (int mapIndex = 0; mapIndex < static_cast<int>(rules.maps.size());
-             ++mapIndex) {
-            if (options.mapFilter >= 0) {
-                if (mapIndex != options.mapFilter)
-                    continue;
-            } else if (!printed[static_cast<size_t>(mapIndex)]) {
-                continue;
-            }
-            const MapInfo &map = rules.maps[static_cast<size_t>(mapIndex)];
-            if (!firstMap)
-                out += '\n';
-            firstMap = false;
-            out += mapHeader(rules, world, mapIndex);
-            out += '\n';
-
-            const size_t cellCount =
-                static_cast<size_t>(map.width) * static_cast<size_t>(map.height);
-            std::vector<char> cells(cellCount, '.');
-            std::vector<int> owner(cellCount, -1);
-            std::vector<int> priorities(cellCount, 0);
-            for (size_t i = 0; i < cellCount; ++i) {
-                if (map.blocked[i] != 0)
-                    cells[i] = '#';
-            }
-
-            for (int slot = 0; slot < rules.entityCount; ++slot) {
-                if (!world.visible(rules, slot))
-                    continue;
-                const Cell &cell = world.cell[slot];
-                if (cell.map != mapIndex)
-                    continue;
-                if (cell.x < 0 || cell.y < 0 || cell.x >= map.width ||
-                    cell.y >= map.height) {
+        if (options.showMap) {
+            for (int mapIndex = 0;
+                 mapIndex < static_cast<int>(rules.maps.size()); ++mapIndex) {
+                if (options.mapFilter >= 0) {
+                    if (mapIndex != options.mapFilter)
+                        continue;
+                } else if (!printed[static_cast<size_t>(mapIndex)]) {
                     continue;
                 }
-                const size_t local = static_cast<size_t>(cell.y) *
-                                         static_cast<size_t>(map.width) +
-                                     static_cast<size_t>(cell.x);
-                const int priority =
-                    priorityForSlot(rules.entities[static_cast<size_t>(slot)]);
-                if (priority < priorities[local])
-                    continue;
-                priorities[local] = priority;
-                cells[local] = glyphForSlot(rules, world, doors, lamps,
-                                            dynamicGlyphs, slot);
-                owner[local] = slot;
-            }
-
-            // 钥匙在孔里时让钥匙孔盖住钥匙，显示 H/[H]
-            for (size_t local = 0; local < cellCount; ++local) {
-                const int global = map.offset + static_cast<int>(local);
-                const int keyhole =
-                    keyholeAtCell[static_cast<size_t>(global)];
-                if (keyhole < 0 ||
-                    !world.keyholeActive(rules, keyhole)) {
-                    continue;
-                }
-                if (owner[local] >= 0 &&
-                    !rules.entities[static_cast<size_t>(owner[local])]
-                         .isKey) {
-                    continue;
-                }
-                owner[local] = keyhole;
-                cells[local] = glyphForSlot(rules, world, doors, lamps,
-                                            dynamicGlyphs, keyhole);
-            }
-
-            const bool wide =
-                options.cellWidth > 1 || options.cellHeight > 1;
-            if (!wide) {
-                for (int y = 0; y < map.height; ++y) {
-                    for (int x = 0; x < map.width; ++x) {
-                        const size_t local =
-                            static_cast<size_t>(y) *
-                                static_cast<size_t>(map.width) +
-                            static_cast<size_t>(x);
-                        const int slot = owner[local];
-                        const int global =
-                            map.offset + static_cast<int>(local);
-                        std::string_view color =
-                            slot >= 0 ? slotColors[static_cast<size_t>(slot)]
-                                      : std::string_view{};
-                        if (color.empty() && cells[local] == '#' &&
-                            global >= 0 &&
-                            global < static_cast<int>(portalCellColors.size())) {
-                            color =
-                                portalCellColors[static_cast<size_t>(global)];
-                        }
-                        if (options.color && !color.empty()) {
-                            out += color;
-                            out += cells[local];
-                            out += "\x1b[0m";
-                        } else {
-                            out += cells[local];
-                        }
-                    }
+                const MapInfo &map = rules.maps[static_cast<size_t>(mapIndex)];
+                if (!firstMap)
                     out += '\n';
-                }
-            } else {
-                std::vector<CellArt> art(cellCount);
-                for (size_t local = 0; local < cellCount; ++local) {
-                    const int global =
-                        map.offset + static_cast<int>(local);
-                    const char glyph = cells[local];
-                    if (glyph == '#') {
-                        art[local] =
-                            wallArt(portalEdges[static_cast<size_t>(global)]);
-                        continue;
-                    }
-                    if (glyph == '.') {
-                        art[local] = floorArt();
-                        continue;
-                    }
-                    const int slot = owner[local];
-                    if (slot < 0) {
-                        art[local] = floorArt();
-                        continue;
-                    }
-                    const EntityDef &def =
-                        rules.entities[static_cast<size_t>(slot)];
-                    char artGlyph = glyph;
-                    if (def.isClone && def.parentSlot >= 0) {
-                        artGlyph = glyphForSlot(
-                            rules, world, doors, lamps, dynamicGlyphs,
-                            def.parentSlot);
-                    }
-                    art[local] =
-                        entityArt(rules, world, slot, artGlyph,
-                                  slotColors[static_cast<size_t>(slot)]);
-                    if (plateAtCell[static_cast<size_t>(global)] >= 0 &&
-                        movableAt(rules, world, world.cell[slot])) {
-                        markPlatePressed(art[local]);
-                    }
+                firstMap = false;
+                out += mapHeader(rules, world, mapIndex);
+                out += '\n';
+
+                const size_t cellCount =
+                    static_cast<size_t>(map.width) * static_cast<size_t>(map.height);
+                std::vector<char> cells(cellCount, '.');
+                std::vector<int> owner(cellCount, -1);
+                std::vector<int> priorities(cellCount, 0);
+                for (size_t i = 0; i < cellCount; ++i) {
+                    if (map.blocked[i] != 0)
+                        cells[i] = '#';
                 }
 
-                for (int y = 0; y < map.height; ++y) {
-                    for (int sub = 0; sub < options.cellHeight; ++sub) {
+                for (int slot = 0; slot < rules.entityCount; ++slot) {
+                    if (!world.visible(rules, slot))
+                        continue;
+                    const Cell &cell = world.cell[slot];
+                    if (cell.map != mapIndex)
+                        continue;
+                    if (cell.x < 0 || cell.y < 0 || cell.x >= map.width ||
+                        cell.y >= map.height) {
+                        continue;
+                    }
+                    const size_t local = static_cast<size_t>(cell.y) *
+                                             static_cast<size_t>(map.width) +
+                                         static_cast<size_t>(cell.x);
+                    const int priority =
+                        priorityForSlot(rules.entities[static_cast<size_t>(slot)]);
+                    if (priority < priorities[local])
+                        continue;
+                    priorities[local] = priority;
+                    cells[local] = glyphForSlot(rules, world, doors, lamps,
+                                                dynamicGlyphs, slot);
+                    owner[local] = slot;
+                }
+
+                // 钥匙在孔里时让钥匙孔盖住钥匙，显示 H/[H]
+                for (size_t local = 0; local < cellCount; ++local) {
+                    const int global = map.offset + static_cast<int>(local);
+                    const int keyhole =
+                        keyholeAtCell[static_cast<size_t>(global)];
+                    if (keyhole < 0 ||
+                        !world.keyholeActive(rules, keyhole)) {
+                        continue;
+                    }
+                    if (owner[local] >= 0 &&
+                        !rules.entities[static_cast<size_t>(owner[local])]
+                             .isKey) {
+                        continue;
+                    }
+                    owner[local] = keyhole;
+                    cells[local] = glyphForSlot(rules, world, doors, lamps,
+                                                dynamicGlyphs, keyhole);
+                }
+
+                const bool wide =
+                    options.cellWidth > 1 || options.cellHeight > 1;
+                if (!wide) {
+                    for (int y = 0; y < map.height; ++y) {
                         for (int x = 0; x < map.width; ++x) {
                             const size_t local =
                                 static_cast<size_t>(y) *
                                     static_cast<size_t>(map.width) +
                                 static_cast<size_t>(x);
-                            const CellArt &cell = art[local];
-                            bool hasCharColor = false;
-                            for (int c = 0; c < options.cellWidth; ++c) {
-                                if (!cell.charColors[static_cast<size_t>(sub)]
-                                                    [static_cast<size_t>(c)]
-                                                        .empty()) {
-                                    hasCharColor = true;
-                                    break;
-                                }
+                            const int slot = owner[local];
+                            const int global =
+                                map.offset + static_cast<int>(local);
+                            std::string_view color =
+                                slot >= 0 ? slotColors[static_cast<size_t>(slot)]
+                                          : std::string_view{};
+                            if (color.empty() && cells[local] == '#' &&
+                                global >= 0 &&
+                                global < static_cast<int>(portalCellColors.size())) {
+                                color =
+                                    portalCellColors[static_cast<size_t>(global)];
                             }
-                            if (options.color && hasCharColor) {
-                                for (int c = 0; c < options.cellWidth; ++c) {
-                                    const std::string_view color =
-                                        cell.charColors[static_cast<size_t>(sub)]
-                                                       [static_cast<size_t>(c)];
-                                    const char glyph =
-                                        cell.rows[static_cast<size_t>(sub)]
-                                                 [static_cast<size_t>(c)];
-                                    if (!color.empty()) {
-                                        out += color;
-                                        out += glyph;
-                                        out += "\x1b[0m";
-                                    } else {
-                                        out += glyph;
-                                    }
-                                }
-                            } else if (options.color &&
-                                       !cell.rowColors[static_cast<size_t>(sub)]
-                                            .empty()) {
-                                out += cell.rowColors[static_cast<size_t>(sub)];
-                                out += cell.rows[static_cast<size_t>(sub)];
+                            if (options.color && !color.empty()) {
+                                out += color;
+                                out += cells[local];
                                 out += "\x1b[0m";
                             } else {
-                                out += cell.rows[static_cast<size_t>(sub)];
+                                out += cells[local];
                             }
                         }
                         out += '\n';
+                    }
+                } else {
+                    std::vector<CellArt> art(cellCount);
+                    for (size_t local = 0; local < cellCount; ++local) {
+                        const int global =
+                            map.offset + static_cast<int>(local);
+                        const char glyph = cells[local];
+                        if (glyph == '#') {
+                            art[local] =
+                                wallArt(portalEdges[static_cast<size_t>(global)]);
+                            continue;
+                        }
+                        if (glyph == '.') {
+                            art[local] = floorArt();
+                            continue;
+                        }
+                        const int slot = owner[local];
+                        if (slot < 0) {
+                            art[local] = floorArt();
+                            continue;
+                        }
+                        const EntityDef &def =
+                            rules.entities[static_cast<size_t>(slot)];
+                        char artGlyph = glyph;
+                        if (def.isClone && def.parentSlot >= 0) {
+                            artGlyph = glyphForSlot(
+                                rules, world, doors, lamps, dynamicGlyphs,
+                                def.parentSlot);
+                        }
+                        art[local] =
+                            entityArt(rules, world, slot, artGlyph,
+                                      slotColors[static_cast<size_t>(slot)]);
+                        if (plateAtCell[static_cast<size_t>(global)] >= 0 &&
+                            movableAt(rules, world, world.cell[slot])) {
+                            markPlatePressed(art[local]);
+                        }
+                    }
+
+                    for (int y = 0; y < map.height; ++y) {
+                        for (int sub = 0; sub < options.cellHeight; ++sub) {
+                            for (int x = 0; x < map.width; ++x) {
+                                const size_t local =
+                                    static_cast<size_t>(y) *
+                                        static_cast<size_t>(map.width) +
+                                    static_cast<size_t>(x);
+                                const CellArt &cell = art[local];
+                                bool hasCharColor = false;
+                                for (int c = 0; c < options.cellWidth; ++c) {
+                                    if (!cell.charColors[static_cast<size_t>(sub)]
+                                                        [static_cast<size_t>(c)]
+                                                            .empty()) {
+                                        hasCharColor = true;
+                                        break;
+                                    }
+                                }
+                                if (options.color && hasCharColor) {
+                                    for (int c = 0; c < options.cellWidth; ++c) {
+                                        const std::string_view color =
+                                            cell.charColors[static_cast<size_t>(sub)]
+                                                           [static_cast<size_t>(c)];
+                                        const char glyph =
+                                            cell.rows[static_cast<size_t>(sub)]
+                                                     [static_cast<size_t>(c)];
+                                        if (!color.empty()) {
+                                            out += color;
+                                            out += glyph;
+                                            out += "\x1b[0m";
+                                        } else {
+                                            out += glyph;
+                                        }
+                                    }
+                                } else if (options.color &&
+                                           !cell.rowColors[static_cast<size_t>(sub)]
+                                                .empty()) {
+                                    out += cell.rowColors[static_cast<size_t>(sub)];
+                                    out += cell.rows[static_cast<size_t>(sub)];
+                                    out += "\x1b[0m";
+                                } else {
+                                    out += cell.rows[static_cast<size_t>(sub)];
+                                }
+                            }
+                            out += '\n';
+                        }
                     }
                 }
             }
