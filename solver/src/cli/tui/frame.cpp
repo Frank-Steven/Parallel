@@ -133,24 +133,111 @@ namespace parallel::tui {
             return lines;
         }
 
-        std::vector<int> visibleMaps(const RuleSet &rules, const World &world) {
-            std::vector<bool> printed(rules.maps.size(), false);
-            for (int map = 0; map < rules.declaredMapCount; ++map)
+    } // namespace
+
+    std::vector<int> visibleMapIndices(const RuleSet &rules,
+                                       const World &world) {
+        std::vector<bool> printed(rules.maps.size(), false);
+        for (int map = 0; map < rules.declaredMapCount; ++map)
+            printed[static_cast<size_t>(map)] = true;
+        for (int slot = 0; slot < rules.entityCount; ++slot) {
+            if (!world.visible(rules, slot))
+                continue;
+            const int map = world.cell[slot].map;
+            if (map >= 0 && map < static_cast<int>(printed.size()))
                 printed[static_cast<size_t>(map)] = true;
-            for (int slot = 0; slot < rules.entityCount; ++slot) {
-                if (!world.visible(rules, slot))
-                    continue;
-                const int map = world.cell[slot].map;
-                if (map >= 0 && map < static_cast<int>(printed.size()))
-                    printed[static_cast<size_t>(map)] = true;
-            }
-            std::vector<int> result;
-            for (int map = 0; map < static_cast<int>(printed.size()); ++map) {
-                if (printed[static_cast<size_t>(map)])
-                    result.push_back(map);
-            }
-            return result;
         }
+        std::vector<int> result;
+        for (int map = 0; map < static_cast<int>(printed.size()); ++map) {
+            if (printed[static_cast<size_t>(map)])
+                result.push_back(map);
+        }
+        return result;
+    }
+
+    std::string conditionLine(const RuleSet &rules, const World &world,
+                              const RuleSet::Condition &condition,
+                              bool ascii, bool looped) {
+        const ConditionStatus status =
+            evaluateCondition(rules, world, condition, looped);
+        std::string line;
+        if (status.met) {
+            line = "[x] ";
+        } else if (status.total > 1) {
+            line = "[" + std::to_string(status.satisfied) + "/" +
+                   std::to_string(status.total) + "] ";
+        } else {
+            line = "[ ] ";
+        }
+        const auto entityId = [&](int slot) -> std::string {
+            if (slot < 0)
+                return "?";
+            return rules.entities[static_cast<size_t>(slot)].id;
+        };
+        switch (condition.kind) {
+        case WinConditionType::Match:
+            line += entityId(condition.subjectSlot) + " -> " +
+                    entityId(condition.flagSlot);
+            break;
+        case WinConditionType::EnterOracle:
+            line += entityId(condition.subjectSlot) + " -> oracle:" +
+                    rules.maps[static_cast<size_t>(condition.mapIndex)]
+                        .id +
+                    (condition.oracleEpsilon ? ":epsilon" : ":infinity");
+            break;
+        case WinConditionType::Lamps:
+            line += tr(ascii, "灯 ", "lamp ");
+            for (size_t i = 0; i < condition.lampStates.size(); ++i) {
+                if (i > 0)
+                    line += ", ";
+                line += entityId(condition.lampStates[i].first);
+                line += condition.lampStates[i].second
+                            ? tr(ascii, " 亮", " on")
+                            : tr(ascii, " 灭", " off");
+            }
+            break;
+        case WinConditionType::MapCut:
+            line += tr(ascii, "切地图 ", "cut map ") +
+                    rules.maps[static_cast<size_t>(condition.mapIndex)]
+                        .id;
+            break;
+        case WinConditionType::EntityCut:
+            line += entityId(condition.subjectSlot) +
+                    tr(ascii, " 被切", " cut");
+            break;
+        case WinConditionType::SelfContain:
+            line += entityId(condition.subjectSlot) +
+                    tr(ascii, " 在自己空间", " self-contained");
+            break;
+        case WinConditionType::Loop:
+            line += tr(ascii, "构造循环", "loop");
+            break;
+        }
+        return line;
+    }
+
+    std::vector<std::string> detailLines(const RuleSet &rules,
+                                         const World &world, bool ascii,
+                                         bool looped) {
+        RenderOptions options;
+        options.color = false;
+        options.ascii = ascii;
+        options.showMap = false;
+        options.legend = true;
+        options.conveyorDetails = true;
+        std::vector<std::string> lines =
+            splitLines(renderWorld(rules, world, options));
+        if (!rules.conditions.empty()) {
+            lines.emplace_back();
+            lines.push_back(tr(ascii, "条件", "conditions"));
+            for (const RuleSet::Condition &condition : rules.conditions)
+                lines.push_back(
+                    conditionLine(rules, world, condition, ascii, looped));
+        }
+        return lines;
+    }
+
+    namespace {
 
         int blockWidth(const std::vector<std::string> &lines) {
             int width = 0;
@@ -311,16 +398,11 @@ namespace parallel::tui {
                                               const World &world,
                                               const ViewState &state,
                                               int width) {
-            RenderOptions options;
-            options.color = false;
-            options.ascii = state.ascii;
-            options.showMap = false;
-            options.legend = true;
-            options.conveyorDetails = true;
-            const std::string details = renderWorld(rules, world, options);
+            const std::vector<std::string> details =
+                detailLines(rules, world, state.ascii, state.looped);
             std::vector<std::string> lines;
             lines.push_back(tr(state.ascii, "详情", "details"));
-            for (const std::string &raw : splitLines(details)) {
+            for (const std::string &raw : details) {
                 if (raw.empty()) {
                     lines.emplace_back();
                     continue;
@@ -397,6 +479,11 @@ namespace parallel::tui {
             line += tr(state.ascii, "  提示: ", "  hint: ") + state.hint;
             line += state.wide ? tr(state.ascii, "  [宽格]", "  [wide]")
                                : tr(state.ascii, "  [紧凑]", "  [compact]");
+            if (!state.mapLabel.empty())
+                line += tr(state.ascii, "  地图: ", "  map: ") +
+                        state.mapLabel;
+            if (state.solved)
+                line += tr(state.ascii, "  [已通关]", "  [solved]");
             return line;
         }
 
@@ -531,7 +618,7 @@ namespace parallel::tui {
             cols - (withSidebar ? sidebarWidth + 3 : 0);
         const int bodyHeight = rows - 3;
 
-        std::vector<int> maps = visibleMaps(rules, world);
+        std::vector<int> maps = visibleMapIndices(rules, world);
         std::vector<MapBlock> blocks =
             buildBlocks(rules, world, maps, state, state.wide);
         PackResult packed = pack(blocks, mapWidth, bodyHeight, false);

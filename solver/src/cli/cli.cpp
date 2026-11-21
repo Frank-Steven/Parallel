@@ -5,6 +5,7 @@
 #include "cli/session.h"
 #include "cli/terminal.h"
 #include "cli/text.h"
+#include "cli/tui/app.h"
 #include "engine/level.h"
 #include "engine/rules.h"
 #include "engine/world.h"
@@ -39,6 +40,7 @@ namespace parallel {
             bool emitHash = false;
 
             bool play = false;
+            bool tui = false;
             bool replay = false;
             bool dump = false;
             bool dumpFinal = false;
@@ -130,6 +132,7 @@ namespace parallel {
                     << "Play:\n"
                     << "  --play              line-based play "
                        "(:check/:next/:map/:u/:r/:q)\n"
+                    << "  --tui               interactive full-screen TUI\n"
                     << "  --help              show this help\n";
                 return;
             }
@@ -176,6 +179,7 @@ namespace parallel {
                 << "\n"
                 << "游玩：\n"
                 << "  --play              行式游玩（:check/:next/:map/:u/:r/:q）\n"
+                << "  --tui               全屏交互式 TUI\n"
                 << "  --help              显示本帮助\n";
         }
 
@@ -212,6 +216,8 @@ namespace parallel {
                     options.emitHash = true;
                 } else if (arg == "--play") {
                     options.play = true;
+                } else if (arg == "--tui") {
+                    options.tui = true;
                 } else if (arg == "--replay") {
                     options.replay = true;
                 } else if (arg == "--dump") {
@@ -331,6 +337,37 @@ namespace parallel {
                            "--replay/--dump/--dump-final/--step"));
                 }
             }
+            if (options.tui) {
+                if (options.play)
+                    throw std::runtime_error(
+                        tr(ascii, "--tui 不能与 --play 组合",
+                           "--tui cannot be combined with --play"));
+                if (options.json || options.bench)
+                    throw std::runtime_error(
+                        tr(ascii, "--tui 不能与 --json/--bench 组合",
+                           "--tui cannot be combined with --json/--bench"));
+                if (!options.verifyMoves.empty())
+                    throw std::runtime_error(
+                        tr(ascii, "--tui 不能与 --verify 组合",
+                           "--tui cannot be combined with --verify"));
+                if (!options.outPath.empty())
+                    throw std::runtime_error(
+                        tr(ascii, "--tui 不能与 --out 组合",
+                           "--tui cannot be combined with --out"));
+                if (options.replay || options.dump || options.dumpFinal ||
+                    options.step) {
+                    throw std::runtime_error(
+                        tr(ascii,
+                           "--tui 不能与 --replay/--dump/--dump-final/--step 组合",
+                           "--tui cannot be combined with "
+                           "--replay/--dump/--dump-final/--step"));
+                }
+                if (options.repeat > 1) {
+                    throw std::runtime_error(
+                        tr(ascii, "--tui 不能与 --repeat 组合",
+                           "--tui cannot be combined with --repeat"));
+                }
+            }
             if (options.json && options.replay) {
                 throw std::runtime_error(
                     tr(ascii, "--json 不能与 --replay 组合",
@@ -377,19 +414,19 @@ namespace parallel {
                            "support BFS and cannot be combined with "
                            "--astar/--astar-safe"));
                 }
-                if (options.play || options.replay ||
+                if (options.play || options.tui || options.replay ||
                     !options.verifyMoves.empty() || options.dump ||
                     options.dumpFinal || options.step || options.bench ||
                     options.repeat > 1 || !options.outPath.empty()) {
                     throw std::runtime_error(
                         tr(ascii,
                            "--all-solution/--solution-at/--solution-under "
-                           "不能与 --play/--replay/--verify/--dump/"
+                           "不能与 --play/--tui/--replay/--verify/--dump/"
                            "--dump-final/--step/--bench/--repeat/--out 组合",
                            "--all-solution/--solution-at/--solution-under "
                            "cannot be combined with "
-                           "--play/--replay/--verify/--dump/--dump-final/"
-                           "--step/--bench/--repeat/--out"));
+                           "--play/--tui/--replay/--verify/--dump/"
+                           "--dump-final/--step/--bench/--repeat/--out"));
                 }
             }
             if (options.maxSolutionsExplicit && !collectEnabled) {
@@ -1561,6 +1598,23 @@ namespace parallel {
                 requireSingleFile(files, "解收集模式", "solution collection mode",
                                   options.ascii);
                 return runAllSolutions(files.front(), options);
+            }
+
+            if (options.tui) {
+                requireSingleFile(files, "TUI", "TUI", options.ascii);
+                const LevelData level = loadLevelFile(files.front());
+                const RuleSet rules = RuleSet::fromLevel(level);
+                tui::AppOptions app;
+                app.levelName =
+                    std::filesystem::path(files.front()).filename().string();
+                app.notation = options.notationExplicit ? options.notation
+                                                        : Notation::Wasd;
+                app.ascii = options.ascii;
+                app.color = useColor(options.color);
+                app.wide = options.wide;
+                app.maxDepth = options.maxDepth;
+                app.maxStates = options.maxStates;
+                return tui::runTui(rules, app);
             }
 
             if (options.play) {

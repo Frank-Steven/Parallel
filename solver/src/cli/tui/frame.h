@@ -18,6 +18,19 @@ namespace parallel::tui {
     /** 按显示宽度把纯文本折行；不切断 UTF-8 字符 */
     std::vector<std::string> wrapText(std::string_view text, int width);
 
+    /** 当前世界下会显示的地图索引（声明地图 + 有可见实体的地图） */
+    std::vector<int> visibleMapIndices(const RuleSet &rules, const World &world);
+
+    /** 单条通关条件的可读描述，如 `[x] A -> a`、`[1/2] l1 on` */
+    std::string conditionLine(const RuleSet &rules, const World &world,
+                              const RuleSet::Condition &condition,
+                              bool ascii, bool looped);
+
+    /** 详情栏/浮层正文：实例、关联与逐条条件（不含标题） */
+    std::vector<std::string> detailLines(const RuleSet &rules,
+                                         const World &world, bool ascii,
+                                         bool looped);
+
     /** 一帧要显示的界面状态；由 app 填充，frame 只负责排版 */
     struct ViewState {
         std::string levelName;
@@ -40,6 +53,11 @@ namespace parallel::tui {
 
         /** 焦点地图索引；-1 表示不特别标记 */
         int focusMap = -1;
+        /** 焦点地图的 id，显示在顶栏 */
+        std::string mapLabel;
+        bool solved = false;
+        /** 上一回合是否形成真循环；供 loop 条件判定 */
+        bool looped = false;
 
         bool showDetails = false;
         bool showHelp = false;

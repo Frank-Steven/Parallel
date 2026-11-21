@@ -21,6 +21,8 @@ namespace parallel {
         }
         /** 成功撤销的次数；reset 后清零 */
         int undoCount() const { return undoCount_; }
+        /** 产生当前状态的那一回合是否形成真循环 */
+        bool looped() const { return looped_; }
 
         /** 应用一次输入；`frames == 0` 表示没有动量、没有移动 */
         TurnResult apply(Direction input);

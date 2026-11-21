@@ -173,3 +173,35 @@ TEST(tui_命令光标位置) {
     EXPECT_EQ(frame.cursorCol, 10);
     EXPECT_TRUE(has(frame.lines.back(), ":map wide"));
 }
+
+TEST(tui_条件进度与详情文本) {
+    const RuleSet rules = loadRepoRules("levels/5-5.json");
+    const World world = World::initial(rules);
+    EXPECT_EQ(rules.conditions.size(), size_t{2});
+    const std::string first =
+        conditionLine(rules, world, rules.conditions[0], true, false);
+    EXPECT_TRUE(has(first, "[ ] "));
+    EXPECT_TRUE(has(first, "A -> fa"));
+
+    const std::vector<std::string> details =
+        detailLines(rules, world, true, false);
+    std::string joined;
+    for (const std::string &line : details)
+        joined += line + "\n";
+    EXPECT_TRUE(has(joined, "conditions"));
+    EXPECT_TRUE(has(joined, "[ ] B -> fb"));
+    EXPECT_TRUE(has(joined, "player A"));
+    EXPECT_TRUE(has(joined, "relations:"));
+}
+
+TEST(tui_顶栏显示地图与通关) {
+    const RuleSet rules = loadRepoRules("levels/5-5.json");
+    const World world = World::initial(rules);
+    ViewState state = asciiView();
+    state.mapLabel = "m";
+    state.solved = true;
+    const Frame frame = composeFrame(rules, world, state, 100, 30);
+    expectFrameShape(frame, 100, 30);
+    EXPECT_TRUE(has(frame.lines[0], "map: m"));
+    EXPECT_TRUE(has(frame.lines[0], "[solved]"));
+}

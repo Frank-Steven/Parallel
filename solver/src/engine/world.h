@@ -103,6 +103,18 @@ namespace parallel {
     Orientation exitOrientation(Orientation player, const RuleSet &rules,
                                 int boxSlot);
 
+    /** 单条通关条件的判定结果；lamps 等可给出完成进度 */
+    struct ConditionStatus {
+        bool met = false;
+        int satisfied = 0;
+        int total = 1;
+    };
+
+    /** 判定单条通关条件；`looped` 只影响 loop 条件 */
+    ConditionStatus evaluateCondition(const RuleSet &rules, const World &world,
+                                      const RuleSet::Condition &condition,
+                                      bool looped = false);
+
     /** 是否满足全部通关条件 */
     /** 是否满足全部通关条件；loop 条件需要本回合是否形成真循环 */
     bool isSolved(const RuleSet &rules, const World &world,

@@ -1,0 +1,616 @@
+#include "cli/tui/app.h"
+
+#include "cli/notation.h"
+#include "cli/session.h"
+#include "cli/text.h"
+#include "cli/tui/frame.h"
+#include "cli/tui/screen.h"
+#include "engine/turn.h"
+#include "search/search.h"
+
+#include <algorithm>
+#include <cctype>
+#include <iostream>
+#include <optional>
+#include <sstream>
+#include <string>
+#include <vector>
+
+namespace parallel::tui {
+
+    namespace {
+
+        constexpr std::size_t kHintStateBudget = 200000;
+
+        enum class Overlay {
+            None,
+            Details,
+            Help,
+        };
+
+        std::string trimText(const std::string &value) {
+            size_t begin = 0;
+            while (begin < value.size() &&
+                   (value[begin] == ' ' || value[begin] == '\t')) {
+                ++begin;
+            }
+            size_t end = value.size();
+            while (end > begin &&
+                   (value[end - 1] == ' ' || value[end - 1] == '\t')) {
+                --end;
+            }
+            return value.substr(begin, end - begin);
+        }
+
+        bool contains(const std::vector<int> &values, int value) {
+            return std::find(values.begin(), values.end(), value) !=
+                   values.end();
+        }
+
+        int mapWithPlayer(const RuleSet &rules, const World &world, int map) {
+            for (int slot = 0; slot < rules.entityCount; ++slot) {
+                const EntityDef &def =
+                    rules.entities[static_cast<size_t>(slot)];
+                if (!def.isPlayer || !world.visible(rules, slot))
+                    continue;
+                if (world.cell[slot].map == map)
+                    return slot;
+            }
+            return -1;
+        }
+
+        int playerMap(const RuleSet &rules, const World &world) {
+            for (int slot = 0; slot < rules.entityCount; ++slot) {
+                const EntityDef &def =
+                    rules.entities[static_cast<size_t>(slot)];
+                if (!def.isPlayer || !world.visible(rules, slot))
+                    continue;
+                return world.cell[slot].map;
+            }
+            return -1;
+        }
+
+        std::string keyHelp(bool ascii) {
+            return tr(ascii,
+                      "Tab:切图  Z:撤销  M:详情  V:宽格  I:检查  X:重置  Q:退出  ?:帮助",
+                      "Tab:map  Z:undo  M:detail  V:wide  I:check  X:reset  "
+                      "Q:quit  ?:help");
+        }
+
+        std::vector<std::string> helpLines(bool ascii, Notation notation) {
+            const std::string notationText =
+                std::string(notationName(notation));
+            std::vector<std::string> lines;
+            if (ascii) {
+                lines.push_back("Moves use the current notation (" +
+                                notationText +
+                                "); --tui defaults to wasd.");
+                lines.push_back(
+                    "Tab / Shift-Tab cycle the focused map; 1-9 jump to a "
+                    "map.");
+                lines.push_back(
+                    "Z undo   X reset   M details   V wide   I check   Q "
+                    "quit");
+                lines.push_back(
+                    "Esc closes overlays; ? opens this help.");
+                lines.push_back("");
+                lines.push_back("Commands:");
+                lines.push_back(
+                    "  :map [wide|compact] [id]   :detail   :help");
+                lines.push_back(
+                    "  :check   :next [n|all]   :u [n]   :r   :q");
+            } else {
+                lines.push_back("移动使用当前键位（" + notationText +
+                                "）；--tui 默认 wasd。");
+                lines.push_back(
+                    "Tab / Shift-Tab 切换焦点地图；1-9 直达某张地图。");
+                lines.push_back(
+                    "Z 撤销   X 重置   M 详情   V 宽格   I 检查   Q 退出");
+                lines.push_back("Esc 关闭浮层；? 打开本帮助。");
+                lines.push_back("");
+                lines.push_back("命令：");
+                lines.push_back(
+                    "  :map [wide|compact] [id]   :detail   :help");
+                lines.push_back(
+                    "  :check   :next [n|all]   :u [n]   :r   :q");
+            }
+            return lines;
+        }
+
+        std::string pathHint(const SearchResult &result, bool ascii) {
+            if (!result.solved) {
+                if (result.limited)
+                    return tr(ascii,
+                              "搜索上限内未找到解（max-depth/max-states）",
+                              "no solution within limits "
+                              "(max-depth/max-states)");
+                return tr(ascii, "当前状态无解", "current state is unsolvable");
+            }
+            return tr(ascii, "可通关，最少剩余 ", "solvable, at least ") +
+                   std::to_string(result.length) +
+                   tr(ascii, " 步", " steps remain");
+        }
+
+    } // namespace
+
+    int runTui(const RuleSet &rules, const AppOptions &options) {
+        Screen screen;
+        if (!screen.enter()) {
+            std::cerr
+                << tr(options.ascii,
+                      "TUI 需要交互式终端；请在终端里运行，或使用 --play。",
+                      "the TUI needs an interactive terminal; run it in a "
+                      "terminal or use --play.")
+                << "\n";
+            return 1;
+        }
+
+        GameSession session(rules);
+        Solver solver(rules);
+
+        ViewState view;
+        view.ascii = options.ascii;
+        view.color = options.color;
+        view.wide = options.wide;
+        view.levelName = options.levelName;
+        view.hint = tr(options.ascii, "手动 (I)", "manual (I)");
+        view.keyHelp = keyHelp(options.ascii);
+
+        std::vector<int> maps = visibleMapIndices(rules, session.world());
+        int focusMap = playerMap(rules, session.world());
+        if (focusMap < 0 && !maps.empty())
+            focusMap = maps.front();
+
+        bool running = true;
+        bool promptActive = false;
+        bool confirmReset = false;
+        bool focusPinned = false;
+        std::string command;
+        std::string message;
+        Overlay overlay = Overlay::None;
+
+        const auto redraw = [&]() {
+            const Size terminal = screen.size();
+            maps = visibleMapIndices(rules, session.world());
+            if (!focusPinned && focusMap >= 0 && !contains(maps, focusMap)) {
+                const int followed = playerMap(rules, session.world());
+                focusMap = followed >= 0 ? followed
+                                         : (maps.empty() ? -1 : maps.front());
+            }
+            view.steps = session.steps();
+            view.undoCount = session.undoCount();
+            view.focusMap = focusMap;
+            view.mapLabel =
+                focusMap >= 0
+                    ? rules.maps[static_cast<size_t>(focusMap)].id
+                    : "";
+            view.solved = session.solved();
+            view.looped = session.looped();
+            view.promptActive = promptActive;
+            view.command = command;
+            view.message = message;
+            view.showDetails = overlay == Overlay::Details;
+            view.showHelp = overlay == Overlay::Help;
+            view.overlayLines.clear();
+            if (overlay == Overlay::Details) {
+                view.overlayLines =
+                    detailLines(rules, session.world(), options.ascii,
+                                session.looped());
+            } else if (overlay == Overlay::Help) {
+                view.overlayLines = helpLines(options.ascii, options.notation);
+            }
+            const Frame frame =
+                composeFrame(rules, session.world(), view, terminal.cols,
+                             terminal.rows);
+            screen.draw(frame.lines);
+            if (frame.cursorRow > 0) {
+                screen.showCursor(frame.cursorRow, frame.cursorCol);
+            } else {
+                screen.hideCursor();
+            }
+        };
+
+        const auto focusStep = [&](int delta) {
+            if (maps.empty())
+                return;
+            focusPinned = true;
+            auto it = std::find(maps.begin(), maps.end(), focusMap);
+            int index = it == maps.end()
+                            ? 0
+                            : static_cast<int>(it - maps.begin());
+            index = (index + delta) % static_cast<int>(maps.size());
+            if (index < 0)
+                index += static_cast<int>(maps.size());
+            focusMap = maps[static_cast<size_t>(index)];
+        };
+
+        const auto applyMove = [&](Direction direction) {
+            view.hintLine.clear();
+            focusPinned = false;
+            const TurnResult turn = session.apply(direction);
+            if (turn.frames == 0) {
+                message = tr(options.ascii, "没有移动",
+                             "no movement");
+                return;
+            }
+            if (hasRealCycle(turn)) {
+                const int cycle = turn.frames - turn.loopFrom;
+                message = tr(options.ascii, "进入无限循环（环长 ",
+                             "entered an infinite loop (cycle ") +
+                          std::to_string(cycle) +
+                          tr(options.ascii, "），Z 可撤销",
+                             "); Z to undo");
+            } else {
+                message.clear();
+            }
+            if (session.solved()) {
+                message = tr(options.ascii, "已通关：", "solved in ") +
+                          std::to_string(session.steps()) +
+                          tr(options.ascii, " 步", " steps");
+            }
+            if (focusMap < 0 || mapWithPlayer(rules, session.world(),
+                                              focusMap) < 0) {
+                const int followed = playerMap(rules, session.world());
+                if (followed >= 0)
+                    focusMap = followed;
+            }
+        };
+
+        const auto analyze = [&]() {
+            SearchOptions search;
+            search.astar = true;
+            search.safeHeuristic = true;
+            search.maxDepth = options.maxDepth;
+            search.maxStates =
+                std::min<std::size_t>(options.maxStates, kHintStateBudget);
+            return solver.solveFrom(session.world(), search);
+        };
+
+        const auto executeCommand = [&](const std::string &text) {
+            const std::string commandText = trimText(text);
+            if (commandText.empty())
+                return;
+            const size_t space = commandText.find_first_of(" \t");
+            const std::string name = commandText.substr(0, space);
+            const std::string argument =
+                space == std::string::npos
+                    ? ""
+                    : trimText(commandText.substr(space + 1));
+
+            if (name == "q" || name == "quit") {
+                running = false;
+                return;
+            }
+            if (name == "map") {
+                bool modeSpecified = false;
+                bool useWide = view.wide;
+                std::string mapId;
+                std::istringstream tokens(argument);
+                std::string token;
+                bool valid = true;
+                while (tokens >> token) {
+                    if (token == "wide" || token == "compact") {
+                        if (modeSpecified) {
+                            valid = false;
+                            break;
+                        }
+                        modeSpecified = true;
+                        useWide = token == "wide";
+                    } else if (mapId.empty()) {
+                        mapId = token;
+                    } else {
+                        valid = false;
+                        break;
+                    }
+                }
+                if (!valid) {
+                    message = tr(options.ascii,
+                                 "用法：:map [wide|compact] [地图 id]",
+                                 "usage: :map [wide|compact] [map id]");
+                    return;
+                }
+                if (!mapId.empty()) {
+                    const auto it = rules.mapIndexById.find(mapId);
+                    if (it == rules.mapIndexById.end()) {
+                        message = tr(options.ascii, "未知地图：",
+                                     "unknown map: ") +
+                                  mapId;
+                        return;
+                    }
+                    focusMap = it->second;
+                    focusPinned = true;
+                }
+                view.wide = useWide;
+                message.clear();
+                return;
+            }
+            if (name == "detail") {
+                overlay = Overlay::Details;
+                return;
+            }
+            if (name == "help") {
+                overlay = Overlay::Help;
+                return;
+            }
+            if (name == "check") {
+                const SearchResult result = analyze();
+                view.hintLine = pathHint(result, options.ascii);
+                return;
+            }
+            if (name == "next") {
+                bool wantAll = false;
+                int steps = 1;
+                if (!argument.empty()) {
+                    if (argument == "all") {
+                        wantAll = true;
+                    } else {
+                        try {
+                            size_t used = 0;
+                            const int parsed = std::stoi(argument, &used);
+                            if (used != argument.size() || parsed < 1)
+                                throw std::invalid_argument("count");
+                            steps = parsed;
+                        } catch (const std::exception &) {
+                            message = tr(options.ascii,
+                                         "用法：:next [n|all]",
+                                         "usage: :next [n|all]");
+                            return;
+                        }
+                    }
+                }
+                const SearchResult result = analyze();
+                if (!result.solved) {
+                    view.hintLine = pathHint(result, options.ascii);
+                    return;
+                }
+                const std::vector<Direction> remaining =
+                    [&result] {
+                        std::vector<Direction> moves;
+                        for (char c : result.moves) {
+                            switch (c) {
+                            case 'N':
+                                moves.push_back(Direction::North);
+                                break;
+                            case 'S':
+                                moves.push_back(Direction::South);
+                                break;
+                            case 'W':
+                                moves.push_back(Direction::West);
+                                break;
+                            case 'E':
+                                moves.push_back(Direction::East);
+                                break;
+                            default:
+                                break;
+                            }
+                        }
+                        return moves;
+                    }();
+                const size_t take =
+                    wantAll ? remaining.size()
+                            : std::min<size_t>(
+                                  static_cast<size_t>(steps),
+                                  remaining.size());
+                std::string canonical;
+                for (size_t i = 0; i < take; ++i) {
+                    switch (remaining[i]) {
+                    case Direction::North:
+                        canonical += 'N';
+                        break;
+                    case Direction::South:
+                        canonical += 'S';
+                        break;
+                    case Direction::West:
+                        canonical += 'W';
+                        break;
+                    case Direction::East:
+                        canonical += 'E';
+                        break;
+                    }
+                }
+                const std::string path =
+                    encodeMoves(canonical, options.notation, options.ascii);
+                if (wantAll) {
+                    view.hintLine =
+                        tr(options.ascii, "完整剩余路径：",
+                           "full remaining path: ") +
+                        path + tr(options.ascii, "（", " (") +
+                        std::to_string(remaining.size()) +
+                        tr(options.ascii, " 步）", " steps)");
+                } else {
+                    view.hintLine =
+                        tr(options.ascii, "建议接下来 ", "next ") +
+                        std::to_string(take) +
+                        tr(options.ascii, " 步：", " moves: ") + path +
+                        tr(options.ascii, "（剩余 ", " (") +
+                        std::to_string(result.length) +
+                        tr(options.ascii, " 步）", " steps left)");
+                }
+                return;
+            }
+            if (name == "u" || name == "undo") {
+                int steps = 1;
+                if (!argument.empty()) {
+                    try {
+                        size_t used = 0;
+                        const int parsed = std::stoi(argument, &used);
+                        if (used != argument.size() || parsed < 1)
+                            throw std::invalid_argument("count");
+                        steps = parsed;
+                    } catch (const std::exception &) {
+                        message = tr(options.ascii,
+                                     "撤销步数必须是正整数",
+                                     "undo count must be a positive integer");
+                        return;
+                    }
+                }
+                int undone = 0;
+                for (int i = 0; i < steps && session.undo(); ++i)
+                    ++undone;
+                view.hintLine.clear();
+                message = undone == 0
+                              ? tr(options.ascii, "没有可撤销的步",
+                                   "nothing to undo")
+                              : tr(options.ascii, "撤销 ", "undo ") +
+                                    std::to_string(undone) +
+                                    tr(options.ascii, " 步", " steps");
+                return;
+            }
+            if (name == "r" || name == "reset") {
+                session.reset();
+                view.hintLine.clear();
+                message = tr(options.ascii, "已重置", "reset");
+                return;
+            }
+            message = tr(options.ascii, "未知命令：", "unknown command: ") +
+                      commandText;
+        };
+
+        redraw();
+        while (running && !Screen::interrupted()) {
+            if (screen.resizePending()) {
+                screen.clearResize();
+                screen.clear();
+                redraw();
+            }
+            const std::optional<KeyEvent> key = screen.readKey(-1);
+            if (!key)
+                continue;
+            if (key->kind == KeyKind::CtrlC) {
+                running = false;
+                break;
+            }
+
+            if (promptActive) {
+                if (key->kind == KeyKind::Enter) {
+                    const std::string text = command;
+                    promptActive = false;
+                    command.clear();
+                    executeCommand(text);
+                } else if (key->kind == KeyKind::Escape) {
+                    promptActive = false;
+                    command.clear();
+                } else if (key->kind == KeyKind::Backspace) {
+                    if (!command.empty())
+                        command.pop_back();
+                } else if (key->kind == KeyKind::Char) {
+                    command.push_back(key->ch);
+                }
+                redraw();
+                continue;
+            }
+
+            if (confirmReset) {
+                if (key->kind == KeyKind::Escape) {
+                    confirmReset = false;
+                    message.clear();
+                } else if (key->kind == KeyKind::Char &&
+                           (key->ch == 'y' || key->ch == 'Y')) {
+                    confirmReset = false;
+                    session.reset();
+                    message = tr(options.ascii, "已重置", "reset");
+                } else if (key->kind == KeyKind::Char &&
+                           (key->ch == 'n' || key->ch == 'N')) {
+                    confirmReset = false;
+                    message.clear();
+                }
+                redraw();
+                continue;
+            }
+
+            message.clear();
+            if (key->kind == KeyKind::Escape) {
+                overlay = Overlay::None;
+            } else if (key->kind == KeyKind::Tab) {
+                focusStep(1);
+            } else if (key->kind == KeyKind::BackTab) {
+                focusStep(-1);
+            } else if (key->kind == KeyKind::Backspace) {
+                view.hintLine.clear();
+                if (!session.undo())
+                    message = tr(options.ascii, "没有可撤销的步",
+                                 "nothing to undo");
+            } else if (key->kind == KeyKind::ArrowLeft ||
+                       key->kind == KeyKind::ArrowUp) {
+                if (options.notation == Notation::Arrows) {
+                    applyMove(key->kind == KeyKind::ArrowLeft
+                                  ? Direction::West
+                                  : Direction::North);
+                } else {
+                    focusStep(-1);
+                }
+            } else if (key->kind == KeyKind::ArrowRight ||
+                       key->kind == KeyKind::ArrowDown) {
+                if (options.notation == Notation::Arrows) {
+                    applyMove(key->kind == KeyKind::ArrowRight
+                                  ? Direction::East
+                                  : Direction::South);
+                } else {
+                    focusStep(1);
+                }
+            } else if (key->kind == KeyKind::Char) {
+                const char ch = key->ch;
+                if (ch == ':') {
+                    promptActive = true;
+                    command.clear();
+                } else if (ch == '?') {
+                    overlay = Overlay::Help;
+                } else if (ch >= '1' && ch <= '9') {
+                    const size_t index =
+                        static_cast<size_t>(ch - '1');
+                    if (index < maps.size()) {
+                        focusMap = maps[index];
+                        focusPinned = true;
+                    }
+                } else {
+                    std::vector<Direction> moves;
+                    std::string error;
+                    const std::string single(1, ch);
+                    if (decodeMoves(single, options.notation, moves, error,
+                                    options.ascii)) {
+                        if (!moves.empty())
+                            applyMove(moves.front());
+                    } else {
+                        const char lower = static_cast<char>(
+                            std::tolower(static_cast<unsigned char>(ch)));
+                        if (lower == 'z') {
+                            view.hintLine.clear();
+                            if (!session.undo())
+                                message = tr(options.ascii,
+                                             "没有可撤销的步",
+                                             "nothing to undo");
+                        } else if (lower == 'x') {
+                            confirmReset = true;
+                            message = tr(
+                                options.ascii,
+                                "确认重置？Y 确认 / N 或 Esc 取消",
+                                "reset? Y to confirm / N or Esc to cancel");
+                        } else if (lower == 'i') {
+                            const SearchResult result = analyze();
+                            view.hintLine = pathHint(result, options.ascii);
+                        } else if (lower == 'v') {
+                            view.wide = !view.wide;
+                        } else if (lower == 'm') {
+                            overlay = Overlay::Details;
+                        } else if (lower == 'q') {
+                            running = false;
+                        }
+                    }
+                }
+            }
+            redraw();
+        }
+
+        screen.leave();
+        std::cout << tr(options.ascii, "离开 TUI：", "left TUI: ")
+                  << session.steps() << tr(options.ascii, " 步", " steps");
+        if (session.undoCount() > 0) {
+            std::cout << tr(options.ascii, "，撤销 ", ", undo ")
+                      << session.undoCount()
+                      << tr(options.ascii, " 次", " times");
+        }
+        std::cout << "\n";
+        return 0;
+    }
+
+} // namespace parallel::tui

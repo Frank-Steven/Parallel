@@ -43,6 +43,7 @@ add_library(parallel_core STATIC
     src/cli/render.cpp
     src/cli/session.cpp
     src/cli/terminal.cpp
+    src/cli/tui/app.cpp
     src/cli/tui/frame.cpp
     src/cli/tui/keys.cpp
     src/cli/tui/screen.cpp
