@@ -652,17 +652,74 @@ namespace parallel {
                         rules.entities[static_cast<size_t>(boxSlot)].orientation));
     }
 
-    bool isSolved(const RuleSet &rules, const World &world) {
+    bool isSolved(const RuleSet &rules, const World &world, bool looped) {
+        const uint64_t lamps = world.litLamps(rules);
         for (const RuleSet::Condition &condition : rules.conditions) {
-            if (!world.visible(rules, condition.subjectSlot))
-                return false;
-            if (!world.visible(rules, condition.flagSlot))
-                return false;
-            const Cell &subject = world.cell[condition.subjectSlot];
-            const Cell &flag = world.cell[condition.flagSlot];
-            if (subject.map != flag.map || subject.x != flag.x ||
-                subject.y != flag.y) {
-                return false;
+            switch (condition.kind) {
+            case WinConditionType::Match: {
+                if (!world.visible(rules, condition.subjectSlot))
+                    return false;
+                if (!world.visible(rules, condition.flagSlot))
+                    return false;
+                const Cell &subject = world.cell[condition.subjectSlot];
+                const Cell &flag = world.cell[condition.flagSlot];
+                if (subject.map != flag.map || subject.x != flag.x ||
+                    subject.y != flag.y) {
+                    return false;
+                }
+                break;
+            }
+            case WinConditionType::EnterOracle: {
+                if (!world.visible(rules, condition.subjectSlot))
+                    return false;
+                const int oracle =
+                    rules.oracleOf(condition.mapIndex,
+                                   condition.oracleEpsilon);
+                if (oracle < 0 ||
+                    world.cell[condition.subjectSlot].map != oracle) {
+                    return false;
+                }
+                break;
+            }
+            case WinConditionType::Lamps:
+                for (const auto &[slot, lit] : condition.lampStates) {
+                    if (!world.visible(rules, slot))
+                        return false;
+                    const bool actual =
+                        ((lamps >> static_cast<uint64_t>(slot)) & 1) != 0;
+                    if (actual != lit)
+                        return false;
+                }
+                break;
+            case WinConditionType::MapCut:
+                if (condition.mapIndex < 0 ||
+                    ((world.cut >> static_cast<uint32_t>(
+                                       condition.mapIndex)) &
+                     1) == 0) {
+                    return false;
+                }
+                break;
+            case WinConditionType::EntityCut:
+                if (world.visible(rules, condition.subjectSlot))
+                    return false;
+                break;
+            case WinConditionType::SelfContain: {
+                if (!world.visible(rules, condition.subjectSlot))
+                    return false;
+                const EntityDef &def =
+                    rules.entities[static_cast<size_t>(
+                        condition.subjectSlot)];
+                if (!def.isParabox ||
+                    world.cell[condition.subjectSlot].map !=
+                        def.targetMap) {
+                    return false;
+                }
+                break;
+            }
+            case WinConditionType::Loop:
+                if (!looped)
+                    return false;
+                break;
             }
         }
         return true;

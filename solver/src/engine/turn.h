@@ -19,6 +19,11 @@ namespace parallel {
         int loopFrom = -1;
     };
 
+    /** 回合是否形成真循环（环长至少为 2；单帧自环表示装置顶住物体） */
+    inline bool hasRealCycle(const TurnResult &result) {
+        return result.loopFrom >= 0 && result.frames - result.loopFrom >= 2;
+    }
+
     struct MovePlan {
         Cell cell;
         MoveType type = MoveType::Blocked;

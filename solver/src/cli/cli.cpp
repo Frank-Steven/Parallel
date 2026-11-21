@@ -1050,7 +1050,7 @@ namespace parallel {
                         encodeMove(direction, options.notation);
                     const int cycleLength =
                         turn.loopFrom >= 0 ? turn.frames - turn.loopFrom : 0;
-                    if (cycleLength >= 2) {
+                    if (hasRealCycle(turn)) {
                         header += "（进入无限循环：环长 ";
                         header += std::to_string(cycleLength);
                         header += "，:u 可撤销）";

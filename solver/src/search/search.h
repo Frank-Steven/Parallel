@@ -72,6 +72,8 @@ namespace parallel {
         bool heuristicSafe_ = false;
 
         const Heuristic &heuristic(bool safe);
+        /** 打包世界状态；存在 loop 条件时把上一回合的循环位写入额外字 */
+        Key keyOf(const World &world, bool looped) const;
         /** 1 字 key 的 FNV-1a 快路径；多字回退到 hashKey */
         uint64_t hashOf(const Key &key) const {
             if (wordCount_ == 1) {

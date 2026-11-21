@@ -81,9 +81,30 @@ namespace parallel {
         std::string sourceMapId;
     };
 
+    /** 通关条件类型 */
+    enum class WinConditionType {
+        Match,
+        EnterOracle,
+        Lamps,
+        MapCut,
+        EntityCut,
+        SelfContain,
+        Loop,
+    };
+
     struct WinCondition {
+        WinConditionType type = WinConditionType::Match;
         std::string player;
         std::string flag;
+        /** enter-oracle 的源地图 id */
+        std::string source;
+        /** enter-oracle 的 kind：true = epsilon */
+        bool oracleEpsilon = false;
+        /** map-cut 的目标地图 id */
+        std::string map;
+        /** lamps 必须亮/灭的灯 */
+        std::vector<std::string> on;
+        std::vector<std::string> off;
     };
 
     /** 解析后的关卡数据 */

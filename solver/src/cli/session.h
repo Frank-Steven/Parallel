@@ -30,11 +30,18 @@ namespace parallel {
         void reset();
 
     private:
+        struct HistoryEntry {
+            World world;
+            bool looped = false;
+        };
+
         const RuleSet &rules_;
         World initial_;
         World world_;
-        std::vector<World> undoStack_;
+        std::vector<HistoryEntry> undoStack_;
         int undoCount_ = 0;
+        /** 产生当前状态的那一回合是否形成真循环 */
+        bool looped_ = false;
         TurnScratch scratch_;
     };
 

@@ -256,12 +256,73 @@ namespace parallel {
                 fail(where + " 必须是对象");
             const std::string type =
                 requireString(requireMember(raw, "type", where), where + ".type");
-            if (type != "match")
-                fail(where + ".type 未知：" + type);
-            return WinCondition{
-                requireString(requireMember(raw, "player", where), where + ".player"),
-                requireString(requireMember(raw, "flag", where), where + ".flag"),
+            WinCondition condition;
+            const auto parseList = [&](const char *key) {
+                std::vector<std::string> list;
+                const Json *value = raw.find(key);
+                if (value == nullptr)
+                    return list;
+                if (value->type != Json::Type::Array)
+                    fail(where + "." + key + " 必须是字符串数组");
+                for (size_t i = 0; i < value->array.size(); ++i) {
+                    list.push_back(requireString(
+                        value->array[i],
+                        where + "." + key + "[" + std::to_string(i) + "]"));
+                }
+                return list;
             };
+
+            if (type == "match") {
+                condition.type = WinConditionType::Match;
+                condition.player =
+                    requireString(requireMember(raw, "player", where),
+                                  where + ".player");
+                condition.flag =
+                    requireString(requireMember(raw, "flag", where),
+                                  where + ".flag");
+            } else if (type == "enter-oracle") {
+                condition.type = WinConditionType::EnterOracle;
+                condition.player =
+                    requireString(requireMember(raw, "player", where),
+                                  where + ".player");
+                condition.source =
+                    requireString(requireMember(raw, "source", where),
+                                  where + ".source");
+                const std::string kind =
+                    requireString(requireMember(raw, "kind", where),
+                                  where + ".kind");
+                if (kind == "epsilon") {
+                    condition.oracleEpsilon = true;
+                } else if (kind == "infinity") {
+                    condition.oracleEpsilon = false;
+                } else {
+                    fail(where + ".kind 必须是 epsilon 或 infinity");
+                }
+            } else if (type == "lamps") {
+                condition.type = WinConditionType::Lamps;
+                condition.on = parseList("on");
+                condition.off = parseList("off");
+            } else if (type == "map-cut") {
+                condition.type = WinConditionType::MapCut;
+                condition.map =
+                    requireString(requireMember(raw, "map", where),
+                                  where + ".map");
+            } else if (type == "entity-cut") {
+                condition.type = WinConditionType::EntityCut;
+                condition.player =
+                    requireString(requireMember(raw, "player", where),
+                                  where + ".player");
+            } else if (type == "self-contain") {
+                condition.type = WinConditionType::SelfContain;
+                condition.player =
+                    requireString(requireMember(raw, "player", where),
+                                  where + ".player");
+            } else if (type == "loop") {
+                condition.type = WinConditionType::Loop;
+            } else {
+                fail(where + ".type 未知：" + type);
+            }
+            return condition;
         }
 
     } // namespace
@@ -422,14 +483,84 @@ namespace parallel {
                 parseCondition(rawConditions.array[i], i));
         }
         for (const WinCondition &condition : level.conditions) {
-            auto player = byId.find(condition.player);
-            if (player == byId.end()) {
-                fail("通关条件引用了不存在的实体：" + condition.player);
+            switch (condition.type) {
+            case WinConditionType::Match: {
+                auto player = byId.find(condition.player);
+                if (player == byId.end()) {
+                    fail("通关条件引用了不存在的实体：" + condition.player);
+                }
+                auto flag = byId.find(condition.flag);
+                if (flag == byId.end() ||
+                    level.objects[flag->second].type != ObjectType::Flag) {
+                    fail("通关条件的 flag 不是目标点：" + condition.flag);
+                }
+                break;
             }
-            auto flag = byId.find(condition.flag);
-            if (flag == byId.end() ||
-                level.objects[flag->second].type != ObjectType::Flag) {
-                fail("通关条件的 flag 不是目标点：" + condition.flag);
+            case WinConditionType::EnterOracle: {
+                auto player = byId.find(condition.player);
+                if (player == byId.end()) {
+                    fail("通关条件引用了不存在的实体：" + condition.player);
+                }
+                bool declared = false;
+                for (const MapData &map : level.maps) {
+                    if (map.id == condition.source) {
+                        declared = true;
+                        break;
+                    }
+                }
+                if (!declared) {
+                    fail("通关条件的 source 不是声明地图：" +
+                         condition.source);
+                }
+                break;
+            }
+            case WinConditionType::Lamps: {
+                if (condition.on.empty() && condition.off.empty()) {
+                    fail("通关条件 lamps 至少需要一盏灯");
+                }
+                std::unordered_set<std::string> lamps;
+                for (const std::vector<std::string> *list :
+                     {&condition.on, &condition.off}) {
+                    for (const std::string &id : *list) {
+                        if (!lamps.insert(id).second) {
+                            fail("通关条件 lamps 重复引用了灯：" + id);
+                        }
+                        auto lamp = byId.find(id);
+                        if (lamp == byId.end() ||
+                            level.objects[lamp->second].type !=
+                                ObjectType::Lamp) {
+                            fail("通关条件 lamps 引用的不是灯：" + id);
+                        }
+                    }
+                }
+                break;
+            }
+            case WinConditionType::MapCut: {
+                if (placeableMaps.find(condition.map) ==
+                    placeableMaps.end()) {
+                    fail("通关条件 map-cut 引用了不存在的地图：" +
+                         condition.map);
+                }
+                break;
+            }
+            case WinConditionType::EntityCut: {
+                if (byId.find(condition.player) == byId.end()) {
+                    fail("通关条件引用了不存在的实体：" + condition.player);
+                }
+                break;
+            }
+            case WinConditionType::SelfContain: {
+                auto player = byId.find(condition.player);
+                if (player == byId.end() ||
+                    level.objects[player->second].type !=
+                        ObjectType::Parabox) {
+                    fail("通关条件 self-contain 引用的不是 parabox：" +
+                         condition.player);
+                }
+                break;
+            }
+            case WinConditionType::Loop:
+                break;
             }
         }
 

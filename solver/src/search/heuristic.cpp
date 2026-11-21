@@ -383,6 +383,8 @@ namespace parallel {
         distances_.assign(rules_.conditions.size(), {});
         for (size_t index = 0; index < rules_.conditions.size(); ++index) {
             const RuleSet::Condition &condition = rules_.conditions[index];
+            if (condition.kind != WinConditionType::Match)
+                continue;
             std::vector<int> &distance = distances_[index];
             distance.assign(static_cast<size_t>(totalCells), -1);
             const EntityDef &flag =
@@ -418,6 +420,8 @@ namespace parallel {
 
     bool Heuristic::dead(const World &world) const {
         for (const RuleSet::Condition &condition : rules_.conditions) {
+            if (condition.kind != WinConditionType::Match)
+                continue;
             if (!world.visible(rules_, condition.subjectSlot))
                 return true;
             if (!world.visible(rules_, condition.flagSlot))
@@ -435,6 +439,8 @@ namespace parallel {
         int total = 0;
         for (size_t index = 0; index < rules_.conditions.size(); ++index) {
             const RuleSet::Condition &condition = rules_.conditions[index];
+            if (condition.kind != WinConditionType::Match)
+                continue;
             const Cell &subject = world.cell[condition.subjectSlot];
             const int subjectId = rules_.cellId(subject);
             int distance = subjectId >= 0

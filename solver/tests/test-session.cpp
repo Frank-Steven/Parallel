@@ -128,18 +128,22 @@ TEST(session_真循环可撤销) {
              "entrance": "east", "exit": "north"},
             {"type": "box", "id": "x", "position": {"x": 1, "y": 1}}
         ],
-        "conditions": []
+        "conditions": [{"type": "loop"}]
     })");
     GameSession session(rules);
     const std::string initial = debugStateHash(rules, session.world());
+    EXPECT_FALSE(session.solved());
 
     const TurnResult turn = session.apply(Direction::North);
 
     EXPECT_EQ(turn.frames, 5);
     EXPECT_EQ(turn.loopFrom, 1);
     EXPECT_EQ(turn.frames - turn.loopFrom, 4);
+    EXPECT_TRUE(hasRealCycle(turn));
+    EXPECT_TRUE(session.solved());
     EXPECT_EQ(session.steps(), 1);
     EXPECT_TRUE(session.undo());
+    EXPECT_FALSE(session.solved());
     EXPECT_EQ(session.steps(), 0);
     EXPECT_EQ(debugStateHash(rules, session.world()), initial);
 }

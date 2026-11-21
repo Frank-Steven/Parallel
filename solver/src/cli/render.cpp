@@ -283,7 +283,8 @@ namespace parallel {
             };
 
             for (const RuleSet::Condition &condition : rules.conditions) {
-                link(condition.subjectSlot, condition.flagSlot);
+                if (condition.kind == WinConditionType::Match)
+                    link(condition.subjectSlot, condition.flagSlot);
             }
             for (int keyholeSlot : rules.keyholeSlots) {
                 const EntityDef &keyhole =
@@ -712,13 +713,53 @@ namespace parallel {
                     if (i > 0)
                         line += ", ";
                     const RuleSet::Condition &condition = rules.conditions[i];
-                    line += rules.entities[static_cast<size_t>(
-                                               condition.subjectSlot)]
-                                .id +
-                            " -> " +
-                            rules.entities[static_cast<size_t>(
-                                               condition.flagSlot)]
-                                .id;
+                    const auto entityName = [&](int slot) {
+                        return rules.entities[static_cast<size_t>(slot)].id;
+                    };
+                    switch (condition.kind) {
+                    case WinConditionType::Match:
+                        line += entityName(condition.subjectSlot) +
+                                " -> " + entityName(condition.flagSlot);
+                        break;
+                    case WinConditionType::EnterOracle:
+                        line += entityName(condition.subjectSlot) +
+                                " -> oracle:" +
+                                rules.maps[static_cast<size_t>(
+                                               condition.mapIndex)]
+                                    .id +
+                                (condition.oracleEpsilon ? ":epsilon"
+                                                         : ":infinity");
+                        break;
+                    case WinConditionType::Lamps:
+                        line += "灯 ";
+                        for (size_t lamp = 0;
+                             lamp < condition.lampStates.size(); ++lamp) {
+                            if (lamp > 0)
+                                line += ", ";
+                            line += entityName(
+                                condition.lampStates[lamp].first);
+                            line += condition.lampStates[lamp].second
+                                        ? " 亮"
+                                        : " 灭";
+                        }
+                        break;
+                    case WinConditionType::MapCut:
+                        line += "切地图 " +
+                                rules.maps[static_cast<size_t>(
+                                               condition.mapIndex)]
+                                    .id;
+                        break;
+                    case WinConditionType::EntityCut:
+                        line += entityName(condition.subjectSlot) + " 被切";
+                        break;
+                    case WinConditionType::SelfContain:
+                        line += entityName(condition.subjectSlot) +
+                                " 在自己空间";
+                        break;
+                    case WinConditionType::Loop:
+                        line += "构造循环";
+                        break;
+                    }
                 }
                 lines.push_back(std::move(line));
             }

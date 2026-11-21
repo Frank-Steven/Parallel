@@ -25,9 +25,20 @@ namespace parallel {
     }
 
     Solver::Solver(const RuleSet &rules)
-        : rules_(rules), wordCount_(rules.layout.wordCount) {
+        : rules_(rules),
+          wordCount_(rules.layout.wordCount +
+                     (rules.hasLoopCondition ? 1 : 0)) {
         table_.assign(1u << 16, 0);
         mask_ = table_.size() - 1;
+    }
+
+    Key Solver::keyOf(const World &world, bool looped) const {
+        Key key = packKey(rules_, world);
+        if (rules_.hasLoopCondition) {
+            key.words[static_cast<size_t>(rules_.layout.wordCount)] =
+                looped ? 1 : 0;
+        }
+        return key;
     }
 
     uint32_t Solver::lookup(const Key &key) const {
@@ -109,7 +120,7 @@ namespace parallel {
         std::fill(table_.begin(), table_.end(), 0);
         tableCount_ = 0;
 
-        nodes_.push_back(Node{packKey(rules_, startWorld), 0, -1, 0});
+        nodes_.push_back(Node{keyOf(startWorld, false), 0, -1, 0});
         insertKey(nodes_[0].key, 0);
 
         bool limited = false;
@@ -144,7 +155,8 @@ namespace parallel {
                         runTurn(rules_, next, direction, scratch_);
                     if (turn.frames == 0)
                         continue;
-                    const Key key = packKey(rules_, next);
+                    const bool looped = hasRealCycle(turn);
+                    const Key key = keyOf(next, looped);
                     if (lookup(key) != std::numeric_limits<uint32_t>::max()) {
                         continue;
                     }
@@ -154,7 +166,7 @@ namespace parallel {
                                           static_cast<uint16_t>(depth + 1)});
                     insertKey(key, child);
 
-                    if (isSolved(rules_, next)) {
+                    if (isSolved(rules_, next, looped)) {
                         result.solved = true;
                         result.moves = reconstruct(child);
                         result.length = static_cast<int>(result.moves.size());
@@ -217,7 +229,12 @@ namespace parallel {
                 unpackKey(rules_, nodes_[index].key, base);
                 ++result.expanded;
 
-                if (isSolved(rules_, base)) {
+                const bool nodeLooped =
+                    rules_.hasLoopCondition &&
+                    nodes_[index]
+                            .key.words[static_cast<size_t>(
+                                rules_.layout.wordCount)] != 0;
+                if (isSolved(rules_, base, nodeLooped)) {
                     result.solved = true;
                     result.moves = reconstruct(index);
                     result.length = static_cast<int>(result.moves.size());
@@ -243,7 +260,7 @@ namespace parallel {
                         continue;
                     if (hfun.dead(next))
                         continue;
-                    const Key key = packKey(rules_, next);
+                    const Key key = keyOf(next, hasRealCycle(turn));
                     const uint16_t newG = static_cast<uint16_t>(depth + 1);
                     const uint32_t existing =
                         lookup(key);
@@ -341,7 +358,8 @@ namespace parallel {
                         continue;
                     if (hfun.dead(next))
                         continue;
-                    const Key key = packKey(rules_, next);
+                    const bool looped = hasRealCycle(turn);
+                    const Key key = keyOf(next, looped);
                     if (lookup(key) != std::numeric_limits<uint32_t>::max()) {
                         continue;
                     }
@@ -351,7 +369,7 @@ namespace parallel {
                                           static_cast<uint16_t>(depth + 1)});
                     insertKey(key, child);
 
-                    if (isSolved(rules_, next)) {
+                    if (isSolved(rules_, next, looped)) {
                         result.solved = true;
                         result.moves = reconstruct(child);
                         result.length = static_cast<int>(result.moves.size());

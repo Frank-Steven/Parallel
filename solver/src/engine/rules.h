@@ -167,10 +167,19 @@ namespace parallel {
         std::unordered_map<int, int> parentBoxByMap;
 
         struct Condition {
+            WinConditionType kind = WinConditionType::Match;
             int subjectSlot = -1;
             int flagSlot = -1;
+            /** enter-oracle 的源地图 / map-cut 的目标地图 */
+            int mapIndex = -1;
+            /** enter-oracle：true = epsilon */
+            bool oracleEpsilon = false;
+            /** lamps：槽位 → 是否必须亮 */
+            std::vector<std::pair<int, bool>> lampStates;
         };
         std::vector<Condition> conditions;
+        /** 是否存在 loop 条件；搜索 key 需要额外保存上一回合的循环位 */
+        bool hasLoopCondition = false;
 
         KeyLayout layout;
 
