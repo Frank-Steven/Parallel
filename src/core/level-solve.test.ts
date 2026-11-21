@@ -66,6 +66,13 @@ const LEVELS = [
   "4-5.json",
   "4-6.json",
   "4-7.json",
+  "4-8.json",
+  "5-1.json",
+  "5-2.json",
+  "5-3.json",
+  "5-4.json",
+  "5-5.json",
+  "5-6.json",
 ];
 
 describe("关卡可解性（BFS）", () => {

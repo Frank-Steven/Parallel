@@ -1,0 +1,20 @@
+{
+  "maps": [
+    {
+      "id": "m",
+      "tiles": ["WWWWW", "....W", ".W..W", "....W", "WWWWW"]
+    }
+  ],
+  "objects": [
+    { "type": "player", "id": "A", "map": "m", "position": { "x": 1, "y": 1 } },
+    { "type": "player", "id": "B", "map": "m", "position": { "x": 2, "y": 3 } },
+    { "type": "parabox", "id": "p", "map": "m", "position": { "x": 0, "y": 2 }, "target": "m" },
+    { "type": "clone", "id": "pc", "of": "p", "map": "m", "position": { "x": 3, "y": 3 } },
+    { "type": "flag", "id": "fa", "map": "m", "position": { "x": 3, "y": 1 } },
+    { "type": "flag", "id": "fb", "map": "oracle:m:epsilon", "position": { "x": 1, "y": 1 } }
+  ],
+  "conditions": [
+    { "type": "match", "player": "A", "flag": "fa" },
+    { "type": "match", "player": "B", "flag": "fb" }
+  ]
+}

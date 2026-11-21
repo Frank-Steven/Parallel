@@ -31,6 +31,9 @@ export interface Scene {
   readonly layer: HTMLElement;
   /** 镜头默认追踪目标（矩形提供者；菜单/关卡均为整岛适配） */
   cameraTarget(): TrackTarget;
+  /** 镜头追踪留白（格，缺省 1）：关卡取 0——与平铺槽的精确取景一致，
+   *  直渲 ↔ 录制/投影切换无缝（docs/multiview-parabox.md 第八章） */
+  cameraPadding?(): number;
   /**
    * 逐槽镜头追踪目标（多视角平铺预备，docs/multiview-parabox.md 第八章）：
    * 缺省实现包 cameraTarget() 的单元素数组（见 ui/page.ts），
@@ -160,6 +163,7 @@ export class SceneManager {
     this.stage.placeCharacters(specs);
     this.stage.world.setTerrains(scene.terrains());
     this.stage.world.setCameraTarget(primaryTarget(scene), true);
+    this.stage.world.rig.primary.padding = scene.cameraPadding?.() ?? 1;
     scene.onSwapIn(this.stage);
     this.stage.setNoWander(scene.noWanderCells?.() ?? []);
     if (scene.gameplay) this.stage.setCharsActive(false);
@@ -213,6 +217,7 @@ export class SceneManager {
         // 三、全员到位（旧角色走出画面、新角色到站）：镜头转向新岛取景，黑场同步淡出
         this.stage.setBounds(scene.bounds());
         this.stage.world.setCameraTarget(primaryTarget(scene));
+        this.stage.world.rig.primary.padding = scene.cameraPadding?.() ?? 1;
         scene.layer.classList.remove("hidden");
         this.stage.world.blackout.set(0, () => {
           // 四、黑场褪尽：角色已随揭示就位，有新角色进场则停留片刻亮相

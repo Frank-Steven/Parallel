@@ -154,6 +154,16 @@ export interface ViewportRect {
 const FULL_VIEWPORT: ViewportRect = { x: 0, y: 0, w: 1, h: 1 };
 
 /**
+ * 镜头组用的正交相机：默认相机只看 layer 0，而多视角平铺的录制把地图内容
+ * 分派到各自 layer（WorldRenderer）；直渲模式（菜单/转场）需要看到全部图层。
+ */
+function makeRigCamera(): THREE.OrthographicCamera {
+  const camera = new THREE.OrthographicCamera();
+  camera.layers.enableAll();
+  return camera;
+}
+
+/**
  * 镜头组：把若干镜头排列在画布上。当前游戏只有单镜头全屏；
  * 多视角平铺时由 ViewportLayout 输出的 SlotPlan 逐槽驱动（视口 +
  * 定向取景，见 viewport-layout.ts 与 docs/multiview-parabox.md），
@@ -164,7 +174,7 @@ export class CameraRig {
     [];
 
   constructor() {
-    this.slots.push({ camera: new Camera(), three: new THREE.OrthographicCamera(), viewport: FULL_VIEWPORT });
+    this.slots.push({ camera: new Camera(), three: makeRigCamera(), viewport: FULL_VIEWPORT });
   }
 
   /** 主镜头（单镜头时期的一切操作都落在它上面）。 */
@@ -180,12 +190,17 @@ export class CameraRig {
   /** 排列镜头：按给定的视口列表裁增镜头（分屏后手）。 */
   arrange(viewports: ViewportRect[]): void {
     while (this.slots.length < viewports.length) {
-      this.slots.push({ camera: new Camera(), three: new THREE.OrthographicCamera(), viewport: FULL_VIEWPORT });
+      this.slots.push({ camera: new Camera(), three: makeRigCamera(), viewport: FULL_VIEWPORT });
     }
     this.slots.length = Math.max(viewports.length, 1);
     viewports.forEach((viewport, i) => {
       this.slots[i].viewport = viewport;
     });
+  }
+
+  /** 逐槽定向取景（多视角平铺由 SlotPlan 驱动；传 null 回到追踪模式）。 */
+  direct(slotIndex: number, view: { cx: number; cy: number; h: number } | null): void {
+    this.slots[slotIndex]?.camera.direct(view);
   }
 
   /** 每帧推进所有镜头。canvasW/H 为画布像素尺寸。 */

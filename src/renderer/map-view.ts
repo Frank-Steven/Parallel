@@ -49,6 +49,8 @@ export function makeMapView(mapId: string, frame?: Partial<MapFrame>): MapView {
 export interface TerrainSpec {
   mapId: string;
   group: THREE.Group;
+  /** 地图配色（低饱和染色，theme.MAP_TINTS 取色；录制器清屏色随之） */
+  tint?: number;
 }
 
 /** 图内坐标 → 世界坐标（实体挂在场景根、需手动变换时用）。 */

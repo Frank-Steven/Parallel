@@ -32,6 +32,24 @@ export const PLATE_PAD_HOVER = PLATE_PAD.clone().lerp(ACCENT, 0.2);
 export const PLATE_PAD_PRESS = PLATE_PAD.clone().lerp(ACCENT, 0.42);
 /** 传送门配色：相连通的一组传送门同色，按组的出现顺序取色（与角色/钥匙用色错开） */
 export const PORTAL_COLORS = [0x56cfe1, 0xb388eb, 0xf6bd60, 0x99e2b4, 0xf15bb5];
+/**
+ * 地图配色（低饱和）：平铺多图时按图序给地板/墙染一层轻色，逐图可辨；
+ * parabox 观测窗显示目标图的实时纹理，自然与目标图同色（见
+ * docs/multiview-parabox.md——「每一个地图颜色不同，parabox 显示一样的颜色」）。
+ */
+export const MAP_TINTS = [0x8fb0ff, 0x7fd8c0, 0xe0a4c0, 0xd8c690, 0xb6a4e8, 0x9fc8e8];
+
+/** 地板的染色（tint 缺省为原色）：低饱和，只染约一成。 */
+export function tintedFloor(tint?: number): THREE.Color {
+  const floor = new THREE.Color(FLOOR_COLOR);
+  return tint === undefined ? floor : floor.lerp(new THREE.Color(tint), 0.12);
+}
+
+/** 墙的染色：比地板略重，保持墙/地对比。 */
+export function tintedWall(tint?: number): THREE.Color {
+  const wall = new THREE.Color(WALL_COLOR);
+  return tint === undefined ? wall : wall.lerp(new THREE.Color(tint), 0.2);
+}
 /** 目标圆环的基础色（脉冲在它与强调色之间往复） */
 export const RING_DIM = ACCENT.clone().lerp(BLOCK_BG, 0.45);
 
@@ -643,20 +661,21 @@ export function makeLamp(mode: "any" | "all" = "any"): LampRig {
  * 岛屿地形：按字符画搭建地板 + 实心格，一个分组。所有场景的地形都这样
  * 搭建；字符画中 solid 里的字符为实心（默认 "#"/"W"，页面与关卡同一规则）。
  * 岛屿左上角即世界原点——地图大小不确定，镜头负责适配（见 camera.ts）。
+ * tint：地图配色（低饱和染色，平铺多图逐图可辨，见 MAP_TINTS）。
  */
-export function makeTerrain(tiles: string[], solid: string = "#W"): THREE.Group {
+export function makeTerrain(tiles: string[], solid: string = "#W", tint?: number): THREE.Group {
   const rows = tiles.length;
   const cols = tiles[0]?.length ?? 0;
   const group = new THREE.Group();
   const floor = new THREE.Mesh(
     new THREE.PlaneGeometry(cols, rows),
-    new THREE.MeshBasicMaterial({ color: FLOOR_COLOR }),
+    new THREE.MeshBasicMaterial({ color: tintedFloor(tint) }),
   );
   floor.rotation.x = -Math.PI / 2;
   floor.position.set(cols / 2 - 0.5, LAYER.floor, rows / 2 - 0.5);
   group.add(floor);
   const wallGeo = new THREE.PlaneGeometry(1, 1);
-  const wallMat = new THREE.MeshBasicMaterial({ color: WALL_COLOR });
+  const wallMat = new THREE.MeshBasicMaterial({ color: tintedWall(tint) });
   tiles.forEach((row, y) => {
     for (let x = 0; x < row.length; x++) {
       if (!solid.includes(row[x])) continue;
@@ -703,25 +722,24 @@ export function makePortalFace(color: number): { group: THREE.Group; glowMat: TH
 export const PARABOX_WINDOW = 0.62;
 
 /**
- * parabox：装着一张图的箱子——边框 + 观测窗，窗内把目标地图按轴向各自缩放
- * 微缩绘制（显示区域恒为正方形窗，观测区域可以是长方形地图，见
- * docs/multiview-parabox.md §7.6/7.7）。窗内坐标直接用目标地图的图内坐标，
- * 由 window 组的缩放落进窗口；实体标记由 world.ts 在 sync 时动态增删。
- * 克隆与父箱内容相同（共享 target），边框更暗并带一道扫过的镜像反光条。
+ * parabox：装着一张图的箱子——边框 + 观测窗。观测窗是一面贴着目标地图
+ * 实时录制纹理的屏幕（WorldRenderer 每帧维护 windowMat.map）：窗内是目标图
+ * 的完整画面——实体、机关开合、传送带滚动等动画一律实时呈现；长方形地图
+ * 按轴向拉伸落进正方形窗（显示区域 ≠ 观测区域，见
+ * docs/multiview-parabox.md §7.6/7.7）。克隆与父箱内容相同（共享 target），
+ * 边框更暗并带一道扫过的镜像反光条。
  */
 export interface ParaboxRig {
   group: THREE.Group;
-  /** 窗内容器：微缩地形已挂好；实体标记挂到这里（图内坐标，y 用 0.038–0.044 的小偏移分层） */
-  window: THREE.Group;
+  /** 观测窗材质（贴目标地图的录制纹理；无录制器时窗口隐藏、露出深色背板） */
+  windowMat: THREE.MeshBasicMaterial;
+  /** 观测窗网格（隐藏/显示用） */
+  windowMesh: THREE.Mesh;
   /** 克隆的镜像反光条（父箱为 undefined） */
   shine?: THREE.Mesh;
 }
 
-export function makeParabox(tiles: string[], clone: boolean): ParaboxRig {
-  const rows = tiles.length;
-  const cols = tiles[0]?.length ?? 0;
-  const sx = PARABOX_WINDOW / Math.max(cols, 1);
-  const sz = PARABOX_WINDOW / Math.max(rows, 1);
+export function makeParabox(clone: boolean): ParaboxRig {
   const frameColor = clone ? BLOCK_BORDER.clone().lerp(BLOCK_BG, 0.45) : BLOCK_BORDER.clone();
   const frame = flatMesh(roundedRectGeometry(0.86, 0.86, 0.12), frameColor, LAYER.device);
   const backing = flatMesh(
@@ -729,30 +747,14 @@ export function makeParabox(tiles: string[], clone: boolean): ParaboxRig {
     new THREE.Color(FLOOR_COLOR).lerp(new THREE.Color(0x000000), 0.45),
     LAYER.device + 0.002,
   );
-  const window = new THREE.Group();
-  window.scale.set(sx, 1, sz);
-  window.position.set((-(cols - 1) / 2) * sx, 0, (-(rows - 1) / 2) * sz);
-  const floor = new THREE.Mesh(
-    new THREE.PlaneGeometry(cols, rows),
-    new THREE.MeshBasicMaterial({ color: FLOOR_COLOR }),
-  );
-  floor.rotation.x = -Math.PI / 2;
-  floor.position.set((cols - 1) / 2, 0.034, (rows - 1) / 2);
-  window.add(floor);
-  const wallGeo = new THREE.PlaneGeometry(1, 1);
-  const wallMat = new THREE.MeshBasicMaterial({ color: WALL_COLOR });
-  tiles.forEach((row, y) => {
-    for (let x = 0; x < row.length; x++) {
-      if (row[x] !== "W" && row[x] !== "#") continue;
-      const wall = new THREE.Mesh(wallGeo, wallMat);
-      wall.rotation.x = -Math.PI / 2;
-      wall.position.set(x, 0.036, y);
-      window.add(wall);
-    }
-  });
+  const windowMat = new THREE.MeshBasicMaterial();
+  const windowMesh = new THREE.Mesh(new THREE.PlaneGeometry(PARABOX_WINDOW, PARABOX_WINDOW), windowMat);
+  windowMesh.rotation.x = -Math.PI / 2;
+  windowMesh.position.y = LAYER.device + 0.004;
+  windowMesh.visible = false; // 贴上录制纹理后才显示
   const group = new THREE.Group();
-  group.add(frame, backing, window);
-  const rig: ParaboxRig = { group, window };
+  group.add(frame, backing, windowMesh);
+  const rig: ParaboxRig = { group, windowMat, windowMesh };
   if (clone) {
     const shine = flatMesh(new THREE.PlaneGeometry(0.1, 0.62), 0xffffff, LAYER.device + 0.024, 0.28);
     rig.shine = shine;

@@ -6,10 +6,15 @@ import type { ViewportRect } from "./camera";
  * 在屏幕上的有效框与取景」，供 CameraRig 逐槽驱动（设计方案见
  * docs/multiview-parabox.md 第六章，API 形态见第八章）。
  *
- * 当前为实施路线第 2 步的预备实现：
- * - 单请求（现状）精确求解：全屏有效框 + 整图适配；
- * - 多请求的切分树求解（统一格宽 s* 最大化、滞回、降级）尚未实现，
- *   暂以竖直均分占位——接口形状已经就位，求解器落地时调用方不变。
+ * 空间分配采用切分树求解（docs 6.1/6.2）：
+ * - 所有槽统一格宽 s*（px/格），目标是在互不重叠的约束下最大化 s*；
+ * - 枚举全部二叉切分树（内部节点 = 一刀横切/竖切，叶子 = 一张图），
+ *   子树需求尺寸（s = 1 时的 px 尺寸 + 固定间距）自底向上封闭计算，
+ *   按叶子子集记忆化并做支配剪枝；取 s* 最大者；
+ * - 滞回（docs 6.3）：成员没变且新树形 s* 提升不足阈值时保持原树形；
+ * - 重排走指数趋近补间（投影位置平滑移动），resize 直接就位不补间（docs 6.5）；
+ * - 槽进出可视空间：新槽从最近的屏幕边缘滑入（冷启动时焦点槽就地就位），
+ *   退出槽向最近的屏幕边缘滑出。
  */
 
 /** 一个视口请求：这张地图需要在屏幕上占一个槽。 */
@@ -19,27 +24,46 @@ export interface ViewportRequest {
   mapId: string;
   /** 地图尺寸（格数） */
   cells: { w: number; h: number };
-  /** 焦点槽：滞回与降级取舍的锚 */
+  /** 焦点槽：滞回与降级取舍的锚；布局上优先排在左/上；冷启动时就地就位（其余槽从屏幕边缘滑入） */
   focus?: boolean;
 }
 
-/** 一个槽的呈现方案：有效框 + 定向取景（驱动 Camera.direct 模式）。 */
+/** 一个槽的呈现方案：有效框 + 定向取景（投影位置；录制由 WorldRenderer 按图负责）。 */
 export interface SlotPlan {
+  /** 稳定槽标识（合成四边形的调和键） */
+  key: string;
   mapId: string;
   /** 有效框（归一化，y 自底向上，与 WebGL 视口一致） */
   rect: ViewportRect;
-  /** 统一格宽 s*（px/格）；占位实现为逐槽各自适配 */
+  /** 统一格宽 s*（px/格）——全槽一致（docs 6.1 约束 2） */
   scale: number;
   /** 取景中心（图内坐标，格） */
   center: Vec2;
-  /** 合并/拆分转场中的淡入淡出（0–1） */
+  /** 预留的淡入淡出（当前恒为 1：槽进出用屏幕边缘滑动表达） */
   alpha: number;
 }
 
 /** 槽矩形/透明度的趋近速度（指数趋近系数） */
 const LAYOUT_SPEED = 6;
-/** 槽间距（px，占位均分用；切分树求解落地后由其统一考虑） */
+/** 槽间距（px） */
 const GAP_PX = 8;
+/** 滞回阈值：成员没变时，新树形 s* 提升不足该比例就保持原树形（docs 6.3） */
+const HYSTERESIS = 1.08;
+/** 每个叶子子集保留的非支配候选上限（N ≤ 6 时远用不到，防御性截断） */
+const CANDIDATE_CAP = 64;
+
+/** 切分树：内部节点 = 一刀竖切（v，左右并排）或横切（h，上下叠放），叶子 = 槽。 */
+type Tree =
+  | { kind: "leaf"; key: string }
+  | { kind: "v" | "h"; a: Tree; b: Tree };
+
+/** 子树需求尺寸：W = wc·s + gw·gap，H = hc·s + gh·gap（s 为格宽 px/格）。 */
+interface Req {
+  wc: number;
+  hc: number;
+  gw: number;
+  gh: number;
+}
 
 interface SlotState {
   key: string;
@@ -48,18 +72,38 @@ interface SlotState {
   focus: boolean;
   rect: ViewportRect;
   target: ViewportRect;
-  alpha: number;
+  scale: number;
+  targetScale: number;
+  /** 0 标记 = 退出中（向最近的屏幕边缘滑出，到位后移除） */
   targetAlpha: number;
+  /** 新建槽：等首次目标分配后决定起始位置（焦点槽就地 / 其余从屏幕边缘滑入） */
+  fresh: boolean;
+}
+
+/** 有效屏幕区（px，y 自顶向下）：全画布或 gameboy 取景有效区。 */
+interface Area {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
 }
 
 export class ViewportLayout {
   private slots = new Map<string, SlotState>();
-  private width = 1;
-  private height = 1;
+  private canvasW = 1;
+  private canvasH = 1;
+  private area: Area = { x: 0, y: 0, w: 1, h: 1 };
+  /** 当前采用的树形与其成员（滞回用；成员没变时树形不轻易切换） */
+  private tree: Tree | null = null;
+  private treeMembers = "";
 
-  /** 成员变化：按 slotKey 调和——存续槽保留连续性，新槽淡入，消失槽淡出后回收。 */
+  /** 成员变化：按 slotKey 调和——存续槽保留连续性；新槽从最近的屏幕边缘滑入
+   *  （冷启动时焦点槽直接就位，画面无缝衔接单镜头取景）；退出槽向最近的屏幕
+   *  边缘滑出，到位后移除。 */
   setRequests(requests: ViewportRequest[]): void {
+    const cold = [...this.slots.values()].every((slot) => slot.targetAlpha === 0);
     const seen = new Set<string>();
+    const fresh: SlotState[] = [];
     for (const request of requests) {
       seen.add(request.slotKey);
       const existing = this.slots.get(request.slotKey);
@@ -69,70 +113,320 @@ export class ViewportLayout {
         existing.focus = request.focus ?? false;
         existing.targetAlpha = 1;
       } else {
-        this.slots.set(request.slotKey, {
+        const slot: SlotState = {
           key: request.slotKey,
           mapId: request.mapId,
           cells: request.cells,
           focus: request.focus ?? false,
           rect: { x: 0, y: 0, w: 0, h: 0 },
           target: { x: 0, y: 0, w: 0, h: 0 },
-          alpha: 0,
+          scale: 0,
+          targetScale: 0,
           targetAlpha: 1,
-        });
+          fresh: true,
+        };
+        this.slots.set(request.slotKey, slot);
+        fresh.push(slot);
       }
     }
     for (const slot of this.slots.values()) {
       if (!seen.has(slot.key)) slot.targetAlpha = 0;
     }
     this.retarget();
+    // 新槽起始位置：冷启动的焦点槽直接就位（无缝衔接），其余从最近的屏幕边缘滑入
+    for (const slot of fresh) {
+      if (cold && slot.focus) {
+        slot.rect = { ...slot.target };
+        slot.scale = slot.targetScale;
+      } else {
+        slot.rect = offscreen(slot.target);
+        slot.scale = slot.targetScale;
+      }
+      slot.fresh = false;
+    }
   }
 
-  /** 有效屏幕区（px）变化：目标矩形立即重算（resize 不补间，见 docs 6.5）。 */
-  resize(width: number, height: number): void {
-    this.width = Math.max(width, 1);
-    this.height = Math.max(height, 1);
+  /** 画布尺寸（px）与有效屏幕区（px，y 自顶向下）变化：目标矩形立即重算，
+   *  当前值直接就位（resize 不补间，docs 6.5）。 */
+  resize(canvasW: number, canvasH: number, area?: Area): void {
+    this.canvasW = Math.max(canvasW, 1);
+    this.canvasH = Math.max(canvasH, 1);
+    this.area = area ?? { x: 0, y: 0, w: this.canvasW, h: this.canvasH };
     this.retarget();
-    // resize 直接就位：窗口拖动时槽矩形逐帧对齐，不留滞后
-    for (const slot of this.slots.values()) slot.rect = { ...slot.target };
+    for (const slot of this.slots.values()) {
+      slot.rect = { ...slot.target };
+      slot.scale = slot.targetScale;
+    }
   }
 
-  /** 每帧推进：槽矩形与透明度向目标趋近，返回当前方案（驱动渲染）。 */
+  /** 每帧推进：槽矩形/格宽向目标趋近（投影位置平滑移动），返回当前方案。 */
   tick(dt: number): SlotPlan[] {
     const k = 1 - Math.exp(-LAYOUT_SPEED * dt);
     const plans: SlotPlan[] = [];
     for (const [key, slot] of this.slots) {
       slot.rect = approachRect(slot.rect, slot.target, k);
-      slot.alpha += (slot.targetAlpha - slot.alpha) * k;
-      if (slot.targetAlpha === 0 && slot.alpha < 0.01) {
+      slot.scale += (slot.targetScale - slot.scale) * k;
+      // 退出中的槽滑出屏幕到位后移除
+      if (
+        slot.targetAlpha === 0 &&
+        Math.abs(slot.rect.x - slot.target.x) +
+          Math.abs(slot.rect.y - slot.target.y) +
+          Math.abs(slot.rect.w - slot.target.w) +
+          Math.abs(slot.rect.h - slot.target.h) <
+          0.004
+      ) {
         this.slots.delete(key);
         continue;
       }
-      const pxW = slot.rect.w * this.width;
-      const pxH = slot.rect.h * this.height;
       plans.push({
+        key: slot.key,
         mapId: slot.mapId,
         rect: slot.rect,
-        scale: Math.min(pxW / slot.cells.w, pxH / slot.cells.h),
+        scale: slot.scale,
         center: { x: (slot.cells.w - 1) / 2, y: (slot.cells.h - 1) / 2 },
-        alpha: slot.alpha,
+        alpha: 1,
       });
     }
     return plans;
   }
 
-  /** 目标分配：单槽全屏；多槽暂以竖直均分占位（切分树求解见 docs 6.2）。 */
+  /** 目标分配：切分树求解（统一格宽 s* 最大化 + 滞回），消失槽向焦点槽合并。 */
   private retarget(): void {
-    const visible = [...this.slots.values()].filter((slot) => slot.targetAlpha > 0);
-    const n = Math.max(visible.length, 1);
-    const gap = GAP_PX / this.width;
-    visible.forEach((slot, index) => {
+    // 焦点槽优先：同级候选树形取 keys[0] 在左/上者（见 enumerate 的去重），
+    // 因此枚举顺序必须焦点在前（slots 的插入顺序只反映先来后到）
+    const visible = [...this.slots.values()]
+      .filter((slot) => slot.targetAlpha > 0)
+      .sort((a, b) => Number(b.focus) - Number(a.focus));
+    if (visible.length === 0) return;
+    const { area } = this;
+
+    const keys = visible.map((slot) => slot.key);
+    const cellsOf = new Map(visible.map((slot) => [slot.key, slot.cells]));
+    const best = solve(keys, cellsOf, area.w, area.h, GAP_PX);
+    if (!best) return;
+
+    // 滞回：成员没变且新树形提升不足阈值时保持原树形（s* 随 resize 连续重算）
+    const members = [...keys].sort().join("");
+    let chosen = best;
+    if (this.tree && members === this.treeMembers) {
+      const kept = evalTree(this.tree, cellsOf, area.w, area.h, GAP_PX);
+      if (kept !== null && best.s < kept * HYSTERESIS) {
+        chosen = { tree: this.tree, s: kept };
+      }
+    }
+    this.tree = chosen.tree;
+    this.treeMembers = members;
+
+    // 自顶向下按 s* 与需求比例分配；槽内多余留白居中
+    const rects = new Map<string, { x: number; y: number; w: number; h: number }>();
+    place(chosen.tree, cellsOf, area.x, area.y, area.w, area.h, chosen.s, GAP_PX, rects);
+    for (const slot of visible) {
+      const rect = rects.get(slot.key)!;
       slot.target = {
-        x: (index / n) * (1 + gap * (n - 1)),
-        y: 0,
-        w: 1 / n - (gap * (n - 1)) / n,
-        h: 1,
+        x: rect.x / this.canvasW,
+        y: 1 - (rect.y + rect.h) / this.canvasH,
+        w: rect.w / this.canvasW,
+        h: rect.h / this.canvasH,
       };
+      slot.targetScale = chosen.s;
+    }
+
+    // 退出槽：向最近的屏幕边缘滑出（目标矩形保持自身尺寸、移出画布）
+    for (const slot of this.slots.values()) {
+      if (slot.targetAlpha > 0) continue;
+      slot.target = offscreen(slot.rect);
+    }
+  }
+}
+
+/** 把矩形平移到最近的屏幕边缘之外（归一化坐标，y 自底向上）：槽滑入/滑出的端点。 */
+function offscreen(rect: ViewportRect): ViewportRect {
+  const cx = rect.x + rect.w / 2;
+  const cy = rect.y + rect.h / 2;
+  const left = cx;
+  const right = 1 - cx;
+  const bottom = cy;
+  const top = 1 - cy;
+  const min = Math.min(left, right, bottom, top);
+  if (min === left) return { ...rect, x: -rect.w };
+  if (min === right) return { ...rect, x: 1 };
+  if (min === bottom) return { ...rect, y: -rect.h };
+  return { ...rect, y: 1 };
+}
+
+/** 枚举子集的全部非支配（需求尺寸，树形）候选（按子集记忆化）。 */
+function enumerate(
+  keys: string[],
+  cellsOf: Map<string, { w: number; h: number }>,
+  memo: Map<string, { req: Req; tree: Tree }[]>,
+): { req: Req; tree: Tree }[] {
+  const id = [...keys].sort().join("");
+  const cached = memo.get(id);
+  if (cached) return cached;
+  let out: { req: Req; tree: Tree }[];
+  if (keys.length === 1) {
+    const cells = cellsOf.get(keys[0])!;
+    out = [{ req: { wc: cells.w, hc: cells.h, gw: 0, gh: 0 }, tree: { kind: "leaf", key: keys[0] } }];
+  } else {
+    out = [];
+    // 二元划分：A 恒含 keys[0]（避免重复划分）；左右/上下互换作为独立候选发出
+    const first = keys[0];
+    const rest = keys.slice(1);
+    for (let mask = 0; mask < 1 << rest.length; mask++) {
+      const aKeys = [first];
+      const bKeys: string[] = [];
+      rest.forEach((key, i) => ((mask & (1 << i)) !== 0 ? aKeys : bKeys).push(key));
+      if (bKeys.length === 0) continue;
+      for (const ta of enumerate(aKeys, cellsOf, memo)) {
+        for (const tb of enumerate(bKeys, cellsOf, memo)) {
+          const v: Req = {
+            wc: ta.req.wc + tb.req.wc,
+            hc: Math.max(ta.req.hc, tb.req.hc),
+            gw: ta.req.gw + tb.req.gw + 1,
+            gh: Math.max(ta.req.gh, tb.req.gh),
+          };
+          const h: Req = {
+            wc: Math.max(ta.req.wc, tb.req.wc),
+            hc: ta.req.hc + tb.req.hc,
+            gw: Math.max(ta.req.gw, tb.req.gw),
+            gh: ta.req.gh + tb.req.gh + 1,
+          };
+          out.push(
+            { req: v, tree: { kind: "v", a: ta.tree, b: tb.tree } },
+            { req: v, tree: { kind: "v", a: tb.tree, b: ta.tree } },
+            { req: h, tree: { kind: "h", a: ta.tree, b: tb.tree } },
+            { req: h, tree: { kind: "h", a: tb.tree, b: ta.tree } },
+          );
+        }
+      }
+    }
+    // 支配剪枝：各维都不更差的候选只留一个
+    out = out.filter(
+      (c, i) =>
+        !out.some(
+          (o, j) =>
+            j !== i &&
+            o.req.wc <= c.req.wc &&
+            o.req.hc <= c.req.hc &&
+            o.req.gw <= c.req.gw &&
+            o.req.gh <= c.req.gh &&
+            (o.req.wc < c.req.wc || o.req.hc < c.req.hc || o.req.gw < c.req.gw || o.req.gh < c.req.gh),
+        ),
+    );
+    // 去重（同需求尺寸只留先发出的——keys[0] 的子树优先在左/上）
+    const seen = new Set<string>();
+    out = out.filter((c) => {
+      const key = `${c.req.wc},${c.req.hc},${c.req.gw},${c.req.gh}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
     });
+    if (out.length > CANDIDATE_CAP) {
+      out.sort(
+        (a, b) => (a.req.wc + a.req.gw) * (a.req.hc + a.req.gh) - (b.req.wc + b.req.gw) * (b.req.hc + b.req.gh),
+      );
+      out.length = CANDIDATE_CAP;
+    }
+  }
+  memo.set(id, out);
+  return out;
+}
+
+/** 树形在 W×H（px）下的最高可行格宽；放不下为 null。 */
+function evalTree(
+  tree: Tree,
+  cellsOf: Map<string, { w: number; h: number }>,
+  w: number,
+  h: number,
+  gap: number,
+): number | null {
+  const req = reqOf(tree, cellsOf);
+  const availW = w - req.gw * gap;
+  const availH = h - req.gh * gap;
+  if (availW <= 0 || availH <= 0) return null;
+  return Math.min(availW / req.wc, availH / req.hc);
+}
+
+/** 切分树求解：枚举全部树形，取统一格宽 s* 最大者（平局取总占用面积大的）。 */
+function solve(
+  keys: string[],
+  cellsOf: Map<string, { w: number; h: number }>,
+  w: number,
+  h: number,
+  gap: number,
+): { tree: Tree; s: number } | null {
+  const candidates = enumerate(keys, cellsOf, new Map());
+  const leafCells = keys.reduce((sum, key) => {
+    const cells = cellsOf.get(key)!;
+    return sum + cells.w * cells.h;
+  }, 0);
+  let best: { tree: Tree; s: number; waste: number } | null = null;
+  for (const candidate of candidates) {
+    const s = evalTree(candidate.tree, cellsOf, w, h, gap);
+    if (s === null) continue;
+    const waste = w * h - s * s * leafCells;
+    if (
+      !best ||
+      s > best.s + 1e-6 ||
+      (Math.abs(s - best.s) <= 1e-6 && waste < best.waste)
+    ) {
+      best = { tree: candidate.tree, s, waste };
+    }
+  }
+  return best;
+}
+
+/** 子树需求尺寸（自底向上；求解后每节点都会用到，直接重算，规模 ≤6 叶子）。 */
+function reqOf(tree: Tree, cellsOf: Map<string, { w: number; h: number }>): Req {
+  if (tree.kind === "leaf") {
+    const cells = cellsOf.get(tree.key)!;
+    return { wc: cells.w, hc: cells.h, gw: 0, gh: 0 };
+  }
+  const a = reqOf(tree.a, cellsOf);
+  const b = reqOf(tree.b, cellsOf);
+  return tree.kind === "v"
+    ? { wc: a.wc + b.wc, hc: Math.max(a.hc, b.hc), gw: a.gw + b.gw + 1, gh: Math.max(a.gh, b.gh) }
+    : { wc: Math.max(a.wc, b.wc), hc: a.hc + b.hc, gw: Math.max(a.gw, b.gw), gh: a.gh + b.gh + 1 };
+}
+
+/** 自顶向下分配槽矩形（px，y 自顶向下）：子树占其需求尺寸，成对居中；
+ *  叶子槽收缩到地图本身的大小（槽内不留死区，相机对图中心取景）。 */
+function place(
+  tree: Tree,
+  cellsOf: Map<string, { w: number; h: number }>,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  s: number,
+  gap: number,
+  out: Map<string, { x: number; y: number; w: number; h: number }>,
+): void {
+  if (tree.kind === "leaf") {
+    const cells = cellsOf.get(tree.key)!;
+    const mw = cells.w * s;
+    const mh = cells.h * s;
+    out.set(tree.key, { x: x + (w - mw) / 2, y: y + (h - mh) / 2, w: mw, h: mh });
+    return;
+  }
+  const ra = reqOf(tree.a, cellsOf);
+  const rb = reqOf(tree.b, cellsOf);
+  if (tree.kind === "v") {
+    const aw = ra.wc * s + ra.gw * gap;
+    const bw = rb.wc * s + rb.gw * gap;
+    const startX = x + (w - (aw + gap + bw)) / 2;
+    const ah = ra.hc * s + ra.gh * gap;
+    const bh = rb.hc * s + rb.gh * gap;
+    place(tree.a, cellsOf, startX, y + (h - ah) / 2, aw, ah, s, gap, out);
+    place(tree.b, cellsOf, startX + aw + gap, y + (h - bh) / 2, bw, bh, s, gap, out);
+  } else {
+    const ah = ra.hc * s + ra.gh * gap;
+    const bh = rb.hc * s + rb.gh * gap;
+    const startY = y + (h - (ah + gap + bh)) / 2;
+    const aw = ra.wc * s + ra.gw * gap;
+    const bw = rb.wc * s + rb.gw * gap;
+    place(tree.a, cellsOf, x + (w - aw) / 2, startY, aw, ah, s, gap, out);
+    place(tree.b, cellsOf, x + (w - bw) / 2, startY + ah + gap, bw, bh, s, gap, out);
   }
 }
 

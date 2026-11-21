@@ -1,0 +1,33 @@
+{
+  "maps": [
+    {
+      "id": "m",
+      "tiles": [
+        "WWWWWWW",
+        "W.....W",
+        "WWW...W",
+        "W..WW.W",
+        "W.W...W",
+        "W.....W",
+        "W.....W",
+        "W.....W",
+        "WWWWWWW"
+      ]
+    },
+    {
+      "id": "t",
+      "tiles": [".....", ".....", ".....", ".....", "....."]
+    }
+  ],
+  "objects": [
+    { "type": "player", "id": "A", "map": "m", "position": { "x": 5, "y": 5 } },
+    { "type": "player", "id": "B", "map": "m", "position": { "x": 1, "y": 7 } },
+    { "type": "parabox", "id": "p", "map": "m", "position": { "x": 1, "y": 6 }, "target": "t" },
+    { "type": "flag", "id": "fa", "map": "m", "position": { "x": 5, "y": 7 } },
+    { "type": "flag", "id": "fb", "map": "m", "position": { "x": 2, "y": 3 } }
+  ],
+  "conditions": [
+    { "type": "match", "player": "A", "flag": "fa" },
+    { "type": "match", "player": "B", "flag": "fb" }
+  ]
+}

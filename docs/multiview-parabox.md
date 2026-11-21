@@ -223,9 +223,13 @@ interface MapView extends MapFrame {
 - **resize**：树形不变时 s* 与各槽矩形按新 W×H 每帧直接重算
   （不补间，避免窗口拖动时的滞后感）；树形因此切换时走重排
   补间（受 6.3 滞回保护）；
-- **新槽**：起始矩形 = 父槽中箱格的屏幕位置（视口从箱格
-  「长出」），补间到分配矩形；
-- **消失槽**：向接收者槽合并（见 6.6）；
+- **新槽**：从最近的屏幕边缘外滑入，补间到分配矩形（落地
+  实现；原设计「起始矩形 = 父槽中箱格的屏幕位置，视口从箱格
+  长出」未采用——录制/投影架构下槽画面是整张图的纹理，
+  从 1×1 箱格长大会先经历一段不可辨认的拉伸，边缘滑入的
+  方向性更清晰）；
+- **消失槽**：向最近的屏幕边缘滑出，到位后移除（落地实现；
+  原设计「向接收者槽合并」未采用，见 6.6 注记）；
 - 角色进出箱的表现（第七章）与槽动画**同时启动、各自补间**。
 
 ### 6.6 转场：多摄像机视图的合并与拆分
@@ -252,6 +256,13 @@ interface MapView extends MapFrame {
      操作，见第八章）；
   2. `scene` 转场的锚点从「唯一 cameraTarget」变为「合并后
      的焦点槽取景」。
+
+> 落地注记：局内成员增减（N → N±1）实际采用 6.5 的屏幕边缘
+> 滑入/滑出，未走「取景重合 + 淡出」的合并——录制/投影架构
+> 下两槽矩形重合会让两份录制纹理交叠双重绘制，观感反而
+> 不干净；「同一槽换图」（7.3 单角色钻箱变焦）仍靠槽 key 承接
+> 实现无跳变。场景级转场仍是 v1 近似（离关直接收单槽走黑场），
+> 上述「先合并为 1 再走黑场」留作后续改造。
 
 ## 七、parabox
 
@@ -358,6 +369,10 @@ interface MapView extends MapFrame {
   机关），复用同一渲染管线，嵌套深度与精度降级遵守 7.4
   （d ≥ 1 简化、d ≥ 2 色块、超出 down 层雾化）。角色在内外
   之间转移时的缩放观感（7.3）正是由此自然产生。
+  （落地：经目标图**录制相机的实时纹理**实现——观测窗是
+  贴目标图 RenderTarget 的单面片，内容与该图自己开槽时完全
+  一致，动画同步渲染，嵌套 parabox 在纹理中自然呈现，循环
+  引用按拓扑序 visited 截断；7.4 的深度降级/LOD 仍未做。）
 - **地图外部背景**：一张地图若是某 parabox 的 target，则它
   「装在」父箱里——地图边界之外的虚空应显示父箱所在空间的
   内容（即向上绘制父链，递归适用，层数受 7.4 的 up 限制）。
@@ -397,22 +412,47 @@ interface MapView extends MapFrame {
 
 按模块汇总签名变化（新增为 +，变更为 ±）。
 
-> 落地状态（前端 API 预备已完成，行为不变）：`MapView`/`TerrainSpec`
-> （renderer/map-view.ts）、`ViewportLayout` 接口与单槽/占位求解
-> （renderer/viewport-layout.ts，切分树求解未实现）、`Camera.direct`
-> 定向模式、`WorldRenderer.setTerrains` + 内容按视框组织 +
-> `setConveyors/setFlags/setBoxes` 元素带 mapId + `cellToScreen` 按
-> mapId 变换、`Scene.terrains()/cameraTargets()`（管理器暂只消费
-> 主槽）。以下清单中其余项（`CameraRig` 的 SlotPlan 驱动、
-> `playMapTransition`、LOD、core 改动）随实施路线推进。
+> 落地状态（多视角平铺已落地，关卡 4-8 与 5-1~5-6 运行其上）：
+> `MapView`/`TerrainSpec`（renderer/map-view.ts）、`ViewportLayout`
+> 切分树求解已实现（renderer/viewport-layout.ts）：统一 s* 最大化、
+> 二叉切分树枚举 + 子树需求尺寸记忆化 + 支配剪枝
+> （CANDIDATE_CAP=64）、HYSTERESIS=1.08 滞回、GAP_PX=8、
+> LAYOUT_SPEED=6 指数趋近补间、新槽从最近的屏幕边缘滑入、
+> 消失槽向最近边缘滑出到位后移除（6.5/6.6 的「箱格长出/向焦点
+> 合并」未采用，见该两处注记）、冷启动焦点槽就地就位、焦点槽在
+> 枚举序中优先落左/上。
 >
-> §7.6 箱内微缩渲染已落地首版（`WorldRenderer.setParaboxes` + sync
-> 维护窗内实体标记）：观测窗恒为正方形、长方形目标按轴向拉伸
-> （即 §7.7 的「显示区域 ≠ 观测区域」在窗内的应用）；窗内内容是
-> §7.4 路线 2 的简化代理（实体色块/迷你圆环/门条），嵌套 parabox
-> 降级为色块不开窗。单视图时代目标地图没有自己的视框，箱内实体
-> 只在观测窗中呈现；「地图外部背景」（向上绘制父链）与切割传播
-> 连锁动画随实施路线推进。
+> 渲染走**录制/投影**（renderer/world.ts）：每张需呈现的图
+> （有槽的图 ∪ parabox 目标图）由各自的录制相机按 three.js layer
+> 单独录制成 WebGLRenderTarget（MSAA ×4，texel/格随显示尺寸
+> 自适应重建）；投影 = 屏幕空间合成场景（像素坐标正交相机）：
+> 合成层自己的星空背景 + 各槽贴图四边形。录制里永远没有星空/
+> 黑场/HUD——镜头只看地图与地图上的物体；槽矩形（投影位置）
+> 平滑移动不影响录制位置（取景中心，由 SlotPlan 驱动）。实体与
+> 地形按 mapId 分派 layer（传送/切割动画期间挂两端掩码，落定
+> 归还）。直渲（菜单/转场）与平铺无缝切换：`Scene.cameraPadding()`
+> 在关卡内返回 0，直渲取景与槽的精确取景数学上等价，onArrive
+> 激活平铺、onDepart 收回直渲。`Camera.direct` 定向模式与
+> `CameraRig` 保留给直渲场景。
+>
+> §7.6 观测窗已改为**目标图录制器的实时纹理**（取代首版的窗内
+> 代理标记）：观测窗恒为正方形、长方形目标按轴向拉伸（§7.7 的
+> 「显示区域 ≠ 观测区域」在窗内的应用），窗内是目标图的完整
+> 画面（地形 + 实体 + 动画）。地图配色：各图按 `MAP_TINTS`
+> （theme.ts）分配低饱和色调（tintedFloor/tintedWall），观测窗
+> 与目标图同色。「地图外部背景」（向上绘制父链）尚未做——
+> 当前取景收在图边界内，不触发。
+>
+> `WorldRenderer.setViewportRequests`/`cellToScreen`（槽位反查）
+> /`addTerrain` 已落地；`LevelPage` 的成员（`mapsWithPlayers` ∪
+> 焦点图）与焦点记忆（最后跨图目标图）、槽 key 承接（同槽换图
+> = 7.3 钻箱变焦）已落地。
+>
+> 仍未做（清单中保留标注）：场景级转场（`ui/scene.ts`）的多相机
+> 合并/拆分仍是 v1 近似——离关时直接 `setViewportRequests(null)`
+> 收单槽走黑场；§7.4 的 LOD/up-down 层数裁剪；`playMapTransition`
+> 独立 API（7.3 目前由槽 key 承接变焦 + 传送锚定补间承担）；§6.4
+> 的槽数上限降级（当前实现无上限裁剪）；扩展通关条件（loop 等）。
 
 **core**
 - ± `Entity`：加 `portal`、`parabox` 两个成员（`buildEntity` 放开）
@@ -429,17 +469,17 @@ interface MapView extends MapFrame {
                        // 与「剔除 + 新增」区分；可取初始 mapId
     mapId: string;
     cells: { w: number; h: number };
-    focus?: boolean;   // 焦点槽：滞回与降级取舍的锚
+    focus?: boolean;   // 焦点槽：滞回与降级取舍的锚；布局优先落
+                       // 左/上；冷启动就地就位（其余槽边缘滑入）
   }
   interface SlotPlan {
+    key: string;         // 稳定槽标识（合成四边形的调和键）
     mapId: string;
-    rect: ViewportRect;  // 有效框（归一化）
+    rect: ViewportRect;  // 有效框（归一化）——投影位置
     scale: number;       // 统一格宽 s*（px/格）——全槽一致（6.1）
-    scaleY?: number;     // 纵轴格宽，缺省 = scale（等比）；与 scale
-                         // 不同即轴向拉伸（7.7，仅 parabox 微缩等
-                         // 明确场景使用）
-    center: Vec2;        // 取景中心（图中心，世界坐标）
-    alpha: number;       // 合并/拆分转场中的淡入淡出（6.6）
+    center: Vec2;        // 取景中心（图内坐标，格）——录制位置
+    alpha: number;       // 预留的淡入淡出（落地恒为 1：槽进出用
+                         // 屏幕边缘滑动表达）
   }
   class ViewportLayout {
     setRequests(requests: ViewportRequest[]): void;  // 成员变化
@@ -447,6 +487,9 @@ interface MapView extends MapFrame {
     tick(dt: number): SlotPlan[];  // 补间后的当前方案（驱动渲染）
   }
   ```
+
+  （落地：未实装 `scaleY`——轴向拉伸只发生在观测窗内，窗片
+  贴目标图录制纹理自然拉伸，槽本身恒等比。）
 
 - ± `Camera`：新增**定向模式** `direct(view: { cx, cy, h, w? })`——
   不再追踪矩形，直接取景给定视野（复用 motion 限速做平滑），
@@ -458,11 +501,18 @@ interface MapView extends MapFrame {
   viewport、定向取景与透明度（现有 `arrange(viewports)` 的
   上层）；**视图数量随 plans 长度逐帧可变**——合并/拆分不是
   特殊流程，只是 plans 的连续形变（6.6），渲染循环无需分支
-- ± `WorldRenderer`：`setMapViews(views)`；`setTerrain` 按图；
-  `setConveyors/setFlags/setBoxes` 元素带 `mapId`；
-  `cellToScreen` 支持槽位反查；
+  （落地：平铺未走 CameraRig 分视口，改为 WorldRenderer 的
+  录制/投影——每图录制相机按 layer 录 RenderTarget，屏幕空间
+  合成贴图四边形；CameraRig 保留给直渲场景）
+- ± `WorldRenderer`：`setTerrains` 按图；`setConveyors/setFlags/
+  setBoxes` 元素带 `mapId`；`cellToScreen` 支持槽位反查；
+  + `setViewportRequests(requests)`（已落地：驱动录制/投影——
+  每图录制相机按 three.js layer 录 RenderTarget（MSAA ×4），
+  屏幕空间合成贴图四边形 + 合成层星空背景；观测窗贴目标图
+  录制纹理；`setMapViews` 未单独实装，地形经 `setTerrains/
+  addTerrain` 管理）；
   + `playMapTransition(id, from: Cell, to: Cell, kind: "enter" | "exit")`
-  （跨图缩放动画，7.3）
+  （跨图缩放动画，7.3；未单独实装——由槽 key 承接变焦承担）
 - ± MapView：加 `depth`/LOD 标记，渲染遍历按 up/down 层数裁剪
 
 **ui**
