@@ -4,12 +4,14 @@
 #include "cli/session.h"
 #include "cli/text.h"
 #include "cli/tui/frame.h"
+#include "cli/tui/hint.h"
 #include "cli/tui/screen.h"
 #include "engine/turn.h"
 #include "search/search.h"
 
 #include <algorithm>
 #include <cctype>
+#include <deque>
 #include <iostream>
 #include <optional>
 #include <sstream>
@@ -72,9 +74,9 @@ namespace parallel::tui {
 
         std::string keyHelp(bool ascii) {
             return tr(ascii,
-                      "Tab:切图  Z:撤销  M:详情  V:宽格  I:检查  X:重置  Q:退出  ?:帮助",
-                      "Tab:map  Z:undo  M:detail  V:wide  I:check  X:reset  "
-                      "Q:quit  ?:help");
+                      "Tab:切图  Z:撤销  I:提示  M:详情  V:宽格  Q:退出  ?:帮助",
+                      "Tab:map  Z:undo  I:hint  M:detail  V:wide  Q:quit  "
+                      "?:help");
         }
 
         std::vector<std::string> helpLines(bool ascii, Notation notation) {
@@ -89,8 +91,10 @@ namespace parallel::tui {
                     "Tab / Shift-Tab cycle the focused map; 1-9 jump to a "
                     "map.");
                 lines.push_back(
-                    "Z undo   X reset   M details   V wide   I check   Q "
-                    "quit");
+                    "Z undo   X reset   M details   V wide   I hint   C "
+                    "animation   Q quit");
+                lines.push_back(
+                    "Animation plays multi-frame turns; Space/Esc skips.");
                 lines.push_back(
                     "Esc closes overlays; ? opens this help.");
                 lines.push_back("");
@@ -105,7 +109,8 @@ namespace parallel::tui {
                 lines.push_back(
                     "Tab / Shift-Tab 切换焦点地图；1-9 直达某张地图。");
                 lines.push_back(
-                    "Z 撤销   X 重置   M 详情   V 宽格   I 检查   Q 退出");
+                    "Z 撤销   X 重置   M 详情   V 宽格   I 提示   C 动画   Q 退出");
+                lines.push_back("动画会播放多帧回合；空格 / Esc 跳过。");
                 lines.push_back("Esc 关闭浮层；? 打开本帮助。");
                 lines.push_back("");
                 lines.push_back("命令：");
@@ -147,13 +152,16 @@ namespace parallel::tui {
 
         GameSession session(rules);
         Solver solver(rules);
+        HintService hint(rules, options.maxDepth,
+                         std::min<std::size_t>(options.maxStates,
+                                               kHintStateBudget));
 
         ViewState view;
         view.ascii = options.ascii;
         view.color = options.color;
         view.wide = options.wide;
         view.levelName = options.levelName;
-        view.hint = tr(options.ascii, "手动 (I)", "manual (I)");
+        view.hint = tr(options.ascii, "关 (I)", "off (I)");
         view.keyHelp = keyHelp(options.ascii);
 
         std::vector<int> maps = visibleMapIndices(rules, session.world());
@@ -165,6 +173,9 @@ namespace parallel::tui {
         bool promptActive = false;
         bool confirmReset = false;
         bool focusPinned = false;
+        bool hintEnabled = false;
+        bool animate = true;
+        std::deque<KeyEvent> deferred;
         std::string command;
         std::string message;
         Overlay overlay = Overlay::None;
@@ -224,10 +235,97 @@ namespace parallel::tui {
             focusMap = maps[static_cast<size_t>(index)];
         };
 
+        const auto requestHint = [&]() {
+            if (hintEnabled)
+                hint.request(session.world(),
+                             debugStateHash(rules, session.world()));
+        };
+
+        const auto drawWorld = [&](const World &world) {
+            const Size terminal = screen.size();
+            const Frame frame = composeFrame(rules, world, view,
+                                             terminal.cols, terminal.rows);
+            screen.draw(frame.lines);
+            screen.hideCursor();
+        };
+
+        const auto waitFrame = [&](int milliseconds) -> bool {
+            int remaining = milliseconds;
+            while (remaining > 0) {
+                const std::optional<KeyEvent> key =
+                    screen.readKey(remaining);
+                if (!key)
+                    return false;
+                if (key->kind == KeyKind::Escape ||
+                    (key->kind == KeyKind::Char && key->ch == ' ')) {
+                    return true;
+                }
+                deferred.push_back(*key);
+                remaining = 10;
+            }
+            return false;
+        };
+
+        const auto updateHint = [&]() -> bool {
+            const std::string before = view.hint;
+            if (!hintEnabled) {
+                view.hint = tr(options.ascii, "关 (I)", "off (I)");
+                return view.hint != before;
+            }
+            const HintService::Snapshot snapshot = hint.snapshot();
+            const std::string hash =
+                debugStateHash(rules, session.world());
+            if (snapshot.state == HintService::State::Thinking ||
+                snapshot.hash != hash) {
+                view.hint = tr(options.ascii, "计算中…", "thinking...");
+                return view.hint != before;
+            }
+            if (session.solved()) {
+                view.hint = tr(options.ascii, "已通关", "solved");
+                return view.hint != before;
+            }
+            switch (snapshot.state) {
+            case HintService::State::Solved:
+                view.hint = tr(options.ascii, "可解 ", "solvable in ") +
+                            std::to_string(snapshot.length) +
+                            tr(options.ascii, " 步", " steps");
+                break;
+            case HintService::State::Unsolvable:
+                view.hint = tr(options.ascii, "无解", "unsolvable");
+                break;
+            case HintService::State::Limited:
+                view.hint =
+                    tr(options.ascii, "预算内未知", "unknown within budget");
+                break;
+            default:
+                view.hint = tr(options.ascii, "开 (I)", "on (I)");
+                break;
+            }
+            return view.hint != before;
+        };
+
         const auto applyMove = [&](Direction direction) {
             view.hintLine.clear();
             focusPinned = false;
-            const TurnResult turn = session.apply(direction);
+            std::vector<World> frames;
+            FrameObserver observer = [&frames](const World &frame) {
+                frames.push_back(frame);
+            };
+            const TurnResult turn =
+                animate ? session.apply(direction, &observer)
+                        : session.apply(direction);
+            if (animate && frames.size() > 1) {
+                const int delay = frames.size() <= 6
+                                      ? 80
+                                      : (frames.size() <= 12 ? 50 : 30);
+                for (size_t i = 0; i + 1 < frames.size(); ++i) {
+                    view.steps = session.steps();
+                    view.solved = isSolved(rules, frames[i]);
+                    drawWorld(frames[i]);
+                    if (waitFrame(delay))
+                        break;
+                }
+            }
             if (turn.frames == 0) {
                 message = tr(options.ascii, "没有移动",
                              "no movement");
@@ -254,6 +352,7 @@ namespace parallel::tui {
                 if (followed >= 0)
                     focusMap = followed;
             }
+            requestHint();
         };
 
         const auto analyze = [&]() {
@@ -448,6 +547,8 @@ namespace parallel::tui {
                 for (int i = 0; i < steps && session.undo(); ++i)
                     ++undone;
                 view.hintLine.clear();
+                if (undone > 0)
+                    requestHint();
                 message = undone == 0
                               ? tr(options.ascii, "没有可撤销的步",
                                    "nothing to undo")
@@ -459,6 +560,7 @@ namespace parallel::tui {
             if (name == "r" || name == "reset") {
                 session.reset();
                 view.hintLine.clear();
+                requestHint();
                 message = tr(options.ascii, "已重置", "reset");
                 return;
             }
@@ -473,9 +575,22 @@ namespace parallel::tui {
                 screen.clear();
                 redraw();
             }
-            const std::optional<KeyEvent> key = screen.readKey(-1);
-            if (!key)
+            const std::optional<KeyEvent> key = [&]()
+                -> std::optional<KeyEvent> {
+                if (!deferred.empty()) {
+                    const KeyEvent event = deferred.front();
+                    deferred.pop_front();
+                    return event;
+                }
+                // 提示开启时保持 100ms 轮询，避免 worker 恰好在判定后完成
+                // 而主线程又阻塞在无限等待里
+                return screen.readKey(hintEnabled ? 100 : -1);
+            }();
+            if (!key) {
+                if (updateHint())
+                    redraw();
                 continue;
+            }
             if (key->kind == KeyKind::CtrlC) {
                 running = false;
                 break;
@@ -508,6 +623,8 @@ namespace parallel::tui {
                            (key->ch == 'y' || key->ch == 'Y')) {
                     confirmReset = false;
                     session.reset();
+                    view.hintLine.clear();
+                    requestHint();
                     message = tr(options.ascii, "已重置", "reset");
                 } else if (key->kind == KeyKind::Char &&
                            (key->ch == 'n' || key->ch == 'N')) {
@@ -527,9 +644,12 @@ namespace parallel::tui {
                 focusStep(-1);
             } else if (key->kind == KeyKind::Backspace) {
                 view.hintLine.clear();
-                if (!session.undo())
+                if (!session.undo()) {
                     message = tr(options.ascii, "没有可撤销的步",
                                  "nothing to undo");
+                } else {
+                    requestHint();
+                }
             } else if (key->kind == KeyKind::ArrowLeft ||
                        key->kind == KeyKind::ArrowUp) {
                 if (options.notation == Notation::Arrows) {
@@ -575,10 +695,13 @@ namespace parallel::tui {
                             std::tolower(static_cast<unsigned char>(ch)));
                         if (lower == 'z') {
                             view.hintLine.clear();
-                            if (!session.undo())
+                            if (!session.undo()) {
                                 message = tr(options.ascii,
                                              "没有可撤销的步",
                                              "nothing to undo");
+                            } else {
+                                requestHint();
+                            }
                         } else if (lower == 'x') {
                             confirmReset = true;
                             message = tr(
@@ -586,8 +709,19 @@ namespace parallel::tui {
                                 "确认重置？Y 确认 / N 或 Esc 取消",
                                 "reset? Y to confirm / N or Esc to cancel");
                         } else if (lower == 'i') {
-                            const SearchResult result = analyze();
-                            view.hintLine = pathHint(result, options.ascii);
+                            hintEnabled = !hintEnabled;
+                            view.hintLine.clear();
+                            if (hintEnabled)
+                                requestHint();
+                            updateHint();
+                        } else if (lower == 'c') {
+                            animate = !animate;
+                            message =
+                                animate
+                                    ? tr(options.ascii, "动画：开",
+                                         "animation: on")
+                                    : tr(options.ascii, "动画：关",
+                                         "animation: off");
                         } else if (lower == 'v') {
                             view.wide = !view.wide;
                         } else if (lower == 'm') {
@@ -598,9 +732,11 @@ namespace parallel::tui {
                     }
                 }
             }
+            updateHint();
             redraw();
         }
 
+        hint.stop();
         screen.leave();
         std::cout << tr(options.ascii, "离开 TUI：", "left TUI: ")
                   << session.steps() << tr(options.ascii, " 步", " steps");

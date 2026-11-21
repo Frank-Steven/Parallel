@@ -4,6 +4,7 @@
 #include "test-util.h"
 
 #include <string>
+#include <vector>
 
 using namespace parallel;
 
@@ -151,4 +152,22 @@ TEST(session_真循环可撤销) {
     EXPECT_TRUE(session.solved());
     session.reset();
     EXPECT_FALSE(session.solved());
+}
+
+TEST(session_逐帧观察者) {
+    const RuleSet rules = loadRepoRules("levels/2-2.json");
+    GameSession session(rules);
+    const std::string initial = debugStateHash(rules, session.world());
+
+    std::vector<World> frames;
+    FrameObserver observer = [&frames](const World &world) {
+        frames.push_back(world);
+    };
+    const TurnResult turn = session.apply(Direction::South, &observer);
+
+    EXPECT_EQ(turn.frames, 4);
+    EXPECT_EQ(frames.size(), static_cast<size_t>(turn.frames));
+    EXPECT_EQ(debugStateHash(rules, frames.back()),
+              debugStateHash(rules, session.world()));
+    EXPECT_FALSE(debugStateHash(rules, frames.front()) == initial);
 }

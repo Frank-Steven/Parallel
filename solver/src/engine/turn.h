@@ -5,11 +5,15 @@
 #include "engine/world.h"
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <utility>
 #include <vector>
 
 namespace parallel {
+
+    /** 每产生一个新帧时回调；只读，可为 nullptr */
+    using FrameObserver = std::function<void(const World &)>;
 
     /** 一次输入的推进结果 */
     struct TurnResult {
@@ -78,9 +82,11 @@ namespace parallel {
     /**
      * 执行一次玩家输入，按动量循环反复推进直到稳定
      * @param world - 输入帧；返回时若 `frames > 0` 则为最后一帧
+     * @param observer - 可选；每产生一个新帧时回调（真循环的重复帧不回调）
      * @returns 帧数与循环起点；`frames == 0` 表示没有动量、没有移动
      */
     TurnResult runTurn(const RuleSet &rules, World &world, Direction input,
-                       TurnScratch &scratch);
+                       TurnScratch &scratch,
+                       FrameObserver *observer = nullptr);
 
 } // namespace parallel

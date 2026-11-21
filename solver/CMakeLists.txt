@@ -27,6 +27,8 @@ if(SOLVER_NATIVE)
     endif()
 endif()
 
+find_package(Threads REQUIRED)
+
 add_library(parallel_core STATIC
     src/util/json.cpp
     src/engine/direction.cpp
@@ -45,11 +47,13 @@ add_library(parallel_core STATIC
     src/cli/terminal.cpp
     src/cli/tui/app.cpp
     src/cli/tui/frame.cpp
+    src/cli/tui/hint.cpp
     src/cli/tui/keys.cpp
     src/cli/tui/screen.cpp
     src/cli/cli.cpp
 )
 target_include_directories(parallel_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(parallel_core PUBLIC Threads::Threads)
 target_compile_options(parallel_core PRIVATE ${SOLVER_WARNINGS} ${SOLVER_NATIVE_FLAG})
 
 add_executable(parallel_solver src/cli/main.cpp)
@@ -65,6 +69,7 @@ add_executable(parallel_solver_tests
     tests/test-render.cpp
     tests/test-session.cpp
     tests/test-tui-frame.cpp
+    tests/test-tui-hint.cpp
     tests/test-tui-keys.cpp
     tests/test-tui-screen.cpp
     tests/test-astar.cpp

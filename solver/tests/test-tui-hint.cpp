@@ -1,0 +1,53 @@
+#include "cli/tui/hint.h"
+
+#include "harness.h"
+#include "test-util.h"
+
+#include <chrono>
+#include <string>
+#include <thread>
+
+using namespace parallel;
+using namespace parallel::tui;
+
+namespace {
+
+    HintService::Snapshot waitForResult(HintService &hint) {
+        HintService::Snapshot snapshot;
+        for (int attempt = 0; attempt < 2000; ++attempt) {
+            snapshot = hint.snapshot();
+            if (snapshot.state != HintService::State::Thinking)
+                break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return snapshot;
+    }
+
+} // namespace
+
+TEST(tui_后台提示服务) {
+    const RuleSet rules = loadRepoRules("levels/5-5.json");
+    const World world = World::initial(rules);
+    HintService hint(rules, 40, 200000);
+    hint.request(world, debugStateHash(rules, world));
+
+    const HintService::Snapshot snapshot = waitForResult(hint);
+    EXPECT_TRUE(snapshot.state == HintService::State::Solved);
+    EXPECT_EQ(snapshot.length, 3);
+    EXPECT_FALSE(snapshot.moves.empty());
+    EXPECT_EQ(snapshot.hash, debugStateHash(rules, world));
+    hint.stop();
+}
+
+TEST(tui_后台提示取最新请求) {
+    const RuleSet rules = loadRepoRules("levels/5-5.json");
+    const World world = World::initial(rules);
+    HintService hint(rules, 40, 200000);
+    hint.request(world, "stale");
+    hint.request(world, "latest");
+
+    const HintService::Snapshot snapshot = waitForResult(hint);
+    EXPECT_TRUE(snapshot.state == HintService::State::Solved);
+    EXPECT_EQ(snapshot.hash, std::string("latest"));
+    hint.stop();
+}

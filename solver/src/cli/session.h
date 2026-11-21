@@ -24,8 +24,9 @@ namespace parallel {
         /** 产生当前状态的那一回合是否形成真循环 */
         bool looped() const { return looped_; }
 
-        /** 应用一次输入；`frames == 0` 表示没有动量、没有移动 */
-        TurnResult apply(Direction input);
+        /** 应用一次输入；`frames == 0` 表示没有动量、没有移动；可选逐帧回调 */
+        TurnResult apply(Direction input,
+                         FrameObserver *observer = nullptr);
         /** 撤销上一次输入；没有可撤销的步时返回 false */
         bool undo();
         /** 回到初始状态 */

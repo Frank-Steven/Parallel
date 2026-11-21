@@ -9,9 +9,10 @@ namespace parallel {
         return isSolved(rules_, world_, looped_);
     }
 
-    TurnResult GameSession::apply(Direction input) {
+    TurnResult GameSession::apply(Direction input, FrameObserver *observer) {
         const World before = world_;
-        const TurnResult result = runTurn(rules_, world_, input, scratch_);
+        const TurnResult result =
+            runTurn(rules_, world_, input, scratch_, observer);
         if (result.frames > 0)
             undoStack_.push_back(HistoryEntry{before, looped_});
         looped_ = hasRealCycle(result);
