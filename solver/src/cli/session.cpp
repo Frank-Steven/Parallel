@@ -20,12 +20,14 @@ namespace parallel {
             return false;
         world_ = undoStack_.back();
         undoStack_.pop_back();
+        ++undoCount_;
         return true;
     }
 
     void GameSession::reset() {
         world_ = initial_;
         undoStack_.clear();
+        undoCount_ = 0;
     }
 
 } // namespace parallel

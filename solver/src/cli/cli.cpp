@@ -87,7 +87,7 @@ namespace parallel {
                 << "  --step              回放时每一步等待回车\n"
                 << "\n"
                 << "游玩：\n"
-                << "  --play              行式游玩（:check/:next/:u/:r/:q）\n"
+                << "  --play              行式游玩（:check/:next/:map/:u/:r/:q）\n"
                 << "  --help              显示本帮助\n";
         }
 
@@ -290,12 +290,29 @@ namespace parallel {
             return static_cast<bool>(std::getline(std::cin, line));
         }
 
+        std::string trimText(const std::string &value) {
+            size_t begin = 0;
+            while (begin < value.size() &&
+                   (value[begin] == ' ' || value[begin] == '\t' ||
+                    value[begin] == '\r')) {
+                ++begin;
+            }
+            size_t end = value.size();
+            while (end > begin &&
+                   (value[end - 1] == ' ' || value[end - 1] == '\t' ||
+                    value[end - 1] == '\r')) {
+                --end;
+            }
+            return value.substr(begin, end - begin);
+        }
+
         RenderOptions renderOptions(const Options &options, bool color,
-                                    bool legend) {
+                                    bool legend, int mapFilter = -1) {
             RenderOptions result;
             result.color = color;
             result.legend = legend;
             result.hash = options.hash;
+            result.mapFilter = mapFilter;
             return result;
         }
 
@@ -307,12 +324,19 @@ namespace parallel {
 
         /** 追加打印一个状态：标题 + 棋盘，不重绘、不空行 */
         void printState(const RuleSet &rules, const World &world,
-                        const Options &options, const std::string &header) {
+                        const Options &options, const std::string &header,
+                        int mapFilter = -1) {
             std::cout << header << "\n";
             std::cout << renderWorld(
                 rules, world,
-                renderOptions(options, useColor(options.color), true));
+                renderOptions(options, useColor(options.color), true,
+                              mapFilter));
             std::cout << "\n";
+        }
+
+        void printVictory(const GameSession &session) {
+            std::cout << "通关！步数 " << session.steps() << "，撤销 "
+                      << session.undoCount() << " 次\n";
         }
 
         std::string canonicalFromDirections(
@@ -395,7 +419,11 @@ namespace parallel {
                     stepping = false;
             }
 
-            std::cout << (session.solved() ? "通关！" : "未通关") << "\n";
+            if (session.solved()) {
+                printVictory(session);
+            } else {
+                std::cout << "未通关\n";
+            }
         }
 
         struct LevelRun {
@@ -731,8 +759,8 @@ namespace parallel {
                       << notationName(options.notation) << "），可一次输入多个，例如 "
                       << encodeMoves("ESSEEE", options.notation) << "\n";
             std::cout << "命令：:check 当前状态是否能通关   :next 下一步建议\n";
-            std::cout << "      :u 撤销   :r 重置   :q 退出   :help 帮助\n";
-            std::cout << "提示默认使用 Safe A*；使用 --astar 时可能非最短\n";
+            std::cout << "      :map [id] 查看当前地图（无 id 为全部）\n";
+            std::cout << "      :u [n] 撤销 n 步   :r 重置   :q 退出   :help 帮助\n";
         }
 
         int runPlay(const std::string &path, const Options &options) {
@@ -773,8 +801,10 @@ namespace parallel {
             const bool interactive = stdinIsTty();
 
             printState(rules, session.world(), options, "初始状态");
-            if (session.solved())
-                std::cout << "通关！\n";
+            if (session.solved()) {
+                printVictory(session);
+                return 0;
+            }
             printPlayHelp(options);
 
             std::string line;
@@ -799,10 +829,20 @@ namespace parallel {
                     continue;
 
                 if (line[0] == ':') {
-                    const std::string command = line.substr(1);
-                    if (command == "q" || command == "quit")
+                    const std::string command = trimText(line.substr(1));
+                    const size_t space = command.find_first_of(" \t");
+                    const std::string name = command.substr(0, space);
+                    const std::string argument =
+                        space == std::string::npos
+                            ? ""
+                            : trimText(command.substr(space + 1));
+                    if (name == "q" || name == "quit")
                         break;
-                    if (command == "check") {
+                    if (name == "check") {
+                        if (!argument.empty()) {
+                            std::cout << "未知命令：" << line << "\n";
+                            continue;
+                        }
                         if (session.solved()) {
                             std::cout << "当前状态已经通关\n";
                         } else {
@@ -810,7 +850,11 @@ namespace parallel {
                         }
                         continue;
                     }
-                    if (command == "next") {
+                    if (name == "next") {
+                        if (!argument.empty()) {
+                            std::cout << "未知命令：" << line << "\n";
+                            continue;
+                        }
                         if (session.solved()) {
                             std::cout << "当前状态已经通关，没有下一步\n";
                             continue;
@@ -832,23 +876,63 @@ namespace parallel {
                                   << "（剩余 " << result.length << " 步）\n";
                         continue;
                     }
-                    if (command == "u" || command == "undo") {
-                        if (session.undo()) {
-                            invalidate();
-                            printState(rules, session.world(), options, "撤销");
-                        } else {
-                            std::cout << "没有可撤销的步\n";
+                    if (name == "u" || name == "undo") {
+                        int steps = 1;
+                        if (!argument.empty()) {
+                            try {
+                                size_t used = 0;
+                                const int parsed =
+                                    std::stoi(argument, &used);
+                                if (used != argument.size() || parsed < 1)
+                                    throw std::invalid_argument("count");
+                                steps = parsed;
+                            } catch (const std::exception &) {
+                                std::cout << "撤销步数必须是正整数："
+                                          << argument << "\n";
+                                continue;
+                            }
                         }
+                        int undone = 0;
+                        for (int i = 0; i < steps && session.undo(); ++i)
+                            ++undone;
+                        if (undone == 0) {
+                            std::cout << "没有可撤销的步\n";
+                            continue;
+                        }
+                        invalidate();
+                        printState(rules, session.world(), options,
+                                   "撤销 " + std::to_string(undone) + " 步");
                         continue;
                     }
-                    if (command == "r" || command == "reset") {
+                    if (name == "map") {
+                        if (argument.empty()) {
+                            printState(rules, session.world(), options,
+                                       "当前状态");
+                            continue;
+                        }
+                        auto it = rules.mapIndexById.find(argument);
+                        if (it == rules.mapIndexById.end()) {
+                            std::cout << "未知地图：" << argument
+                                      << "\n可用地图：";
+                            for (size_t i = 0; i < rules.maps.size(); ++i) {
+                                if (i > 0)
+                                    std::cout << ", ";
+                                std::cout << rules.maps[i].id;
+                            }
+                            std::cout << "\n";
+                            continue;
+                        }
+                        printState(rules, session.world(), options,
+                                   "地图 " + argument, it->second);
+                        continue;
+                    }
+                    if (name == "r" || name == "reset") {
                         session.reset();
                         invalidate();
                         printState(rules, session.world(), options, "重置");
                         continue;
                     }
-                    if (command == "help" || command == "h" ||
-                        command == "?") {
+                    if (name == "help" || name == "h" || name == "?") {
                         printPlayHelp(options);
                         continue;
                     }
@@ -873,8 +957,10 @@ namespace parallel {
                         continue;
                     }
                     printState(rules, session.world(), options, header);
-                    if (session.solved())
-                        std::cout << "通关！\n";
+                    if (session.solved()) {
+                        printVictory(session);
+                        return 0;
+                    }
                 }
             }
             return 0;

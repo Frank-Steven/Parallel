@@ -1,7 +1,7 @@
-#include "harness.h"
 #include "cli/session.h"
-#include "test-util.h"
 #include "engine/turn.h"
+#include "harness.h"
+#include "test-util.h"
 
 #include <string>
 
@@ -72,6 +72,30 @@ TEST(session_无移动不计步) {
     const TurnResult turn = session.apply(Direction::East);
     EXPECT_EQ(turn.frames, 0);
     EXPECT_EQ(session.steps(), 0);
+}
+
+TEST(session_撤销计数) {
+    const RuleSet rules = loadRepoRules("levels/1-1.json");
+    GameSession session(rules);
+    EXPECT_FALSE(session.undo());
+    EXPECT_EQ(session.undoCount(), 0);
+
+    session.apply(Direction::East);
+    session.apply(Direction::East);
+    EXPECT_EQ(session.steps(), 2);
+    EXPECT_EQ(session.undoCount(), 0);
+
+    EXPECT_TRUE(session.undo());
+    EXPECT_EQ(session.steps(), 1);
+    EXPECT_EQ(session.undoCount(), 1);
+
+    session.apply(Direction::East);
+    EXPECT_EQ(session.steps(), 2);
+    EXPECT_EQ(session.undoCount(), 1);
+
+    session.reset();
+    EXPECT_EQ(session.steps(), 0);
+    EXPECT_EQ(session.undoCount(), 0);
 }
 
 TEST(session_完整通关) {

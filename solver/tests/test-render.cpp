@@ -1,7 +1,7 @@
-#include "harness.h"
 #include "cli/render.h"
-#include "test-util.h"
 #include "engine/turn.h"
+#include "harness.h"
+#include "test-util.h"
 
 #include <string>
 
@@ -74,6 +74,62 @@ TEST(render_克隆字形) {
     const std::string text = renderInitial("solver/tests/levels/parabox-clone.json");
     EXPECT_TRUE(has(text, "1 parabox p @ m(2,2) -> t"));
     EXPECT_TRUE(has(text, "a 克隆 c @ m(4,2) of p -> t"));
+}
+
+TEST(render_固定装置实例ID) {
+    const std::string text = renderInitial("levels/4-4.json");
+    EXPECT_TRUE(has(text, "s 开关 s1 @ 1(2,2)（关）"));
+    EXPECT_TRUE(has(text, "h 钥匙孔 h1 @ 1(1,5)（未激活）"));
+    EXPECT_TRUE(has(text, "_ 压力板 p1 @ 1(3,7)（未压）"));
+    EXPECT_TRUE(has(text, "D 门 d1 @ 1(5,2)（关）"));
+    EXPECT_TRUE(has(text, "D 门 d2 @ 1(5,6)（关）"));
+}
+
+TEST(render_灯实例ID) {
+    const std::string text = renderInitial("levels/3-7.json");
+    EXPECT_TRUE(has(text, "l 灯 l1 @ 1(6,2)（灭）"));
+}
+
+TEST(render_配对颜色) {
+    const std::string text = renderInitial("levels/3-6.json", true);
+    EXPECT_TRUE(has(text, "\x1b[31mA\x1b[0m 玩家 A"));
+    EXPECT_TRUE(has(text, "\x1b[31mx\x1b[0m 目标 a"));
+    EXPECT_TRUE(has(text, "\x1b[32mB\x1b[0m 玩家 B"));
+    EXPECT_TRUE(has(text, "\x1b[32mx\x1b[0m 目标 b"));
+    EXPECT_TRUE(has(text, "\x1b[33mk\x1b[0m 钥匙 k1"));
+    EXPECT_TRUE(has(text, "\x1b[33mh\x1b[0m 钥匙孔 h1"));
+    EXPECT_TRUE(has(text, "\x1b[34mk\x1b[0m 钥匙 k2"));
+    EXPECT_TRUE(has(text, "\x1b[34mh\x1b[0m 钥匙孔 h2"));
+}
+
+TEST(render_关联信息) {
+    const std::string text = renderInitial("levels/3-7.json");
+    EXPECT_TRUE(has(text, "关联:"));
+    EXPECT_TRUE(has(text, "钥匙 k1 -> 钥匙孔 h1（未激活）"));
+    EXPECT_TRUE(has(text, "门 d1 <- h1, p1（全部，当前关）"));
+    EXPECT_TRUE(has(text, "灯 l1 <- h1（任一，当前灭）"));
+    EXPECT_TRUE(has(text, "条件: A -> a, B -> b"));
+}
+
+TEST(render_传送门关联) {
+    const std::string text = renderInitial("levels/4-5.json");
+    EXPECT_TRUE(has(text, "传送门 p1: 1(5,2) west <-> 1(5,4) east"));
+    EXPECT_TRUE(has(text, "传送门 p2: 1(5,4) west <-> 1(5,2) east"));
+}
+
+TEST(render_单地图过滤) {
+    const RuleSet rules = RuleSet::fromLevel(
+        loadLevelFile(repoPath("solver/tests/levels/parabox-enter.json")));
+    const auto map = rules.mapIndexById.find("m");
+    EXPECT_TRUE(map != rules.mapIndexById.end());
+    RenderOptions options;
+    options.mapFilter = map->second;
+    const std::string text =
+        renderWorld(rules, World::initial(rules), options);
+    EXPECT_TRUE(has(text, "[map m 7×7]"));
+    EXPECT_FALSE(has(text, "[map t"));
+    EXPECT_TRUE(has(text, "A 玩家 A @ m(1,2) 朝北"));
+    EXPECT_FALSE(has(text, "O 箱子 B @ t(3,2)"));
 }
 
 TEST(render_切图标注) {

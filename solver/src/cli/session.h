@@ -19,6 +19,8 @@ namespace parallel {
         int steps() const {
             return static_cast<int>(undoStack_.size());
         }
+        /** 成功撤销的次数；reset 后清零 */
+        int undoCount() const { return undoCount_; }
 
         /** 应用一次输入；`frames == 0` 表示没有动量、没有移动 */
         TurnResult apply(Direction input);
@@ -32,6 +34,7 @@ namespace parallel {
         World initial_;
         World world_;
         std::vector<World> undoStack_;
+        int undoCount_ = 0;
         TurnScratch scratch_;
     };
 
