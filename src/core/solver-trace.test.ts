@@ -125,12 +125,12 @@ function solveLevel(
       const result = state.applyMovement(direction);
       if (result.states.length === 0) continue;
       const next = result.states[result.states.length - 1];
-      const hash = stateHash(next);
-      if (visited.has(hash)) continue;
       const nextPath = prefix + MOVE_NAMES[direction];
-      if (next.isSolved()) {
+      if (next.isSolved(result)) {
         return { moves: nextPath, length: nextPath.length };
       }
+      const hash = stateHash(next);
+      if (visited.has(hash)) continue;
       visited.add(hash);
       queue.push({ state: next, path: nextPath });
     }

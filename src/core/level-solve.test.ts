@@ -29,13 +29,14 @@ function solve(file: string, maxDepth = 40): string | null {
     const { state, path } = queue.shift()!;
     if (path.length >= maxDepth) continue;
     for (const direction of DIRECTIONS) {
-      const { states } = state.applyMovement(direction);
+      const result = state.applyMovement(direction);
+      const { states } = result;
       if (states.length === 0) continue;
       const next = states[states.length - 1];
+      const nextPath = path + NAMES[direction];
+      if (next.isSolved(result)) return nextPath;
       const hash = stateHash(next);
       if (visited.has(hash)) continue;
-      const nextPath = path + NAMES[direction];
-      if (next.isSolved()) return nextPath;
       visited.add(hash);
       queue.push({ state: next, path: nextPath });
     }

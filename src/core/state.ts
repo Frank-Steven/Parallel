@@ -11,8 +11,8 @@ import {
 import { MergedEntities } from "./entity-view";
 import type { EntityCollection } from "./entity-view";
 import { GameRules, buildParaboxIndex } from "./rules";
-import { openDoors as computeOpenDoors } from "./signals";
-import { runTurn } from "./turn";
+import { openDoors as computeOpenDoors, litLamps } from "./signals";
+import { hasRealCycle, runTurn } from "./turn";
 import type { LevelData, WinCondition } from "./level";
 
 /** 兼容 UI 从 state 导入；新代码应从 `./level` 导入 */
@@ -153,18 +153,26 @@ export class GameState {
     return new GameState(rules, dynamicEntities, latchStates, cutMaps);
   }
 
-  isSolved(): boolean {
+  /**
+   * 是否满足全部通关条件
+   * @param turn - 产生当前状态的回合结果；`loop` 条件需要它，缺省时视为没有循环
+   */
+  isSolved(turn?: MovementResult): boolean {
     return this.rules.conditions.every((condition) =>
-      this.isConditionMet(condition),
+      this.isConditionMet(condition, turn),
     );
   }
 
   /**
    * 单条通关条件是否在当前状态下达成
    * @param condition - 通关条件
+   * @param turn - 产生当前状态的回合结果；`loop` 条件需要它
    * @returns 条件达成时为 `true`
    */
-  isConditionMet(condition: WinCondition): boolean {
+  isConditionMet(
+    condition: WinCondition,
+    turn?: MovementResult,
+  ): boolean {
     switch (condition.type) {
       case "match": {
         const subject = this.entities.get(condition.player);
@@ -176,7 +184,41 @@ export class GameState {
           sameCell(subject.position, flag.position)
         );
       }
+      case "enter-oracle": {
+        const subject = this.entities.get(condition.player);
+        const oracle = this.rules.oracleOf(condition.source, condition.kind);
+        return (
+          subject !== undefined &&
+          oracle !== undefined &&
+          subject.mapId === oracle
+        );
+      }
+      case "lamps": {
+        const lit = litLamps(this);
+        for (const id of condition.on) {
+          if (!this.entities.has(id) || !lit.has(id)) return false;
+        }
+        for (const id of condition.off) {
+          if (!this.entities.has(id) || lit.has(id)) return false;
+        }
+        return true;
+      }
+      case "map-cut":
+        return this.isMapCut(condition.map);
+      case "entity-cut":
+        return !this.entities.has(condition.player);
+      case "self-contain": {
+        const entity = this.entities.get(condition.player);
+        return (
+          entity !== undefined &&
+          entity.type === "parabox" &&
+          entity.mapId === entity.target
+        );
+      }
+      case "loop":
+        return turn !== undefined && hasRealCycle(turn);
     }
+    return false;
   }
 
   /**
