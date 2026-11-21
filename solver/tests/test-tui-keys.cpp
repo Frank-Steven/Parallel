@@ -26,8 +26,22 @@ TEST(tui_按键解码控制键) {
     EXPECT_TRUE(events[0].kind == KeyKind::Tab);
     EXPECT_TRUE(events[1].kind == KeyKind::Enter);
     EXPECT_TRUE(events[2].kind == KeyKind::Backspace);
-    EXPECT_TRUE(events[3].kind == KeyKind::CtrlC);
-    EXPECT_TRUE(events[4].kind == KeyKind::CtrlR);
+    EXPECT_TRUE(events[3].kind == KeyKind::Ctrl);
+    EXPECT_TRUE(events[3].ch == 'c');
+    EXPECT_TRUE(events[4].kind == KeyKind::Ctrl);
+    EXPECT_TRUE(events[4].ch == 'r');
+}
+
+TEST(tui_按键解码Emacs控制键) {
+    const std::vector<KeyEvent> events = decodeKeys("\x10\x0e\x02\x06\x07\x18\x1f");
+    EXPECT_EQ(events.size(), size_t{7});
+    EXPECT_TRUE(events[0].kind == KeyKind::Ctrl && events[0].ch == 'p');
+    EXPECT_TRUE(events[1].kind == KeyKind::Ctrl && events[1].ch == 'n');
+    EXPECT_TRUE(events[2].kind == KeyKind::Ctrl && events[2].ch == 'b');
+    EXPECT_TRUE(events[3].kind == KeyKind::Ctrl && events[3].ch == 'f');
+    EXPECT_TRUE(events[4].kind == KeyKind::Ctrl && events[4].ch == 'g');
+    EXPECT_TRUE(events[5].kind == KeyKind::Ctrl && events[5].ch == 'x');
+    EXPECT_TRUE(events[6].kind == KeyKind::Ctrl && events[6].ch == '/');
 }
 
 TEST(tui_按键解码方向键与ShiftTab) {

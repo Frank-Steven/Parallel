@@ -9,6 +9,7 @@ namespace parallel::tui {
     /** 输入按键的语义；命令输入只用 ASCII 可打印字符 */
     enum class KeyKind {
         Char,
+        Ctrl,
         Tab,
         BackTab,
         Enter,
@@ -18,14 +19,12 @@ namespace parallel::tui {
         ArrowDown,
         ArrowLeft,
         ArrowRight,
-        CtrlC,
-        CtrlR,
         Unknown,
     };
 
     struct KeyEvent {
         KeyKind kind = KeyKind::Unknown;
-        /** 仅 `Char` 有效：可打印 ASCII 字符 */
+        /** `Char`：可打印 ASCII；`Ctrl`：被按下的字母或 '/' */
         char ch = 0;
     };
 

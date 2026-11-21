@@ -157,7 +157,7 @@ namespace parallel::tui {
             }
             const wchar_t character = record.uChar.UnicodeChar;
             if (character == 3) {
-                event = KeyEvent{KeyKind::CtrlC, 0};
+                event = KeyEvent{KeyKind::Ctrl, 'c'};
                 return true;
             }
             if (character >= 32 && character <= 126) {

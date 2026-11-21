@@ -119,8 +119,8 @@ namespace parallel::tui {
 
         /** 各键位下的全局操作字母；都避开该键位的移动键 */
         struct ActionKeys {
-            char undo = 'u';
-            char redo = 'y';
+            char undo = 'z';
+            std::string undoLabel = "z";
             char reset = 'r';
             char hint = 'h';
             char wide = 'v';
@@ -128,16 +128,24 @@ namespace parallel::tui {
             char history = 'g';
             char anim = 'c';
             char quit = 'q';
+            std::string quitLabel = "q";
         };
 
         ActionKeys actionKeysFor(Notation notation) {
             ActionKeys keys;
             switch (notation) {
             case Notation::Vim:
+                keys.undo = 'u';
+                keys.undoLabel = "u";
                 keys.hint = 'i';
                 break;
+            case Notation::Emacs:
+                keys.undo = 0;
+                keys.undoLabel = "C-/";
+                keys.quit = 0;
+                keys.quitLabel = "C-x C-c";
+                break;
             case Notation::Lrud:
-                keys.undo = 'z';
                 keys.reset = 'x';
                 break;
             default:
@@ -146,7 +154,7 @@ namespace parallel::tui {
             return keys;
         }
 
-        std::string keyHelp(bool ascii, const ActionKeys &keys) {
+        std::string keyHelp(bool ascii, const ActionKeys &actions) {
             std::string line;
             const auto add = [&](const std::string &text) {
                 if (!line.empty())
@@ -154,12 +162,14 @@ namespace parallel::tui {
                 line += text;
             };
             add(tr(ascii, "Tab:切图", "Tab:map"));
-            add(std::string(1, keys.undo) + tr(ascii, ":撤销", ":undo"));
-            add(std::string(1, keys.redo) + tr(ascii, ":重做", ":redo"));
-            add(std::string(1, keys.hint) + tr(ascii, ":提示", ":hint"));
-            add(std::string(1, keys.details) + tr(ascii, ":详情", ":detail"));
-            add(std::string(1, keys.wide) + tr(ascii, ":宽格", ":wide"));
-            add(std::string(1, keys.quit) + tr(ascii, ":退出", ":quit"));
+            add(actions.undoLabel + tr(ascii, ":撤销", ":undo"));
+            add(tr(ascii, "Ctrl-R:重做", "Ctrl-R:redo"));
+            add(std::string(1, actions.reset) + tr(ascii, ":重置", ":reset"));
+            add(std::string(1, actions.hint) + tr(ascii, ":提示", ":hint"));
+            add(std::string(1, actions.details) +
+                tr(ascii, ":详情", ":detail"));
+            add(std::string(1, actions.wide) + tr(ascii, ":宽格", ":wide"));
+            add(actions.quitLabel + tr(ascii, ":退出", ":quit"));
             return line;
         }
 
@@ -175,9 +185,14 @@ namespace parallel::tui {
                 lines.push_back(
                     "Tab / Shift-Tab cycle the focused map; 1-9 jump to a "
                     "map.");
+                if (notation == Notation::Emacs) {
+                    lines.push_back(
+                        "Emacs: C-p/C-n/C-b/C-f move; C-/ or C-x u undo; "
+                        "C-x C-c quit; C-g cancel.");
+                }
                 lines.push_back(
-                    std::string(1, keys.undo) + " undo   " +
-                    std::string(1, keys.redo) + "/Ctrl-R redo   " +
+                    keys.undoLabel + " undo   " +
+                    "Ctrl-R redo   " +
                     std::string(1, keys.reset) + " reset   " +
                     std::string(1, keys.hint) + " hint");
                 lines.push_back(
@@ -185,7 +200,7 @@ namespace parallel::tui {
                     std::string(1, keys.wide) + " wide   " +
                     std::string(1, keys.history) + " history   " +
                     std::string(1, keys.anim) + " animation   " +
-                    std::string(1, keys.quit) + " quit");
+                    keys.quitLabel + " quit");
                 lines.push_back(
                     "Animation plays multi-frame turns; Space/Esc skips.");
                 lines.push_back(
@@ -201,9 +216,14 @@ namespace parallel::tui {
                                 "）；--tui 默认 wasd。");
                 lines.push_back(
                     "Tab / Shift-Tab 切换焦点地图；1-9 直达某张地图。");
+                if (notation == Notation::Emacs) {
+                    lines.push_back(
+                        "Emacs：C-p/C-n/C-b/C-f 移动；C-/ 或 C-x u 撤销；"
+                        "C-x C-c 退出；C-g 取消。");
+                }
                 lines.push_back(
-                    std::string(1, keys.undo) + " 撤销   " +
-                    std::string(1, keys.redo) + "/Ctrl-R 重做   " +
+                    keys.undoLabel + " 撤销   " +
+                    "Ctrl-R 重做   " +
                     std::string(1, keys.reset) + " 重置   " +
                     std::string(1, keys.hint) + " 提示");
                 lines.push_back(
@@ -211,7 +231,7 @@ namespace parallel::tui {
                     std::string(1, keys.wide) + " 宽格   " +
                     std::string(1, keys.history) + " 历史   " +
                     std::string(1, keys.anim) + " 动画   " +
-                    std::string(1, keys.quit) + " 退出");
+                    keys.quitLabel + " 退出");
                 lines.push_back("动画会播放多帧回合；空格 / Esc 跳过。");
                 lines.push_back("Esc 关闭浮层；? 打开本帮助。");
                 lines.push_back("");
@@ -307,6 +327,8 @@ namespace parallel::tui {
         bool running = true;
         bool promptActive = false;
         bool confirmReset = false;
+        bool emacsPrefixX = false;
+        bool swallowNext = false;
         bool focusPinned = false;
         bool hintEnabled = false;
         bool animate = true;
@@ -519,6 +541,14 @@ namespace parallel::tui {
         };
 
         const auto applyMove = [&](Direction direction) {
+            if (session.solved()) {
+                message =
+                    std::string(tr(options.ascii, "已通关，不能继续移动（",
+                                   "already solved; movement disabled (")) +
+                    actions.undoLabel +
+                    tr(options.ascii, " 可撤销）", " to undo)");
+                return;
+            }
             view.hintLine.clear();
             focusPinned = false;
             std::vector<World> frames;
@@ -552,8 +582,9 @@ namespace parallel::tui {
                 message = tr(options.ascii, "进入无限循环（环长 ",
                              "entered an infinite loop (cycle ") +
                           std::to_string(cycle) +
-                          tr(options.ascii, "），Z 可撤销",
-                             "); Z to undo");
+                          std::string(tr(options.ascii, "），", "); ")) +
+                          actions.undoLabel +
+                          tr(options.ascii, " 可撤销", " to undo");
             } else {
                 message.clear();
             }
@@ -847,9 +878,33 @@ namespace parallel::tui {
                     redraw();
                 continue;
             }
-            if (key->kind == KeyKind::CtrlC) {
-                running = false;
-                break;
+            if (swallowNext) {
+                swallowNext = false;
+                message.clear();
+                redraw();
+                continue;
+            }
+            if (key->kind == KeyKind::Ctrl && key->ch == 'x') {
+                if (options.notation == Notation::Emacs) {
+                    emacsPrefixX = true;
+                    message = "C-x";
+                } else {
+                    swallowNext = true;
+                    message.clear();
+                }
+                redraw();
+                continue;
+            }
+            if (key->kind == KeyKind::Ctrl && key->ch == 'c') {
+                if (options.notation == Notation::Emacs) {
+                    if (emacsPrefixX) {
+                        running = false;
+                        break;
+                    }
+                } else {
+                    running = false;
+                    break;
+                }
             }
 
             if (replayActive) {
@@ -930,6 +985,70 @@ namespace parallel::tui {
                 continue;
             }
 
+            if (emacsPrefixX) {
+                emacsPrefixX = false;
+                const bool plainU = key->kind == KeyKind::Char &&
+                                    key->ch == 'u';
+                const bool ctrlU = key->kind == KeyKind::Ctrl &&
+                                   key->ch == 'u';
+                if (plainU || ctrlU) {
+                    if (!undoOne()) {
+                        message = tr(options.ascii, "没有可撤销的步",
+                                     "nothing to undo");
+                    }
+                }
+                updateHint();
+                redraw();
+                continue;
+            }
+
+            if (options.notation == Notation::Emacs &&
+                key->kind == KeyKind::Ctrl) {
+                message.clear();
+                if (key->ch == '/') {
+                    if (!undoOne()) {
+                        message = tr(options.ascii, "没有可撤销的步",
+                                     "nothing to undo");
+                    }
+                    updateHint();
+                    redraw();
+                    continue;
+                }
+                if (key->ch == 'g') {
+                    overlay = Overlay::None;
+                    confirmReset = false;
+                    message.clear();
+                    updateHint();
+                    redraw();
+                    continue;
+                }
+                Direction direction = Direction::North;
+                bool isMove = true;
+                switch (key->ch) {
+                case 'p':
+                    direction = Direction::North;
+                    break;
+                case 'n':
+                    direction = Direction::South;
+                    break;
+                case 'b':
+                    direction = Direction::West;
+                    break;
+                case 'f':
+                    direction = Direction::East;
+                    break;
+                default:
+                    isMove = false;
+                    break;
+                }
+                if (isMove) {
+                    applyMove(direction);
+                    updateHint();
+                    redraw();
+                    continue;
+                }
+            }
+
             message.clear();
             if (key->kind == KeyKind::Escape) {
                 overlay = Overlay::None;
@@ -942,7 +1061,7 @@ namespace parallel::tui {
                     message = tr(options.ascii, "没有可撤销的步",
                                  "nothing to undo");
                 }
-            } else if (key->kind == KeyKind::CtrlR) {
+            } else if (key->kind == KeyKind::Ctrl && key->ch == 'r') {
                 if (!redoOne()) {
                     message = tr(options.ascii, "没有可重做的步",
                                  "nothing to redo");
@@ -996,11 +1115,6 @@ namespace parallel::tui {
                                              "没有可撤销的步",
                                              "nothing to undo");
                             }
-                        } else if (lower == actions.redo) {
-                            if (!redoOne()) {
-                                message = tr(options.ascii, "没有可重做的步",
-                                             "nothing to redo");
-                            }
                         } else if (lower == actions.history) {
                             overlay = Overlay::Log;
                             logScroll = 0;
@@ -1051,7 +1165,9 @@ namespace parallel::tui {
 #endif
         std::cout << "\x1b[1G\r\n";
         std::cout.flush();
-        std::cout << tr(options.ascii, "离开 TUI：", "left TUI: ")
+        const bool solved = session.solved();
+        std::cout << (solved ? tr(options.ascii, "已通关：", "solved: ")
+                             : tr(options.ascii, "离开 TUI：", "left TUI: "))
                   << session.steps() << tr(options.ascii, " 步", " steps");
         if (session.undoCount() > 0) {
             std::cout << tr(options.ascii, "，撤销 ", ", undo ")

@@ -77,10 +77,12 @@ namespace parallel::tui {
                 events.push_back(KeyEvent{KeyKind::Enter, 0});
             } else if (byte == 0x7f || byte == 0x08) {
                 events.push_back(KeyEvent{KeyKind::Backspace, 0});
-            } else if (byte == 0x03) {
-                events.push_back(KeyEvent{KeyKind::CtrlC, 0});
-            } else if (byte == 0x12) {
-                events.push_back(KeyEvent{KeyKind::CtrlR, 0});
+            } else if (byte >= 0x01 && byte <= 0x1a) {
+                events.push_back(
+                    KeyEvent{KeyKind::Ctrl,
+                             static_cast<char>('a' + byte - 1)});
+            } else if (byte == 0x1f) {
+                events.push_back(KeyEvent{KeyKind::Ctrl, '/'});
             } else if (byte >= 0x20 && byte <= 0x7e) {
                 events.push_back(KeyEvent{KeyKind::Char,
                                           static_cast<char>(byte)});
