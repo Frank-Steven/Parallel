@@ -125,7 +125,7 @@ const ORACLE_SIZE = 5;
 
 /**
  * Oracle map 中对应运动方向的 spawn 格
- * @description 5×5 模板，中心是原地图箱。infinity 从中心沿运动方向外移一格；epsilon 落在运动方向的远端边中心。
+ * @description 5×5 模板，中心是原地图箱。epsilon 落在运动方向的反侧边中心；infinity 从中心沿运动方向外移一格。
  * @param kind - Oracle 类型
  * @param direction - 本轮运动方向
  * @returns spawn 格坐标
@@ -133,7 +133,9 @@ const ORACLE_SIZE = 5;
 export function oracleSpawn(kind: OracleKind, direction: Direction): Vec2 {
   const center = Math.floor((ORACLE_SIZE - 1) / 2);
   const distance = kind === "epsilon" ? center : 1;
-  switch (direction) {
+  const spawnDirection =
+    kind === "epsilon" ? opposite(direction) : direction;
+  switch (spawnDirection) {
     case Direction.North:
       return { x: center, y: center - distance };
     case Direction.South:

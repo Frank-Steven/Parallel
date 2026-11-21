@@ -1,0 +1,1100 @@
+#include "cli/cli.h"
+
+#include "cli/notation.h"
+#include "cli/render.h"
+#include "cli/session.h"
+#include "cli/terminal.h"
+#include "engine/level.h"
+#include "engine/rules.h"
+#include "engine/world.h"
+#include "search/search.h"
+
+#include <algorithm>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
+#include <iostream>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <unordered_set>
+#include <vector>
+
+namespace parallel {
+
+    namespace {
+
+        struct Options {
+            std::vector<std::string> paths;
+            std::string outPath;
+            std::string verifyMoves;
+
+            bool astar = false;
+            bool astarSafe = false;
+            double weight = 1.0;
+            bool json = false;
+            bool bench = false;
+            bool emitHash = false;
+
+            bool play = false;
+            bool replay = false;
+            bool dump = false;
+            bool dumpFinal = false;
+            bool step = false;
+            bool hash = false;
+            bool wide = false;
+
+            int maxDepth = 40;
+            size_t maxStates = 2000000;
+            int repeat = 1;
+
+            Notation notation = Notation::Nsew;
+            bool notationExplicit = false;
+            ColorMode color = ColorMode::Auto;
+        };
+
+        void printUsage() {
+            std::cout
+                << "用法：\n"
+                << "  parallel_solver <关卡文件或目录>... [选项]\n"
+                << "\n"
+                << "路径：\n"
+                << "  目录会递归收集 *.json（忽略 index.json）；可以传多个文件或目录\n"
+                << "  多个文件时 --json 输出数组，--bench 输出总计\n"
+                << "\n"
+                << "求解：\n"
+                << "  --astar             A* 快速模式（静态捷径启发式，可能非最短解）\n"
+                << "  --astar-safe        A* 保守模式（可采纳下界，解最短）\n"
+                << "  --weight W          A* 启发式权重（默认 1.0，仅快速模式）\n"
+                << "  --max-depth N       最大步数（默认 40）\n"
+                << "  --max-states N      最大状态数（默认 2000000）\n"
+                << "  --repeat N          单关重复求解 N 次，输出 min/median/mean\n"
+                << "  --bench             输出每一关的统计与总计\n"
+                << "  --emit-hash         输出初始状态的调试哈希\n"
+                << "\n"
+                << "输出：\n"
+                << "  --notation <nsew|vim|emacs|arrows|wasd|lrud>\n"
+                << "                      解路径键位（默认 nsew，--play 默认 wasd；emacs 别名 npfb）\n"
+                << "  --out <file>        把单关解写入文件\n"
+                << "  --json              JSON 输出（含 notation 与 keys）\n"
+                << "  --dump              打印初始棋盘\n"
+                << "  --dump-final        打印最终棋盘\n"
+                << "  --hash              棋盘附带调试哈希\n"
+                << "  --wide              5×3 宽格，显示方向与传送门面\n"
+                << "  --color <auto|always|never>\n"
+                << "                      ANSI 颜色（默认 auto）\n"
+                << "\n"
+                << "回放与校验：\n"
+                << "  --verify <moves>    按 --notation 回放并校验给定解（单关）\n"
+                << "  --replay            逐步回放求解结果（单关）\n"
+                << "  --step              回放时每一步等待回车\n"
+                << "\n"
+                << "游玩：\n"
+                << "  --play              行式游玩（:check/:next/:map/:u/:r/:q）\n"
+                << "  --help              显示本帮助\n";
+        }
+
+        Options parseArgs(int argc, char **argv) {
+            Options options;
+            for (int i = 1; i < argc; ++i) {
+                const std::string arg = argv[i];
+                if (arg == "--help" || arg == "-h") {
+                    printUsage();
+                    std::exit(0);
+                } else if (arg == "--astar") {
+                    options.astar = true;
+                } else if (arg == "--astar-safe") {
+                    options.astar = true;
+                    options.astarSafe = true;
+                } else if (arg == "--weight" && i + 1 < argc) {
+                    options.weight = std::stod(argv[++i]);
+                } else if (arg == "--json") {
+                    options.json = true;
+                } else if (arg == "--bench") {
+                    options.bench = true;
+                } else if (arg == "--emit-hash") {
+                    options.emitHash = true;
+                } else if (arg == "--play") {
+                    options.play = true;
+                } else if (arg == "--replay") {
+                    options.replay = true;
+                } else if (arg == "--dump") {
+                    options.dump = true;
+                } else if (arg == "--dump-final") {
+                    options.dumpFinal = true;
+                } else if (arg == "--step") {
+                    options.step = true;
+                } else if (arg == "--hash") {
+                    options.hash = true;
+                } else if (arg == "--wide") {
+                    options.wide = true;
+                } else if (arg == "--max-depth" && i + 1 < argc) {
+                    options.maxDepth = std::stoi(argv[++i]);
+                } else if (arg == "--max-states" && i + 1 < argc) {
+                    options.maxStates =
+                        static_cast<size_t>(std::stoull(argv[++i]));
+                } else if (arg == "--repeat" && i + 1 < argc) {
+                    options.repeat = std::stoi(argv[++i]);
+                } else if (arg == "--out" && i + 1 < argc) {
+                    options.outPath = argv[++i];
+                } else if (arg == "--verify" && i + 1 < argc) {
+                    options.verifyMoves = argv[++i];
+                } else if (arg == "--notation" && i + 1 < argc) {
+                    const std::string name = argv[++i];
+                    if (!parseNotation(name, options.notation)) {
+                        throw std::runtime_error("未知键位：" + name);
+                    }
+                    options.notationExplicit = true;
+                } else if (arg == "--color" && i + 1 < argc) {
+                    const std::string name = argv[++i];
+                    if (!parseColorMode(name, options.color)) {
+                        throw std::runtime_error("未知颜色模式：" + name);
+                    }
+                } else if (arg == "--all") {
+                    throw std::runtime_error(
+                        "--all 已移除；直接传文件或目录路径即可");
+                } else if (!arg.empty() && arg[0] == '-') {
+                    throw std::runtime_error("未知选项：" + arg);
+                } else {
+                    options.paths.push_back(arg);
+                }
+            }
+
+            if (options.paths.empty()) {
+                throw std::runtime_error("缺少关卡文件或目录");
+            }
+            if (options.play) {
+                if (options.json || options.bench)
+                    throw std::runtime_error("--play 不能与 --json/--bench 组合");
+                if (!options.verifyMoves.empty())
+                    throw std::runtime_error("--play 不能与 --verify 组合");
+                if (!options.outPath.empty())
+                    throw std::runtime_error("--play 不能与 --out 组合");
+                if (options.replay || options.dump || options.dumpFinal ||
+                    options.step) {
+                    throw std::runtime_error(
+                        "--play 不能与 --replay/--dump/--dump-final/--step 组合");
+                }
+            }
+            if (options.json && options.replay) {
+                throw std::runtime_error("--json 不能与 --replay 组合");
+            }
+            if (!options.verifyMoves.empty() && !options.outPath.empty()) {
+                throw std::runtime_error("--verify 不能与 --out 组合");
+            }
+            if (options.step && !options.replay) {
+                throw std::runtime_error("--step 只能与 --replay 组合");
+            }
+            if (options.repeat < 1) {
+                throw std::runtime_error("--repeat 必须是正整数");
+            }
+            if (options.weight < 1.0) {
+                throw std::runtime_error("--weight 必须 >= 1.0");
+            }
+            if (options.astarSafe)
+                options.weight = 1.0;
+            if (options.repeat > 1 &&
+                (options.play || options.replay ||
+                 !options.verifyMoves.empty())) {
+                throw std::runtime_error("--repeat 只支持单关求解");
+            }
+            return options;
+        }
+
+        std::vector<std::string> collectLevelFiles(
+            const std::vector<std::string> &paths) {
+            std::vector<std::string> files;
+            for (const std::string &raw : paths) {
+                const std::filesystem::path path(raw);
+                std::error_code error;
+                const bool directory =
+                    std::filesystem::is_directory(path, error);
+                if (error) {
+                    throw std::runtime_error("无法访问路径 " + raw + "：" +
+                                             error.message());
+                }
+                if (directory) {
+                    std::vector<std::string> found;
+                    std::error_code iterError;
+                    for (std::filesystem::recursive_directory_iterator
+                             it(path,
+                                std::filesystem::directory_options::
+                                    skip_permission_denied,
+                                iterError),
+                         end;
+                         !iterError && it != end; it.increment(iterError)) {
+                        std::error_code fileError;
+                        if (!it->is_regular_file(fileError) || fileError)
+                            continue;
+                        if (it->path().extension() != ".json")
+                            continue;
+                        if (it->path().filename() == "index.json")
+                            continue;
+                        found.push_back(it->path().string());
+                    }
+                    if (iterError) {
+                        throw std::runtime_error("遍历目录 " + raw + " 失败：" +
+                                                 iterError.message());
+                    }
+                    std::sort(found.begin(), found.end());
+                    files.insert(files.end(), found.begin(), found.end());
+                    continue;
+                }
+
+                error.clear();
+                const bool regular =
+                    std::filesystem::is_regular_file(path, error);
+                if (error) {
+                    throw std::runtime_error("无法访问路径 " + raw + "：" +
+                                             error.message());
+                }
+                if (!regular) {
+                    throw std::runtime_error("路径不存在或不是文件/目录：" +
+                                             raw);
+                }
+                files.push_back(path.string());
+            }
+
+            std::unordered_set<std::string> seen;
+            std::vector<std::string> unique;
+            unique.reserve(files.size());
+            for (const std::string &file : files) {
+                if (seen.insert(file).second)
+                    unique.push_back(file);
+            }
+            if (unique.empty()) {
+                throw std::runtime_error("没有找到关卡文件");
+            }
+            return unique;
+        }
+
+        void requireSingleFile(const std::vector<std::string> &files,
+                               const std::string &option) {
+            if (files.size() != 1) {
+                throw std::runtime_error(option + " 只支持单个关卡文件");
+            }
+        }
+
+        void printJsonString(const std::string &value) {
+            std::cout << '"';
+            for (char c : value) {
+                if (c == '"' || c == '\\') {
+                    std::cout << '\\' << c;
+                } else if (c == '\n') {
+                    std::cout << "\\n";
+                } else if (c == '\t') {
+                    std::cout << "\\t";
+                } else {
+                    std::cout << c;
+                }
+            }
+            std::cout << '"';
+        }
+
+        bool waitEnter() {
+            std::string line;
+            return static_cast<bool>(std::getline(std::cin, line));
+        }
+
+        std::string trimText(const std::string &value) {
+            size_t begin = 0;
+            while (begin < value.size() &&
+                   (value[begin] == ' ' || value[begin] == '\t' ||
+                    value[begin] == '\r')) {
+                ++begin;
+            }
+            size_t end = value.size();
+            while (end > begin &&
+                   (value[end - 1] == ' ' || value[end - 1] == '\t' ||
+                    value[end - 1] == '\r')) {
+                --end;
+            }
+            return value.substr(begin, end - begin);
+        }
+
+        RenderOptions renderOptions(const Options &options, bool color,
+                                    bool legend, int mapFilter = -1) {
+            RenderOptions result;
+            result.color = color;
+            result.legend = legend;
+            result.hash = options.hash;
+            result.mapFilter = mapFilter;
+            result.cellWidth = options.wide ? 5 : 1;
+            result.cellHeight = options.wide ? 3 : 1;
+            return result;
+        }
+
+        std::string renderToString(const RuleSet &rules, const World &world,
+                                   const Options &options, bool legend) {
+            return renderWorld(rules, world,
+                               renderOptions(options, false, legend));
+        }
+
+        /** 追加打印一个状态：标题 + 棋盘，不重绘、不空行 */
+        void printState(const RuleSet &rules, const World &world,
+                        const Options &options, const std::string &header,
+                        int mapFilter = -1) {
+            RenderOptions render =
+                renderOptions(options, useColor(options.color), true,
+                              mapFilter);
+            render.conveyorDetails = false;
+            std::cout << header << "\n";
+            std::cout << renderWorld(rules, world, render);
+            std::cout << "\n";
+        }
+
+        void printVictory(const GameSession &session) {
+            std::cout << "通关！步数 " << session.steps() << "，撤销 "
+                      << session.undoCount() << " 次\n";
+        }
+
+        std::string canonicalFromDirections(
+            const std::vector<Direction> &moves) {
+            std::string canonical;
+            canonical.reserve(moves.size());
+            for (Direction direction : moves) {
+                switch (direction) {
+                case Direction::North:
+                    canonical += 'N';
+                    break;
+                case Direction::South:
+                    canonical += 'S';
+                    break;
+                case Direction::West:
+                    canonical += 'W';
+                    break;
+                case Direction::East:
+                    canonical += 'E';
+                    break;
+                }
+            }
+            return canonical;
+        }
+
+        std::vector<Direction> canonicalMoves(const std::string &moves) {
+            std::vector<Direction> result;
+            result.reserve(moves.size());
+            for (char c : moves) {
+                switch (c) {
+                case 'N':
+                    result.push_back(Direction::North);
+                    break;
+                case 'S':
+                    result.push_back(Direction::South);
+                    break;
+                case 'W':
+                    result.push_back(Direction::West);
+                    break;
+                case 'E':
+                    result.push_back(Direction::East);
+                    break;
+                default:
+                    break;
+                }
+            }
+            return result;
+        }
+
+        World finalWorld(const RuleSet &rules,
+                         const std::vector<Direction> &moves) {
+            GameSession session(rules);
+            for (Direction direction : moves)
+                session.apply(direction);
+            return session.world();
+        }
+
+        void replayMoves(const RuleSet &rules,
+                         const std::vector<Direction> &moves,
+                         const Options &options) {
+            GameSession session(rules);
+            bool stepping = options.step;
+
+            printState(rules, session.world(), options, "初始状态");
+            if (stepping && !waitEnter())
+                stepping = false;
+
+            for (size_t i = 0; i < moves.size(); ++i) {
+                const TurnResult turn = session.apply(moves[i]);
+                const std::string header =
+                    "第 " + std::to_string(i + 1) + "/" +
+                    std::to_string(moves.size()) + " 步: " +
+                    encodeMove(moves[i], options.notation);
+                if (turn.frames == 0) {
+                    std::cout << header << "（无移动）\n";
+                    continue;
+                }
+                printState(rules, session.world(), options, header);
+                if (stepping && !waitEnter())
+                    stepping = false;
+            }
+
+            if (session.solved()) {
+                printVictory(session);
+            } else {
+                std::cout << "未通关\n";
+            }
+        }
+
+        struct LevelRun {
+            std::string name;
+            SearchResult result;
+            std::string hash;
+            std::string initialState;
+            std::string finalState;
+            int repeat = 1;
+            double minSeconds = 0;
+            double medianSeconds = 0;
+            double meanSeconds = 0;
+        };
+
+        LevelRun solveLevel(const std::string &path, const Options &options) {
+            const LevelData level = loadLevelFile(path);
+            const RuleSet rules = RuleSet::fromLevel(level);
+            const std::string name =
+                std::filesystem::path(path).filename().string();
+
+            LevelRun run;
+            run.name = name;
+            Solver solver(rules);
+            if (options.emitHash)
+                run.hash = solver.initialStateHash();
+
+            const World initial = World::initial(rules);
+            if (options.dump) {
+                run.initialState = renderToString(rules, initial, options, true);
+                if (!options.json) {
+                    std::cout << "初始状态\n"
+                              << renderWorld(rules, initial,
+                                             renderOptions(
+                                                 options,
+                                                 useColor(options.color),
+                                                 true));
+                }
+            }
+
+            SearchOptions searchOptions;
+            searchOptions.astar = options.astar;
+            searchOptions.safeHeuristic = options.astarSafe;
+            searchOptions.weight = options.weight;
+            searchOptions.maxDepth = options.maxDepth;
+            searchOptions.maxStates = options.maxStates;
+            run.result = solver.solve(searchOptions);
+
+            if (options.dumpFinal) {
+                const std::vector<Direction> moves =
+                    canonicalMoves(run.result.moves);
+                run.finalState = renderToString(
+                    rules, finalWorld(rules, moves), options, true);
+            }
+            return run;
+        }
+
+        void printJsonResult(const LevelRun &run, const Options &options) {
+            const std::string keys =
+                encodeMoves(run.result.moves, options.notation);
+            std::cout << "{";
+            std::cout << "\"level\":";
+            printJsonString(run.name);
+            std::cout << ",\"solved\":"
+                      << (run.result.solved ? "true" : "false");
+            std::cout << ",\"limited\":"
+                      << (run.result.limited ? "true" : "false");
+            std::cout << ",\"length\":" << run.result.length;
+            std::cout << ",\"moves\":";
+            printJsonString(run.result.moves);
+            std::cout << ",\"notation\":";
+            printJsonString(std::string(notationName(options.notation)));
+            std::cout << ",\"keys\":";
+            printJsonString(keys);
+            std::cout << ",\"expanded\":" << run.result.expanded;
+            std::cout << ",\"visited\":" << run.result.visited;
+            std::cout << ",\"seconds\":" << std::fixed
+                      << std::setprecision(6) << run.result.seconds;
+            if (options.astar) {
+                std::cout << ",\"safe\":"
+                          << (options.astarSafe ? "true" : "false");
+                std::cout << ",\"weight\":" << std::fixed
+                          << std::setprecision(3) << options.weight;
+            }
+            if (run.repeat > 1) {
+                std::cout << ",\"repeat\":" << run.repeat;
+                std::cout << ",\"minSeconds\":" << std::fixed
+                          << std::setprecision(6) << run.minSeconds;
+                std::cout << ",\"medianSeconds\":" << std::fixed
+                          << std::setprecision(6) << run.medianSeconds;
+                std::cout << ",\"meanSeconds\":" << std::fixed
+                          << std::setprecision(6) << run.meanSeconds;
+            }
+            if (!run.hash.empty()) {
+                std::cout << ",\"hash\":";
+                printJsonString(run.hash);
+            }
+            if (!run.initialState.empty()) {
+                std::cout << ",\"state\":";
+                printJsonString(run.initialState);
+            }
+            if (!run.finalState.empty()) {
+                std::cout << ",\"finalState\":";
+                printJsonString(run.finalState);
+            }
+            std::cout << "}";
+        }
+
+        void printTextResult(const LevelRun &run, const Options &options) {
+            if (!run.hash.empty())
+                std::cout << "hash: " << run.hash << "\n";
+            const std::string keys =
+                encodeMoves(run.result.moves, options.notation);
+            std::cout << run.name << ": ";
+            if (run.result.solved) {
+                std::cout << run.result.length << " 步 " << keys;
+            } else if (run.result.limited) {
+                std::cout << "未找到解（达到搜索上限）";
+            } else {
+                std::cout << "无解";
+            }
+            if (options.bench) {
+                std::cout << "  [expanded " << run.result.expanded
+                          << ", visited " << run.result.visited << ", "
+                          << std::fixed << std::setprecision(3)
+                          << run.result.seconds << "s]";
+            }
+            std::cout << "\n";
+            if (run.repeat > 1) {
+                std::cout << "repeat " << run.repeat << ": min " << std::fixed
+                          << std::setprecision(6) << run.minSeconds
+                          << "s, median " << run.medianSeconds << "s, mean "
+                          << run.meanSeconds << "s\n";
+            }
+            if (options.dumpFinal && !options.replay &&
+                !run.finalState.empty()) {
+                std::cout << "最终状态\n"
+                          << run.finalState;
+            }
+        }
+
+        int runVerify(const std::string &path, const Options &options) {
+            const LevelData level = loadLevelFile(path);
+            const RuleSet rules = RuleSet::fromLevel(level);
+
+            std::vector<Direction> moves;
+            std::string error;
+            if (!decodeMoves(options.verifyMoves, options.notation, moves,
+                             error)) {
+                throw std::runtime_error("解路径解析失败：" + error);
+            }
+
+            std::string initialState;
+            if (options.dump) {
+                initialState = renderToString(
+                    rules, World::initial(rules), options, true);
+                if (!options.json && !options.replay)
+                    printState(rules, World::initial(rules), options,
+                               "初始状态");
+            }
+            if (options.replay)
+                replayMoves(rules, moves, options);
+
+            GameSession session(rules);
+            int noOps = 0;
+            for (Direction direction : moves) {
+                const TurnResult turn = session.apply(direction);
+                if (turn.frames == 0)
+                    ++noOps;
+            }
+            const bool solved = session.solved();
+
+            std::string finalState;
+            if (options.dumpFinal) {
+                finalState =
+                    renderToString(rules, session.world(), options, true);
+            }
+
+            if (options.json) {
+                std::cout << "{\"level\":";
+                printJsonString(
+                    std::filesystem::path(path).filename().string());
+                std::cout << ",\"solved\":" << (solved ? "true" : "false");
+                std::cout << ",\"steps\":" << moves.size();
+                std::cout << ",\"noOps\":" << noOps;
+                std::cout << ",\"notation\":";
+                printJsonString(std::string(notationName(options.notation)));
+                std::cout << ",\"keys\":";
+                printJsonString(encodeMoves(canonicalFromDirections(moves),
+                                            options.notation));
+                if (!initialState.empty()) {
+                    std::cout << ",\"state\":";
+                    printJsonString(initialState);
+                }
+                if (!finalState.empty()) {
+                    std::cout << ",\"finalState\":";
+                    printJsonString(finalState);
+                }
+                std::cout << "}\n";
+            } else {
+                std::cout << (solved ? "验证通过：" : "验证失败：未满足通关条件，")
+                          << moves.size() << " 步";
+                if (noOps > 0)
+                    std::cout << "（其中 " << noOps << " 步无移动）";
+                std::cout << "\n";
+            }
+            if (!options.json && !options.replay && options.dumpFinal) {
+                printState(rules, session.world(), options, "最终状态");
+            }
+            return solved ? 0 : 2;
+        }
+
+        int runSingle(const std::string &path, const Options &options) {
+            const LevelData level = loadLevelFile(path);
+            const RuleSet rules = RuleSet::fromLevel(level);
+            const std::string name =
+                std::filesystem::path(path).filename().string();
+
+            LevelRun run;
+            run.name = name;
+            Solver solver(rules);
+            if (options.emitHash)
+                run.hash = solver.initialStateHash();
+
+            if (options.dump) {
+                const World initial = World::initial(rules);
+                run.initialState = renderToString(rules, initial, options,
+                                                  true);
+                if (!options.json)
+                    printState(rules, initial, options, "初始状态");
+            }
+
+            SearchOptions searchOptions;
+            searchOptions.astar = options.astar;
+            searchOptions.safeHeuristic = options.astarSafe;
+            searchOptions.weight = options.weight;
+            searchOptions.maxDepth = options.maxDepth;
+            searchOptions.maxStates = options.maxStates;
+            SearchResult lastResult;
+            std::vector<double> times;
+            times.reserve(static_cast<size_t>(options.repeat));
+            for (int iteration = 0; iteration < options.repeat; ++iteration) {
+                lastResult = solver.solve(searchOptions);
+                times.push_back(lastResult.seconds);
+            }
+            run.result = lastResult;
+            if (options.repeat > 1) {
+                std::sort(times.begin(), times.end());
+                run.repeat = options.repeat;
+                run.minSeconds = times.front();
+                run.medianSeconds = times[times.size() / 2];
+                double sum = 0;
+                for (double value : times)
+                    sum += value;
+                run.meanSeconds = sum / static_cast<double>(times.size());
+                run.result.seconds = run.medianSeconds;
+            }
+
+            const std::vector<Direction> moves =
+                canonicalMoves(run.result.moves);
+            if (options.dumpFinal) {
+                run.finalState = renderToString(
+                    rules, finalWorld(rules, moves), options, true);
+            }
+
+            if (options.json) {
+                printJsonResult(run, options);
+                std::cout << "\n";
+            } else {
+                printTextResult(run, options);
+            }
+
+            if (!options.outPath.empty()) {
+                if (!run.result.solved) {
+                    std::cerr << "未找到解，未写入 " << options.outPath << "\n";
+                } else {
+                    std::ofstream output(options.outPath);
+                    if (!output) {
+                        throw std::runtime_error("无法写入文件：" +
+                                                 options.outPath);
+                    }
+                    output << encodeMoves(run.result.moves, options.notation)
+                           << "\n";
+                }
+            }
+
+            if (options.replay) {
+                if (!run.result.solved) {
+                    std::cerr << "未找到解，无法回放\n";
+                    return 2;
+                }
+                replayMoves(rules, moves, options);
+            }
+
+            return run.result.solved ? 0 : 2;
+        }
+
+        int runMany(const std::vector<std::string> &files,
+                    const Options &options) {
+            if (options.json)
+                std::cout << "[";
+            size_t solvedCount = 0;
+            size_t totalExpanded = 0;
+            size_t totalVisited = 0;
+            double totalSeconds = 0;
+            for (size_t i = 0; i < files.size(); ++i) {
+                if (options.json && i > 0)
+                    std::cout << ",";
+                const LevelRun run = solveLevel(files[i], options);
+                if (run.result.solved)
+                    ++solvedCount;
+                totalExpanded += run.result.expanded;
+                totalVisited += run.result.visited;
+                totalSeconds += run.result.seconds;
+                if (options.json)
+                    printJsonResult(run, options);
+                else
+                    printTextResult(run, options);
+            }
+            if (options.json)
+                std::cout << "]\n";
+            if (options.bench && !options.json) {
+                std::cout << "总计：" << solvedCount << "/" << files.size()
+                          << " 关有解，expanded " << totalExpanded
+                          << ", visited " << totalVisited << "，"
+                          << std::fixed << std::setprecision(3)
+                          << totalSeconds << "s\n";
+            }
+            return solvedCount == files.size() ? 0 : 2;
+        }
+
+        void printPlayHelp(const Options &options) {
+            std::cout << "输入一行走法（当前键位 "
+                      << notationName(options.notation) << "），可一次输入多个，例如 "
+                      << encodeMoves("ESSEEE", options.notation) << "\n";
+            std::cout << "命令：:check 当前状态是否能通关   :next [n|all] 下一步建议\n";
+            std::cout << "      :map [wide|compact] [id] 只看地图\n";
+            std::cout << "      :detail 只看图例与实例信息\n";
+            std::cout << "      :u [n] 撤销 n 步   :r 重置   :q 退出   :help 帮助\n";
+        }
+
+        int runPlay(const std::string &path, Options options) {
+            if (!options.notationExplicit)
+                options.notation = Notation::Wasd;
+            const LevelData level = loadLevelFile(path);
+            const RuleSet rules = RuleSet::fromLevel(level);
+            GameSession session(rules);
+            Solver solver(rules);
+
+            SearchOptions hintOptions;
+            hintOptions.astar = true;
+            hintOptions.safeHeuristic = !options.astar || options.astarSafe;
+            hintOptions.weight = options.weight;
+            hintOptions.maxDepth = options.maxDepth;
+            hintOptions.maxStates = options.maxStates;
+
+            SearchResult analysis;
+            bool hasAnalysis = false;
+            const auto invalidate = [&]() { hasAnalysis = false; };
+            const auto analyze = [&]() -> const SearchResult & {
+                if (!hasAnalysis) {
+                    analysis = solver.solveFrom(session.world(), hintOptions);
+                    hasAnalysis = true;
+                }
+                return analysis;
+            };
+            const auto printAnalysis = [](const SearchResult &result) {
+                if (result.solved) {
+                    std::cout << "当前状态可通关，最少剩余 "
+                              << result.length << " 步\n";
+                } else if (result.limited) {
+                    std::cout << "当前状态在搜索上限内未找到解"
+                                 "（max-depth/max-states）\n";
+                } else {
+                    std::cout << "当前状态无解\n";
+                }
+            };
+
+            const bool interactive = stdinIsTty();
+
+            printState(rules, session.world(), options, "初始状态");
+            if (session.solved()) {
+                printVictory(session);
+                return 0;
+            }
+            printPlayHelp(options);
+
+            std::string line;
+            while (true) {
+                if (interactive)
+                    std::cout << "> " << std::flush;
+                if (!std::getline(std::cin, line))
+                    break;
+
+                while (!line.empty() &&
+                       (line.back() == '\r' || line.back() == ' ' ||
+                        line.back() == '\t')) {
+                    line.pop_back();
+                }
+                size_t start = 0;
+                while (start < line.size() &&
+                       (line[start] == ' ' || line[start] == '\t')) {
+                    ++start;
+                }
+                line = line.substr(start);
+                if (line.empty())
+                    continue;
+
+                if (line[0] == ':') {
+                    const std::string command = trimText(line.substr(1));
+                    const size_t space = command.find_first_of(" \t");
+                    const std::string name = command.substr(0, space);
+                    const std::string argument =
+                        space == std::string::npos
+                            ? ""
+                            : trimText(command.substr(space + 1));
+                    if (name == "q" || name == "quit")
+                        break;
+                    if (name == "check") {
+                        if (!argument.empty()) {
+                            std::cout << "未知命令：" << line << "\n";
+                            continue;
+                        }
+                        if (session.solved()) {
+                            std::cout << "当前状态已经通关\n";
+                        } else {
+                            printAnalysis(analyze());
+                        }
+                        continue;
+                    }
+                    if (name == "next") {
+                        bool wantAll = false;
+                        int wantSteps = 1;
+                        if (!argument.empty()) {
+                            if (argument == "all") {
+                                wantAll = true;
+                            } else {
+                                try {
+                                    size_t used = 0;
+                                    const int parsed =
+                                        std::stoi(argument, &used);
+                                    if (used != argument.size() || parsed < 1)
+                                        throw std::invalid_argument("count");
+                                    wantSteps = parsed;
+                                } catch (const std::exception &) {
+                                    std::cout << "用法：:next [n|all]\n";
+                                    continue;
+                                }
+                            }
+                        }
+                        if (session.solved()) {
+                            std::cout << "当前状态已经通关，没有下一步\n";
+                            continue;
+                        }
+                        const SearchResult &result = analyze();
+                        if (!result.solved) {
+                            printAnalysis(result);
+                            continue;
+                        }
+                        const std::vector<Direction> remaining =
+                            canonicalMoves(result.moves);
+                        if (remaining.empty()) {
+                            std::cout << "当前状态已经通关，没有下一步\n";
+                            continue;
+                        }
+                        const size_t take =
+                            wantAll
+                                ? remaining.size()
+                                : std::min<size_t>(
+                                      static_cast<size_t>(wantSteps),
+                                      remaining.size());
+                        const std::string path = encodeMoves(
+                            canonicalFromDirections(
+                                std::vector<Direction>(
+                                    remaining.begin(),
+                                    remaining.begin() +
+                                        static_cast<std::ptrdiff_t>(take))),
+                            options.notation);
+                        if (wantAll) {
+                            std::cout << "完整剩余路径：" << path << "（"
+                                      << remaining.size() << " 步）\n";
+                        } else if (take == 1) {
+                            std::cout << "建议下一步：" << path << "（剩余 "
+                                      << result.length << " 步）\n";
+                        } else {
+                            std::cout << "建议接下来 " << take << " 步："
+                                      << path << "（剩余 " << result.length
+                                      << " 步）\n";
+                        }
+                        continue;
+                    }
+                    if (name == "u" || name == "undo") {
+                        int steps = 1;
+                        if (!argument.empty()) {
+                            try {
+                                size_t used = 0;
+                                const int parsed =
+                                    std::stoi(argument, &used);
+                                if (used != argument.size() || parsed < 1)
+                                    throw std::invalid_argument("count");
+                                steps = parsed;
+                            } catch (const std::exception &) {
+                                std::cout << "撤销步数必须是正整数："
+                                          << argument << "\n";
+                                continue;
+                            }
+                        }
+                        int undone = 0;
+                        for (int i = 0; i < steps && session.undo(); ++i)
+                            ++undone;
+                        if (undone == 0) {
+                            std::cout << "没有可撤销的步\n";
+                            continue;
+                        }
+                        invalidate();
+                        printState(rules, session.world(), options,
+                                   "撤销 " + std::to_string(undone) + " 步");
+                        continue;
+                    }
+                    if (name == "map") {
+                        bool modeSpecified = false;
+                        bool useWide = options.wide;
+                        std::string mapId;
+                        std::istringstream tokens(argument);
+                        std::string token;
+                        bool valid = true;
+                        while (tokens >> token) {
+                            if (token == "wide" || token == "compact") {
+                                if (modeSpecified) {
+                                    valid = false;
+                                    break;
+                                }
+                                modeSpecified = true;
+                                useWide = token == "wide";
+                            } else if (mapId.empty()) {
+                                mapId = token;
+                            } else {
+                                valid = false;
+                                break;
+                            }
+                        }
+                        if (!valid) {
+                            std::cout << "用法：:map [wide|compact] [地图 id]\n";
+                            continue;
+                        }
+                        int filter = -1;
+                        if (!mapId.empty()) {
+                            auto it = rules.mapIndexById.find(mapId);
+                            if (it == rules.mapIndexById.end()) {
+                                std::cout << "未知地图：" << mapId
+                                          << "\n可用地图：";
+                                for (size_t i = 0; i < rules.maps.size(); ++i) {
+                                    if (i > 0)
+                                        std::cout << ", ";
+                                    std::cout << rules.maps[i].id;
+                                }
+                                std::cout << "\n";
+                                continue;
+                            }
+                            filter = it->second;
+                        }
+                        RenderOptions render =
+                            renderOptions(options, useColor(options.color),
+                                          false, filter);
+                        render.showMap = true;
+                        render.legend = false;
+                        render.hash = false;
+                        render.cellWidth = useWide ? 5 : 1;
+                        render.cellHeight = useWide ? 3 : 1;
+                        std::cout << renderWorld(rules, session.world(), render)
+                                  << "\n";
+                        continue;
+                    }
+                    if (name == "detail") {
+                        if (!argument.empty()) {
+                            std::cout << "未知命令：" << line << "\n";
+                            continue;
+                        }
+                        RenderOptions render =
+                            renderOptions(options, useColor(options.color),
+                                          true, -1);
+                        render.showMap = false;
+                        render.legend = true;
+                        render.hash = options.hash;
+                        render.conveyorDetails = true;
+                        std::cout << renderWorld(rules, session.world(), render)
+                                  << "\n";
+                        continue;
+                    }
+                    if (name == "r" || name == "reset") {
+                        session.reset();
+                        invalidate();
+                        printState(rules, session.world(), options, "重置");
+                        continue;
+                    }
+                    if (name == "help" || name == "h" || name == "?") {
+                        printPlayHelp(options);
+                        continue;
+                    }
+                    std::cout << "未知命令：" << line << "\n";
+                    continue;
+                }
+
+                std::vector<Direction> moves;
+                std::string error;
+                if (!decodeMoves(line, options.notation, moves, error)) {
+                    std::cout << error << "\n";
+                    continue;
+                }
+                invalidate();
+                for (Direction direction : moves) {
+                    const TurnResult turn = session.apply(direction);
+                    const std::string header =
+                        "第 " + std::to_string(session.steps()) + " 步: " +
+                        encodeMove(direction, options.notation);
+                    if (turn.frames == 0) {
+                        std::cout << header << "（无移动）\n";
+                        continue;
+                    }
+                    printState(rules, session.world(), options, header);
+                    if (session.solved()) {
+                        printVictory(session);
+                        return 0;
+                    }
+                }
+            }
+            return 0;
+        }
+
+    } // namespace
+
+    int runCli(int argc, char **argv) {
+        try {
+            prepareTerminal();
+            const Options options = parseArgs(argc, argv);
+            const std::vector<std::string> files =
+                collectLevelFiles(options.paths);
+
+            if (options.play) {
+                requireSingleFile(files, "--play");
+                return runPlay(files.front(), options);
+            }
+
+            if (!options.verifyMoves.empty()) {
+                requireSingleFile(files, "--verify");
+                return runVerify(files.front(), options);
+            }
+
+            if (options.replay)
+                requireSingleFile(files, "--replay");
+            if (!options.outPath.empty())
+                requireSingleFile(files, "--out");
+            if (options.repeat > 1)
+                requireSingleFile(files, "--repeat");
+
+            if (files.size() == 1)
+                return runSingle(files.front(), options);
+            return runMany(files, options);
+        } catch (const std::exception &error) {
+            std::cerr << "错误：" << error.what() << "\n";
+            return 1;
+        }
+    }
+
+} // namespace parallel

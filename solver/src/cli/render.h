@@ -1,0 +1,29 @@
+#pragma once
+
+#include "engine/rules.h"
+#include "engine/world.h"
+
+#include <string>
+
+namespace parallel {
+
+    struct RenderOptions {
+        bool color = false;
+        bool legend = true;
+        bool hash = false;
+        /** 是否输出地图本体 */
+        bool showMap = true;
+        /** 是否在图例下方列出传送带实例 */
+        bool conveyorDetails = true;
+        /** -1 表示全部地图；>= 0 时只渲染该 map index */
+        int mapFilter = -1;
+        /** 每个格子的字符宽度/行数；默认 1×1，--wide 为 5×3 */
+        int cellWidth = 1;
+        int cellHeight = 1;
+    };
+
+    /** 把一帧渲染成 ASCII 棋盘（可带 ANSI 颜色与图例） */
+    std::string renderWorld(const RuleSet &rules, const World &world,
+                            const RenderOptions &options = {});
+
+} // namespace parallel

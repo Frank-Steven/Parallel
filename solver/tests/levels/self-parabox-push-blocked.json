@@ -1,0 +1,20 @@
+{
+  "maps": [
+    {
+      "id": "m",
+      "tiles": ["WWWWWWW", "W...WWW", "......W", "W.....W", "WWWWWWW"]
+    }
+  ],
+  "objects": [
+    { "type": "player", "id": "A", "map": "m", "position": { "x": 1, "y": 1 } },
+    {
+      "type": "parabox",
+      "id": "p1",
+      "map": "m",
+      "position": { "x": 2, "y": 1 },
+      "target": "m"
+    },
+    { "type": "box", "id": "b", "map": "m", "position": { "x": 3, "y": 1 } }
+  ],
+  "conditions": []
+}

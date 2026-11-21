@@ -1,0 +1,20 @@
+{
+  "maps": [
+    { "id": "m", "tiles": [
+      "WWWWWWWWW",
+      "W.......W",
+      "W.......W",
+      "W.......W",
+      "WWWWWWWWW"
+    ] }
+  ],
+  "objects": [
+    { "type": "player", "id": "A", "position": { "x": 1, "y": 1 } },
+    { "type": "conveyor", "id": "c1", "position": { "x": 1, "y": 1 }, "entrance": "west", "exit": "east" },
+    { "type": "conveyor", "id": "c2", "position": { "x": 2, "y": 1 }, "entrance": "west", "exit": "east" },
+    { "type": "conveyor", "id": "c3", "position": { "x": 3, "y": 1 }, "entrance": "west", "exit": "east" },
+    { "type": "conveyor", "id": "c4", "position": { "x": 4, "y": 1 }, "entrance": "west", "exit": "east" },
+    { "type": "flag", "id": "a", "position": { "x": 7, "y": 3 } }
+  ],
+  "conditions": [{ "type": "match", "player": "A", "flag": "a" }]
+}

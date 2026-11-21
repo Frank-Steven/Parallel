@@ -1,0 +1,465 @@
+#include "cli/render.h"
+#include "engine/turn.h"
+#include "harness.h"
+#include "test-util.h"
+
+#include <string>
+
+using namespace parallel;
+
+namespace {
+
+    bool has(const std::string &text, const std::string &needle) {
+        return text.find(needle) != std::string::npos;
+    }
+
+    std::string renderInitial(const std::string &path, bool color = false,
+                              bool legend = true) {
+        const RuleSet rules =
+            RuleSet::fromLevel(loadLevelFile(repoPath(path)));
+        const World world = World::initial(rules);
+        RenderOptions options;
+        options.color = color;
+        options.legend = legend;
+        return renderWorld(rules, world, options);
+    }
+
+} // namespace
+
+TEST(render_1_1初始棋盘) {
+    const std::string text = renderInitial("levels/1-1.json");
+    EXPECT_TRUE(has(text, "[map 1 7×13]"));
+    EXPECT_TRUE(has(text, "#######\n#.....#\n####.##\n#A....#\n##.####\n"
+                          "#....x#\n#######\n#.....#\n####.##\n#B....#\n"
+                          "##.####\n#....x#\n#######\n"));
+    EXPECT_TRUE(has(text, "A 玩家 A @ 1(1,3) 朝北"));
+    EXPECT_TRUE(has(text, "B 玩家 B @ 1(1,9) 朝北"));
+    EXPECT_TRUE(has(text, "x 目标 a @ 1(5,5)"));
+    EXPECT_TRUE(has(text, "x 目标 b @ 1(5,11)"));
+    EXPECT_FALSE(has(text, "\x1b["));
+}
+
+TEST(render_1_2双角色与目标) {
+    const std::string text = renderInitial("levels/1-2.json");
+    EXPECT_TRUE(has(text, "#A....#x#"));
+    EXPECT_TRUE(has(text, "#x.....B#"));
+    EXPECT_TRUE(has(text, "A 玩家 A @ 1(1,2) 朝北"));
+    EXPECT_TRUE(has(text, "B 玩家 B @ 1(7,6) 朝北"));
+    EXPECT_TRUE(has(text, "x 目标 a @ 1(7,2)"));
+    EXPECT_TRUE(has(text, "x 目标 b @ 1(1,6)"));
+}
+
+TEST(render_3_6机关字形) {
+    const std::string text = renderInitial("levels/3-6.json");
+    EXPECT_TRUE(has(text, "#.h..#....#"));
+    EXPECT_TRUE(has(text, "#h.k.D..x.#"));
+    EXPECT_TRUE(has(text, "#.k..#....#"));
+    EXPECT_TRUE(has(text, "#....D..x.#"));
+    EXPECT_TRUE(has(text, "A 玩家 A @ 1(3,5) 朝北"));
+    EXPECT_TRUE(has(text, "B 玩家 B @ 1(1,4) 朝北"));
+}
+
+TEST(render_多parabox多地图) {
+    const std::string text = renderInitial("solver/tests/levels/parabox-infinity.json");
+    EXPECT_TRUE(has(text, "[map m 5×5 parent:q [2]]"));
+    EXPECT_TRUE(has(text, "[map t 5×5 parent:p [1]]"));
+    EXPECT_TRUE(has(text, ".1..."));
+    EXPECT_TRUE(has(text, "A2..."));
+    EXPECT_TRUE(has(text, "1 parabox p @ m(1,2) -> t"));
+    EXPECT_TRUE(has(text, "2 parabox q @ t(1,2) -> m"));
+    EXPECT_TRUE(has(text, "A 玩家 A @ t(0,2) 朝北"));
+}
+
+TEST(render_克隆字形) {
+    const std::string text = renderInitial("solver/tests/levels/parabox-clone.json");
+    EXPECT_TRUE(has(text, "1 parabox p @ m(2,2) -> t"));
+    EXPECT_TRUE(has(text, "a 克隆 c @ m(4,2) of p -> t"));
+}
+
+TEST(render_固定装置实例ID) {
+    const std::string text = renderInitial("levels/4-4.json");
+    EXPECT_TRUE(has(text, "s 开关 s1 @ 1(2,2)（关）"));
+    EXPECT_TRUE(has(text, "h 钥匙孔 h1 @ 1(1,5)（未激活）"));
+    EXPECT_TRUE(has(text, "_ 压力板 p1 @ 1(3,7)（未压）"));
+    EXPECT_TRUE(has(text, "D 门 d1 @ 1(5,2)（关）"));
+    EXPECT_TRUE(has(text, "D 门 d2 @ 1(5,6)（关）"));
+}
+
+TEST(render_灯实例ID) {
+    const std::string text = renderInitial("levels/3-7.json");
+    EXPECT_TRUE(has(text, "l 灯 l1 @ 1(6,2)（灭）"));
+}
+
+TEST(render_配对颜色) {
+    const std::string text = renderInitial("levels/3-6.json", true);
+    EXPECT_TRUE(has(text, "\x1b[31mA\x1b[0m 玩家 A"));
+    EXPECT_TRUE(has(text, "\x1b[31mx\x1b[0m 目标 a"));
+    EXPECT_TRUE(has(text, "\x1b[32mB\x1b[0m 玩家 B"));
+    EXPECT_TRUE(has(text, "\x1b[32mx\x1b[0m 目标 b"));
+    EXPECT_TRUE(has(text, "\x1b[33mk\x1b[0m 钥匙 k1"));
+    EXPECT_TRUE(has(text, "\x1b[33mh\x1b[0m 钥匙孔 h1"));
+    EXPECT_TRUE(has(text, "\x1b[34mk\x1b[0m 钥匙 k2"));
+    EXPECT_TRUE(has(text, "\x1b[34mh\x1b[0m 钥匙孔 h2"));
+}
+
+TEST(render_关联信息) {
+    const std::string text = renderInitial("levels/3-7.json");
+    EXPECT_TRUE(has(text, "关联:"));
+    EXPECT_TRUE(has(text, "钥匙 k1 -> 钥匙孔 h1（未激活）"));
+    EXPECT_TRUE(has(text, "门 d1 <- h1, p1（全部，当前关）"));
+    EXPECT_TRUE(has(text, "灯 l1 <- h1（任一，当前灭）"));
+    EXPECT_TRUE(has(text, "条件: A -> a, B -> b"));
+}
+
+TEST(render_传送门关联) {
+    const std::string text = renderInitial("levels/4-5.json");
+    EXPECT_TRUE(has(text, "传送门 p1 (1): 1(5,2) west <-> 1(5,4) east"));
+    EXPECT_TRUE(has(text, "传送门 p2 (2): 1(5,4) west <-> 1(5,2) east"));
+}
+
+TEST(render_宽格基础) {
+    const RuleSet rules = RuleSet::fromLevel(
+        loadLevelFile(repoPath("levels/1-1.json")));
+    RenderOptions options;
+    options.cellWidth = 5;
+    options.cellHeight = 3;
+    const std::string text =
+        renderWorld(rules, World::initial(rules), options);
+    EXPECT_TRUE(has(text, "+-^-+"));
+    EXPECT_TRUE(has(text, "|[A]|"));
+    EXPECT_TRUE(has(text, "+---+"));
+    EXPECT_TRUE(has(text, ".   ."));
+}
+
+TEST(render_宽格箱子钥匙) {
+    const RuleSet rules = RuleSet::fromLevel(
+        loadLevelFile(repoPath("levels/4-4.json")));
+    RenderOptions options;
+    options.cellWidth = 5;
+    options.cellHeight = 3;
+    const std::string text =
+        renderWorld(rules, World::initial(rules), options);
+    EXPECT_TRUE(has(text, "|///|"));
+    EXPECT_TRUE(has(text, "+   +"));
+    EXPECT_TRUE(has(text, "  k  "));
+}
+
+TEST(render_宽格条件主体箱子颜色) {
+    const RuleSet rules = RuleSet::fromLevel(
+        loadLevelFile(repoPath("levels/4-7.json")));
+    RenderOptions options;
+    options.cellWidth = 5;
+    options.cellHeight = 3;
+    options.color = true;
+    const std::string text =
+        renderWorld(rules, World::initial(rules), options);
+    EXPECT_TRUE(has(text, "\x1b[31m|///|\x1b[0m"));
+}
+
+TEST(render_宽格压力板) {
+    const RuleSet rules = parseRules(R"({
+        "maps": [{"id": "m", "tiles": ["WWWWW", "W...W", "WWWWW"]}],
+        "objects": [
+            {"type": "player", "id": "A", "position": {"x": 2, "y": 1}},
+            {"type": "plate", "id": "p", "position": {"x": 2, "y": 1}}
+        ],
+        "conditions": []
+    })");
+    RenderOptions options;
+    options.cellWidth = 5;
+    options.cellHeight = 3;
+    const std::string text =
+        renderWorld(rules, World::initial(rules), options);
+    EXPECT_TRUE(has(text, "|[A]|"));
+    EXPECT_TRUE(has(text, "+===+"));
+}
+
+TEST(render_宽格钥匙压板) {
+    const RuleSet rules = parseRules(R"({
+        "maps": [{"id": "m", "tiles": ["WWWWW", "W...W", "W...W", "W...W", "WWWWW"]}],
+        "objects": [
+            {"type": "player", "id": "A", "position": {"x": 1, "y": 1}},
+            {"type": "plate", "id": "p", "position": {"x": 2, "y": 1}},
+            {"type": "key", "id": "k", "position": {"x": 2, "y": 1}}
+        ],
+        "conditions": []
+    })");
+    RenderOptions options;
+    options.cellWidth = 5;
+    options.cellHeight = 3;
+    const std::string text =
+        renderWorld(rules, World::initial(rules), options);
+    EXPECT_TRUE(has(text, "  k  "));
+    EXPECT_TRUE(has(text, "+===+"));
+}
+
+TEST(render_宽格镜像) {
+    const RuleSet rules = RuleSet::fromLevel(
+        loadLevelFile(repoPath("levels/1-3.json")));
+    RenderOptions options;
+    options.cellWidth = 5;
+    options.cellHeight = 3;
+    const std::string text =
+        renderWorld(rules, World::initial(rules), options);
+    EXPECT_TRUE(has(text, "+-^m+"));
+    EXPECT_TRUE(has(text, "镜像"));
+}
+
+TEST(render_宽格clone) {
+    const RuleSet rules = RuleSet::fromLevel(
+        loadLevelFile(repoPath("solver/tests/levels/parabox-clone.json")));
+    RenderOptions options;
+    options.cellWidth = 5;
+    options.cellHeight = 3;
+    const std::string text =
+        renderWorld(rules, World::initial(rules), options);
+    EXPECT_TRUE(has(text, "+c^-+"));
+    EXPECT_TRUE(has(text, "|[1]|"));
+}
+
+TEST(render_宽格传送带直行) {
+    const RuleSet rules = parseRules(R"({
+        "maps": [{"id": "m", "tiles": ["WWWWW", "WW.WW", "WWWWW"]}],
+        "objects": [
+            {"type": "conveyor", "id": "C1", "position": {"x": 2, "y": 1},
+             "entrance": "north", "exit": "south"}
+        ],
+        "conditions": []
+    })");
+    RenderOptions options;
+    options.cellWidth = 5;
+    options.cellHeight = 3;
+    const std::string text =
+        renderWorld(rules, World::initial(rules), options);
+    EXPECT_TRUE(has(text, "+-v-+"));
+    EXPECT_TRUE(has(text, "| v |"));
+}
+
+TEST(render_宽格传送带转弯) {
+    const RuleSet rules = parseRules(R"({
+        "maps": [{"id": "m", "tiles": ["WWWWW", "WW.WW", "WWWWW"]}],
+        "objects": [
+            {"type": "conveyor", "id": "C1", "position": {"x": 2, "y": 1},
+             "entrance": "north", "exit": "west"}
+        ],
+        "conditions": []
+    })");
+    RenderOptions options;
+    options.cellWidth = 5;
+    options.cellHeight = 3;
+    const std::string text =
+        renderWorld(rules, World::initial(rules), options);
+    EXPECT_TRUE(has(text, "+-v-+"));
+    EXPECT_TRUE(has(text, "< / |"));
+    EXPECT_TRUE(has(text, "+---+"));
+}
+
+TEST(render_传送带实例显隐) {
+    const RuleSet rules = parseRules(R"({
+        "maps": [{"id": "m", "tiles": ["WWWWW", "WW.WW", "WWWWW"]}],
+        "objects": [
+            {"type": "conveyor", "id": "C1", "position": {"x": 2, "y": 1},
+             "entrance": "west", "exit": "east"}
+        ],
+        "conditions": []
+    })");
+    RenderOptions options;
+    options.cellWidth = 5;
+    options.cellHeight = 3;
+    const std::string shown =
+        renderWorld(rules, World::initial(rules), options);
+    EXPECT_TRUE(has(shown, "传送带 C1 @ m(2,1)（入口 west → 出口 east）"));
+    options.conveyorDetails = false;
+    const std::string hidden =
+        renderWorld(rules, World::initial(rules), options);
+    EXPECT_TRUE(!has(hidden, "传送带 C1"));
+}
+
+TEST(render_宽格传送门) {
+    const RuleSet rules = RuleSet::fromLevel(
+        loadLevelFile(repoPath("levels/4-5.json")));
+    RenderOptions options;
+    options.cellWidth = 5;
+    options.cellHeight = 3;
+    const std::string text =
+        renderWorld(rules, World::initial(rules), options);
+    EXPECT_TRUE(has(text, "|###|"));
+    EXPECT_TRUE(has(text, "传送门 p1 (1):"));
+    EXPECT_TRUE(has(text, "传送门 p2 (2):"));
+}
+
+TEST(render_窄格传送门墙颜色) {
+    const std::string text = renderInitial("levels/4-5.json", true);
+    EXPECT_TRUE(has(text, "\x1b[97m@"));
+    EXPECT_FALSE(has(text, "\x1b[97m#"));
+}
+
+TEST(render_窄格传送门在墙上显示at) {
+    const std::string text = renderInitial("levels/4-5.json");
+    EXPECT_TRUE(has(text, "@"));
+}
+
+TEST(render_父箱视图上色) {
+    const RuleSet rules = parseRules(R"({
+        "maps": [{"id": "m",
+                  "tiles": ["WWWWW", "....W", ".W..W", "....W", "WWWWW"]}],
+        "objects": [
+            {"type": "parabox", "id": "p", "map": "m",
+             "position": {"x": 0, "y": 2}, "target": "m"},
+            {"type": "clone", "id": "pc", "of": "p", "map": "m",
+             "position": {"x": 3, "y": 3}},
+            {"type": "player", "id": "A", "map": "m",
+             "position": {"x": 1, "y": 1}},
+            {"type": "flag", "id": "fa", "map": "m",
+             "position": {"x": 3, "y": 1}},
+            {"type": "flag", "id": "fb", "map": "oracle:m:epsilon",
+             "position": {"x": 1, "y": 1}}
+        ],
+        "conditions": []
+    })");
+    RenderOptions options;
+    options.color = true;
+    options.legend = false;
+    const std::string text =
+        renderWorld(rules, World::initial(rules), options);
+    EXPECT_TRUE(has(text, "parent:\x1b[31mp\x1b[0m \x1b[31m[1]\x1b[0m"));
+    EXPECT_TRUE(has(text, "\x1b[31m#\x1b[0m"));
+}
+
+TEST(render_宽格父箱墙与Oracle标识) {
+    const RuleSet rules = parseRules(R"({
+        "maps": [{"id": "m",
+                  "tiles": ["WWWWW", "....W", ".W..W", "....W", "WWWWW"]}],
+        "objects": [
+            {"type": "parabox", "id": "p", "map": "m",
+             "position": {"x": 0, "y": 2}, "target": "m"},
+            {"type": "clone", "id": "pc", "of": "p", "map": "m",
+             "position": {"x": 3, "y": 3}},
+            {"type": "player", "id": "A", "map": "m",
+             "position": {"x": 1, "y": 1}},
+            {"type": "flag", "id": "fa", "map": "m",
+             "position": {"x": 3, "y": 1}},
+            {"type": "flag", "id": "fb", "map": "oracle:m:epsilon",
+             "position": {"x": 1, "y": 1}},
+            {"type": "flag", "id": "fc", "map": "oracle:m:infinity",
+             "position": {"x": 3, "y": 3}}
+        ],
+        "conditions": []
+    })");
+    RenderOptions options;
+    options.cellWidth = 5;
+    options.cellHeight = 3;
+    options.color = true;
+    options.legend = false;
+    const std::string text =
+        renderWorld(rules, World::initial(rules), options);
+    EXPECT_TRUE(has(text, "\x1b[31m#eps#\x1b[0m"));
+    EXPECT_TRUE(has(text, "\x1b[31m#[1]#\x1b[0m"));
+    EXPECT_TRUE(has(text, "\x1b[31m#inf#\x1b[0m"));
+    EXPECT_TRUE(has(text, "\x1b[31m#####\x1b[0m"));
+}
+
+TEST(render_宽格开门与压力板) {
+    const RuleSet rules = parseRules(R"({
+        "maps": [{"id": "m", "tiles": ["WWWWWWW", "W.....W", "W.....W", "W.....W", "WWWWWWW"]}],
+        "objects": [
+            {"type": "player", "id": "A", "position": {"x": 1, "y": 1}},
+            {"type": "plate", "id": "p", "position": {"x": 1, "y": 1}},
+            {"type": "door", "id": "d", "position": {"x": 3, "y": 1}, "signals": ["p"]}
+        ],
+        "conditions": []
+    })");
+    RenderOptions options;
+    options.cellWidth = 5;
+    options.cellHeight = 3;
+    const std::string text =
+        renderWorld(rules, World::initial(rules), options);
+    EXPECT_TRUE(has(text, "|[A]|"));
+    EXPECT_TRUE(has(text, "+===+"));
+    EXPECT_TRUE(has(text, "  d  "));
+}
+
+TEST(render_宽格钥匙孔激活) {
+    const RuleSet rules = parseRules(R"({
+        "maps": [{"id": "m", "tiles": ["WWWWW", "W...W", "WWWWW"]}],
+        "objects": [
+            {"type": "player", "id": "A", "position": {"x": 1, "y": 1}},
+            {"type": "key", "id": "k", "position": {"x": 2, "y": 1}},
+            {"type": "keyhole", "id": "h", "position": {"x": 2, "y": 1}, "key": "k"}
+        ],
+        "conditions": []
+    })");
+    RenderOptions options;
+    options.cellWidth = 5;
+    options.cellHeight = 3;
+    const std::string text =
+        renderWorld(rules, World::initial(rules), options);
+    EXPECT_TRUE(has(text, "|[H]|"));
+}
+
+TEST(render_只有地图) {
+    const RuleSet rules = RuleSet::fromLevel(
+        loadLevelFile(repoPath("levels/3-6.json")));
+    RenderOptions options;
+    options.legend = false;
+    const std::string text =
+        renderWorld(rules, World::initial(rules), options);
+    EXPECT_TRUE(has(text, "[map 1"));
+    EXPECT_FALSE(has(text, "图例:"));
+    EXPECT_FALSE(has(text, "A 玩家"));
+    EXPECT_FALSE(has(text, "关联:"));
+}
+
+TEST(render_只有详情) {
+    const RuleSet rules = RuleSet::fromLevel(
+        loadLevelFile(repoPath("levels/3-6.json")));
+    RenderOptions options;
+    options.showMap = false;
+    const std::string text =
+        renderWorld(rules, World::initial(rules), options);
+    EXPECT_FALSE(has(text, "[map "));
+    EXPECT_TRUE(has(text, "图例:"));
+    EXPECT_TRUE(has(text, "A 玩家"));
+    EXPECT_TRUE(has(text, "关联:"));
+}
+
+TEST(render_单地图过滤) {
+    const RuleSet rules = RuleSet::fromLevel(
+        loadLevelFile(repoPath("solver/tests/levels/parabox-enter.json")));
+    const auto map = rules.mapIndexById.find("m");
+    EXPECT_TRUE(map != rules.mapIndexById.end());
+    RenderOptions options;
+    options.mapFilter = map->second;
+    const std::string text =
+        renderWorld(rules, World::initial(rules), options);
+    EXPECT_TRUE(has(text, "[map m 7×7]"));
+    EXPECT_FALSE(has(text, "[map t"));
+    EXPECT_TRUE(has(text, "A 玩家 A @ m(1,2) 朝北"));
+    EXPECT_FALSE(has(text, "O 箱子 B @ t(3,2)"));
+}
+
+TEST(render_切图标注) {
+    const RuleSet rules = RuleSet::fromLevel(
+        loadLevelFile(repoPath("solver/tests/levels/door-cut-parabox.json")));
+    World world = World::initial(rules);
+    TurnScratch scratch;
+    runTurn(rules, world, Direction::North, scratch);
+    const std::string text = renderWorld(rules, world, RenderOptions{});
+    EXPECT_TRUE(has(text, "[map t 5×5 parent:p [1] (cut)]"));
+    EXPECT_FALSE(has(text, "parabox p"));
+}
+
+TEST(render_跳过空神谕地图) {
+    const std::string text =
+        renderInitial("solver/tests/levels/parabox-enter.json");
+    EXPECT_FALSE(has(text, "[oracle"));
+    EXPECT_TRUE(has(text, "[map m 7×7]"));
+    EXPECT_TRUE(has(text, "[map t 5×5 parent:p [1]]"));
+}
+
+TEST(render_颜色开关) {
+    const std::string plain = renderInitial("levels/1-1.json", false);
+    const std::string colored = renderInitial("levels/1-1.json", true);
+    EXPECT_FALSE(has(plain, "\x1b["));
+    EXPECT_TRUE(has(colored, "\x1b["));
+}

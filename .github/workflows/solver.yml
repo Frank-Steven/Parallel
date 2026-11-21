@@ -1,0 +1,106 @@
+name: Solver CI
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src/core/**"
+      - "solver/**"
+      - ".github/workflows/solver.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: solver-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  solver-traces:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: yarn
+
+      - name: 安装依赖
+        run: yarn install --frozen-lockfile
+
+      - name: 生成 golden trace
+        env:
+          SOLVER_TRACE: "1"
+          SOLVER_TRACE_SOLVE: "1"
+          SOLVER_TRACE_DEPTH: "7"
+        run: yarn test src/core/solver-trace.test.ts
+
+      - name: 校验 trace 数量
+        run: |
+          expected=$(node -e 'const fs = require("fs"); const index = JSON.parse(fs.readFileSync("levels/index.json", "utf8")); const real = index.chapters.reduce((n, chapter) => n + chapter.levels.length, 0); const synthetic = fs.readdirSync("solver/tests/levels").filter((file) => file.endsWith(".json")).length; console.log(real + synthetic);')
+          actual=$(find solver/tests/traces -maxdepth 1 -name "*.json" | wc -l | tr -d " ")
+          echo "golden traces: ${actual}/${expected}"
+          test "${actual}" -eq "${expected}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: solver-traces
+          path: solver/tests/traces
+          if-no-files-found: error
+          retention-days: 7
+
+  solver-tests:
+    needs: solver-traces
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: solver-traces
+          path: solver/tests/traces
+
+      - name: 构建求解器
+        run: |
+          cmake -S solver -B solver/build -DCMAKE_BUILD_TYPE=Release
+          cmake --build solver/build --parallel 4
+
+      - name: CLI smoke
+        run: |
+          ./solver/build/parallel_solver levels/1-1.json
+          ./solver/build/parallel_solver levels
+          ./solver/build/parallel_solver levels --astar-safe
+
+      - name: 求解器测试
+        env:
+          SOLVER_REQUIRE_TRACE: "1"
+        run: ctest --test-dir solver/build --output-on-failure
+
+  solver-asan:
+    needs: solver-traces
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: solver-traces
+          path: solver/tests/traces
+
+      - name: 构建 ASan/UBSan
+        run: |
+          cmake -S solver -B solver/build-asan \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer"
+          cmake --build solver/build-asan --parallel 4
+
+      - name: ASan/UBSan 测试
+        env:
+          SOLVER_REQUIRE_TRACE: "1"
+          ASAN_OPTIONS: "abort_on_error=1"
+          UBSAN_OPTIONS: "halt_on_error=1:print_stacktrace=1"
+        run: ctest --test-dir solver/build-asan --output-on-failure

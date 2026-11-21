@@ -9,7 +9,7 @@
 - **测试**：Vitest
 - **包管理**：yarn
 
-游戏核心（规则、动量系统、状态转移）全部在 TypeScript 前端实现，与渲染层解耦，可独立测试。仓库根目录下的 `LevelSolver/` 是早期的 C++ 规则原型，仅作设计参考，不参与构建。
+游戏核心（规则、动量系统、状态转移）全部在 TypeScript 前端实现，与渲染层解耦，可独立测试。`solver/` 是独立的 C++ 求解器：零依赖、CMake 构建，逐函数移植 `core/` 的状态转移；默认 BFS 求最短解，`--astar` 为快速启发式模式、`--astar-safe` 为可采纳的保守模式（容器/神谕用 0/1 代价边建模，解最短），`--weight` 调快速模式的启发式权重，并支持 `--notation`（nsew/vim/emacs/arrows/wasd/lrud，`--play` 默认 wasd、其余默认 nsew）输出、`--dump` / `--replay` / `--verify` / `--out`、`--wide` 5×3 宽格（含方向、镜像与传送门面）、多文件/目录递归求解，以及行式游玩的 `--play`（`:check` 判断当前状态是否可通关、`:next [n|all]` 给出接下来 n 步或完整剩余路径、`:map [wide|compact] [id]` 查看地图、`:detail` 查看图例与实例信息（含传送带入口/出口）、`:u [n]` 撤销多步）；不参与前端构建。求解器可用 `--repeat N` 做单关稳定基准，构建时可用 `-DSOLVER_LTO=ON` 与 `-DSOLVER_NATIVE=ON` 进一步优化。
 
 ## 目录结构
 
@@ -69,6 +69,9 @@ parallel/
 │       └── ui.css         # 极简线框界面样式（菜单/设置/存档/关卡 HUD 共用）
 ├── src-tauri/             # Tauri 配置与壳代码
 ├── levels/                # 关卡 JSON，经 Vite publicDir 挂载到 / 并随构建拷贝
+├── solver/                # 独立 C++ 求解器（CMake，不参与前端构建）
+│   ├── src/               # 关卡解析、规则模型、状态转移、BFS/A* 搜索
+│   └── tests/             # 对拍测试、合成关卡与 golden trace
 └── .github/workflows/     # CI：前端类型检查/测试/构建 + Rust cargo check
 ```
 
@@ -101,7 +104,7 @@ profile.md 中的动量处理循环在 `core/turn.ts` 的 `runTurn` 中实现，
 
 四个阶段在 `turn.ts` 中分别由这些函数实现：`resolveMomentumChains`（`core/momentum-chain.ts`）负责铺链、抵消、仲裁与断链；源的第一跳在被第一跳目标之外的链抵消时撤回（幻影链），传送门回到同一实体的环路动量也参与仲裁。`planMoves` / `arbitrateArrivals` 负责应用动量与落点仲裁，`commit` 提交新状态；`stateHash` 与 `seen` 表负责循环检测。传送带上的被动量由动量链的传送带起点产生。
 
-四步之后还有**转移阶段**：只对最终 `MoveType` 为 `blocked` 的 parabox/活跃克隆处理进入/离开；落点按普通移动继续推/进；转移移动带 `via: "parabox"`，落点仲裁时无 via 优先于有 via，同组内再按基色比较。传送门落点如果正好是 blocked 的容器，也会在同一轮接成进入；传送门本身不产生转移链。转移链重复到同一状态时，按重复键的 action 决定 epsilon 或 infinity。转移会腾出原格；容器自己本轮也转移时先结算容器，进入者原本的进入尝试降级为走进容器原格的普通移动。所有转移结束后统一重试被挡的 attempted 移动，颜色冲突交给第二次仲裁。未结算的转移实体仍按 blocked 原格占格，所以同一轮一进一出且落点互相占格时两边都不动。
+四步之后还有**转移阶段**：只对最终 `MoveType` 为 `blocked` 的 parabox/活跃克隆处理进入/离开；落点按普通移动继续推/进；转移移动带 `via: "parabox"`，落点仲裁时无 via 优先于有 via，同组内再按基色比较。传送门落点如果正好是 blocked 的容器，也会在同一轮接成进入；传送门本身不产生转移链。转移链重复到同一状态时，按重复键的 action 决定 epsilon 或 infinity。父箱自己与离开者在同一张 map 时，离开是自指包含；父箱自身不能这样离开自己的空间，其它实体按 infinity 结算。转移会腾出原格；容器自己本轮也转移时先结算容器，进入者原本的进入尝试降级为走进容器原格的普通移动。所有转移结束后统一重试被挡的 attempted 移动，颜色冲突交给第二次仲裁。未结算的转移实体仍按 blocked 原格占格，所以同一轮一进一出且落点互相占格时两边都不动。
 
 静态数据与位置固定的实体集中在 `GameRules`：`GameState.fromLevel` 构建一次，之后每个 `GameState` 只引用同一份 `rules`，`withEntities` 只替换可移动实体表；`state.entities` 是静态与动态实体的只读合并视图，前端仍按全实体遍历。`GameRules` 还保存 `parentBoxByMap`、parabox/克隆索引，并在 `fromLevel` 时为每张源地图生成 5×5 的 epsilon/infinity Oracle 地图（中心是墙，边界无墙）。克隆的 target 在加载时从父箱解析并保留；`GameState` 额外保存 `cutMaps`，合并视图会过滤被切地图上的实体。开关的挤压计数在动量链仲裁后、落点仲裁前完成，切换在状态提交后应用，锁存态进入状态哈希。钥匙孔的激活态由配对钥匙与钥匙孔的位置重合推导，不单独存储；钥匙位置进入状态哈希，锁存钥匙在规则层视为不存在。
 
@@ -112,6 +115,8 @@ profile.md 中的动量处理循环在 `core/turn.ts` 的 `runTurn` 中实现，
 这里只有**本源状态**（实体位置、玩家朝向、开关的锁存态、`cutMaps`）才进入状态哈希；钥匙孔的激活态由钥匙位置推导，不单独入哈希。关联状态既不占哈希位、也不存储——同一个本源不会推出两个不同的结果，所以门的开合变化本身不产生新帧，`states` 里全是本源帧，渲染层按帧自行推导门是开是关。由关联状态引出的本源变化是「关门切开实体」与「切图」：它在每轮循环开始由 `cutClosedDoors` 处理，会记一帧；切真 parabox 会切它的 target map，切 map 会切它的父箱，克隆只切自己；切开可能让别的信号源失效、进而关掉别的门，所以推导—切开循环到不再变化为止。父箱被切后，其它地图上的克隆退化为普通箱子，target 信息保留。
 
 渲染层订阅状态变化做补间动画，不参与规则计算；规则变更只需要改 `core/`（状态推进在 `turn.ts`，关联状态在 `signals.ts`）并通过 Vitest 验证。
+
+C++ 求解器与 `core/` 的一致性由 golden trace 对拍保证：`src/core/solver-trace.test.ts` 默认跳过，设置 `SOLVER_TRACE=1` 后为每关（含 `solver/tests/levels/` 下的传送门/parabox/神谕合成关）导出限定深度 BFS 的逐节点后继到 `solver/tests/traces/`（派生产物，不入库；缺失时对拍测试自动跳过）；`solver/tests/test-trace.cpp` 重放并逐节点、逐方向比较帧数与本源状态哈希。规则改动后重新生成 trace 即可发现 C++ 侧偏差。
 
 ## 里程碑
 
