@@ -1,8 +1,8 @@
 #pragma once
 
-#include "momentum.h"
-#include "rules.h"
-#include "world.h"
+#include "engine/momentum.h"
+#include "engine/rules.h"
+#include "engine/world.h"
 
 #include <cstdint>
 #include <vector>

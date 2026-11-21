@@ -1,7 +1,7 @@
 #pragma once
 
-#include "direction.h"
-#include "json.h"
+#include "engine/direction.h"
+#include "util/json.h"
 
 #include <array>
 #include <string>

@@ -1,6 +1,6 @@
 #include "harness.h"
-#include "level.h"
-#include "rules.h"
+#include "engine/level.h"
+#include "engine/rules.h"
 
 #include <stdexcept>
 #include <string>

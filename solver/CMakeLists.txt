@@ -28,27 +28,27 @@ if(SOLVER_NATIVE)
 endif()
 
 add_library(parallel_core STATIC
-    src/json.cpp
-    src/direction.cpp
-    src/level.cpp
-    src/rules.cpp
-    src/world.cpp
-    src/momentum.cpp
-    src/momentum-chain.cpp
-    src/signals.cpp
-    src/turn.cpp
-    src/search.cpp
-    src/heuristic.cpp
-    src/notation.cpp
-    src/render.cpp
-    src/session.cpp
-    src/terminal.cpp
-    src/cli.cpp
+    src/util/json.cpp
+    src/engine/direction.cpp
+    src/engine/level.cpp
+    src/engine/rules.cpp
+    src/engine/world.cpp
+    src/engine/momentum.cpp
+    src/engine/momentum-chain.cpp
+    src/engine/signals.cpp
+    src/engine/turn.cpp
+    src/search/search.cpp
+    src/search/heuristic.cpp
+    src/cli/notation.cpp
+    src/cli/render.cpp
+    src/cli/session.cpp
+    src/cli/terminal.cpp
+    src/cli/cli.cpp
 )
 target_include_directories(parallel_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_compile_options(parallel_core PRIVATE ${SOLVER_WARNINGS} ${SOLVER_NATIVE_FLAG})
 
-add_executable(parallel_solver src/main.cpp)
+add_executable(parallel_solver src/cli/main.cpp)
 target_link_libraries(parallel_solver PRIVATE parallel_core)
 
 add_executable(parallel_solver_tests

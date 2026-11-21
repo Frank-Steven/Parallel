@@ -1,4 +1,4 @@
-#include "heuristic.h"
+#include "search/heuristic.h"
 
 #include <algorithm>
 #include <deque>

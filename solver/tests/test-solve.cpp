@@ -1,5 +1,5 @@
 #include "harness.h"
-#include "search.h"
+#include "search/search.h"
 #include "test-util.h"
 
 #include <filesystem>

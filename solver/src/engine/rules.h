@@ -1,7 +1,7 @@
 #pragma once
 
-#include "direction.h"
-#include "level.h"
+#include "engine/direction.h"
+#include "engine/level.h"
 
 #include <array>
 #include <cstdint>

@@ -1,13 +1,13 @@
-#include "cli.h"
+#include "cli/cli.h"
 
-#include "level.h"
-#include "notation.h"
-#include "render.h"
-#include "rules.h"
-#include "search.h"
-#include "session.h"
-#include "terminal.h"
-#include "world.h"
+#include "engine/level.h"
+#include "cli/notation.h"
+#include "cli/render.h"
+#include "engine/rules.h"
+#include "search/search.h"
+#include "cli/session.h"
+#include "cli/terminal.h"
+#include "engine/world.h"
 
 #include <algorithm>
 #include <cstdlib>

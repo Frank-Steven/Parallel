@@ -1,7 +1,7 @@
 #include "harness.h"
-#include "session.h"
+#include "cli/session.h"
 #include "test-util.h"
-#include "turn.h"
+#include "engine/turn.h"
 
 #include <string>
 

@@ -1,4 +1,4 @@
-#include "notation.h"
+#include "cli/notation.h"
 
 #include <cctype>
 #include <stdexcept>

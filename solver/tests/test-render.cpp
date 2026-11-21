@@ -1,7 +1,7 @@
 #include "harness.h"
-#include "render.h"
+#include "cli/render.h"
 #include "test-util.h"
-#include "turn.h"
+#include "engine/turn.h"
 
 #include <string>
 

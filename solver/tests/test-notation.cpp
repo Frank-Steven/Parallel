@@ -1,5 +1,5 @@
 #include "harness.h"
-#include "notation.h"
+#include "cli/notation.h"
 
 #include <string>
 #include <vector>

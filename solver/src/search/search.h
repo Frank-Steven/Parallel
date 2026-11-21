@@ -1,9 +1,9 @@
 #pragma once
 
-#include "heuristic.h"
-#include "rules.h"
-#include "turn.h"
-#include "world.h"
+#include "search/heuristic.h"
+#include "engine/rules.h"
+#include "engine/turn.h"
+#include "engine/world.h"
 
 #include <cstdint>
 #include <memory>
