@@ -1,13 +1,13 @@
 #include "cli/cli.h"
 
-#include "engine/level.h"
 #include "cli/notation.h"
 #include "cli/render.h"
-#include "engine/rules.h"
-#include "search/search.h"
 #include "cli/session.h"
 #include "cli/terminal.h"
+#include "engine/level.h"
+#include "engine/rules.h"
 #include "engine/world.h"
+#include "search/search.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -17,6 +17,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace parallel {
@@ -24,8 +25,7 @@ namespace parallel {
     namespace {
 
         struct Options {
-            std::string levelPath;
-            std::string allDir;
+            std::vector<std::string> paths;
             std::string outPath;
             std::string verifyMoves;
 
@@ -54,8 +54,11 @@ namespace parallel {
         void printUsage() {
             std::cout
                 << "用法：\n"
-                << "  parallel_solver <level.json> [选项]\n"
-                << "  parallel_solver --all <levels目录> [选项]\n"
+                << "  parallel_solver <关卡文件或目录>... [选项]\n"
+                << "\n"
+                << "路径：\n"
+                << "  目录会递归收集 *.json（忽略 index.json）；可以传多个文件或目录\n"
+                << "  多个文件时 --json 输出数组，--bench 输出总计\n"
                 << "\n"
                 << "求解：\n"
                 << "  --astar             A* 快速模式（静态捷径启发式，可能非最短解）\n"
@@ -70,7 +73,7 @@ namespace parallel {
                 << "输出：\n"
                 << "  --notation <nsew|vim|emacs|arrows|wasd|lrud>\n"
                 << "                      解路径键位（默认 nsew；emacs 别名 npfb）\n"
-                << "  --out <file>        把解写入文件\n"
+                << "  --out <file>        把单关解写入文件\n"
                 << "  --json              JSON 输出（含 notation 与 keys）\n"
                 << "  --dump              打印初始棋盘\n"
                 << "  --dump-final        打印最终棋盘\n"
@@ -79,12 +82,12 @@ namespace parallel {
                 << "                      ANSI 颜色（默认 auto）\n"
                 << "\n"
                 << "回放与校验：\n"
-                << "  --verify <moves>    按 --notation 回放并校验给定解\n"
-                << "  --replay            逐步回放求解结果（每步只追加输出最终状态）\n"
+                << "  --verify <moves>    按 --notation 回放并校验给定解（单关）\n"
+                << "  --replay            逐步回放求解结果（单关）\n"
                 << "  --step              回放时每一步等待回车\n"
                 << "\n"
                 << "游玩：\n"
-                << "  --play              行式游玩（读入当前 --notation 的走法，:u/:r/:q 命令）\n"
+                << "  --play              行式游玩（:check/:next/:u/:r/:q）\n"
                 << "  --help              显示本帮助\n";
         }
 
@@ -141,21 +144,20 @@ namespace parallel {
                     if (!parseColorMode(name, options.color)) {
                         throw std::runtime_error("未知颜色模式：" + name);
                     }
-                } else if (arg == "--all" && i + 1 < argc) {
-                    options.allDir = argv[++i];
+                } else if (arg == "--all") {
+                    throw std::runtime_error(
+                        "--all 已移除；直接传文件或目录路径即可");
                 } else if (!arg.empty() && arg[0] == '-') {
                     throw std::runtime_error("未知选项：" + arg);
                 } else {
-                    options.levelPath = arg;
+                    options.paths.push_back(arg);
                 }
             }
 
-            if (options.levelPath.empty() && options.allDir.empty()) {
-                throw std::runtime_error("缺少关卡文件或 --all 目录");
+            if (options.paths.empty()) {
+                throw std::runtime_error("缺少关卡文件或目录");
             }
             if (options.play) {
-                if (!options.allDir.empty())
-                    throw std::runtime_error("--play 只支持单关");
                 if (options.json || options.bench)
                     throw std::runtime_error("--play 不能与 --json/--bench 组合");
                 if (!options.verifyMoves.empty())
@@ -167,14 +169,6 @@ namespace parallel {
                     throw std::runtime_error(
                         "--play 不能与 --replay/--dump/--dump-final/--step 组合");
                 }
-            }
-            if (!options.allDir.empty()) {
-                if (options.replay)
-                    throw std::runtime_error("--all 不能与 --replay 组合");
-                if (!options.verifyMoves.empty())
-                    throw std::runtime_error("--all 不能与 --verify 组合");
-                if (!options.outPath.empty())
-                    throw std::runtime_error("--all 不能与 --out 组合");
             }
             if (options.json && options.replay) {
                 throw std::runtime_error("--json 不能与 --replay 组合");
@@ -194,11 +188,85 @@ namespace parallel {
             if (options.astarSafe)
                 options.weight = 1.0;
             if (options.repeat > 1 &&
-                (!options.allDir.empty() || options.play || options.replay ||
+                (options.play || options.replay ||
                  !options.verifyMoves.empty())) {
                 throw std::runtime_error("--repeat 只支持单关求解");
             }
             return options;
+        }
+
+        std::vector<std::string> collectLevelFiles(
+            const std::vector<std::string> &paths) {
+            std::vector<std::string> files;
+            for (const std::string &raw : paths) {
+                const std::filesystem::path path(raw);
+                std::error_code error;
+                const bool directory =
+                    std::filesystem::is_directory(path, error);
+                if (error) {
+                    throw std::runtime_error("无法访问路径 " + raw + "：" +
+                                             error.message());
+                }
+                if (directory) {
+                    std::vector<std::string> found;
+                    std::error_code iterError;
+                    for (std::filesystem::recursive_directory_iterator
+                             it(path,
+                                std::filesystem::directory_options::
+                                    skip_permission_denied,
+                                iterError),
+                         end;
+                         !iterError && it != end; it.increment(iterError)) {
+                        std::error_code fileError;
+                        if (!it->is_regular_file(fileError) || fileError)
+                            continue;
+                        if (it->path().extension() != ".json")
+                            continue;
+                        if (it->path().filename() == "index.json")
+                            continue;
+                        found.push_back(it->path().string());
+                    }
+                    if (iterError) {
+                        throw std::runtime_error("遍历目录 " + raw + " 失败：" +
+                                                 iterError.message());
+                    }
+                    std::sort(found.begin(), found.end());
+                    files.insert(files.end(), found.begin(), found.end());
+                    continue;
+                }
+
+                error.clear();
+                const bool regular =
+                    std::filesystem::is_regular_file(path, error);
+                if (error) {
+                    throw std::runtime_error("无法访问路径 " + raw + "：" +
+                                             error.message());
+                }
+                if (!regular) {
+                    throw std::runtime_error("路径不存在或不是文件/目录：" +
+                                             raw);
+                }
+                files.push_back(path.string());
+            }
+
+            std::unordered_set<std::string> seen;
+            std::vector<std::string> unique;
+            unique.reserve(files.size());
+            for (const std::string &file : files) {
+                if (seen.insert(file).second)
+                    unique.push_back(file);
+            }
+            if (unique.empty()) {
+                throw std::runtime_error("没有找到关卡文件");
+            }
+            return unique;
+        }
+
+        void requireSingleFile(const std::vector<std::string> &files,
+                               const std::string &option) {
+            if (files.size() != 1) {
+                throw std::runtime_error(option + " 只支持单个关卡文件");
+            }
         }
 
         void printJsonString(const std::string &value) {
@@ -468,8 +536,8 @@ namespace parallel {
             }
         }
 
-        int runVerify(const Options &options) {
-            const LevelData level = loadLevelFile(options.levelPath);
+        int runVerify(const std::string &path, const Options &options) {
+            const LevelData level = loadLevelFile(path);
             const RuleSet rules = RuleSet::fromLevel(level);
 
             std::vector<Direction> moves;
@@ -508,9 +576,7 @@ namespace parallel {
             if (options.json) {
                 std::cout << "{\"level\":";
                 printJsonString(
-                    std::filesystem::path(options.levelPath)
-                        .filename()
-                        .string());
+                    std::filesystem::path(path).filename().string());
                 std::cout << ",\"solved\":" << (solved ? "true" : "false");
                 std::cout << ",\"steps\":" << moves.size();
                 std::cout << ",\"noOps\":" << noOps;
@@ -541,11 +607,11 @@ namespace parallel {
             return solved ? 0 : 2;
         }
 
-        int runSingle(const Options &options) {
-            const LevelData level = loadLevelFile(options.levelPath);
+        int runSingle(const std::string &path, const Options &options) {
+            const LevelData level = loadLevelFile(path);
             const RuleSet rules = RuleSet::fromLevel(level);
             const std::string name =
-                std::filesystem::path(options.levelPath).filename().string();
+                std::filesystem::path(path).filename().string();
 
             LevelRun run;
             run.name = name;
@@ -626,24 +692,8 @@ namespace parallel {
             return run.result.solved ? 0 : 2;
         }
 
-        int runAll(const Options &options) {
-            std::vector<std::string> files;
-            for (const auto &entry :
-                 std::filesystem::directory_iterator(options.allDir)) {
-                if (!entry.is_regular_file())
-                    continue;
-                if (entry.path().extension() != ".json")
-                    continue;
-                if (entry.path().filename() == "index.json")
-                    continue;
-                files.push_back(entry.path().string());
-            }
-            std::sort(files.begin(), files.end());
-            if (files.empty()) {
-                std::cerr << "目录中没有关卡文件：" << options.allDir << "\n";
-                return 1;
-            }
-
+        int runMany(const std::vector<std::string> &files,
+                    const Options &options) {
             if (options.json)
                 std::cout << "[";
             size_t solvedCount = 0;
@@ -680,13 +730,46 @@ namespace parallel {
             std::cout << "输入一行走法（当前键位 "
                       << notationName(options.notation) << "），可一次输入多个，例如 "
                       << encodeMoves("ESSEEE", options.notation) << "\n";
-            std::cout << "命令：:u 撤销   :r 重置   :q 退出   :help 帮助\n";
+            std::cout << "命令：:check 当前状态是否能通关   :next 下一步建议\n";
+            std::cout << "      :u 撤销   :r 重置   :q 退出   :help 帮助\n";
+            std::cout << "提示默认使用 Safe A*；使用 --astar 时可能非最短\n";
         }
 
-        int runPlay(const Options &options) {
-            const LevelData level = loadLevelFile(options.levelPath);
+        int runPlay(const std::string &path, const Options &options) {
+            const LevelData level = loadLevelFile(path);
             const RuleSet rules = RuleSet::fromLevel(level);
             GameSession session(rules);
+            Solver solver(rules);
+
+            SearchOptions hintOptions;
+            hintOptions.astar = true;
+            hintOptions.safeHeuristic = !options.astar || options.astarSafe;
+            hintOptions.weight = options.weight;
+            hintOptions.maxDepth = options.maxDepth;
+            hintOptions.maxStates = options.maxStates;
+
+            SearchResult analysis;
+            bool hasAnalysis = false;
+            const auto invalidate = [&]() { hasAnalysis = false; };
+            const auto analyze = [&]() -> const SearchResult & {
+                if (!hasAnalysis) {
+                    analysis = solver.solveFrom(session.world(), hintOptions);
+                    hasAnalysis = true;
+                }
+                return analysis;
+            };
+            const auto printAnalysis = [](const SearchResult &result) {
+                if (result.solved) {
+                    std::cout << "当前状态可通关，最少剩余 "
+                              << result.length << " 步\n";
+                } else if (result.limited) {
+                    std::cout << "当前状态在搜索上限内未找到解"
+                                 "（max-depth/max-states）\n";
+                } else {
+                    std::cout << "当前状态无解\n";
+                }
+            };
+
             const bool interactive = stdinIsTty();
 
             printState(rules, session.world(), options, "初始状态");
@@ -719,15 +802,48 @@ namespace parallel {
                     const std::string command = line.substr(1);
                     if (command == "q" || command == "quit")
                         break;
+                    if (command == "check") {
+                        if (session.solved()) {
+                            std::cout << "当前状态已经通关\n";
+                        } else {
+                            printAnalysis(analyze());
+                        }
+                        continue;
+                    }
+                    if (command == "next") {
+                        if (session.solved()) {
+                            std::cout << "当前状态已经通关，没有下一步\n";
+                            continue;
+                        }
+                        const SearchResult &result = analyze();
+                        if (!result.solved) {
+                            printAnalysis(result);
+                            continue;
+                        }
+                        const std::vector<Direction> remaining =
+                            canonicalMoves(result.moves);
+                        if (remaining.empty()) {
+                            std::cout << "当前状态已经通关，没有下一步\n";
+                            continue;
+                        }
+                        std::cout << "建议下一步："
+                                  << encodeMove(remaining.front(),
+                                                options.notation)
+                                  << "（剩余 " << result.length << " 步）\n";
+                        continue;
+                    }
                     if (command == "u" || command == "undo") {
-                        if (session.undo())
+                        if (session.undo()) {
+                            invalidate();
                             printState(rules, session.world(), options, "撤销");
-                        else
+                        } else {
                             std::cout << "没有可撤销的步\n";
+                        }
                         continue;
                     }
                     if (command == "r" || command == "reset") {
                         session.reset();
+                        invalidate();
                         printState(rules, session.world(), options, "重置");
                         continue;
                     }
@@ -746,6 +862,7 @@ namespace parallel {
                     std::cout << error << "\n";
                     continue;
                 }
+                invalidate();
                 for (Direction direction : moves) {
                     const TurnResult turn = session.apply(direction);
                     const std::string header =
@@ -769,17 +886,29 @@ namespace parallel {
         try {
             prepareTerminal();
             const Options options = parseArgs(argc, argv);
+            const std::vector<std::string> files =
+                collectLevelFiles(options.paths);
 
-            if (options.play)
-                return runPlay(options);
+            if (options.play) {
+                requireSingleFile(files, "--play");
+                return runPlay(files.front(), options);
+            }
 
-            if (!options.verifyMoves.empty())
-                return runVerify(options);
+            if (!options.verifyMoves.empty()) {
+                requireSingleFile(files, "--verify");
+                return runVerify(files.front(), options);
+            }
 
-            if (!options.allDir.empty())
-                return runAll(options);
+            if (options.replay)
+                requireSingleFile(files, "--replay");
+            if (!options.outPath.empty())
+                requireSingleFile(files, "--out");
+            if (options.repeat > 1)
+                requireSingleFile(files, "--repeat");
 
-            return runSingle(options);
+            if (files.size() == 1)
+                return runSingle(files.front(), options);
+            return runMany(files, options);
         } catch (const std::exception &error) {
             std::cerr << "错误：" << error.what() << "\n";
             return 1;

@@ -88,9 +88,13 @@ namespace parallel {
     }
 
     SearchResult Solver::solve(const SearchOptions &options) {
+        return solveFrom(World::initial(rules_), options);
+    }
+
+    SearchResult Solver::solveFrom(const World &startWorld,
+                                   const SearchOptions &options) {
         const auto started = std::chrono::steady_clock::now();
         SearchResult result;
-        const World startWorld = World::initial(rules_);
 
         if (isSolved(rules_, startWorld)) {
             result.solved = true;

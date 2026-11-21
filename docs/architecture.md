@@ -9,7 +9,7 @@
 - **测试**：Vitest
 - **包管理**：yarn
 
-游戏核心（规则、动量系统、状态转移）全部在 TypeScript 前端实现，与渲染层解耦，可独立测试。`solver/` 是独立的 C++ 求解器：零依赖、CMake 构建，逐函数移植 `core/` 的状态转移；默认 BFS 求最短解，`--astar` 为快速启发式模式、`--astar-safe` 为可采纳的保守模式（容器/神谕用 0/1 代价边建模，解最短），`--weight` 调快速模式的启发式权重，并支持 `--notation`（nsew/vim/emacs/arrows/wasd/lrud）输出、`--dump` / `--replay` / `--verify` / `--out`，以及行式游玩的 `--play`；不参与前端构建。求解器可用 `--repeat N` 做单关稳定基准，构建时可用 `-DSOLVER_LTO=ON` 与 `-DSOLVER_NATIVE=ON` 进一步优化。
+游戏核心（规则、动量系统、状态转移）全部在 TypeScript 前端实现，与渲染层解耦，可独立测试。`solver/` 是独立的 C++ 求解器：零依赖、CMake 构建，逐函数移植 `core/` 的状态转移；默认 BFS 求最短解，`--astar` 为快速启发式模式、`--astar-safe` 为可采纳的保守模式（容器/神谕用 0/1 代价边建模，解最短），`--weight` 调快速模式的启发式权重，并支持 `--notation`（nsew/vim/emacs/arrows/wasd/lrud）输出、`--dump` / `--replay` / `--verify` / `--out`、多文件/目录递归求解，以及行式游玩的 `--play`（`:check` 判断当前状态是否可通关、`:next` 给出下一步建议）；不参与前端构建。求解器可用 `--repeat N` 做单关稳定基准，构建时可用 `-DSOLVER_LTO=ON` 与 `-DSOLVER_NATIVE=ON` 进一步优化。
 
 ## 目录结构
 

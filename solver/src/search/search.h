@@ -1,9 +1,9 @@
 #pragma once
 
-#include "search/heuristic.h"
 #include "engine/rules.h"
 #include "engine/turn.h"
 #include "engine/world.h"
+#include "search/heuristic.h"
 
 #include <cstdint>
 #include <memory>
@@ -40,6 +40,10 @@ namespace parallel {
         explicit Solver(const RuleSet &rules);
 
         SearchResult solve(const SearchOptions &options = {});
+
+        /** 从给定世界状态求解；`solve` 等价于从 `World::initial` 开始 */
+        SearchResult solveFrom(const World &startWorld,
+                               const SearchOptions &options = {});
 
         /** 初始状态的打包 key 与调试哈希 */
         Key initialKey() const;

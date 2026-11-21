@@ -91,3 +91,23 @@ TEST(solve_真无解不标记limited) {
     EXPECT_FALSE(result.solved);
     EXPECT_FALSE(result.limited);
 }
+
+TEST(solve_从当前状态求解) {
+    const RuleSet rules = loadRepoRules("levels/1-1.json");
+    Solver solver(rules);
+    SearchOptions options;
+    const SearchResult full = solver.solve(options);
+    EXPECT_TRUE(full.solved);
+    EXPECT_TRUE(!full.moves.empty());
+    EXPECT_EQ(full.moves[0], 'E');
+
+    World world = World::initial(rules);
+    TurnScratch scratch;
+    const TurnResult turn =
+        runTurn(rules, world, Direction::East, scratch);
+    EXPECT_TRUE(turn.frames > 0);
+
+    const SearchResult rest = solver.solveFrom(world, options);
+    EXPECT_TRUE(rest.solved);
+    EXPECT_EQ(rest.length, full.length - 1);
+}
