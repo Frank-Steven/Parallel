@@ -12,6 +12,16 @@
 
 namespace parallel {
 
+    /** --all-solution / --solution-at / --solution-under 的收集方式 */
+    enum class CollectMode {
+        /** 全部最短解 */
+        Shortest,
+        /** 恰好 collectDepth 步的全部解 */
+        Exact,
+        /** 小于 collectDepth 步的全部解 */
+        Under,
+    };
+
     struct SearchOptions {
         /** A* 加速模式；Fast 启发式可能返回非最短解 */
         bool astar = false;
@@ -21,6 +31,12 @@ namespace parallel {
         double weight = 1.0;
         int maxDepth = 40;
         size_t maxStates = 2000000;
+        /** 收集方式；solve() 忽略 */
+        CollectMode collectMode = CollectMode::Shortest;
+        /** Exact / Under 的步数；Shortest 忽略 */
+        int collectDepth = -1;
+        /** 最多输出多少条解；0 表示不限制 */
+        size_t maxSolutions = 1000;
     };
 
     struct SearchResult {
@@ -29,6 +45,21 @@ namespace parallel {
         bool limited = false;
         std::string moves;
         int length = 0;
+        size_t expanded = 0;
+        size_t visited = 0;
+        double seconds = 0;
+    };
+
+    /** 枚举所有最短解的结果 */
+    struct AllSolutionsResult {
+        bool solved = false;
+        /** 达到 maxDepth 或 maxStates 仍未找到解 */
+        bool limited = false;
+        /** 输出达到 maxSolutions，可能还有更多 */
+        bool truncated = false;
+        /** Shortest / Exact 的步数；Under 为 -1（各解长度见 solutions） */
+        int length = 0;
+        std::vector<std::string> solutions;
         size_t expanded = 0;
         size_t visited = 0;
         double seconds = 0;
@@ -44,6 +75,11 @@ namespace parallel {
         /** 从给定世界状态求解；`solve` 等价于从 `World::initial` 开始 */
         SearchResult solveFrom(const World &startWorld,
                                const SearchOptions &options = {});
+
+        /** 枚举全部最短解；只使用 BFS，不接受 A* 选项 */
+        AllSolutionsResult solveAll(const SearchOptions &options = {});
+        AllSolutionsResult solveAllFrom(const World &startWorld,
+                                        const SearchOptions &options = {});
 
         /** 初始状态的打包 key 与调试哈希 */
         Key initialKey() const;

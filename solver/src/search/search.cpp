@@ -6,6 +6,7 @@
 #include <functional>
 #include <limits>
 #include <queue>
+#include <unordered_map>
 #include <utility>
 
 namespace parallel {
@@ -23,6 +24,36 @@ namespace parallel {
         }
         return '?';
     }
+
+    namespace {
+        struct AllKeyHash {
+            int words = 1;
+            size_t operator()(const Key &key) const {
+                return static_cast<size_t>(hashKey(key, words));
+            }
+        };
+
+        /** 精确步数/小于步数模式需要区分同一状态的不同到达深度 */
+        struct DepthKey {
+            Key key;
+            uint16_t depth = 0;
+        };
+
+        struct DepthKeyHash {
+            int words = 1;
+            size_t operator()(const DepthKey &value) const {
+                return static_cast<size_t>(hashKey(value.key, words)) ^
+                       (static_cast<size_t>(value.depth) *
+                        0x9e3779b97f4a7c15ull);
+            }
+        };
+
+        struct DepthKeyEqual {
+            bool operator()(const DepthKey &a, const DepthKey &b) const {
+                return a.depth == b.depth && a.key == b.key;
+            }
+        };
+    } // namespace
 
     Solver::Solver(const RuleSet &rules)
         : rules_(rules),
@@ -388,6 +419,229 @@ namespace parallel {
 
         result.limited = limited && !solved;
         result.visited = nodes_.size();
+        result.seconds =
+            std::chrono::duration<double>(std::chrono::steady_clock::now() -
+                                          started)
+                .count();
+        return result;
+    }
+
+    AllSolutionsResult Solver::solveAll(const SearchOptions &options) {
+        return solveAllFrom(World::initial(rules_), options);
+    }
+
+    AllSolutionsResult Solver::solveAllFrom(const World &startWorld,
+                                            const SearchOptions &options) {
+        const auto started = std::chrono::steady_clock::now();
+        AllSolutionsResult result;
+        const CollectMode mode = options.collectMode;
+        const int collectDepth = options.collectDepth;
+
+        if (isSolved(rules_, startWorld)) {
+            const bool emptySolution =
+                mode == CollectMode::Shortest ||
+                (mode == CollectMode::Exact && collectDepth == 0) ||
+                (mode == CollectMode::Under && collectDepth > 0);
+            if (emptySolution) {
+                result.solved = true;
+                result.length = 0;
+                result.solutions.push_back("");
+            }
+            result.seconds =
+                std::chrono::duration<double>(std::chrono::steady_clock::now() -
+                                              started)
+                    .count();
+            return result;
+        }
+
+        int expandLimit = options.maxDepth;
+        if (mode == CollectMode::Exact) {
+            expandLimit = collectDepth;
+        } else if (mode == CollectMode::Under) {
+            expandLimit = collectDepth - 1;
+        }
+        if (expandLimit < 0) {
+            result.seconds =
+                std::chrono::duration<double>(std::chrono::steady_clock::now() -
+                                              started)
+                    .count();
+            return result;
+        }
+
+        struct AllNode {
+            Key key;
+            uint16_t depth = 0;
+            bool goal = false;
+            std::vector<std::pair<uint32_t, int8_t>> parents;
+        };
+        std::vector<AllNode> nodes;
+        const bool depthDedup = mode != CollectMode::Shortest;
+        std::unordered_map<Key, uint32_t, AllKeyHash> shortestIndex(
+            1024, AllKeyHash{wordCount_});
+        std::unordered_map<DepthKey, uint32_t, DepthKeyHash, DepthKeyEqual>
+            depthIndex(1024, DepthKeyHash{wordCount_});
+        nodes.push_back(AllNode{keyOf(startWorld, false), 0, false, {}});
+        if (depthDedup) {
+            depthIndex.emplace(DepthKey{nodes[0].key, 0}, 0);
+        } else {
+            shortestIndex.emplace(nodes[0].key, 0);
+        }
+
+        uint32_t head = 0;
+        int goalDepth = -1;
+        std::vector<uint32_t> goals;
+        const auto addGoal = [&](uint32_t node) {
+            if (std::find(goals.begin(), goals.end(), node) == goals.end())
+                goals.push_back(node);
+        };
+        bool limited = false;
+        constexpr Direction kOrder[4] = {Direction::North, Direction::South,
+                                         Direction::East, Direction::West};
+        World base;
+        for (; head < nodes.size(); ++head) {
+            const uint16_t depth = nodes[head].depth;
+            if (mode == CollectMode::Shortest) {
+                if (goalDepth >= 0 && depth >= goalDepth)
+                    break;
+                if (depth >= options.maxDepth) {
+                    limited = true;
+                    continue;
+                }
+            } else if (depth >= expandLimit) {
+                break;
+            }
+            if (nodes[head].goal)
+                continue;
+            if (nodes.size() >= options.maxStates) {
+                limited = true;
+                break;
+            }
+            unpackKey(rules_, nodes[head].key, base);
+            const Key parentRaw = packKey(rules_, base);
+            ++result.expanded;
+            for (Direction direction : kOrder) {
+                World next = base;
+                const TurnResult turn =
+                    runTurn(rules_, next, direction, scratch_);
+                if (turn.frames == 0)
+                    continue;
+                const bool looped = hasRealCycle(turn);
+                if (!looped && packKey(rules_, next) == parentRaw)
+                    continue;
+                const Key key = keyOf(next, looped);
+                const uint16_t childDepth =
+                    static_cast<uint16_t>(depth + 1);
+                uint32_t child = 0;
+                if (depthDedup) {
+                    const DepthKey childKey{key, childDepth};
+                    auto it = depthIndex.find(childKey);
+                    if (it == depthIndex.end()) {
+                        if (nodes.size() >= options.maxStates) {
+                            limited = true;
+                            break;
+                        }
+                        child = static_cast<uint32_t>(nodes.size());
+                        nodes.push_back(AllNode{key, childDepth, false, {}});
+                        depthIndex.emplace(childKey, child);
+                    } else {
+                        child = it->second;
+                    }
+                } else {
+                    auto it = shortestIndex.find(key);
+                    if (it == shortestIndex.end()) {
+                        if (nodes.size() >= options.maxStates) {
+                            limited = true;
+                            break;
+                        }
+                        child = static_cast<uint32_t>(nodes.size());
+                        nodes.push_back(AllNode{key, childDepth, false, {}});
+                        shortestIndex.emplace(key, child);
+                    } else {
+                        child = it->second;
+                        if (nodes[child].depth != childDepth)
+                            continue;
+                    }
+                }
+                nodes[child].parents.emplace_back(
+                    head, static_cast<int8_t>(direction));
+                if (isSolved(rules_, next, looped)) {
+                    nodes[child].goal = true;
+                    if (mode == CollectMode::Shortest) {
+                        if (goalDepth < 0)
+                            goalDepth = childDepth;
+                        if (childDepth == goalDepth)
+                            addGoal(child);
+                    } else if (mode == CollectMode::Exact) {
+                        if (childDepth == collectDepth)
+                            addGoal(child);
+                    } else if (childDepth < collectDepth) {
+                        addGoal(child);
+                    }
+                }
+            }
+            if (limited)
+                break;
+        }
+
+        result.limited = limited;
+        result.visited = nodes.size();
+        if (goals.empty()) {
+            result.seconds =
+                std::chrono::duration<double>(std::chrono::steady_clock::now() -
+                                              started)
+                    .count();
+            return result;
+        }
+
+        result.solved = true;
+        if (mode == CollectMode::Shortest) {
+            result.length = goalDepth;
+        } else if (mode == CollectMode::Exact) {
+            result.length = collectDepth;
+        } else {
+            result.length = -1;
+        }
+
+        const size_t cap =
+            options.maxSolutions == 0
+                ? std::numeric_limits<size_t>::max()
+                : options.maxSolutions;
+        std::vector<int8_t> path;
+        std::function<void(uint32_t)> emit = [&](uint32_t node) {
+            if (result.solutions.size() >= cap) {
+                result.truncated = true;
+                return;
+            }
+            if (node == 0) {
+                std::string moves;
+                moves.reserve(path.size());
+                for (auto it = path.rbegin(); it != path.rend(); ++it) {
+                    moves += moveLetter(static_cast<Direction>(*it));
+                }
+                result.solutions.push_back(std::move(moves));
+                return;
+            }
+            for (const auto &[parent, move] : nodes[node].parents) {
+                path.push_back(move);
+                emit(parent);
+                path.pop_back();
+                if (result.truncated)
+                    return;
+            }
+        };
+        for (uint32_t goal : goals) {
+            emit(goal);
+            if (result.truncated)
+                break;
+        }
+
+        std::sort(result.solutions.begin(), result.solutions.end(),
+                  [](const std::string &a, const std::string &b) {
+                      if (a.size() != b.size())
+                          return a.size() < b.size();
+                      return a < b;
+                  });
+
         result.seconds =
             std::chrono::duration<double>(std::chrono::steady_clock::now() -
                                           started)

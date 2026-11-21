@@ -48,6 +48,11 @@ namespace parallel {
             int maxDepth = 40;
             size_t maxStates = 2000000;
             int repeat = 1;
+            bool allSolutions = false;
+            int solutionAt = -1;
+            int solutionUnder = -1;
+            size_t maxSolutions = 1000;
+            bool maxSolutionsExplicit = false;
 
             Notation notation = Notation::Nsew;
             bool notationExplicit = false;
@@ -70,6 +75,11 @@ namespace parallel {
                 << "  --max-depth N       最大步数（默认 40）\n"
                 << "  --max-states N      最大状态数（默认 2000000）\n"
                 << "  --repeat N          单关重复求解 N 次，输出 min/median/mean\n"
+                << "  --all-solution      枚举全部最短解（仅 BFS）\n"
+                << "  --solution-at N     枚举恰好 N 步的全部解（仅 BFS）\n"
+                << "  --solution-under N  枚举小于 N 步的全部解（仅 BFS）\n"
+                << "  --max-solutions N   最多输出 N 条解（默认 1000，0 表示不限制）\n"
+                << "  以上三种收集模式互斥，且不能与 --astar/--astar-safe 同时使用\n"
                 << "  --bench             输出每一关的统计与总计\n"
                 << "  --emit-hash         输出初始状态的调试哈希\n"
                 << "\n"
@@ -136,6 +146,39 @@ namespace parallel {
                         static_cast<size_t>(std::stoull(argv[++i]));
                 } else if (arg == "--repeat" && i + 1 < argc) {
                     options.repeat = std::stoi(argv[++i]);
+                } else if (arg == "--all-solution") {
+                    if (options.allSolutions || options.solutionAt >= 0 ||
+                        options.solutionUnder >= 0) {
+                        throw std::runtime_error(
+                            "只能指定一种解收集模式");
+                    }
+                    options.allSolutions = true;
+                } else if (arg == "--solution-at" && i + 1 < argc) {
+                    if (options.allSolutions || options.solutionAt >= 0 ||
+                        options.solutionUnder >= 0) {
+                        throw std::runtime_error(
+                            "只能指定一种解收集模式");
+                    }
+                    const int value = std::stoi(argv[++i]);
+                    if (value < 0 || value > 65535)
+                        throw std::runtime_error(
+                            "--solution-at 必须在 0 到 65535 之间");
+                    options.solutionAt = value;
+                } else if (arg == "--solution-under" && i + 1 < argc) {
+                    if (options.allSolutions || options.solutionAt >= 0 ||
+                        options.solutionUnder >= 0) {
+                        throw std::runtime_error(
+                            "只能指定一种解收集模式");
+                    }
+                    const int value = std::stoi(argv[++i]);
+                    if (value < 1 || value > 65535)
+                        throw std::runtime_error(
+                            "--solution-under 必须在 1 到 65535 之间");
+                    options.solutionUnder = value;
+                } else if (arg == "--max-solutions" && i + 1 < argc) {
+                    options.maxSolutions =
+                        static_cast<size_t>(std::stoull(argv[++i]));
+                    options.maxSolutionsExplicit = true;
                 } else if (arg == "--out" && i + 1 < argc) {
                     options.outPath = argv[++i];
                 } else if (arg == "--verify" && i + 1 < argc) {
@@ -198,6 +241,29 @@ namespace parallel {
                 (options.play || options.replay ||
                  !options.verifyMoves.empty())) {
                 throw std::runtime_error("--repeat 只支持单关求解");
+            }
+            const bool collectEnabled =
+                options.allSolutions || options.solutionAt >= 0 ||
+                options.solutionUnder >= 0;
+            if (collectEnabled) {
+                if (options.astar || options.astarSafe) {
+                    throw std::runtime_error(
+                        "--all-solution/--solution-at/--solution-under "
+                        "只支持 BFS，不能与 --astar/--astar-safe 同时使用");
+                }
+                if (options.play || options.replay ||
+                    !options.verifyMoves.empty() || options.dump ||
+                    options.dumpFinal || options.step || options.bench ||
+                    options.repeat > 1 || !options.outPath.empty()) {
+                    throw std::runtime_error(
+                        "--all-solution/--solution-at/--solution-under "
+                        "不能与 --play/--replay/--verify/--dump/"
+                        "--dump-final/--step/--bench/--repeat/--out 组合");
+                }
+            }
+            if (options.maxSolutionsExplicit && !collectEnabled) {
+                throw std::runtime_error(
+                    "--max-solutions 只能与解收集模式一起使用");
             }
             return options;
         }
@@ -774,6 +840,120 @@ namespace parallel {
             std::cout << "      :u [n] 撤销 n 步   :r 重置   :q 退出   :help 帮助\n";
         }
 
+        int runAllSolutions(const std::string &path, const Options &options) {
+            const LevelData level = loadLevelFile(path);
+            const RuleSet rules = RuleSet::fromLevel(level);
+            Solver solver(rules);
+            CollectMode mode = CollectMode::Shortest;
+            int depth = -1;
+            if (options.solutionAt >= 0) {
+                mode = CollectMode::Exact;
+                depth = options.solutionAt;
+            } else if (options.solutionUnder >= 0) {
+                mode = CollectMode::Under;
+                depth = options.solutionUnder;
+            }
+            SearchOptions search;
+            search.maxDepth = options.maxDepth;
+            search.maxStates = options.maxStates;
+            search.maxSolutions = options.maxSolutions;
+            search.collectMode = mode;
+            search.collectDepth = depth;
+            const AllSolutionsResult result = solver.solveAll(search);
+            const std::string name =
+                std::filesystem::path(path).filename().string();
+            const char *modeName = mode == CollectMode::Shortest
+                                       ? "shortest"
+                                   : mode == CollectMode::Exact ? "exact"
+                                                                : "under";
+
+            if (options.json) {
+                std::cout << "{\"level\":";
+                printJsonString(name);
+                std::cout << ",\"mode\":";
+                printJsonString(modeName);
+                if (depth >= 0)
+                    std::cout << ",\"depth\":" << depth;
+                std::cout << ",\"solved\":"
+                          << (result.solved ? "true" : "false");
+                std::cout << ",\"limited\":"
+                          << (result.limited ? "true" : "false");
+                if (result.solved) {
+                    if (mode != CollectMode::Under)
+                        std::cout << ",\"length\":" << result.length;
+                    std::cout << ",\"truncated\":"
+                              << (result.truncated ? "true" : "false");
+                    std::cout << ",\"notation\":";
+                    printJsonString(
+                        std::string(notationName(options.notation)));
+                    std::cout << ",\"solutions\":[";
+                    for (size_t i = 0; i < result.solutions.size(); ++i) {
+                        if (i > 0)
+                            std::cout << ",";
+                        printJsonString(encodeMoves(
+                            result.solutions[i], options.notation));
+                    }
+                    std::cout << "]";
+                    if (mode == CollectMode::Under) {
+                        std::cout << ",\"lengths\":[";
+                        for (size_t i = 0; i < result.solutions.size(); ++i) {
+                            if (i > 0)
+                                std::cout << ",";
+                            std::cout << result.solutions[i].size();
+                        }
+                        std::cout << "]";
+                    }
+                }
+                std::cout << "}\n";
+                return result.solved ? 0 : 2;
+            }
+
+            if (!result.solved) {
+                if (result.limited) {
+                    std::cout << name << ": 在搜索上限内未找到解\n";
+                } else if (mode == CollectMode::Exact) {
+                    std::cout << name << ": 恰好 " << depth
+                              << " 步没有解\n";
+                } else if (mode == CollectMode::Under) {
+                    std::cout << name << ": 小于 " << depth
+                              << " 步没有解\n";
+                } else {
+                    std::cout << name << ": 无解\n";
+                }
+                return 2;
+            }
+
+            if (mode == CollectMode::Shortest) {
+                std::cout << name << ": " << result.length << " 步，"
+                          << result.solutions.size() << " 条最短解";
+            } else if (mode == CollectMode::Exact) {
+                std::cout << name << ": 恰好 " << depth << " 步，"
+                          << result.solutions.size() << " 条解";
+            } else {
+                std::cout << name << ": 小于 " << depth << " 步，共 "
+                          << result.solutions.size() << " 条解";
+            }
+            if (result.truncated) {
+                std::cout << "（达到上限 " << options.maxSolutions
+                          << "，可能还有更多）";
+            }
+            if (result.limited) {
+                std::cout << "（搜索上限内结果可能不完整）";
+            }
+            std::cout << "\n";
+            for (const std::string &moves : result.solutions) {
+                if (mode == CollectMode::Under) {
+                    std::cout << moves.size() << "步: ";
+                }
+                if (moves.empty()) {
+                    std::cout << "（空路径）\n";
+                } else {
+                    std::cout << encodeMoves(moves, options.notation) << "\n";
+                }
+            }
+            return 0;
+        }
+
         int runPlay(const std::string &path, Options options) {
             if (!options.notationExplicit)
                 options.notation = Notation::Wasd;
@@ -1077,6 +1257,12 @@ namespace parallel {
             const Options options = parseArgs(argc, argv);
             const std::vector<std::string> files =
                 collectLevelFiles(options.paths);
+
+            if (options.allSolutions || options.solutionAt >= 0 ||
+                options.solutionUnder >= 0) {
+                requireSingleFile(files, "解收集模式");
+                return runAllSolutions(files.front(), options);
+            }
 
             if (options.play) {
                 requireSingleFile(files, "--play");

@@ -4,6 +4,7 @@
 
 #include <filesystem>
 #include <iostream>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -323,4 +324,109 @@ TEST(solve_新通关条件边界) {
         EXPECT_FALSE(hasRealCycle(turn));
         EXPECT_FALSE(isSolved(rules, world, hasRealCycle(turn)));
     }
+}
+
+TEST(solve_枚举所有最短解) {
+    const RuleSet rules = parseRules(R"({
+        "maps": [{"id": "m", "tiles": ["WWWWW", "W...W", "W...W", "W...W", "WWWWW"]}],
+        "objects": [
+            {"type": "player", "id": "A", "position": {"x": 1, "y": 1}},
+            {"type": "flag", "id": "f", "position": {"x": 3, "y": 3}}
+        ],
+        "conditions": [{"type": "match", "player": "A", "flag": "f"}]
+    })");
+    Solver solver(rules);
+    SearchOptions options;
+    const AllSolutionsResult all = solver.solveAll(options);
+    EXPECT_TRUE(all.solved);
+    EXPECT_EQ(all.length, 4);
+    EXPECT_EQ(all.solutions.size(), size_t{6});
+    EXPECT_FALSE(all.truncated);
+    std::set<std::string> unique(all.solutions.begin(), all.solutions.end());
+    EXPECT_EQ(unique.size(), all.solutions.size());
+    for (const std::string &moves : all.solutions)
+        EXPECT_EQ(moves.size(), size_t{4});
+
+    options.maxSolutions = 2;
+    const AllSolutionsResult capped = solver.solveAll(options);
+    EXPECT_TRUE(capped.solved);
+    EXPECT_EQ(capped.solutions.size(), size_t{2});
+    EXPECT_TRUE(capped.truncated);
+}
+
+TEST(solve_枚举所有最短解无解与上限) {
+    const RuleSet rules = parseRules(R"({
+        "maps": [{"id": "m", "tiles": ["WWWWW", "W.W.W", "WWWWW"]}],
+        "objects": [
+            {"type": "player", "id": "A", "position": {"x": 1, "y": 1}},
+            {"type": "flag", "id": "f", "position": {"x": 3, "y": 1}}
+        ],
+        "conditions": [{"type": "match", "player": "A", "flag": "f"}]
+    })");
+    Solver solver(rules);
+    SearchOptions options;
+    const AllSolutionsResult none = solver.solveAll(options);
+    EXPECT_FALSE(none.solved);
+    EXPECT_FALSE(none.limited);
+
+    const RuleSet open = parseRules(R"({
+        "maps": [{"id": "m", "tiles": ["WWWWW", "W...W", "W...W", "W...W", "WWWWW"]}],
+        "objects": [
+            {"type": "player", "id": "A", "position": {"x": 1, "y": 1}},
+            {"type": "flag", "id": "f", "position": {"x": 3, "y": 3}}
+        ],
+        "conditions": [{"type": "match", "player": "A", "flag": "f"}]
+    })");
+    Solver openSolver(open);
+    SearchOptions shallow;
+    shallow.maxDepth = 2;
+    const AllSolutionsResult limited = openSolver.solveAll(shallow);
+    EXPECT_FALSE(limited.solved);
+    EXPECT_TRUE(limited.limited);
+}
+
+TEST(solve_枚举指定步数与小于步数) {
+    const RuleSet rules = parseRules(R"({
+        "maps": [{"id": "m", "tiles": ["WWWWW", "W...W", "W...W", "W...W", "WWWWW"]}],
+        "objects": [
+            {"type": "player", "id": "A", "position": {"x": 1, "y": 1}},
+            {"type": "flag", "id": "f", "position": {"x": 3, "y": 2}}
+        ],
+        "conditions": [{"type": "match", "player": "A", "flag": "f"}]
+    })");
+    Solver solver(rules);
+    const auto collect = [&](CollectMode mode, int depth) {
+        SearchOptions options;
+        options.collectMode = mode;
+        options.collectDepth = depth;
+        return solver.solveAll(options);
+    };
+
+    const AllSolutionsResult exact3 = collect(CollectMode::Exact, 3);
+    EXPECT_TRUE(exact3.solved);
+    EXPECT_EQ(exact3.solutions.size(), size_t{3});
+    for (const std::string &moves : exact3.solutions)
+        EXPECT_EQ(moves.size(), size_t{3});
+
+    const AllSolutionsResult exact4 = collect(CollectMode::Exact, 4);
+    EXPECT_FALSE(exact4.solved);
+
+    const AllSolutionsResult exact5 = collect(CollectMode::Exact, 5);
+    EXPECT_TRUE(exact5.solved);
+    for (const std::string &moves : exact5.solutions)
+        EXPECT_EQ(moves.size(), size_t{5});
+
+    const AllSolutionsResult under3 = collect(CollectMode::Under, 3);
+    EXPECT_FALSE(under3.solved);
+
+    const AllSolutionsResult under4 = collect(CollectMode::Under, 4);
+    EXPECT_TRUE(under4.solved);
+    EXPECT_EQ(under4.solutions.size(), size_t{3});
+
+    const AllSolutionsResult under6 = collect(CollectMode::Under, 6);
+    EXPECT_TRUE(under6.solved);
+    EXPECT_EQ(under6.solutions.size(),
+              exact3.solutions.size() + exact5.solutions.size());
+    for (const std::string &moves : under6.solutions)
+        EXPECT_TRUE(moves.size() < 6);
 }
