@@ -1,0 +1,22 @@
+{
+  "maps": [
+    { "id": "m", "tiles": ["WWWWWWWWW", "W.......W", "W.......W",
+                           "W.......W", "W.......W", "W.......W",
+                           "W.......W", "W.......W", "WWWWWWWWW"] },
+    { "id": "t", "tiles": ["WWWWW", "W...W", "WWWWW"] }
+  ],
+  "objects": [
+    { "type": "player", "id": "A", "map": "m", "position": { "x": 1, "y": 2 } },
+    { "type": "plate", "id": "plate", "map": "m", "position": { "x": 2, "y": 2 } },
+    { "type": "box", "id": "B", "map": "m", "position": { "x": 2, "y": 2 } },
+    { "type": "door", "id": "d", "map": "m", "position": { "x": 7, "y": 7 },
+      "signals": ["plate"] },
+    { "type": "parabox", "id": "p", "map": "m", "position": { "x": 7, "y": 7 },
+      "target": "t" },
+    { "type": "box", "id": "b", "map": "t", "position": { "x": 1, "y": 1 } }
+  ],
+  "conditions": [
+    { "type": "map-cut", "map": "t" },
+    { "type": "entity-cut", "player": "b" }
+  ]
+}
