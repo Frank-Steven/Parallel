@@ -28,6 +28,10 @@ namespace parallel {
 
         constexpr size_t kPaletteSize =
             sizeof(kSlotPalette) / sizeof(kSlotPalette[0]);
+
+        /** 压力板状态色：未压 / 已压 */
+        constexpr std::string_view kPlateUnpressed = "\x1b[90m";
+        constexpr std::string_view kPlatePressed = "\x1b[92m";
         // 传送门颜色允许和 player/key 撞色；多对时循环 palette。
 
         std::string portalLabel(int index) {
@@ -174,6 +178,14 @@ namespace parallel {
                 art.rowColors = {color, color, color};
                 return art;
             }
+            if (def.isPlate) {
+                const std::string_view plateColor =
+                    glyph == '=' ? kPlatePressed : kPlateUnpressed;
+                solidBlock("+---+", "| " + std::string(1, glyph) + " |",
+                           glyph == '=' ? "+===+" : "+___+");
+                art.rowColors = {plateColor, plateColor, plateColor};
+                return art;
+            }
             if (def.isConveyor) {
                 std::string top = "+---+";
                 std::string middle = "|   |";
@@ -253,6 +265,23 @@ namespace parallel {
             for (char &c : art.rows[2]) {
                 if (c == '-' || c == ' ')
                     c = '=';
+            }
+        }
+
+        /** 把底部边框的横线换成空心底线，用于压力板/传送带的地面层 */
+        void underscoreBottom(CellArt &art) {
+            for (char &c : art.rows[2]) {
+                if (c == '-')
+                    c = '_';
+            }
+        }
+
+        /** 只给压力板表面（_ / =）着色，保留 + 和方向箭头的上层颜色 */
+        void paintPlateSurface(CellArt &art, std::string_view color) {
+            for (size_t c = 0; c < art.rows[2].size(); ++c) {
+                const char glyph = art.rows[2][c];
+                if (glyph == '_' || glyph == '=')
+                    art.charColors[2][c] = color;
             }
         }
 
@@ -937,6 +966,14 @@ namespace parallel {
                             std::string_view color =
                                 slot >= 0 ? slotColors[static_cast<size_t>(slot)]
                                           : std::string_view{};
+                            if (slot >= 0 &&
+                                rules.entities[static_cast<size_t>(slot)]
+                                    .isPlate) {
+                                color = movableAt(rules, world,
+                                                  world.cell[slot])
+                                            ? kPlatePressed
+                                            : kPlateUnpressed;
+                            }
                             char glyph = cells[local];
                             if (glyph == '#') {
                                 if (global >= 0 &&
@@ -1006,9 +1043,53 @@ namespace parallel {
                         art[local] =
                             entityArt(rules, world, slot, artGlyph,
                                       slotColors[static_cast<size_t>(slot)]);
-                        if (plateAtCell[static_cast<size_t>(global)] >= 0 &&
-                            movableAt(rules, world, world.cell[slot])) {
+                        const int plateSlot =
+                            plateAtCell[static_cast<size_t>(global)];
+                        const bool plateVisible =
+                            plateSlot >= 0 && world.visible(rules, plateSlot);
+                        const bool pressed =
+                            plateVisible &&
+                            movableAt(rules, world, world.cell[slot]);
+
+                        int conveyorSlot = -1;
+                        if (global >= 0 &&
+                            global < static_cast<int>(
+                                         rules.conveyorAtCell.size())) {
+                            conveyorSlot =
+                                rules.conveyorAtCell[static_cast<size_t>(
+                                    global)];
+                            if (conveyorSlot >= 0 &&
+                                !world.visible(rules, conveyorSlot)) {
+                                conveyorSlot = -1;
+                            }
+                        }
+                        const bool flagOnConveyor =
+                            def.isFlag && conveyorSlot >= 0;
+                        if (flagOnConveyor) {
+                            const EntityDef &conveyor =
+                                rules.entities[static_cast<size_t>(
+                                    conveyorSlot)];
+                            art[local] = entityArt(
+                                rules, world, conveyorSlot,
+                                conveyorGlyph(conveyor.exit),
+                                slotColors[static_cast<size_t>(slot)]);
+                            underscoreBottom(art[local]);
+                        }
+
+                        if (plateVisible && !pressed) {
+                            if (def.isConveyor || flagOnConveyor) {
+                                underscoreBottom(art[local]);
+                            } else {
+                                art[local].rows[2] = "+___+";
+                            }
+                            if (!def.isPlate) {
+                                paintPlateSurface(art[local],
+                                                  kPlateUnpressed);
+                            }
+                        }
+                        if (pressed) {
                             markPlatePressed(art[local]);
+                            paintPlateSurface(art[local], kPlatePressed);
                         }
                     }
 
@@ -1086,8 +1167,13 @@ namespace parallel {
                 const std::string line = entityLegendLine(
                     rules, world, doors, lamps, dynamicGlyphs, slot);
                 if (!line.empty()) {
-                    const std::string_view color =
+                    std::string_view color =
                         slotColors[static_cast<size_t>(slot)];
+                    if (def.isPlate) {
+                        color = movableAt(rules, world, world.cell[slot])
+                                    ? kPlatePressed
+                                    : kPlateUnpressed;
+                    }
                     if (options.color && !color.empty()) {
                         out += color;
                         out += line[0];
