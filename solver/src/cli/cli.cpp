@@ -50,6 +50,7 @@ namespace parallel {
             int repeat = 1;
 
             Notation notation = Notation::Nsew;
+            bool notationExplicit = false;
             ColorMode color = ColorMode::Auto;
         };
 
@@ -74,7 +75,7 @@ namespace parallel {
                 << "\n"
                 << "输出：\n"
                 << "  --notation <nsew|vim|emacs|arrows|wasd|lrud>\n"
-                << "                      解路径键位（默认 nsew；emacs 别名 npfb）\n"
+                << "                      解路径键位（默认 nsew，--play 默认 wasd；emacs 别名 npfb）\n"
                 << "  --out <file>        把单关解写入文件\n"
                 << "  --json              JSON 输出（含 notation 与 keys）\n"
                 << "  --dump              打印初始棋盘\n"
@@ -144,6 +145,7 @@ namespace parallel {
                     if (!parseNotation(name, options.notation)) {
                         throw std::runtime_error("未知键位：" + name);
                     }
+                    options.notationExplicit = true;
                 } else if (arg == "--color" && i + 1 < argc) {
                     const std::string name = argv[++i];
                     if (!parseColorMode(name, options.color)) {
@@ -333,11 +335,12 @@ namespace parallel {
         void printState(const RuleSet &rules, const World &world,
                         const Options &options, const std::string &header,
                         int mapFilter = -1) {
-            std::cout << header << "\n";
-            std::cout << renderWorld(
-                rules, world,
+            RenderOptions render =
                 renderOptions(options, useColor(options.color), true,
-                              mapFilter));
+                              mapFilter);
+            render.conveyorDetails = false;
+            std::cout << header << "\n";
+            std::cout << renderWorld(rules, world, render);
             std::cout << "\n";
         }
 
@@ -765,13 +768,15 @@ namespace parallel {
             std::cout << "输入一行走法（当前键位 "
                       << notationName(options.notation) << "），可一次输入多个，例如 "
                       << encodeMoves("ESSEEE", options.notation) << "\n";
-            std::cout << "命令：:check 当前状态是否能通关   :next 下一步建议\n";
+            std::cout << "命令：:check 当前状态是否能通关   :next [n|all] 下一步建议\n";
             std::cout << "      :map [wide|compact] [id] 只看地图\n";
             std::cout << "      :detail 只看图例与实例信息\n";
             std::cout << "      :u [n] 撤销 n 步   :r 重置   :q 退出   :help 帮助\n";
         }
 
-        int runPlay(const std::string &path, const Options &options) {
+        int runPlay(const std::string &path, Options options) {
+            if (!options.notationExplicit)
+                options.notation = Notation::Wasd;
             const LevelData level = loadLevelFile(path);
             const RuleSet rules = RuleSet::fromLevel(level);
             GameSession session(rules);
@@ -859,9 +864,24 @@ namespace parallel {
                         continue;
                     }
                     if (name == "next") {
+                        bool wantAll = false;
+                        int wantSteps = 1;
                         if (!argument.empty()) {
-                            std::cout << "未知命令：" << line << "\n";
-                            continue;
+                            if (argument == "all") {
+                                wantAll = true;
+                            } else {
+                                try {
+                                    size_t used = 0;
+                                    const int parsed =
+                                        std::stoi(argument, &used);
+                                    if (used != argument.size() || parsed < 1)
+                                        throw std::invalid_argument("count");
+                                    wantSteps = parsed;
+                                } catch (const std::exception &) {
+                                    std::cout << "用法：:next [n|all]\n";
+                                    continue;
+                                }
+                            }
                         }
                         if (session.solved()) {
                             std::cout << "当前状态已经通关，没有下一步\n";
@@ -878,10 +898,30 @@ namespace parallel {
                             std::cout << "当前状态已经通关，没有下一步\n";
                             continue;
                         }
-                        std::cout << "建议下一步："
-                                  << encodeMove(remaining.front(),
-                                                options.notation)
-                                  << "（剩余 " << result.length << " 步）\n";
+                        const size_t take =
+                            wantAll
+                                ? remaining.size()
+                                : std::min<size_t>(
+                                      static_cast<size_t>(wantSteps),
+                                      remaining.size());
+                        const std::string path = encodeMoves(
+                            canonicalFromDirections(
+                                std::vector<Direction>(
+                                    remaining.begin(),
+                                    remaining.begin() +
+                                        static_cast<std::ptrdiff_t>(take))),
+                            options.notation);
+                        if (wantAll) {
+                            std::cout << "完整剩余路径：" << path << "（"
+                                      << remaining.size() << " 步）\n";
+                        } else if (take == 1) {
+                            std::cout << "建议下一步：" << path << "（剩余 "
+                                      << result.length << " 步）\n";
+                        } else {
+                            std::cout << "建议接下来 " << take << " 步："
+                                      << path << "（剩余 " << result.length
+                                      << " 步）\n";
+                        }
                         continue;
                     }
                     if (name == "u" || name == "undo") {
@@ -977,6 +1017,7 @@ namespace parallel {
                         render.showMap = false;
                         render.legend = true;
                         render.hash = options.hash;
+                        render.conveyorDetails = true;
                         std::cout << renderWorld(rules, session.world(), render)
                                   << "\n";
                         continue;

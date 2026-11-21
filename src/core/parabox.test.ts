@@ -579,7 +579,7 @@ describe("转移链与 Oracle", () => {
 
     expect(oracle).toBeDefined();
     expect(player.mapId).toBe(oracle);
-    expect(player.position).toEqual({ x: 4, y: 2 });
+    expect(player.position).toEqual({ x: 0, y: 2 });
   });
 
   it("自指父箱：无限离开进 infinity", () => {
@@ -653,7 +653,7 @@ describe("转移链与 Oracle", () => {
 
     expect(oracle).toBeDefined();
     expect(player.mapId).toBe(oracle);
-    expect(player.position).toEqual({ x: 2, y: 4 });
+    expect(player.position).toEqual({ x: 2, y: 0 });
   });
 
   it("箱子被推进静止容器后，推手跟进", () => {

@@ -821,15 +821,15 @@ describe("克隆退化与切割", () => {
 });
 
 describe("Oracle spawn", () => {
-  it("infinity 相邻、epsilon 远端边中心", () => {
+  it("infinity 相邻、epsilon 反侧边中心", () => {
     expect(oracleSpawn("infinity", Direction.North)).toEqual({ x: 2, y: 1 });
     expect(oracleSpawn("infinity", Direction.South)).toEqual({ x: 2, y: 3 });
     expect(oracleSpawn("infinity", Direction.West)).toEqual({ x: 1, y: 2 });
     expect(oracleSpawn("infinity", Direction.East)).toEqual({ x: 3, y: 2 });
-    expect(oracleSpawn("epsilon", Direction.North)).toEqual({ x: 2, y: 0 });
-    expect(oracleSpawn("epsilon", Direction.South)).toEqual({ x: 2, y: 4 });
-    expect(oracleSpawn("epsilon", Direction.West)).toEqual({ x: 0, y: 2 });
-    expect(oracleSpawn("epsilon", Direction.East)).toEqual({ x: 4, y: 2 });
+    expect(oracleSpawn("epsilon", Direction.North)).toEqual({ x: 2, y: 4 });
+    expect(oracleSpawn("epsilon", Direction.South)).toEqual({ x: 2, y: 0 });
+    expect(oracleSpawn("epsilon", Direction.West)).toEqual({ x: 4, y: 2 });
+    expect(oracleSpawn("epsilon", Direction.East)).toEqual({ x: 0, y: 2 });
   });
 
   interface EpsilonCase {
@@ -850,7 +850,7 @@ describe("Oracle spawn", () => {
       player: { x: 2, y: 2 },
       clone: { x: 3, y: 2 },
       box: { x: 0, y: 2 },
-      spawn: { x: 4, y: 2 },
+      spawn: { x: 0, y: 2 },
     },
     {
       name: "西",
@@ -859,7 +859,7 @@ describe("Oracle spawn", () => {
       player: { x: 2, y: 2 },
       clone: { x: 1, y: 2 },
       box: { x: 4, y: 2 },
-      spawn: { x: 0, y: 2 },
+      spawn: { x: 4, y: 2 },
     },
     {
       name: "北",
@@ -868,7 +868,7 @@ describe("Oracle spawn", () => {
       player: { x: 2, y: 3 },
       clone: { x: 2, y: 2 },
       box: { x: 2, y: 4 },
-      spawn: { x: 2, y: 0 },
+      spawn: { x: 2, y: 4 },
     },
     {
       name: "南",
@@ -877,7 +877,7 @@ describe("Oracle spawn", () => {
       player: { x: 2, y: 1 },
       clone: { x: 2, y: 2 },
       box: { x: 2, y: 0 },
-      spawn: { x: 2, y: 4 },
+      spawn: { x: 2, y: 0 },
     },
   ];
 
@@ -1021,7 +1021,7 @@ describe("混合链", () => {
     expect(next.entities.get("A")?.mapId).toBe(
       next.rules.oracleOf("m", "epsilon"),
     );
-    expect(positionOf(next, "A")).toEqual({ x: 0, y: 2 });
+    expect(positionOf(next, "A")).toEqual({ x: 4, y: 2 });
   });
 });
 
@@ -1053,7 +1053,7 @@ describe("Oracle spawn 占格", () => {
     expect(positionOf(second, "B")).toEqual({ x: 0, y: 2 });
   });
 
-  it("epsilon 远端边 spawn 有箱子：推格越界，转移失败", () => {
+  it("epsilon 反侧边 spawn 有箱子：向内侧推走", () => {
     const state = load(
       [{ id: "m", tiles: [".....", ".....", "....W", ".....", "....."] }],
       [
@@ -1079,12 +1079,12 @@ describe("Oracle spawn 占格", () => {
 
     const first = step(state, Direction.East);
     expect(first.entities.get("B")?.mapId).toBe(oracleId);
-    expect(positionOf(first, "B")).toEqual({ x: 4, y: 2 });
+    expect(positionOf(first, "B")).toEqual({ x: 0, y: 2 });
 
     const second = step(first, Direction.East);
-    expect(second.entities.get("A")?.mapId).toBe("m");
-    expect(positionOf(second, "A")).toEqual({ x: 2, y: 2 });
-    expect(positionOf(second, "B")).toEqual({ x: 4, y: 2 });
+    expect(second.entities.get("A")?.mapId).toBe(oracleId);
+    expect(positionOf(second, "A")).toEqual({ x: 0, y: 2 });
+    expect(positionOf(second, "B")).toEqual({ x: 1, y: 2 });
   });
 });
 

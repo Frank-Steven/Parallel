@@ -614,8 +614,10 @@ namespace parallel {
         constexpr int size = 5;
         constexpr int center = (size - 1) / 2;
         const int distance = epsilon ? center : 1;
+        const Direction spawnDirection =
+            epsilon ? opposite(direction) : direction;
         Cell cell;
-        switch (direction) {
+        switch (spawnDirection) {
         case Direction::North:
             cell.x = center;
             cell.y = static_cast<int16_t>(center - distance);

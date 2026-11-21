@@ -61,8 +61,8 @@ TEST(render_3_6机关字形) {
 
 TEST(render_多parabox多地图) {
     const std::string text = renderInitial("solver/tests/levels/parabox-infinity.json");
-    EXPECT_TRUE(has(text, "[map m 5×5 parent:q]"));
-    EXPECT_TRUE(has(text, "[map t 5×5 parent:p]"));
+    EXPECT_TRUE(has(text, "[map m 5×5 parent:q [2]]"));
+    EXPECT_TRUE(has(text, "[map t 5×5 parent:p [1]]"));
     EXPECT_TRUE(has(text, ".1..."));
     EXPECT_TRUE(has(text, "A2..."));
     EXPECT_TRUE(has(text, "1 parabox p @ m(1,2) -> t"));
@@ -217,6 +217,64 @@ TEST(render_宽格clone) {
     EXPECT_TRUE(has(text, "|[1]|"));
 }
 
+TEST(render_宽格传送带直行) {
+    const RuleSet rules = parseRules(R"({
+        "maps": [{"id": "m", "tiles": ["WWWWW", "WW.WW", "WWWWW"]}],
+        "objects": [
+            {"type": "conveyor", "id": "C1", "position": {"x": 2, "y": 1},
+             "entrance": "north", "exit": "south"}
+        ],
+        "conditions": []
+    })");
+    RenderOptions options;
+    options.cellWidth = 5;
+    options.cellHeight = 3;
+    const std::string text =
+        renderWorld(rules, World::initial(rules), options);
+    EXPECT_TRUE(has(text, "+-v-+"));
+    EXPECT_TRUE(has(text, "| v |"));
+}
+
+TEST(render_宽格传送带转弯) {
+    const RuleSet rules = parseRules(R"({
+        "maps": [{"id": "m", "tiles": ["WWWWW", "WW.WW", "WWWWW"]}],
+        "objects": [
+            {"type": "conveyor", "id": "C1", "position": {"x": 2, "y": 1},
+             "entrance": "north", "exit": "west"}
+        ],
+        "conditions": []
+    })");
+    RenderOptions options;
+    options.cellWidth = 5;
+    options.cellHeight = 3;
+    const std::string text =
+        renderWorld(rules, World::initial(rules), options);
+    EXPECT_TRUE(has(text, "+-v-+"));
+    EXPECT_TRUE(has(text, "< / |"));
+    EXPECT_TRUE(has(text, "+---+"));
+}
+
+TEST(render_传送带实例显隐) {
+    const RuleSet rules = parseRules(R"({
+        "maps": [{"id": "m", "tiles": ["WWWWW", "WW.WW", "WWWWW"]}],
+        "objects": [
+            {"type": "conveyor", "id": "C1", "position": {"x": 2, "y": 1},
+             "entrance": "west", "exit": "east"}
+        ],
+        "conditions": []
+    })");
+    RenderOptions options;
+    options.cellWidth = 5;
+    options.cellHeight = 3;
+    const std::string shown =
+        renderWorld(rules, World::initial(rules), options);
+    EXPECT_TRUE(has(shown, "传送带 C1 @ m(2,1)（入口 west → 出口 east）"));
+    options.conveyorDetails = false;
+    const std::string hidden =
+        renderWorld(rules, World::initial(rules), options);
+    EXPECT_TRUE(!has(hidden, "传送带 C1"));
+}
+
 TEST(render_宽格传送门) {
     const RuleSet rules = RuleSet::fromLevel(
         loadLevelFile(repoPath("levels/4-5.json")));
@@ -321,7 +379,7 @@ TEST(render_切图标注) {
     TurnScratch scratch;
     runTurn(rules, world, Direction::North, scratch);
     const std::string text = renderWorld(rules, world, RenderOptions{});
-    EXPECT_TRUE(has(text, "[map t 5×5 parent:p (cut)]"));
+    EXPECT_TRUE(has(text, "[map t 5×5 parent:p [1] (cut)]"));
     EXPECT_FALSE(has(text, "parabox p"));
 }
 
@@ -330,7 +388,7 @@ TEST(render_跳过空神谕地图) {
         renderInitial("solver/tests/levels/parabox-enter.json");
     EXPECT_FALSE(has(text, "[oracle"));
     EXPECT_TRUE(has(text, "[map m 7×7]"));
-    EXPECT_TRUE(has(text, "[map t 5×5 parent:p]"));
+    EXPECT_TRUE(has(text, "[map t 5×5 parent:p [1]]"));
 }
 
 TEST(render_颜色开关) {

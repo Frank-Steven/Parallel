@@ -162,6 +162,77 @@ namespace parallel {
                 art.rowColors = {color, color, color};
                 return art;
             }
+            if (def.isConveyor) {
+                std::string top = "+---+";
+                std::string middle = "|   |";
+                std::string bottom = "+---+";
+                const auto setEntrance = [&](Direction side) {
+                    switch (side) {
+                    case Direction::North:
+                        top[2] = 'v';
+                        break;
+                    case Direction::South:
+                        bottom[2] = '^';
+                        break;
+                    case Direction::West:
+                        middle[0] = '>';
+                        break;
+                    case Direction::East:
+                        middle[4] = '<';
+                        break;
+                    }
+                };
+                const auto setExit = [&](Direction side) {
+                    switch (side) {
+                    case Direction::North:
+                        top[2] = '^';
+                        break;
+                    case Direction::South:
+                        bottom[2] = 'v';
+                        break;
+                    case Direction::West:
+                        middle[0] = '<';
+                        break;
+                    case Direction::East:
+                        middle[4] = '>';
+                        break;
+                    }
+                };
+                setEntrance(def.entrance);
+                setExit(def.exit);
+
+                char center = '?';
+                if (def.exit == opposite(def.entrance)) {
+                    switch (def.exit) {
+                    case Direction::North:
+                        center = '^';
+                        break;
+                    case Direction::South:
+                        center = 'v';
+                        break;
+                    case Direction::West:
+                        center = '<';
+                        break;
+                    case Direction::East:
+                        center = '>';
+                        break;
+                    }
+                } else {
+                    const bool slash =
+                        (def.entrance == Direction::North &&
+                         def.exit == Direction::West) ||
+                        (def.entrance == Direction::South &&
+                         def.exit == Direction::East) ||
+                        (def.entrance == Direction::West &&
+                         def.exit == Direction::North) ||
+                        (def.entrance == Direction::East &&
+                         def.exit == Direction::South);
+                    center = slash ? '/' : '\\';
+                }
+                middle[2] = center;
+                solidBlock(top, middle, bottom);
+                return art;
+            }
             solidBlock("+---+", "| " + std::string(1, glyph) + " |", "+---+");
             return art;
         }
@@ -385,7 +456,8 @@ namespace parallel {
         }
 
         std::string mapHeader(const RuleSet &rules, const World &world,
-                              int mapIndex) {
+                              int mapIndex,
+                              const std::vector<char> &dynamicGlyphs) {
             const MapInfo &map = rules.maps[static_cast<size_t>(mapIndex)];
             std::string header;
             if (map.oracle) {
@@ -403,6 +475,11 @@ namespace parallel {
             if (parent >= 0) {
                 header += " parent:" +
                           rules.entities[static_cast<size_t>(parent)].id;
+                if (parent < static_cast<int>(dynamicGlyphs.size())) {
+                    header += " [";
+                    header += dynamicGlyphs[static_cast<size_t>(parent)];
+                    header += "]";
+                }
             }
             if (((world.cut >> mapIndex) & 1) != 0)
                 header += " (cut)";
@@ -487,6 +564,12 @@ namespace parallel {
                                                          : "（未激活）";
             } else if (def.isLamp) {
                 line += ((lamps >> slot) & 1) != 0 ? "（亮）" : "（灭）";
+            } else if (def.isConveyor) {
+                line += "（入口 ";
+                line += std::string(directionName(def.entrance));
+                line += " → 出口 ";
+                line += std::string(directionName(def.exit));
+                line += "）";
             } else if (def.isKey) {
                 if (((world.latchedKeys >> slot) & 1) != 0)
                     line += "（已锁存）";
@@ -699,7 +782,7 @@ namespace parallel {
                 if (!firstMap)
                     out += '\n';
                 firstMap = false;
-                out += mapHeader(rules, world, mapIndex);
+                out += mapHeader(rules, world, mapIndex, dynamicGlyphs);
                 out += '\n';
 
                 const size_t cellCount =
@@ -877,6 +960,10 @@ namespace parallel {
                    "D/d 门  _/= 压力板  s/S 开关  h/H 钥匙孔  l/L 灯\n";
             for (int slot = 0; slot < rules.entityCount; ++slot) {
                 if (!world.visible(rules, slot))
+                    continue;
+                const EntityDef &def =
+                    rules.entities[static_cast<size_t>(slot)];
+                if (def.isConveyor && !options.conveyorDetails)
                     continue;
                 if (options.mapFilter >= 0 &&
                     world.cell[slot].map != options.mapFilter) {
