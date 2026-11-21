@@ -208,9 +208,11 @@ export class LevelPage extends Page {
         id: flag.id,
         position: flag.position,
         mapId: flag.mapId,
-        colors: this.level.conditions
-          .filter((c) => c.type === "match" && c.flag === flag.id)
-          .map((c) => boxColors.get(c.player) ?? stage.charColor(c.player)),
+        colors: this.level.conditions.flatMap((c) =>
+          c.type === "match" && c.flag === flag.id
+            ? [boxColors.get(c.player) ?? stage.charColor(c.player)]
+            : [],
+        ),
       })),
     );
     // 钥匙/钥匙孔：形状即配对标识，按钥匙声明顺序分配形状与配色（docs/vision.md）
@@ -512,6 +514,8 @@ export class LevelPage extends Page {
     this.condEls = [];
     const hex = (color: number) => `#${color.toString(16).padStart(6, "0")}`;
     for (const condition of this.level.conditions) {
+      // 新条件类型的 HUD 展示尚未实现，先只渲染 match
+      if (condition.type !== "match") continue;
       const color = boxColors.get(condition.player) ?? stage.charColor(condition.player);
       const group = document.createElement("span");
       group.className = "cond";
