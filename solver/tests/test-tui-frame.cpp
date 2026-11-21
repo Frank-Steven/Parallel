@@ -184,7 +184,7 @@ TEST(tui_条件进度与详情文本) {
     EXPECT_TRUE(has(first, "A -> fa"));
 
     const std::vector<std::string> details =
-        detailLines(rules, world, true, false);
+        detailLines(rules, world, true, false, false);
     std::string joined;
     for (const std::string &line : details)
         joined += line + "\n";
@@ -204,4 +204,28 @@ TEST(tui_顶栏显示地图与通关) {
     expectFrameShape(frame, 100, 30);
     EXPECT_TRUE(has(frame.lines[0], "map: m"));
     EXPECT_TRUE(has(frame.lines[0], "[solved]"));
+}
+
+TEST(tui_折行保留颜色) {
+    const std::vector<std::string> lines =
+        wrapText("\x1b[31mhello world\x1b[0m", 5);
+    EXPECT_EQ(lines.size(), size_t{2});
+    EXPECT_TRUE(has(lines[0], "\x1b[31mhello"));
+    EXPECT_TRUE(has(lines[1], "\x1b[31mworld"));
+    EXPECT_EQ(displayWidth(lines[0]), 5);
+    EXPECT_EQ(displayWidth(lines[1]), 5);
+    EXPECT_TRUE(has(lines[0], "\x1b[0m"));
+    EXPECT_TRUE(has(lines[1], "\x1b[0m"));
+}
+
+TEST(tui_详情保留颜色) {
+    const RuleSet rules = loadRepoRules("levels/5-5.json");
+    const World world = World::initial(rules);
+    const std::vector<std::string> lines =
+        detailLines(rules, world, true, false, true);
+    std::string joined;
+    for (const std::string &line : lines)
+        joined += line + "\n";
+    EXPECT_TRUE(joined.find("\x1b[") != std::string::npos);
+    EXPECT_TRUE(has(joined, "player A"));
 }

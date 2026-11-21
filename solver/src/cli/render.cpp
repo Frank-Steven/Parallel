@@ -328,6 +328,16 @@ namespace parallel {
                 if (def.isClone)
                     link(slot, def.parentSlot);
             }
+            // 没有克隆的 parabox 也要有颜色，地图标题的 parent 才能着色一致
+            for (int slot = 0; slot < rules.entityCount; ++slot) {
+                const EntityDef &def =
+                    rules.entities[static_cast<size_t>(slot)];
+                if (def.isParabox &&
+                    groups[static_cast<size_t>(slot)] < 0) {
+                    groups[static_cast<size_t>(slot)] = nextGroup;
+                    ++nextGroup;
+                }
+            }
 
             constexpr size_t paletteSize = kPaletteSize;
             for (int slot = 0; slot < rules.entityCount; ++slot) {

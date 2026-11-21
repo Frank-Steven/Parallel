@@ -19,6 +19,7 @@ namespace parallel::tui {
         ArrowLeft,
         ArrowRight,
         CtrlC,
+        CtrlR,
         Unknown,
     };
 

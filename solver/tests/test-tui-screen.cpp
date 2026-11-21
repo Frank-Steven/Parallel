@@ -59,5 +59,7 @@ TEST(tui_进入与退出序列) {
     EXPECT_TRUE(has(leave, "\x1b[?1049l"));
     EXPECT_TRUE(has(leave, "\x1b[?7h"));
     EXPECT_TRUE(has(leave, "\x1b[?25h"));
+    EXPECT_TRUE(has(leave, "\x1b[1G"));
+    EXPECT_TRUE(leave.rfind("\x1b[1G", 0) == 0);
     EXPECT_FALSE(has(leave, "\x1b[3J"));
 }

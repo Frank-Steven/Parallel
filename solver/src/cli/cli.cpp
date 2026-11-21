@@ -316,7 +316,7 @@ namespace parallel {
                     tr(ascii, "缺少关卡文件或目录",
                        "no level files or directories given"));
             }
-            if (options.play) {
+            if (options.play && !options.tui) {
                 if (options.json || options.bench)
                     throw std::runtime_error(
                         tr(ascii, "--play 不能与 --json/--bench 组合",
@@ -339,10 +339,6 @@ namespace parallel {
                 }
             }
             if (options.tui) {
-                if (options.play)
-                    throw std::runtime_error(
-                        tr(ascii, "--tui 不能与 --play 组合",
-                           "--tui cannot be combined with --play"));
                 if (options.json || options.bench)
                     throw std::runtime_error(
                         tr(ascii, "--tui 不能与 --json/--bench 组合",

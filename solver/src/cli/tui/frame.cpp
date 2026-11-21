@@ -218,9 +218,9 @@ namespace parallel::tui {
 
     std::vector<std::string> detailLines(const RuleSet &rules,
                                          const World &world, bool ascii,
-                                         bool looped) {
+                                         bool looped, bool color) {
         RenderOptions options;
-        options.color = false;
+        options.color = color;
         options.ascii = ascii;
         options.showMap = false;
         options.legend = true;
@@ -399,7 +399,8 @@ namespace parallel::tui {
                                               const ViewState &state,
                                               int width) {
             const std::vector<std::string> details =
-                detailLines(rules, world, state.ascii, state.looped);
+                detailLines(rules, world, state.ascii, state.looped,
+                            state.color);
             std::vector<std::string> lines;
             lines.push_back(tr(state.ascii, "详情", "details"));
             for (const std::string &raw : details) {
@@ -557,47 +558,132 @@ namespace parallel::tui {
             lines.emplace_back(text);
             return lines;
         }
-        std::string current;
-        int used = 0;
-        size_t lastSpace = std::string::npos;
-        size_t position = 0;
-        const auto breakLine = [&]() {
-            if (lastSpace != std::string::npos && lastSpace > 0) {
-                const std::string remainder = current.substr(lastSpace + 1);
-                current.resize(lastSpace);
-                lines.push_back(current);
-                current = remainder;
-                used = displayWidth(current);
-                lastSpace = current.rfind(' ');
-            } else {
-                lines.push_back(current);
-                current.clear();
-                used = 0;
-                lastSpace = std::string::npos;
-            }
+
+        struct Token {
+            std::string bytes;
+            int width = 0;
+            bool ansi = false;
+            bool space = false;
         };
+        std::vector<Token> tokens;
+        size_t position = 0;
         while (position < text.size()) {
             if (text[position] == '\x1b') {
                 const size_t end = ansiEnd(text, position);
-                current.append(text.substr(position, end - position));
+                Token token;
+                token.bytes.assign(text.substr(position, end - position));
+                token.ansi = true;
+                tokens.push_back(std::move(token));
                 position = end;
                 continue;
             }
             const Codepoint cp = decodeUtf8(text, position);
-            const int widthOf = codepointWidth(cp.value);
-            if (used + widthOf > width && used > 0)
-                breakLine();
-            if (cp.value == ' ')
-                lastSpace = current.size();
-            current.append(text.substr(position, cp.length));
-            used += widthOf;
+            Token token;
+            token.bytes.assign(text.substr(position, cp.length));
+            token.width = codepointWidth(cp.value);
+            token.space = cp.value == ' ';
+            tokens.push_back(std::move(token));
             position += cp.length;
         }
-        lines.push_back(current);
-        for (std::string &line : lines) {
-            while (!line.empty() && line.back() == ' ')
-                line.pop_back();
+
+        // 每个 token 之前生效的 SGR 状态；折行时用它续色
+        std::vector<std::string> styleBefore(tokens.size());
+        std::string active;
+        for (size_t i = 0; i < tokens.size(); ++i) {
+            styleBefore[i] = active;
+            const Token &token = tokens[i];
+            if (!token.ansi || token.bytes.size() < 3 ||
+                token.bytes[1] != '[' || token.bytes.back() != 'm') {
+                continue;
+            }
+            const std::string_view params(
+                token.bytes.data() + 2, token.bytes.size() - 3);
+            bool hasZero = params.empty();
+            bool hasNonZero = false;
+            size_t start = 0;
+            while (start <= params.size()) {
+                const size_t end = params.find(';', start);
+                const std::string_view part =
+                    params.substr(start, end == std::string_view::npos
+                                             ? std::string_view::npos
+                                             : end - start);
+                if (!part.empty()) {
+                    int value = 0;
+                    bool numeric = true;
+                    for (char c : part) {
+                        if (c < '0' || c > '9') {
+                            numeric = false;
+                            break;
+                        }
+                        value = value * 10 + (c - '0');
+                    }
+                    if (numeric && value == 0)
+                        hasZero = true;
+                    else
+                        hasNonZero = true;
+                }
+                if (end == std::string_view::npos)
+                    break;
+                start = end + 1;
+            }
+            if (hasZero)
+                active.clear();
+            if (hasZero && !hasNonZero)
+                continue;
+            active += token.bytes;
         }
+
+        const size_t count = tokens.size();
+        size_t lineStart = 0;
+        size_t cursor = 0;
+        size_t lastSpace = std::string::npos;
+        int used = 0;
+        const auto emit = [&](size_t start, size_t end) {
+            std::string content;
+            bool sawAnsi = !styleBefore[start].empty();
+            for (size_t i = start; i < end; ++i) {
+                content += tokens[i].bytes;
+                if (tokens[i].ansi)
+                    sawAnsi = true;
+            }
+            while (!content.empty() && content.back() == ' ')
+                content.pop_back();
+            std::string line = styleBefore[start];
+            line += content;
+            if (sawAnsi)
+                line += "\x1b[0m";
+            lines.push_back(std::move(line));
+        };
+
+        while (cursor < count) {
+            if (used == 0) {
+                while (cursor < count && tokens[cursor].space)
+                    ++cursor;
+                lineStart = cursor;
+                if (cursor >= count)
+                    break;
+            }
+            const Token &token = tokens[cursor];
+            if (used + token.width > width && used > 0) {
+                const bool atSpace =
+                    lastSpace != std::string::npos && lastSpace > lineStart;
+                const size_t breakPos = atSpace ? lastSpace : cursor;
+                emit(lineStart, breakPos);
+                lineStart = atSpace ? breakPos + 1 : breakPos;
+                cursor = lineStart;
+                used = 0;
+                lastSpace = std::string::npos;
+                continue;
+            }
+            if (token.space && used > 0)
+                lastSpace = cursor;
+            used += token.width;
+            ++cursor;
+        }
+        if (lineStart < count)
+            emit(lineStart, count);
+        if (lines.empty())
+            lines.emplace_back();
         return lines;
     }
 

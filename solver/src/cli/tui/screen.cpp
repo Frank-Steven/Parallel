@@ -27,10 +27,11 @@ namespace parallel::tui {
             "\x1b[H\x1b[2J";
 
         constexpr std::string_view kLeaveSequence =
-            "\x1b[0m"      // 清掉遗留颜色
-            "\x1b[?25h"    // 恢复光标
-            "\x1b[?7h"     // 恢复自动换行
-            "\x1b[?1049l"; // 回到正常屏
+            "\x1b[1G"     // 先回到行首，兼容不恢复光标位置的终端
+            "\x1b[0m"     // 清掉遗留颜色
+            "\x1b[?1049l" // 回到正常屏
+            "\x1b[?25h"   // 恢复光标
+            "\x1b[?7h";   // 在正常屏上恢复自动换行
 
 #ifndef _WIN32
         /** 末尾是否是可能还没收完的转义序列 */

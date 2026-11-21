@@ -29,7 +29,7 @@ namespace parallel::tui {
     /** 详情栏/浮层正文：实例、关联与逐条条件（不含标题） */
     std::vector<std::string> detailLines(const RuleSet &rules,
                                          const World &world, bool ascii,
-                                         bool looped);
+                                         bool looped, bool color);
 
     /** 一帧要显示的界面状态；由 app 填充，frame 只负责排版 */
     struct ViewState {

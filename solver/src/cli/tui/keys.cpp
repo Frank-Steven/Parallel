@@ -79,6 +79,8 @@ namespace parallel::tui {
                 events.push_back(KeyEvent{KeyKind::Backspace, 0});
             } else if (byte == 0x03) {
                 events.push_back(KeyEvent{KeyKind::CtrlC, 0});
+            } else if (byte == 0x12) {
+                events.push_back(KeyEvent{KeyKind::CtrlR, 0});
             } else if (byte >= 0x20 && byte <= 0x7e) {
                 events.push_back(KeyEvent{KeyKind::Char,
                                           static_cast<char>(byte)});

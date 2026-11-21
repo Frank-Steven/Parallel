@@ -21,12 +21,13 @@ TEST(tui_按键解码可打印字符) {
 }
 
 TEST(tui_按键解码控制键) {
-    const std::vector<KeyEvent> events = decodeKeys("\t\r\x7f\x03");
-    EXPECT_EQ(events.size(), size_t{4});
+    const std::vector<KeyEvent> events = decodeKeys("\t\r\x7f\x03\x12");
+    EXPECT_EQ(events.size(), size_t{5});
     EXPECT_TRUE(events[0].kind == KeyKind::Tab);
     EXPECT_TRUE(events[1].kind == KeyKind::Enter);
     EXPECT_TRUE(events[2].kind == KeyKind::Backspace);
     EXPECT_TRUE(events[3].kind == KeyKind::CtrlC);
+    EXPECT_TRUE(events[4].kind == KeyKind::CtrlR);
 }
 
 TEST(tui_按键解码方向键与ShiftTab) {

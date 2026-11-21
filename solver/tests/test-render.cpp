@@ -810,3 +810,9 @@ TEST(render_ascii宽格与传送带详情) {
     EXPECT_TRUE(has(conveyors, "(in: west -> out: east)"));
     EXPECT_TRUE(pureAscii(conveyors));
 }
+
+TEST(render_parent标题着色) {
+    const std::string text = renderInitial("levels/5-1.json", true);
+    EXPECT_TRUE(has(text, "parent:\x1b["));
+    EXPECT_TRUE(has(text, "parent:"));
+}
