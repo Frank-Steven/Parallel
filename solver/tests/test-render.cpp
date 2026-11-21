@@ -113,8 +113,133 @@ TEST(render_关联信息) {
 
 TEST(render_传送门关联) {
     const std::string text = renderInitial("levels/4-5.json");
-    EXPECT_TRUE(has(text, "传送门 p1: 1(5,2) west <-> 1(5,4) east"));
-    EXPECT_TRUE(has(text, "传送门 p2: 1(5,4) west <-> 1(5,2) east"));
+    EXPECT_TRUE(has(text, "传送门 p1 (1): 1(5,2) west <-> 1(5,4) east"));
+    EXPECT_TRUE(has(text, "传送门 p2 (2): 1(5,4) west <-> 1(5,2) east"));
+}
+
+TEST(render_宽格基础) {
+    const RuleSet rules = RuleSet::fromLevel(
+        loadLevelFile(repoPath("levels/1-1.json")));
+    RenderOptions options;
+    options.cellWidth = 5;
+    options.cellHeight = 3;
+    const std::string text =
+        renderWorld(rules, World::initial(rules), options);
+    EXPECT_TRUE(has(text, "+-^-+"));
+    EXPECT_TRUE(has(text, "|[A]|"));
+    EXPECT_TRUE(has(text, "+---+"));
+    EXPECT_TRUE(has(text, ".   ."));
+}
+
+TEST(render_宽格箱子钥匙) {
+    const RuleSet rules = RuleSet::fromLevel(
+        loadLevelFile(repoPath("levels/4-4.json")));
+    RenderOptions options;
+    options.cellWidth = 5;
+    options.cellHeight = 3;
+    const std::string text =
+        renderWorld(rules, World::initial(rules), options);
+    EXPECT_TRUE(has(text, "|///|"));
+    EXPECT_TRUE(has(text, "+   +"));
+    EXPECT_TRUE(has(text, "  k  "));
+}
+
+TEST(render_宽格压力板) {
+    const RuleSet rules = parseRules(R"({
+        "maps": [{"id": "m", "tiles": ["WWWWW", "W...W", "WWWWW"]}],
+        "objects": [
+            {"type": "player", "id": "A", "position": {"x": 2, "y": 1}},
+            {"type": "plate", "id": "p", "position": {"x": 2, "y": 1}}
+        ],
+        "conditions": []
+    })");
+    RenderOptions options;
+    options.cellWidth = 5;
+    options.cellHeight = 3;
+    const std::string text =
+        renderWorld(rules, World::initial(rules), options);
+    EXPECT_TRUE(has(text, "|[A]|"));
+    EXPECT_TRUE(has(text, "+===+"));
+}
+
+TEST(render_宽格镜像) {
+    const RuleSet rules = RuleSet::fromLevel(
+        loadLevelFile(repoPath("levels/1-3.json")));
+    RenderOptions options;
+    options.cellWidth = 5;
+    options.cellHeight = 3;
+    const std::string text =
+        renderWorld(rules, World::initial(rules), options);
+    EXPECT_TRUE(has(text, "+-^m+"));
+    EXPECT_TRUE(has(text, "镜像"));
+}
+
+TEST(render_宽格clone) {
+    const RuleSet rules = RuleSet::fromLevel(
+        loadLevelFile(repoPath("solver/tests/levels/parabox-clone.json")));
+    RenderOptions options;
+    options.cellWidth = 5;
+    options.cellHeight = 3;
+    const std::string text =
+        renderWorld(rules, World::initial(rules), options);
+    EXPECT_TRUE(has(text, "+c^-+"));
+    EXPECT_TRUE(has(text, "|[1]|"));
+}
+
+TEST(render_宽格传送门) {
+    const RuleSet rules = RuleSet::fromLevel(
+        loadLevelFile(repoPath("levels/4-5.json")));
+    RenderOptions options;
+    options.cellWidth = 5;
+    options.cellHeight = 3;
+    const std::string text =
+        renderWorld(rules, World::initial(rules), options);
+    EXPECT_TRUE(has(text, "|###|"));
+    EXPECT_TRUE(has(text, "传送门 p1 (1):"));
+    EXPECT_TRUE(has(text, "传送门 p2 (2):"));
+}
+
+TEST(render_窄格传送门墙颜色) {
+    const std::string text = renderInitial("levels/4-5.json", true);
+    EXPECT_TRUE(has(text, "\x1b[97m#"));
+}
+
+TEST(render_宽格开门与压力板) {
+    const RuleSet rules = parseRules(R"({
+        "maps": [{"id": "m", "tiles": ["WWWWWWW", "W.....W", "W.....W", "W.....W", "WWWWWWW"]}],
+        "objects": [
+            {"type": "player", "id": "A", "position": {"x": 1, "y": 1}},
+            {"type": "plate", "id": "p", "position": {"x": 1, "y": 1}},
+            {"type": "door", "id": "d", "position": {"x": 3, "y": 1}, "signals": ["p"]}
+        ],
+        "conditions": []
+    })");
+    RenderOptions options;
+    options.cellWidth = 5;
+    options.cellHeight = 3;
+    const std::string text =
+        renderWorld(rules, World::initial(rules), options);
+    EXPECT_TRUE(has(text, "|[A]|"));
+    EXPECT_TRUE(has(text, "+===+"));
+    EXPECT_TRUE(has(text, "  d  "));
+}
+
+TEST(render_宽格钥匙孔激活) {
+    const RuleSet rules = parseRules(R"({
+        "maps": [{"id": "m", "tiles": ["WWWWW", "W...W", "WWWWW"]}],
+        "objects": [
+            {"type": "player", "id": "A", "position": {"x": 1, "y": 1}},
+            {"type": "key", "id": "k", "position": {"x": 2, "y": 1}},
+            {"type": "keyhole", "id": "h", "position": {"x": 2, "y": 1}, "key": "k"}
+        ],
+        "conditions": []
+    })");
+    RenderOptions options;
+    options.cellWidth = 5;
+    options.cellHeight = 3;
+    const std::string text =
+        renderWorld(rules, World::initial(rules), options);
+    EXPECT_TRUE(has(text, "|[H]|"));
 }
 
 TEST(render_单地图过滤) {

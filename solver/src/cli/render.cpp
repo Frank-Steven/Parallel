@@ -1,6 +1,9 @@
 #include "cli/render.h"
 
+#include <algorithm>
+#include <array>
 #include <cctype>
+#include <map>
 #include <set>
 #include <string>
 #include <string_view>
@@ -22,6 +25,152 @@ namespace parallel {
             "\x1b[95m",
             "\x1b[96m",
         };
+
+        constexpr size_t kPaletteSize =
+            sizeof(kSlotPalette) / sizeof(kSlotPalette[0]);
+        // 传送门颜色允许和 player/key 撞色；多对时循环 palette。
+
+        std::string portalLabel(int index) {
+            if (index >= 1 && index <= 9)
+                return std::string(1, static_cast<char>('0' + index));
+            if (index >= 10 && index <= 35)
+                return std::string(1, static_cast<char>('A' + index - 10));
+            return "?";
+        }
+
+        std::string_view portalColor(int index) {
+            return kSlotPalette[static_cast<size_t>(index - 1) % kPaletteSize];
+        }
+
+        struct CellArt {
+            std::array<std::string, 3> rows;
+            std::array<std::string_view, 3> rowColors;
+            std::array<std::array<std::string_view, 5>, 3> charColors;
+        };
+
+        CellArt floorArt() {
+            CellArt art;
+            art.rows = {".   .", "     ", ".   ."};
+            return art;
+        }
+
+        CellArt wallArt(const std::array<std::string_view, 4> &edges) {
+            CellArt art;
+            art.rows = {"#####", "#####", "#####"};
+            const auto paint = [&](int row, int column, char glyph,
+                                   std::string_view color) {
+                art.rows[static_cast<size_t>(row)][static_cast<size_t>(column)] =
+                    glyph;
+                art.charColors[static_cast<size_t>(row)]
+                              [static_cast<size_t>(column)] = color;
+            };
+            if (!edges[static_cast<size_t>(Direction::North)].empty()) {
+                art.rows[0][0] = '+';
+                art.rows[0][4] = '+';
+                for (int x = 1; x <= 3; ++x)
+                    paint(0, x, '-',
+                          edges[static_cast<size_t>(Direction::North)]);
+            }
+            if (!edges[static_cast<size_t>(Direction::South)].empty()) {
+                art.rows[2][0] = '+';
+                art.rows[2][4] = '+';
+                for (int x = 1; x <= 3; ++x)
+                    paint(2, x, '-',
+                          edges[static_cast<size_t>(Direction::South)]);
+            }
+            if (!edges[static_cast<size_t>(Direction::West)].empty()) {
+                art.rows[0][0] = '+';
+                art.rows[2][0] = '+';
+                paint(1, 0, '|',
+                      edges[static_cast<size_t>(Direction::West)]);
+            }
+            if (!edges[static_cast<size_t>(Direction::East)].empty()) {
+                art.rows[0][4] = '+';
+                art.rows[2][4] = '+';
+                paint(1, 4, '|',
+                      edges[static_cast<size_t>(Direction::East)]);
+            }
+            return art;
+        }
+
+        CellArt entityArt(const RuleSet &rules, const World &world, int slot,
+                          char glyph, std::string_view color) {
+            const EntityDef &def = rules.entities[static_cast<size_t>(slot)];
+            CellArt art;
+            const auto solidBlock = [&](const std::string &top,
+                                        const std::string &middle,
+                                        const std::string &bottom) {
+                art.rows = {top, middle, bottom};
+            };
+
+            if (def.isPlayer || def.isParabox || def.isClone) {
+                std::string top = "+---+";
+                std::string middle =
+                    "|[" + std::string(1, glyph) + "]|";
+                std::string bottom = "+---+";
+                const Direction facing = applyOrientation(
+                    Orientation{world.orient[slot]}, Direction::North);
+                switch (facing) {
+                case Direction::North:
+                    top[2] = '^';
+                    break;
+                case Direction::South:
+                    bottom[2] = 'v';
+                    break;
+                case Direction::East:
+                    middle[4] = '>';
+                    break;
+                case Direction::West:
+                    middle[0] = '<';
+                    break;
+                }
+                if (orientationMirrored(Orientation{world.orient[slot]}))
+                    top[3] = 'm';
+                if (def.isClone)
+                    top[1] = 'c';
+                solidBlock(top, middle, bottom);
+                art.rowColors = {color, color, color};
+                return art;
+            }
+            if (def.isBox) {
+                solidBlock("+---+", "|///|", "+---+");
+                return art;
+            }
+            if (def.isKey) {
+                solidBlock("+   +", "  k  ", "+   +");
+                art.rowColors = {color, color, color};
+                return art;
+            }
+            if (def.isDoor) {
+                if (glyph == 'd') {
+                    solidBlock("+   +", "  d  ", "+   +");
+                } else {
+                    solidBlock("+---+", "| D |", "+---+");
+                }
+                return art;
+            }
+            if (def.isKeyhole) {
+                const std::string middle =
+                    world.keyholeActive(rules, slot) ? "|[H]|" : "| h |";
+                solidBlock("+---+", middle, "+---+");
+                art.rowColors = {color, color, color};
+                return art;
+            }
+            if (def.isFlag) {
+                solidBlock("+---+", "| x |", "+---+");
+                art.rowColors = {color, color, color};
+                return art;
+            }
+            solidBlock("+---+", "| " + std::string(1, glyph) + " |", "+---+");
+            return art;
+        }
+
+        void markPlatePressed(CellArt &art) {
+            for (char &c : art.rows[2]) {
+                if (c == '-')
+                    c = '=';
+            }
+        }
 
         /** 按 player/flag、key/keyhole、parabox/clone 配对分配颜色 */
         std::vector<std::string_view> assignSlotColors(const RuleSet &rules) {
@@ -64,8 +213,7 @@ namespace parallel {
                     link(slot, def.parentSlot);
             }
 
-            constexpr size_t paletteSize =
-                sizeof(kSlotPalette) / sizeof(kSlotPalette[0]);
+            constexpr size_t paletteSize = kPaletteSize;
             for (int slot = 0; slot < rules.entityCount; ++slot) {
                 const int group = groups[static_cast<size_t>(slot)];
                 if (group >= 0) {
@@ -306,11 +454,15 @@ namespace parallel {
             if (def.isPlayer) {
                 line += " 朝";
                 line += facingName(Orientation{world.orient[slot]});
+                if (orientationMirrored(Orientation{world.orient[slot]}))
+                    line += " 镜像";
             } else if (def.isParabox) {
                 if (def.targetMap >= 0) {
                     line += " -> " +
                             rules.maps[static_cast<size_t>(def.targetMap)].id;
                 }
+                if (orientationMirrored(Orientation{world.orient[slot]}))
+                    line += " 镜像";
             } else if (def.isClone) {
                 if (def.parentSlot >= 0) {
                     line += " of " +
@@ -321,6 +473,8 @@ namespace parallel {
                     line += " -> " +
                             rules.maps[static_cast<size_t>(def.targetMap)].id;
                 }
+                if (orientationMirrored(Orientation{world.orient[slot]}))
+                    line += " 镜像";
             } else if (def.isDoor) {
                 line += ((doors >> slot) & 1) != 0 ? "（开）" : "（关）";
             } else if (def.isPlate) {
@@ -352,10 +506,10 @@ namespace parallel {
             return names;
         }
 
-        std::vector<std::string> relationshipLines(const RuleSet &rules,
-                                                   const World &world,
-                                                   uint64_t doors,
-                                                   uint64_t lamps) {
+        std::vector<std::string> relationshipLines(
+            const RuleSet &rules, const World &world, uint64_t doors,
+            uint64_t lamps,
+            const std::map<std::string, int> &portalIndices) {
             std::vector<std::string> lines;
 
             for (int keyholeSlot : rules.keyholeSlots) {
@@ -417,8 +571,13 @@ namespace parallel {
                            std::to_string(x) + "," + std::to_string(y) + ") " +
                            std::string(directionName(direction));
                 };
+                const auto indexIt = portalIndices.find(link.id);
+                const std::string label =
+                    indexIt == portalIndices.end()
+                        ? "?"
+                        : portalLabel(indexIt->second);
                 lines.push_back(
-                    "传送门 " + link.id + ": " +
+                    "传送门 " + link.id + " (" + label + "): " +
                     endText(link.fromMap, link.fromX, link.fromY,
                             link.fromNormal) +
                     " <-> " +
@@ -454,6 +613,64 @@ namespace parallel {
         const std::vector<char> dynamicGlyphs = assignDynamicGlyphs(rules);
         const std::vector<std::string_view> slotColors =
             assignSlotColors(rules);
+
+        std::map<std::string, int> portalIndices;
+        std::vector<std::array<std::string_view, 4>> portalEdges(
+            static_cast<size_t>(rules.totalCells));
+        std::vector<std::vector<int>> portalCellIndices(
+            static_cast<size_t>(rules.totalCells));
+        std::vector<std::string_view> portalCellColors(
+            static_cast<size_t>(rules.totalCells));
+        for (const PortalLink &link : rules.portalLinks) {
+            auto inserted = portalIndices.emplace(
+                link.id, static_cast<int>(portalIndices.size()) + 1);
+            const int index = inserted.first->second;
+            const std::string_view color = portalColor(index);
+            const auto addEndpoint = [&](int map, int x, int y,
+                                         Direction normal) {
+                const int cellId = rules.cellId(
+                    Cell{static_cast<int16_t>(map), static_cast<int16_t>(x),
+                         static_cast<int16_t>(y)});
+                if (cellId < 0)
+                    return;
+                portalEdges[static_cast<size_t>(cellId)]
+                           [static_cast<size_t>(normal)] = color;
+                std::vector<int> &indices =
+                    portalCellIndices[static_cast<size_t>(cellId)];
+                if (std::find(indices.begin(), indices.end(), index) ==
+                    indices.end()) {
+                    indices.push_back(index);
+                }
+            };
+            addEndpoint(link.fromMap, link.fromX, link.fromY,
+                        link.fromNormal);
+            addEndpoint(link.toMap, link.toX, link.toY, link.toNormal);
+        }
+        for (size_t cell = 0; cell < portalCellIndices.size(); ++cell) {
+            const std::vector<int> &indices = portalCellIndices[cell];
+            if (indices.size() == 1) {
+                portalCellColors[cell] = portalColor(indices[0]);
+            } else if (indices.size() > 1) {
+                portalCellColors[cell] = "\x1b[97m";
+            }
+        }
+
+        std::vector<int> plateAtCell(
+            static_cast<size_t>(rules.totalCells), -1);
+        for (int slot : rules.plateSlots) {
+            const int cellId = rules.cellId(
+                rules.entities[static_cast<size_t>(slot)].home);
+            if (cellId >= 0)
+                plateAtCell[static_cast<size_t>(cellId)] = slot;
+        }
+        std::vector<int> keyholeAtCell(
+            static_cast<size_t>(rules.totalCells), -1);
+        for (int slot : rules.keyholeSlots) {
+            const int cellId = rules.cellId(
+                rules.entities[static_cast<size_t>(slot)].home);
+            if (cellId >= 0)
+                keyholeAtCell[static_cast<size_t>(cellId)] = slot;
+        }
 
         std::vector<bool> printed(rules.maps.size(), false);
         for (int map = 0; map < rules.declaredMapCount; ++map)
@@ -516,24 +733,139 @@ namespace parallel {
                 owner[local] = slot;
             }
 
-            for (int y = 0; y < map.height; ++y) {
-                for (int x = 0; x < map.width; ++x) {
-                    const size_t local =
-                        static_cast<size_t>(y) * static_cast<size_t>(map.width) +
-                        static_cast<size_t>(x);
+            // 钥匙在孔里时让钥匙孔盖住钥匙，显示 H/[H]
+            for (size_t local = 0; local < cellCount; ++local) {
+                const int global = map.offset + static_cast<int>(local);
+                const int keyhole =
+                    keyholeAtCell[static_cast<size_t>(global)];
+                if (keyhole < 0 ||
+                    !world.keyholeActive(rules, keyhole)) {
+                    continue;
+                }
+                if (owner[local] >= 0 &&
+                    !rules.entities[static_cast<size_t>(owner[local])]
+                         .isKey) {
+                    continue;
+                }
+                owner[local] = keyhole;
+                cells[local] = glyphForSlot(rules, world, doors, lamps,
+                                            dynamicGlyphs, keyhole);
+            }
+
+            const bool wide =
+                options.cellWidth > 1 || options.cellHeight > 1;
+            if (!wide) {
+                for (int y = 0; y < map.height; ++y) {
+                    for (int x = 0; x < map.width; ++x) {
+                        const size_t local =
+                            static_cast<size_t>(y) *
+                                static_cast<size_t>(map.width) +
+                            static_cast<size_t>(x);
+                        const int slot = owner[local];
+                        const int global =
+                            map.offset + static_cast<int>(local);
+                        std::string_view color =
+                            slot >= 0 ? slotColors[static_cast<size_t>(slot)]
+                                      : std::string_view{};
+                        if (color.empty() && cells[local] == '#' &&
+                            global >= 0 &&
+                            global < static_cast<int>(portalCellColors.size())) {
+                            color =
+                                portalCellColors[static_cast<size_t>(global)];
+                        }
+                        if (options.color && !color.empty()) {
+                            out += color;
+                            out += cells[local];
+                            out += "\x1b[0m";
+                        } else {
+                            out += cells[local];
+                        }
+                    }
+                    out += '\n';
+                }
+            } else {
+                std::vector<CellArt> art(cellCount);
+                for (size_t local = 0; local < cellCount; ++local) {
+                    const int global =
+                        map.offset + static_cast<int>(local);
+                    const char glyph = cells[local];
+                    if (glyph == '#') {
+                        art[local] =
+                            wallArt(portalEdges[static_cast<size_t>(global)]);
+                        continue;
+                    }
+                    if (glyph == '.') {
+                        art[local] = floorArt();
+                        continue;
+                    }
                     const int slot = owner[local];
-                    const std::string_view color =
-                        slot >= 0 ? slotColors[static_cast<size_t>(slot)]
-                                  : std::string_view{};
-                    if (options.color && !color.empty()) {
-                        out += color;
-                        out += cells[local];
-                        out += "\x1b[0m";
-                    } else {
-                        out += cells[local];
+                    if (slot < 0) {
+                        art[local] = floorArt();
+                        continue;
+                    }
+                    const EntityDef &def =
+                        rules.entities[static_cast<size_t>(slot)];
+                    char artGlyph = glyph;
+                    if (def.isClone && def.parentSlot >= 0) {
+                        artGlyph = glyphForSlot(
+                            rules, world, doors, lamps, dynamicGlyphs,
+                            def.parentSlot);
+                    }
+                    art[local] =
+                        entityArt(rules, world, slot, artGlyph,
+                                  slotColors[static_cast<size_t>(slot)]);
+                    if (plateAtCell[static_cast<size_t>(global)] >= 0 &&
+                        movableAt(rules, world, world.cell[slot])) {
+                        markPlatePressed(art[local]);
                     }
                 }
-                out += '\n';
+
+                for (int y = 0; y < map.height; ++y) {
+                    for (int sub = 0; sub < options.cellHeight; ++sub) {
+                        for (int x = 0; x < map.width; ++x) {
+                            const size_t local =
+                                static_cast<size_t>(y) *
+                                    static_cast<size_t>(map.width) +
+                                static_cast<size_t>(x);
+                            const CellArt &cell = art[local];
+                            bool hasCharColor = false;
+                            for (int c = 0; c < options.cellWidth; ++c) {
+                                if (!cell.charColors[static_cast<size_t>(sub)]
+                                                    [static_cast<size_t>(c)]
+                                                        .empty()) {
+                                    hasCharColor = true;
+                                    break;
+                                }
+                            }
+                            if (options.color && hasCharColor) {
+                                for (int c = 0; c < options.cellWidth; ++c) {
+                                    const std::string_view color =
+                                        cell.charColors[static_cast<size_t>(sub)]
+                                                       [static_cast<size_t>(c)];
+                                    const char glyph =
+                                        cell.rows[static_cast<size_t>(sub)]
+                                                 [static_cast<size_t>(c)];
+                                    if (!color.empty()) {
+                                        out += color;
+                                        out += glyph;
+                                        out += "\x1b[0m";
+                                    } else {
+                                        out += glyph;
+                                    }
+                                }
+                            } else if (options.color &&
+                                       !cell.rowColors[static_cast<size_t>(sub)]
+                                            .empty()) {
+                                out += cell.rowColors[static_cast<size_t>(sub)];
+                                out += cell.rows[static_cast<size_t>(sub)];
+                                out += "\x1b[0m";
+                            } else {
+                                out += cell.rows[static_cast<size_t>(sub)];
+                            }
+                        }
+                        out += '\n';
+                    }
+                }
             }
         }
 
@@ -564,7 +896,7 @@ namespace parallel {
                 }
             }
             const std::vector<std::string> relations =
-                relationshipLines(rules, world, doors, lamps);
+                relationshipLines(rules, world, doors, lamps, portalIndices);
             if (!relations.empty()) {
                 out += "关联:\n";
                 for (const std::string &line : relations) {

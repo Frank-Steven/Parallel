@@ -42,6 +42,7 @@ namespace parallel {
             bool dumpFinal = false;
             bool step = false;
             bool hash = false;
+            bool wide = false;
 
             int maxDepth = 40;
             size_t maxStates = 2000000;
@@ -78,6 +79,7 @@ namespace parallel {
                 << "  --dump              打印初始棋盘\n"
                 << "  --dump-final        打印最终棋盘\n"
                 << "  --hash              棋盘附带调试哈希\n"
+                << "  --wide              5×3 宽格，显示方向与传送门面\n"
                 << "  --color <auto|always|never>\n"
                 << "                      ANSI 颜色（默认 auto）\n"
                 << "\n"
@@ -123,6 +125,8 @@ namespace parallel {
                     options.step = true;
                 } else if (arg == "--hash") {
                     options.hash = true;
+                } else if (arg == "--wide") {
+                    options.wide = true;
                 } else if (arg == "--max-depth" && i + 1 < argc) {
                     options.maxDepth = std::stoi(argv[++i]);
                 } else if (arg == "--max-states" && i + 1 < argc) {
@@ -313,6 +317,8 @@ namespace parallel {
             result.legend = legend;
             result.hash = options.hash;
             result.mapFilter = mapFilter;
+            result.cellWidth = options.wide ? 5 : 1;
+            result.cellHeight = options.wide ? 3 : 1;
             return result;
         }
 
