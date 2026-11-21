@@ -1,0 +1,175 @@
+#include "cli/tui/frame.h"
+
+#include "harness.h"
+#include "test-util.h"
+
+#include <string>
+#include <vector>
+
+using namespace parallel;
+using namespace parallel::tui;
+
+namespace {
+
+    bool has(const std::string &text, const std::string &needle) {
+        return text.find(needle) != std::string::npos;
+    }
+
+    bool pureAscii(const std::string &text) {
+        for (unsigned char byte : text) {
+            if (byte >= 0x80)
+                return false;
+        }
+        return true;
+    }
+
+    void expectFrameShape(const Frame &frame, int cols, int rows) {
+        EXPECT_EQ(frame.lines.size(), static_cast<size_t>(rows));
+        for (const std::string &line : frame.lines) {
+            EXPECT_EQ(displayWidth(line), cols);
+            EXPECT_TRUE(line.find('\n') == std::string::npos);
+            EXPECT_TRUE(line.find('\r') == std::string::npos);
+        }
+    }
+
+    ViewState asciiView() {
+        ViewState state;
+        state.ascii = true;
+        state.levelName = "5-5.json";
+        state.steps = 3;
+        state.undoCount = 1;
+        state.hint = "off (h)";
+        state.keyHelp = "Tab map  m details";
+        return state;
+    }
+
+} // namespace
+
+TEST(tui_显示宽度) {
+    EXPECT_EQ(displayWidth(""), 0);
+    EXPECT_EQ(displayWidth("abc"), 3);
+    EXPECT_EQ(displayWidth("中文"), 4);
+    EXPECT_EQ(displayWidth("a中b"), 4);
+    EXPECT_EQ(displayWidth("\x1b[31mabc\x1b[0m"), 3);
+    EXPECT_EQ(displayWidth("\x1b[1;31m中\x1b[0m"), 2);
+}
+
+TEST(tui_行宽截断与补白) {
+    EXPECT_EQ(fitLine("abcdef", 3), std::string("abc"));
+    EXPECT_EQ(fitLine("abc", 5), std::string("abc  "));
+    EXPECT_EQ(fitLine("中文字", 4), std::string("中文"));
+    EXPECT_EQ(fitLine("", 3), std::string("   "));
+
+    const std::string styled =
+        fitLine("\x1b[31mabcdef\x1b[0m", 3);
+    EXPECT_EQ(displayWidth(styled), 3);
+    EXPECT_TRUE(has(styled, "\x1b[31mabc"));
+    EXPECT_TRUE(has(styled, "\x1b[0m"));
+}
+
+TEST(tui_文本折行) {
+    const std::vector<std::string> plain = wrapText("abcdef", 3);
+    EXPECT_EQ(plain.size(), size_t{2});
+    EXPECT_EQ(plain[0], std::string("abc"));
+    EXPECT_EQ(plain[1], std::string("def"));
+
+    const std::vector<std::string> cjk = wrapText("中文字", 4);
+    EXPECT_EQ(cjk.size(), size_t{2});
+    EXPECT_EQ(cjk[0], std::string("中文"));
+    EXPECT_EQ(cjk[1], std::string("字"));
+
+    EXPECT_EQ(wrapText("abc", 5).size(), size_t{1});
+}
+
+TEST(tui_帧在宽终端包含侧栏与全部地图) {
+    const RuleSet rules = loadRepoRules("levels/5-5.json");
+    const World world = World::initial(rules);
+    const ViewState state = asciiView();
+    const Frame frame = composeFrame(rules, world, state, 120, 32);
+    expectFrameShape(frame, 120, 32);
+    EXPECT_TRUE(has(frame.lines[0], "parallel"));
+    EXPECT_TRUE(has(frame.lines[0], "step 3"));
+    EXPECT_TRUE(has(frame.lines[0], "undo 1"));
+    EXPECT_TRUE(has(frame.lines[0], "[compact]"));
+    const std::string text = [&frame] {
+        std::string joined;
+        for (const std::string &line : frame.lines)
+            joined += line + "\n";
+        return joined;
+    }();
+    EXPECT_TRUE(has(text, "[map m 5x5 parent:p [1]]"));
+    EXPECT_TRUE(has(text, "[oracle m:epsilon 5x5]"));
+    EXPECT_TRUE(has(text, "details"));
+    EXPECT_TRUE(pureAscii(text));
+}
+
+TEST(tui_帧在窄终端隐藏侧栏) {
+    const RuleSet rules = loadRepoRules("levels/5-5.json");
+    const World world = World::initial(rules);
+    const ViewState state = asciiView();
+    const Frame frame = composeFrame(rules, world, state, 80, 24);
+    expectFrameShape(frame, 80, 24);
+    std::string text;
+    for (const std::string &line : frame.lines)
+        text += line + "\n";
+    EXPECT_TRUE(has(text, "[map m 5x5 parent:p [1]]"));
+    EXPECT_FALSE(has(text, " | details"));
+    EXPECT_TRUE(pureAscii(text));
+}
+
+TEST(tui_帧宽格模式) {
+    const RuleSet rules = loadRepoRules("levels/5-5.json");
+    const World world = World::initial(rules);
+    ViewState state = asciiView();
+    state.wide = true;
+    const Frame frame = composeFrame(rules, world, state, 120, 40);
+    expectFrameShape(frame, 120, 40);
+    std::string text;
+    for (const std::string &line : frame.lines)
+        text += line + "\n";
+    EXPECT_TRUE(has(frame.lines[0], "[wide]"));
+    EXPECT_TRUE(has(text, "+-^-+"));
+}
+
+TEST(tui_帧过小窗口) {
+    const RuleSet rules = loadRepoRules("levels/5-5.json");
+    const World world = World::initial(rules);
+    const ViewState state = asciiView();
+    const Frame frame = composeFrame(rules, world, state, 40, 10);
+    expectFrameShape(frame, 40, 10);
+    std::string text;
+    for (const std::string &line : frame.lines)
+        text += line + "\n";
+    EXPECT_TRUE(has(text, "terminal too small"));
+    EXPECT_TRUE(pureAscii(text));
+}
+
+TEST(tui_帧详情浮层) {
+    const RuleSet rules = loadRepoRules("levels/5-5.json");
+    const World world = World::initial(rules);
+    ViewState state = asciiView();
+    state.showDetails = true;
+    state.overlayLines = {"hello", "world"};
+    const Frame frame = composeFrame(rules, world, state, 100, 30);
+    expectFrameShape(frame, 100, 30);
+    std::string text;
+    for (const std::string &line : frame.lines)
+        text += line + "\n";
+    EXPECT_TRUE(has(text, "+ details"));
+    EXPECT_TRUE(has(text, "hello"));
+    EXPECT_TRUE(has(text, "world"));
+    EXPECT_TRUE(pureAscii(text));
+}
+
+TEST(tui_命令光标位置) {
+    const RuleSet rules = loadRepoRules("levels/5-5.json");
+    const World world = World::initial(rules);
+    ViewState state = asciiView();
+    state.promptActive = true;
+    state.command = "map wide";
+    const Frame frame = composeFrame(rules, world, state, 100, 30);
+    expectFrameShape(frame, 100, 30);
+    EXPECT_EQ(frame.cursorRow, 30);
+    EXPECT_EQ(frame.cursorCol, 10);
+    EXPECT_TRUE(has(frame.lines.back(), ":map wide"));
+}
