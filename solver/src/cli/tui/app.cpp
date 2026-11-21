@@ -16,6 +16,7 @@
 #include <optional>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace parallel::tui {
@@ -85,6 +86,30 @@ namespace parallel::tui {
                 return 'E';
             }
             return 'N';
+        }
+
+        std::vector<Direction> directionsFromCanonical(std::string_view moves) {
+            std::vector<Direction> result;
+            result.reserve(moves.size());
+            for (char c : moves) {
+                switch (c) {
+                case 'N':
+                    result.push_back(Direction::North);
+                    break;
+                case 'S':
+                    result.push_back(Direction::South);
+                    break;
+                case 'W':
+                    result.push_back(Direction::West);
+                    break;
+                case 'E':
+                    result.push_back(Direction::East);
+                    break;
+                default:
+                    break;
+                }
+            }
+            return result;
         }
 
         std::string keyHelp(bool ascii) {
@@ -157,8 +182,7 @@ namespace parallel::tui {
     } // namespace
 
     int runTui(const RuleSet &rules, const AppOptions &options) {
-        Screen screen;
-        if (!screen.enter()) {
+        if (!Screen::supported()) {
             std::cerr
                 << tr(options.ascii,
                       "TUI 需要交互式终端；请在终端里运行，或使用 --play。",
@@ -170,6 +194,38 @@ namespace parallel::tui {
 
         GameSession session(rules);
         Solver solver(rules);
+        std::vector<Direction> replayMoves;
+        if (options.replay) {
+            SearchOptions search;
+            search.astar = options.astar;
+            search.safeHeuristic = options.astarSafe;
+            search.weight = options.weight;
+            search.maxDepth = options.maxDepth;
+            search.maxStates = options.maxStates;
+            const SearchResult result = solver.solve(search);
+            if (!result.solved) {
+                std::cerr
+                    << (result.limited
+                            ? tr(options.ascii, "搜索上限内未找到解",
+                                 "no solution within limits")
+                            : tr(options.ascii, "无解", "unsolvable"))
+                    << "\n";
+                return 2;
+            }
+            replayMoves = directionsFromCanonical(result.moves);
+        }
+
+        Screen screen;
+        if (!screen.enter()) {
+            std::cerr
+                << tr(options.ascii,
+                      "TUI 需要交互式终端；请在终端里运行，或使用 --play。",
+                      "the TUI needs an interactive terminal; run it in a "
+                      "terminal or use --play.")
+                << "\n";
+            return 1;
+        }
+
         HintService hint(rules, options.maxDepth,
                          std::min<std::size_t>(options.maxStates,
                                                kHintStateBudget));
@@ -194,6 +250,10 @@ namespace parallel::tui {
         bool hintEnabled = false;
         bool animate = true;
         int logScroll = 0;
+        bool replayActive = options.replay && !replayMoves.empty();
+        const bool replayStep = options.step;
+        size_t replayIndex = 0;
+        std::string lastHintHash;
         std::vector<Direction> appliedMoves;
         std::vector<Direction> redoStack;
         std::deque<KeyEvent> deferred;
@@ -221,6 +281,14 @@ namespace parallel::tui {
             view.promptActive = promptActive;
             view.command = command;
             view.message = message;
+            if (replayActive) {
+                view.hintLine =
+                    tr(options.ascii, "回放 ", "replay ") +
+                    std::to_string(replayIndex) + "/" +
+                    std::to_string(replayMoves.size()) +
+                    tr(options.ascii, "：Enter/空格 下一步",
+                       " : Enter/Space next");
+            }
             view.showDetails = overlay == Overlay::Details;
             view.showHelp = overlay == Overlay::Help;
             view.showLog = overlay == Overlay::Log;
@@ -325,9 +393,16 @@ namespace parallel::tui {
 
         const auto updateHint = [&]() -> bool {
             const std::string before = view.hint;
+            const std::string beforeLine = view.hintLine;
+            if (replayActive) {
+                view.hint = tr(options.ascii, "回放", "replay");
+                return view.hint != before ||
+                       view.hintLine != beforeLine;
+            }
             if (!hintEnabled) {
                 view.hint = tr(options.ascii, "关 (I)", "off (I)");
-                return view.hint != before;
+                return view.hint != before ||
+                       view.hintLine != beforeLine;
             }
             const HintService::Snapshot snapshot = hint.snapshot();
             const std::string hash =
@@ -335,30 +410,57 @@ namespace parallel::tui {
             if (snapshot.state == HintService::State::Thinking ||
                 snapshot.hash != hash) {
                 view.hint = tr(options.ascii, "计算中…", "thinking...");
-                return view.hint != before;
+                return view.hint != before ||
+                       view.hintLine != beforeLine;
             }
             if (session.solved()) {
                 view.hint = tr(options.ascii, "已通关", "solved");
-                return view.hint != before;
+                return view.hint != before ||
+                       view.hintLine != beforeLine;
             }
             switch (snapshot.state) {
             case HintService::State::Solved:
                 view.hint = tr(options.ascii, "可解 ", "solvable in ") +
                             std::to_string(snapshot.length) +
                             tr(options.ascii, " 步", " steps");
+                if (snapshot.hash != lastHintHash && !snapshot.moves.empty()) {
+                    const std::string next = encodeMoves(
+                        std::string(1, snapshot.moves.front()),
+                        options.notation, options.ascii);
+                    view.hintLine =
+                        tr(options.ascii, "下一步：", "next: ") + next +
+                        tr(options.ascii, "（剩余 ", " (") +
+                        std::to_string(snapshot.length) +
+                        tr(options.ascii, " 步）", " steps left)");
+                    lastHintHash = snapshot.hash;
+                }
                 break;
             case HintService::State::Unsolvable:
                 view.hint = tr(options.ascii, "无解", "unsolvable");
+                if (snapshot.hash != lastHintHash) {
+                    view.hintLine = tr(options.ascii, "当前状态无解",
+                                       "current state is unsolvable");
+                    lastHintHash = snapshot.hash;
+                }
                 break;
             case HintService::State::Limited:
                 view.hint =
                     tr(options.ascii, "预算内未知", "unknown within budget");
+                if (snapshot.hash != lastHintHash) {
+                    view.hintLine =
+                        tr(options.ascii,
+                           "搜索上限内未找到解（max-depth/max-states）",
+                           "no solution within limits "
+                           "(max-depth/max-states)");
+                    lastHintHash = snapshot.hash;
+                }
                 break;
             default:
                 view.hint = tr(options.ascii, "开 (I)", "on (I)");
                 break;
             }
-            return view.hint != before;
+            return view.hint != before ||
+                   view.hintLine != beforeLine;
         };
 
         const auto applyMove = [&](Direction direction) {
@@ -411,7 +513,27 @@ namespace parallel::tui {
                 if (followed >= 0)
                     focusMap = followed;
             }
-            requestHint();
+            if (!replayActive)
+                requestHint();
+        };
+
+        const auto replayAdvance = [&]() {
+            if (!replayActive)
+                return;
+            if (replayIndex >= replayMoves.size()) {
+                replayActive = false;
+                return;
+            }
+            const Direction direction = replayMoves[replayIndex++];
+            applyMove(direction);
+            if (replayIndex >= replayMoves.size()) {
+                replayActive = false;
+                if (!session.solved()) {
+                    message = tr(options.ascii, "回放结束",
+                                 "replay finished");
+                }
+                requestHint();
+            }
         };
 
         const auto redoOne = [&]() -> bool {
@@ -655,10 +777,17 @@ namespace parallel::tui {
                     return event;
                 }
                 // 提示开启时保持 100ms 轮询，避免 worker 恰好在判定后完成
-                // 而主线程又阻塞在无限等待里
+                // 而主线程又阻塞在无限等待里；自动回放用 350ms 节奏
+                if (replayActive && !replayStep)
+                    return screen.readKey(350);
                 return screen.readKey(hintEnabled ? 100 : -1);
             }();
             if (!key) {
+                if (replayActive && !replayStep) {
+                    replayAdvance();
+                    redraw();
+                    continue;
+                }
                 if (updateHint())
                     redraw();
                 continue;
@@ -666,6 +795,26 @@ namespace parallel::tui {
             if (key->kind == KeyKind::CtrlC) {
                 running = false;
                 break;
+            }
+
+            if (replayActive) {
+                if (key->kind == KeyKind::Enter ||
+                    (key->kind == KeyKind::Char && key->ch == ' ')) {
+                    replayAdvance();
+                } else if (key->kind == KeyKind::Escape) {
+                    replayActive = false;
+                    view.hintLine.clear();
+                    message = tr(options.ascii, "回放已停止",
+                                 "replay stopped");
+                    requestHint();
+                } else if (key->kind == KeyKind::Char &&
+                           (key->ch == 'q' || key->ch == 'Q')) {
+                    running = false;
+                    break;
+                }
+                updateHint();
+                redraw();
+                continue;
             }
 
             if (promptActive) {
@@ -830,6 +979,8 @@ namespace parallel::tui {
 
         hint.stop();
         screen.leave();
+        std::cout << "\r\n";
+        std::cout.flush();
         std::cout << tr(options.ascii, "离开 TUI：", "left TUI: ")
                   << session.steps() << tr(options.ascii, " 步", " steps");
         if (session.undoCount() > 0) {
@@ -838,6 +989,7 @@ namespace parallel::tui {
                       << tr(options.ascii, " 次", " times");
         }
         std::cout << "\n";
+        std::cout.flush();
         return 0;
     }
 

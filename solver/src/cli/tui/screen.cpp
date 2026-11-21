@@ -27,6 +27,7 @@ namespace parallel::tui {
             "\x1b[H\x1b[2J";
 
         constexpr std::string_view kLeaveSequence =
+            "\x1b[0m"      // 清掉遗留颜色
             "\x1b[?25h"    // 恢复光标
             "\x1b[?7h"     // 恢复自动换行
             "\x1b[?1049l"; // 回到正常屏

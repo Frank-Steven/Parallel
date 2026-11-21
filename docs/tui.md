@@ -6,11 +6,13 @@
 ./solver/build/parallel_solver levels/5-5.json --tui
 ./solver/build/parallel_solver levels/5-5.json --tui --wide --notation vim
 ./solver/build/parallel_solver levels/5-5.json --tui --ascii --color never
+./solver/build/parallel_solver levels/5-5.json --tui --replay
+./solver/build/parallel_solver levels/5-5.json --tui --replay --step
 ```
 
 ## 终端约定
 
-- 进入时切换到备用屏（`?1049h`），退出恢复原屏；退出后只打印一行摘要。
+- 进入时切换到备用屏（`?1049h`），退出恢复原屏并先输出一个换行，再打印一行摘要。
 - 所有绘制都用绝对坐标，帧内不输出换行；每行恰好铺满终端宽度。因此即使终端不认备用屏，也不会往 scrollback 追加内容。
 - 隐藏光标、关闭自动换行；退出、异常、`SIGTERM/SIGINT` 都会通过 RAII 恢复。
 - 手动调整窗口大小会重排；小于 60×20 时只显示最小尺寸提示。
@@ -60,8 +62,17 @@
 
 - 默认关闭；按 `I` 后，每次移动都会把当前状态交给后台 worker 跑 safe A*，结果按状态哈希缓存。
 - 预算为 `min(--max-states, 200000)`；顶栏显示 `thinking...`、`solvable in N steps`、`unsolvable` 或 `unknown within budget`。
+- 有解时提示行直接给出下一步，例如 `next: d (3 steps left)`；`:next all` 可以查看完整剩余路径。
 - 搜索在独立线程里进行，界面不会因提示卡住；退出时会等待当前请求结束。
 - `:check` / `:next` 是显式命令，仍然同步执行，返回后直接显示在提示行。
+
+## 回放
+
+- `--tui --replay`：先按当前搜索选项求出解，再在 TUI 里自动播放，约 350ms 一步。
+- `--tui --replay --step`：每一步等待 `Enter` 或空格；自动模式下一按 `Enter` 也会立即走下一步。
+- 回放过程中 `Esc` 停止回放并保留当前状态，之后可以正常手动游玩；`Q` 直接退出。
+- 回放结束后停留在最终局面，撤销/重做、详情、提示等常规操作都可继续使用。
+- `--dump` / `--dump-final` 与 `--tui` 互斥（TUI 本身就显示棋盘）；`--replay` / `--step` 可以与 `--tui` 组合。
 
 ## 动画
 

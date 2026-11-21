@@ -132,7 +132,8 @@ namespace parallel {
                     << "Play:\n"
                     << "  --play              line-based play "
                        "(:check/:next/:map/:u/:r/:q)\n"
-                    << "  --tui               interactive full-screen TUI\n"
+                    << "  --tui               interactive full-screen TUI "
+                       "(--replay/--step supported)\n"
                     << "  --help              show this help\n";
                 return;
             }
@@ -179,7 +180,7 @@ namespace parallel {
                 << "\n"
                 << "游玩：\n"
                 << "  --play              行式游玩（:check/:next/:map/:u/:r/:q）\n"
-                << "  --tui               全屏交互式 TUI\n"
+                << "  --tui               全屏交互式 TUI（支持 --replay/--step）\n"
                 << "  --help              显示本帮助\n";
         }
 
@@ -354,13 +355,12 @@ namespace parallel {
                     throw std::runtime_error(
                         tr(ascii, "--tui 不能与 --out 组合",
                            "--tui cannot be combined with --out"));
-                if (options.replay || options.dump || options.dumpFinal ||
-                    options.step) {
+                if (options.dump || options.dumpFinal) {
                     throw std::runtime_error(
                         tr(ascii,
-                           "--tui 不能与 --replay/--dump/--dump-final/--step 组合",
+                           "--tui 不能与 --dump/--dump-final 组合",
                            "--tui cannot be combined with "
-                           "--replay/--dump/--dump-final/--step"));
+                           "--dump/--dump-final"));
                 }
                 if (options.repeat > 1) {
                     throw std::runtime_error(
@@ -1614,6 +1614,11 @@ namespace parallel {
                 app.wide = options.wide;
                 app.maxDepth = options.maxDepth;
                 app.maxStates = options.maxStates;
+                app.replay = options.replay;
+                app.step = options.step;
+                app.astar = options.astar;
+                app.astarSafe = options.astarSafe;
+                app.weight = options.weight;
                 return tui::runTui(rules, app);
             }
 

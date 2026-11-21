@@ -16,6 +16,12 @@ namespace parallel::tui {
         bool wide = false;
         int maxDepth = 40;
         std::size_t maxStates = 2000000;
+        /** --replay：进入 TUI 后自动播放解；--step：每步等待 Enter/空格 */
+        bool replay = false;
+        bool step = false;
+        bool astar = false;
+        bool astarSafe = false;
+        double weight = 1.0;
     };
 
     /** 进入 TUI 游玩循环；返回进程退出码 */
