@@ -210,7 +210,8 @@ namespace parallel {
             }
             offset = layout.cutBase;
             for (size_t map = 0; map < rules.maps.size(); ++map) {
-                word |= ((world.cut >> static_cast<uint32_t>(map)) & 1)
+                word |= static_cast<uint64_t>(
+                            (world.cut >> static_cast<uint32_t>(map)) & 1)
                         << offset;
                 ++offset;
             }
