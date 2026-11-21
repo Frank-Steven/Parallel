@@ -415,7 +415,7 @@ function oraclePlan(
 /**
  * 收集本轮可以穿过静止容器的进/出转移
  * @description 只有最终 MoveType 为 `blocked` 的容器才允许被进/出；进入者/离开者的原移动已经被仲裁撤销。
- * 父箱与离开者在同一张 map 时，离开是自指包含关系，直接走 infinity。
+ * 父箱与离开者在同一张 map 时，离开是自指包含关系，直接走 infinity；父箱本身不能这样离开自己的空间。
  */
 function collectTransfers(
   state: GameState,
@@ -459,7 +459,8 @@ function collectTransfers(
       continue;
     }
     const parent = containerParent(state, entity);
-    if (!parent || final.get(parent)?.type !== "blocked") continue;
+    if (!parent || parent.id === entity.id) continue;
+    if (final.get(parent)?.type !== "blocked") continue;
 
     const orientation =
       entity.type === "player"
@@ -597,6 +598,8 @@ function resolveTransferChain(
             final.get(parent)?.type === "blocked"
           ) {
             if (parent.mapId === landing.mapId) {
+              // 父箱自己不能离开自己的空间；其余实体按自指包含进 infinity
+              if (parent.id === entity.id) return undefined;
               return oraclePlan(
                 state,
                 final,

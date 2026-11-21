@@ -1462,3 +1462,96 @@ describe("转移补位边界", () => {
     expect(positionOf(first, "q")).toEqual({ x: 1, y: 2 });
   });
 });
+
+describe("自指父箱的推与进", () => {
+  const SELF_PUSH_ROOM = ["WWWWWWW", "W...WWW", "W.....W", "W.....W", "WWWWWWW"];
+  const SELF_PUSH_ROOM_OPEN = [
+    "WWWWWWW",
+    "W...WWW",
+    "......W",
+    "W.....W",
+    "WWWWWWW",
+  ];
+
+  it("被推进另一个容器：p1 进 p2，推手补位", () => {
+    const state = load(
+      [
+        { id: "m", tiles: SELF_PUSH_ROOM },
+        { id: "t", tiles: OPEN5 },
+      ],
+      [
+        { type: "player", id: "A", map: "m", position: { x: 1, y: 1 } },
+        {
+          type: "parabox",
+          id: "p1",
+          map: "m",
+          position: { x: 2, y: 1 },
+          target: "m",
+        },
+        {
+          type: "parabox",
+          id: "p2",
+          map: "m",
+          position: { x: 3, y: 1 },
+          target: "t",
+        },
+      ],
+    );
+
+    const next = step(state, Direction.East);
+
+    expect(next.entities.get("p1")?.mapId).toBe("t");
+    expect(positionOf(next, "p1")).toEqual({ x: 0, y: 2 });
+    expect(positionOf(next, "p2")).toEqual({ x: 3, y: 1 });
+    expect(next.entities.get("A")?.mapId).toBe("m");
+    expect(positionOf(next, "A")).toEqual({ x: 2, y: 1 });
+  });
+
+  it("后方箱子推不动：推手改为进入自指父箱", () => {
+    const state = load(
+      [{ id: "m", tiles: SELF_PUSH_ROOM_OPEN }],
+      [
+        { type: "player", id: "A", map: "m", position: { x: 1, y: 1 } },
+        {
+          type: "parabox",
+          id: "p1",
+          map: "m",
+          position: { x: 2, y: 1 },
+          target: "m",
+        },
+        { type: "box", id: "b", map: "m", position: { x: 3, y: 1 } },
+      ],
+    );
+
+    const next = step(state, Direction.East);
+
+    expect(next.entities.get("A")?.mapId).toBe("m");
+    expect(positionOf(next, "A")).toEqual({ x: 0, y: 2 });
+    expect(positionOf(next, "p1")).toEqual({ x: 2, y: 1 });
+    expect(positionOf(next, "b")).toEqual({ x: 3, y: 1 });
+  });
+
+  it("进入落点是墙：推手也不动", () => {
+    const state = load(
+      [{ id: "m", tiles: SELF_PUSH_ROOM }],
+      [
+        { type: "player", id: "A", map: "m", position: { x: 1, y: 1 } },
+        {
+          type: "parabox",
+          id: "p1",
+          map: "m",
+          position: { x: 2, y: 1 },
+          target: "m",
+        },
+        { type: "box", id: "b", map: "m", position: { x: 3, y: 1 } },
+      ],
+    );
+
+    const next = step(state, Direction.East);
+
+    expect(next.entities.get("A")?.mapId).toBe("m");
+    expect(positionOf(next, "A")).toEqual({ x: 1, y: 1 });
+    expect(positionOf(next, "p1")).toEqual({ x: 2, y: 1 });
+    expect(positionOf(next, "b")).toEqual({ x: 3, y: 1 });
+  });
+});

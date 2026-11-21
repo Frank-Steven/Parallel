@@ -1,6 +1,6 @@
+#include "engine/turn.h"
 #include "harness.h"
 #include "test-util.h"
-#include "engine/turn.h"
 
 using namespace parallel;
 
@@ -40,6 +40,118 @@ TEST(turn_推箱子) {
     EXPECT_EQ(result.frames, 1);
     EXPECT_EQ(world.cell[slotOf(rules, "A")].x, int16_t{2});
     EXPECT_EQ(world.cell[slotOf(rules, "B")].x, int16_t{3});
+}
+
+TEST(turn_自指父箱不能被推出自己的空间) {
+    const RuleSet rules = parseRules(R"({
+        "maps": [{"id": "m",
+                  "tiles": [".....", ".....", ".....", ".....", "....."]}],
+        "objects": [
+            {"type": "parabox", "id": "p", "map": "m",
+             "position": {"x": 0, "y": 2}, "target": "m"},
+            {"type": "player", "id": "A", "map": "m",
+             "position": {"x": 1, "y": 2}}
+        ],
+        "conditions": []
+    })");
+    World world = World::initial(rules);
+    TurnScratch scratch;
+    runTurn(rules, world, Direction::West, scratch);
+    const int paraboxSlot = slotOf(rules, "p");
+    const int playerSlot = slotOf(rules, "A");
+    EXPECT_EQ(world.cell[paraboxSlot].map, int16_t{0});
+    EXPECT_EQ(world.cell[paraboxSlot].x, int16_t{0});
+    EXPECT_EQ(world.cell[paraboxSlot].y, int16_t{2});
+    // 推不动，按「推得动就推，推不动才进」改为进入父箱
+    EXPECT_EQ(world.cell[playerSlot].map, int16_t{0});
+    EXPECT_EQ(world.cell[playerSlot].x, int16_t{4});
+    EXPECT_EQ(world.cell[playerSlot].y, int16_t{2});
+}
+
+TEST(turn_自指父箱被推进另一个容器) {
+    const RuleSet rules = parseRules(R"({
+        "maps": [
+            {"id": "m",
+             "tiles": ["WWWWWWW", "W...WWW", "W.....W", "W.....W", "WWWWWWW"]},
+            {"id": "t", "tiles": [".....", ".....", ".....", ".....", "....."]}
+        ],
+        "objects": [
+            {"type": "player", "id": "A", "map": "m",
+             "position": {"x": 1, "y": 1}},
+            {"type": "parabox", "id": "p1", "map": "m",
+             "position": {"x": 2, "y": 1}, "target": "m"},
+            {"type": "parabox", "id": "p2", "map": "m",
+             "position": {"x": 3, "y": 1}, "target": "t"}
+        ],
+        "conditions": []
+    })");
+    World world = World::initial(rules);
+    TurnScratch scratch;
+    runTurn(rules, world, Direction::East, scratch);
+    const Cell &p1 = world.cell[slotOf(rules, "p1")];
+    const Cell &p2 = world.cell[slotOf(rules, "p2")];
+    const Cell &player = world.cell[slotOf(rules, "A")];
+    EXPECT_EQ(p1.map, int16_t{1});
+    EXPECT_EQ(p1.x, int16_t{0});
+    EXPECT_EQ(p1.y, int16_t{2});
+    EXPECT_EQ(p2.map, int16_t{0});
+    EXPECT_EQ(p2.x, int16_t{3});
+    EXPECT_EQ(player.map, int16_t{0});
+    EXPECT_EQ(player.x, int16_t{2});
+}
+
+TEST(turn_自指父箱后方箱子推不动时推手进入) {
+    const RuleSet rules = parseRules(R"({
+        "maps": [{"id": "m",
+                  "tiles": ["WWWWWWW", "W...WWW", "......W", "W.....W",
+                            "WWWWWWW"]}],
+        "objects": [
+            {"type": "player", "id": "A", "map": "m",
+             "position": {"x": 1, "y": 1}},
+            {"type": "parabox", "id": "p1", "map": "m",
+             "position": {"x": 2, "y": 1}, "target": "m"},
+            {"type": "box", "id": "b", "map": "m",
+             "position": {"x": 3, "y": 1}}
+        ],
+        "conditions": []
+    })");
+    World world = World::initial(rules);
+    TurnScratch scratch;
+    runTurn(rules, world, Direction::East, scratch);
+    const Cell &player = world.cell[slotOf(rules, "A")];
+    EXPECT_EQ(player.map, int16_t{0});
+    EXPECT_EQ(player.x, int16_t{0});
+    EXPECT_EQ(player.y, int16_t{2});
+    const Cell &p1 = world.cell[slotOf(rules, "p1")];
+    const Cell &box = world.cell[slotOf(rules, "b")];
+    EXPECT_EQ(p1.x, int16_t{2});
+    EXPECT_EQ(box.x, int16_t{3});
+}
+
+TEST(turn_自指父箱进入落点是墙时不动) {
+    const RuleSet rules = parseRules(R"({
+        "maps": [{"id": "m",
+                  "tiles": ["WWWWWWW", "W...WWW", "W.....W", "W.....W",
+                            "WWWWWWW"]}],
+        "objects": [
+            {"type": "player", "id": "A", "map": "m",
+             "position": {"x": 1, "y": 1}},
+            {"type": "parabox", "id": "p1", "map": "m",
+             "position": {"x": 2, "y": 1}, "target": "m"},
+            {"type": "box", "id": "b", "map": "m",
+             "position": {"x": 3, "y": 1}}
+        ],
+        "conditions": []
+    })");
+    World world = World::initial(rules);
+    TurnScratch scratch;
+    runTurn(rules, world, Direction::East, scratch);
+    const Cell &player = world.cell[slotOf(rules, "A")];
+    EXPECT_EQ(player.map, int16_t{0});
+    EXPECT_EQ(player.x, int16_t{1});
+    EXPECT_EQ(player.y, int16_t{1});
+    EXPECT_EQ(world.cell[slotOf(rules, "p1")].x, int16_t{2});
+    EXPECT_EQ(world.cell[slotOf(rules, "b")].x, int16_t{3});
 }
 
 TEST(turn_传送带多轮推进) {

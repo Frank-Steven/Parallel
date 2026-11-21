@@ -417,6 +417,9 @@ namespace parallel {
                             isParaboxLike(rules, world, parent) &&
                             scratch.final[parent].type == MoveType::Blocked) {
                             if (world.cell[parent].map == landing.map) {
+                                // 父箱自己不能离开自己的空间；其余实体按自指包含进 infinity
+                                if (parent == entity)
+                                    return false;
                                 return oraclePlan(rules, world, scratch, entity,
                                                   landingDirection, base, orientation,
                                                   false, landing.map, doors, out);
@@ -551,6 +554,9 @@ namespace parallel {
                 }
                 const int parent = containerParent(rules, world, slot);
                 if (parent < 0)
+                    continue;
+                // 父箱自己不能离开自己的空间
+                if (parent == slot)
                     continue;
                 if (scratch.final[parent].type != MoveType::Blocked)
                     continue;

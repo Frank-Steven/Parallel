@@ -593,7 +593,7 @@ describe("转移链与 Oracle", () => {
     expect(player.position).toEqual({ x: 1, y: 2 });
   });
 
-  it("自指父箱自己在边界向外走：进 infinity", () => {
+  it("自指父箱不能被推出自己的空间", () => {
     const state = GameState.fromLevel(
       parseLevel({
         maps: [{ id: "m", tiles: OPEN }],
@@ -617,10 +617,12 @@ describe("转移链与 Oracle", () => {
     const player = next.entities.get("A")!;
 
     expect(oracle).toBeDefined();
-    expect(parabox.mapId).toBe(oracle);
-    expect(parabox.position).toEqual({ x: 1, y: 2 });
+    expect(parabox.mapId).toBe("m");
+    expect(parabox.position).toEqual({ x: 0, y: 2 });
+    // 推不动，按「推得动就推，推不动才进」改为进入父箱
     expect(player.mapId).toBe("m");
-    expect(player.position).toEqual({ x: 0, y: 2 });
+    expect(player.position).toEqual({ x: 4, y: 2 });
+    expect(parabox.mapId).not.toBe(oracle);
   });
 
   it("在目标空间里进入自指父箱且落点是自己：进 epsilon", () => {
