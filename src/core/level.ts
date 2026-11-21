@@ -503,6 +503,30 @@ export function parseLevel(data: unknown): LevelData {
     byId.set(object.id, object);
   }
 
+  // 门格只允许空地、钥匙孔、flag 和可移动物体；静态机关不能与门重合。
+  const movableTypes = new Set(["player", "box", "key", "parabox", "clone"]);
+  for (const door of objects) {
+    if (door.type !== "door") continue;
+    const doorMap = door.map ?? maps[0].id;
+    for (const other of objects) {
+      if (other === door || other.type === "portal") continue;
+      const otherMap = other.map ?? maps[0].id;
+      if (
+        otherMap !== doorMap ||
+        other.position.x !== door.position.x ||
+        other.position.y !== door.position.y
+      ) {
+        continue;
+      }
+      if (movableTypes.has(other.type)) continue;
+      if (other.type === "flag" || other.type === "keyhole") continue;
+      fail(
+        `门 ${door.id} 的格子里不能放置 ${other.type} ${other.id}；` +
+          "只允许空地、钥匙孔、flag 和可移动物体",
+      );
+    }
+  }
+
   const mapIds = new Set(maps.map((map) => map.id));
   // 对象的 map 除关卡地图外，还可以引用运行时 Oracle map
   // （GameRules 为每张源地图生成 epsilon/infinity 两种，见 makeOracleMap）

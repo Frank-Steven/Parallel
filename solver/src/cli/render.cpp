@@ -1091,6 +1091,39 @@ namespace parallel {
                             markPlatePressed(art[local]);
                             paintPlateSurface(art[local], kPlatePressed);
                         }
+
+                        int occupants[kMaxEntities];
+                        const int occupantCount = entitiesAt(
+                            rules, world, world.cell[slot], occupants,
+                            kMaxEntities);
+                        int badgeSlot = -1;
+                        int badgePriority = -1;
+                        for (int i = 0; i < occupantCount; ++i) {
+                            const int other = occupants[i];
+                            if (other == slot)
+                                continue;
+                            const EntityDef &otherDef =
+                                rules.entities[static_cast<size_t>(other)];
+                            if (otherDef.isConveyor || otherDef.isPlate)
+                                continue;
+                            const int priority = priorityForSlot(otherDef);
+                            if (priority > badgePriority) {
+                                badgePriority = priority;
+                                badgeSlot = other;
+                            }
+                        }
+                        if (badgeSlot >= 0) {
+                            art[local].rows[2][1] = glyphForSlot(
+                                rules, world, doors, lamps, dynamicGlyphs,
+                                badgeSlot);
+                            art[local].charColors[2][1] =
+                                slotColors[static_cast<size_t>(badgeSlot)];
+                        }
+                        if (conveyorSlot >= 0 && !def.isConveyor &&
+                            !flagOnConveyor) {
+                            art[local].rows[2][3] = '~';
+                            art[local].charColors[2][3] = std::string_view{};
+                        }
                     }
 
                     for (int y = 0; y < map.height; ++y) {
@@ -1151,8 +1184,8 @@ namespace parallel {
 
         if (options.legend) {
             out += "图例: # 墙  @ 传送门(墙)  . 空地  O 箱子  k 钥匙  x 目标  "
-                   "^>v< 传送带  D/d 门  _/= 压力板  s/S 开关  h/H 钥匙孔  "
-                   "l/L 灯\n";
+                   "^>v< 传送带  ~ 传送带(重叠)  D/d 门  _/= 压力板  "
+                   "s/S 开关  h/H 钥匙孔  l/L 灯\n";
             for (int slot = 0; slot < rules.entityCount; ++slot) {
                 if (!world.visible(rules, slot))
                     continue;

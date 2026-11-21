@@ -231,3 +231,76 @@ TEST(level_新通关条件缺少字段) {
     EXPECT_TRUE(throws(R"([{"type": "self-contain"}])"));
     EXPECT_TRUE(throws(R"([{"type": "entity-cut"}])"));
 }
+
+TEST(level_门内静态机关校验) {
+    const auto throws = [](const std::string &objects) {
+        const std::string json =
+            R"({"maps": [{"id": "m", "tiles": ["WWWWW", "W...W", "W...W", "W...W", "WWWWW"]}],
+                "objects": )" +
+            objects + R"(, "conditions": []})";
+        try {
+            parallel::parseLevel(parallel::parseJson(json));
+            return false;
+        } catch (const std::runtime_error &) {
+            return true;
+        }
+    };
+    EXPECT_TRUE(throws(R"([
+        {"type": "switch", "id": "s", "position": {"x": 3, "y": 3}},
+        {"type": "door", "id": "d", "position": {"x": 2, "y": 2},
+         "signals": ["s"]},
+        {"type": "conveyor", "id": "c", "position": {"x": 2, "y": 2},
+         "entrance": "north", "exit": "south"}
+    ])"));
+    EXPECT_TRUE(throws(R"([
+        {"type": "switch", "id": "s", "position": {"x": 3, "y": 3}},
+        {"type": "door", "id": "d", "position": {"x": 2, "y": 2},
+         "signals": ["s"]},
+        {"type": "plate", "id": "p", "position": {"x": 2, "y": 2}}
+    ])"));
+    EXPECT_TRUE(throws(R"([
+        {"type": "switch", "id": "s", "position": {"x": 2, "y": 2}},
+        {"type": "door", "id": "d", "position": {"x": 2, "y": 2},
+         "signals": ["s"]}
+    ])"));
+    EXPECT_TRUE(throws(R"([
+        {"type": "switch", "id": "s", "position": {"x": 3, "y": 3}},
+        {"type": "door", "id": "d", "position": {"x": 2, "y": 2},
+         "signals": ["s"]},
+        {"type": "lamp", "id": "l", "position": {"x": 2, "y": 2},
+         "signals": ["s"]}
+    ])"));
+    EXPECT_TRUE(throws(R"([
+        {"type": "switch", "id": "s", "position": {"x": 3, "y": 3}},
+        {"type": "door", "id": "d1", "position": {"x": 2, "y": 2},
+         "signals": ["s"]},
+        {"type": "door", "id": "d2", "position": {"x": 2, "y": 2},
+         "signals": ["s"]}
+    ])"));
+
+    EXPECT_FALSE(throws(R"([
+        {"type": "switch", "id": "s", "position": {"x": 3, "y": 3}},
+        {"type": "door", "id": "d", "position": {"x": 2, "y": 2},
+         "signals": ["s"]}
+    ])"));
+    EXPECT_FALSE(throws(R"([
+        {"type": "switch", "id": "s", "position": {"x": 3, "y": 3}},
+        {"type": "door", "id": "d", "position": {"x": 2, "y": 2},
+         "signals": ["s"]},
+        {"type": "flag", "id": "f", "position": {"x": 2, "y": 2}}
+    ])"));
+    EXPECT_FALSE(throws(R"([
+        {"type": "switch", "id": "s", "position": {"x": 3, "y": 3}},
+        {"type": "door", "id": "d", "position": {"x": 2, "y": 2},
+         "signals": ["s"]},
+        {"type": "box", "id": "b", "position": {"x": 2, "y": 2}}
+    ])"));
+    EXPECT_FALSE(throws(R"([
+        {"type": "switch", "id": "s", "position": {"x": 3, "y": 3}},
+        {"type": "door", "id": "d", "position": {"x": 2, "y": 2},
+         "signals": ["s"]},
+        {"type": "key", "id": "k", "position": {"x": 1, "y": 1}},
+        {"type": "keyhole", "id": "h", "position": {"x": 2, "y": 2},
+         "key": "k"}
+    ])"));
+}

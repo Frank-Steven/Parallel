@@ -387,6 +387,36 @@ namespace parallel {
             }
         }
 
+        // 门格只允许空地、钥匙孔、flag 和可移动物体；静态机关不能与门重合。
+        for (size_t i = 0; i < level.objects.size(); ++i) {
+            const LevelObject &door = level.objects[i];
+            if (door.type != ObjectType::Door)
+                continue;
+            const std::string doorMap =
+                door.mapId.empty() ? defaultMap : door.mapId;
+            for (size_t j = 0; j < level.objects.size(); ++j) {
+                if (j == i)
+                    continue;
+                const LevelObject &other = level.objects[j];
+                if (other.type == ObjectType::Portal)
+                    continue;
+                const std::string otherMap =
+                    other.mapId.empty() ? defaultMap : other.mapId;
+                if (otherMap != doorMap || other.x != door.x ||
+                    other.y != door.y) {
+                    continue;
+                }
+                if (isMovableType(other.type))
+                    continue;
+                if (other.type == ObjectType::Flag ||
+                    other.type == ObjectType::Keyhole) {
+                    continue;
+                }
+                fail("门 " + door.id + " 的格子里不能放置静态机关 " +
+                     other.id + "；只允许空地、钥匙孔、flag 和可移动物体");
+            }
+        }
+
         std::unordered_set<std::string> placeableMaps;
         std::unordered_set<std::string> declaredMaps;
         for (const MapData &map : level.maps) {

@@ -667,3 +667,84 @@ TEST(render_压力板状态颜色) {
     EXPECT_TRUE(!has(conveyorText, "\x1b[90mv"));
     EXPECT_TRUE(!has(conveyorText, "\x1b[90m+"));
 }
+
+TEST(render_宽格重叠角标) {
+    RenderOptions options;
+    options.cellWidth = 5;
+    options.cellHeight = 3;
+
+    const RuleSet conveyor = parseRules(R"({
+        "maps": [{"id": "m",
+                  "tiles": ["WWWWW", "W...W", "W...W", "W...W", "WWWWW"]}],
+        "objects": [
+            {"type": "box", "id": "b", "position": {"x": 2, "y": 1}},
+            {"type": "conveyor", "id": "c", "position": {"x": 2, "y": 1},
+             "entrance": "north", "exit": "south"}
+        ],
+        "conditions": []
+    })");
+    const std::string conveyorText =
+        renderWorld(conveyor, World::initial(conveyor), options);
+    EXPECT_TRUE(has(conveyorText, "+--~+"));
+
+    const RuleSet plateConveyor = parseRules(R"({
+        "maps": [{"id": "m",
+                  "tiles": ["WWWWW", "W...W", "W...W", "W...W", "WWWWW"]}],
+        "objects": [
+            {"type": "box", "id": "b", "position": {"x": 2, "y": 1}},
+            {"type": "plate", "id": "p", "position": {"x": 2, "y": 1}},
+            {"type": "conveyor", "id": "c", "position": {"x": 2, "y": 1},
+             "entrance": "north", "exit": "south"}
+        ],
+        "conditions": []
+    })");
+    const std::string plateConveyorText =
+        renderWorld(plateConveyor, World::initial(plateConveyor), options);
+    EXPECT_TRUE(has(plateConveyorText, "+==~+"));
+
+    EXPECT_TRUE(has(conveyorText, "~ 传送带(重叠)"));
+
+    const RuleSet doorBox = parseRules(R"({
+        "maps": [{"id": "m",
+                  "tiles": ["WWWWW", "W...W", "W...W", "W...W", "WWWWW"]}],
+        "objects": [
+            {"type": "box", "id": "b", "position": {"x": 2, "y": 1}},
+            {"type": "door", "id": "d", "position": {"x": 2, "y": 1},
+             "signals": ["p2"]},
+            {"type": "plate", "id": "p2", "position": {"x": 1, "y": 1}},
+            {"type": "box", "id": "b2", "position": {"x": 1, "y": 1}}
+        ],
+        "conditions": []
+    })");
+    const std::string doorBoxText =
+        renderWorld(doorBox, World::initial(doorBox), options);
+    EXPECT_TRUE(has(doorBoxText, "+d--+"));
+
+    const RuleSet switchConveyor = parseRules(R"({
+        "maps": [{"id": "m",
+                  "tiles": ["WWWWW", "W...W", "W...W", "W...W", "WWWWW"]}],
+        "objects": [
+            {"type": "box", "id": "b", "position": {"x": 2, "y": 1}},
+            {"type": "switch", "id": "s", "position": {"x": 2, "y": 1}},
+            {"type": "conveyor", "id": "c", "position": {"x": 2, "y": 1},
+             "entrance": "north", "exit": "south"}
+        ],
+        "conditions": []
+    })");
+    const std::string switchConveyorText =
+        renderWorld(switchConveyor, World::initial(switchConveyor), options);
+    EXPECT_TRUE(has(switchConveyorText, "+s-~+"));
+
+    const RuleSet switchBox = parseRules(R"({
+        "maps": [{"id": "m",
+                  "tiles": ["WWWWW", "W...W", "W...W", "W...W", "WWWWW"]}],
+        "objects": [
+            {"type": "box", "id": "b", "position": {"x": 2, "y": 1}},
+            {"type": "switch", "id": "s", "position": {"x": 2, "y": 1}}
+        ],
+        "conditions": []
+    })");
+    const std::string switchText =
+        renderWorld(switchBox, World::initial(switchBox), options);
+    EXPECT_TRUE(has(switchText, "+s--+"));
+}

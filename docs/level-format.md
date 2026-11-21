@@ -266,6 +266,7 @@
 - `parabox` 缺少 `target`，或 `target` 不是已存在的地图；同一张地图有多个父箱。
 - `clone` 的 `of` 不是 `parabox`；`clone` 写了 `target`。
 - `player`/`box`/`key`/`parabox`/`clone` 的初始位置越界或在墙上。
+- 门所在的格子里只能有空气、钥匙孔、flag 或可移动物体（`player`/`box`/`key`/`parabox`/`clone`）；传送带、压力板、开关、灯、另一扇门等静态机关不能与门重合。
 - 通关条件类型未知；`match` 的 `player`/`flag` 为空、`player` 引用的实体不存在，或 `flag` 引用的对象不是目标点。
 - `enter-oracle` 的 `source` 不是声明地图，或 `kind` 不是 epsilon/infinity。
 - `lamps` 的 `on`/`off` 都为空、引用了不存在的灯、引用了非 lamp，或同一盏灯重复出现。

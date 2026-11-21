@@ -1,0 +1,150 @@
+import { describe, expect, it } from "vitest";
+import { parseLevel } from "./level";
+
+const MAP = {
+  id: "m",
+  tiles: ["WWWWW", "W...W", "W...W", "W...W", "WWWWW"],
+};
+
+function parse(objects: unknown[]) {
+  return parseLevel({ maps: [MAP], objects, conditions: [] });
+}
+
+const switchAt = (x = 3, y = 3) => ({
+  type: "switch",
+  id: "s",
+  position: { x, y },
+});
+
+const door = (id = "d", x = 2, y = 2) => ({
+  type: "door",
+  id,
+  position: { x, y },
+  signals: ["s"],
+});
+
+describe("门格内容校验", () => {
+  it("拒绝传送带、压力板、开关、灯和另一扇门", () => {
+    expect(() =>
+      parse([
+        switchAt(),
+        door(),
+        {
+          type: "conveyor",
+          id: "c",
+          position: { x: 2, y: 2 },
+          entrance: "north",
+          exit: "south",
+        },
+      ]),
+    ).toThrow();
+
+    expect(() =>
+      parse([
+        switchAt(),
+        door(),
+        { type: "plate", id: "p", position: { x: 2, y: 2 } },
+      ]),
+    ).toThrow();
+
+    expect(() =>
+      parse([{ type: "switch", id: "s", position: { x: 2, y: 2 } }, door()]),
+    ).toThrow();
+
+    expect(() =>
+      parse([
+        switchAt(),
+        door(),
+        {
+          type: "lamp",
+          id: "l",
+          position: { x: 2, y: 2 },
+          signals: ["s"],
+        },
+      ]),
+    ).toThrow();
+
+    expect(() =>
+      parse([switchAt(), door("d1"), door("d2")]),
+    ).toThrow();
+  });
+
+  it("允许空地、钥匙孔和 flag", () => {
+    expect(() => parse([switchAt(), door()])).not.toThrow();
+
+    expect(() =>
+      parse([
+        switchAt(),
+        door(),
+        { type: "flag", id: "f", position: { x: 2, y: 2 } },
+      ]),
+    ).not.toThrow();
+
+    expect(() =>
+      parse([
+        switchAt(),
+        door(),
+        { type: "key", id: "k", position: { x: 1, y: 1 } },
+        {
+          type: "keyhole",
+          id: "h",
+          position: { x: 2, y: 2 },
+          key: "k",
+        },
+      ]),
+    ).not.toThrow();
+  });
+
+  it("允许门格内的可移动物体", () => {
+    const movable = [
+      { type: "player", id: "A", position: { x: 2, y: 2 } },
+      { type: "box", id: "b", position: { x: 2, y: 2 } },
+      { type: "key", id: "k", position: { x: 2, y: 2 } },
+      {
+        type: "parabox",
+        id: "p",
+        position: { x: 2, y: 2 },
+        target: "m",
+      },
+    ];
+    for (const object of movable) {
+      expect(() => parse([switchAt(), door(), object])).not.toThrow();
+    }
+
+    expect(() =>
+      parse([
+        switchAt(),
+        door(),
+        {
+          type: "parabox",
+          id: "p",
+          position: { x: 1, y: 1 },
+          target: "m",
+        },
+        {
+          type: "clone",
+          id: "pc",
+          of: "p",
+          position: { x: 2, y: 2 },
+        },
+      ]),
+    ).not.toThrow();
+  });
+
+  it("门格内有 flag 也不能再放静态机关", () => {
+    expect(() =>
+      parse([
+        switchAt(),
+        door(),
+        { type: "flag", id: "f", position: { x: 2, y: 2 } },
+        {
+          type: "conveyor",
+          id: "c",
+          position: { x: 2, y: 2 },
+          entrance: "north",
+          exit: "south",
+        },
+      ]),
+    ).toThrow();
+  });
+});
