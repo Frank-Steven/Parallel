@@ -54,9 +54,11 @@ namespace parallel {
             return art;
         }
 
-        CellArt wallArt(const std::array<std::string_view, 4> &edges) {
+        CellArt wallArt(const std::array<std::string_view, 4> &edges,
+                        std::string_view baseColor) {
             CellArt art;
             art.rows = {"#####", "#####", "#####"};
+            art.rowColors = {baseColor, baseColor, baseColor};
             const auto paint = [&](int row, int column, char glyph,
                                    std::string_view color) {
                 art.rows[static_cast<size_t>(row)][static_cast<size_t>(column)] =
@@ -90,6 +92,16 @@ namespace parallel {
                 paint(1, 4, '|',
                       edges[static_cast<size_t>(Direction::East)]);
             }
+            return art;
+        }
+
+        /** Oracle 中央墙：wide 下标出空间类型与所属 parabox 编号 */
+        CellArt oracleCenterArt(bool epsilon, char glyph,
+                                std::string_view color) {
+            CellArt art;
+            art.rows = {"#" + std::string(epsilon ? "eps" : "inf") + "#",
+                        "#[" + std::string(1, glyph) + "]#", "#####"};
+            art.rowColors = {color, color, color};
             return art;
         }
 
@@ -455,9 +467,18 @@ namespace parallel {
             return "北";
         }
 
+        /** 地图所属父箱：Oracle 看它的源地图 */
+        int mapOwnerSlot(const RuleSet &rules, int mapIndex) {
+            const MapInfo &map = rules.maps[static_cast<size_t>(mapIndex)];
+            const int source = map.oracle ? map.sourceMap : mapIndex;
+            return rules.parentOfMap(source);
+        }
+
         std::string mapHeader(const RuleSet &rules, const World &world,
                               int mapIndex,
-                              const std::vector<char> &dynamicGlyphs) {
+                              const std::vector<char> &dynamicGlyphs,
+                              const std::vector<std::string_view> &slotColors,
+                              bool color) {
             const MapInfo &map = rules.maps[static_cast<size_t>(mapIndex)];
             std::string header;
             if (map.oracle) {
@@ -473,12 +494,29 @@ namespace parallel {
                      std::to_string(map.height);
             const int parent = rules.parentOfMap(mapIndex);
             if (parent >= 0) {
-                header += " parent:" +
-                          rules.entities[static_cast<size_t>(parent)].id;
+                header += " parent:";
+                const std::string_view parentColor =
+                    slotColors[static_cast<size_t>(parent)];
+                if (color && !parentColor.empty()) {
+                    header += parentColor;
+                    header += rules.entities[static_cast<size_t>(parent)].id;
+                    header += "\x1b[0m";
+                } else {
+                    header += rules.entities[static_cast<size_t>(parent)].id;
+                }
                 if (parent < static_cast<int>(dynamicGlyphs.size())) {
-                    header += " [";
-                    header += dynamicGlyphs[static_cast<size_t>(parent)];
-                    header += "]";
+                    header += ' ';
+                    if (color && !parentColor.empty()) {
+                        header += parentColor;
+                        header += '[';
+                        header += dynamicGlyphs[static_cast<size_t>(parent)];
+                        header += ']';
+                        header += "\x1b[0m";
+                    } else {
+                        header += '[';
+                        header += dynamicGlyphs[static_cast<size_t>(parent)];
+                        header += ']';
+                    }
                 }
             }
             if (((world.cut >> mapIndex) & 1) != 0)
@@ -782,7 +820,8 @@ namespace parallel {
                 if (!firstMap)
                     out += '\n';
                 firstMap = false;
-                out += mapHeader(rules, world, mapIndex, dynamicGlyphs);
+                out += mapHeader(rules, world, mapIndex, dynamicGlyphs,
+                                 slotColors, options.color);
                 out += '\n';
 
                 const size_t cellCount =
@@ -839,6 +878,11 @@ namespace parallel {
 
                 const bool wide =
                     options.cellWidth > 1 || options.cellHeight > 1;
+                const int wallOwner = mapOwnerSlot(rules, mapIndex);
+                const std::string_view wallBase =
+                    wallOwner >= 0
+                        ? slotColors[static_cast<size_t>(wallOwner)]
+                        : std::string_view{};
                 if (!wide) {
                     for (int y = 0; y < map.height; ++y) {
                         for (int x = 0; x < map.width; ++x) {
@@ -852,18 +896,26 @@ namespace parallel {
                             std::string_view color =
                                 slot >= 0 ? slotColors[static_cast<size_t>(slot)]
                                           : std::string_view{};
-                            if (color.empty() && cells[local] == '#' &&
-                                global >= 0 &&
-                                global < static_cast<int>(portalCellColors.size())) {
-                                color =
-                                    portalCellColors[static_cast<size_t>(global)];
+                            char glyph = cells[local];
+                            if (glyph == '#') {
+                                if (global >= 0 &&
+                                    global < static_cast<int>(
+                                                 portalCellColors.size()) &&
+                                    !portalCellColors[static_cast<size_t>(global)]
+                                         .empty()) {
+                                    color = portalCellColors[static_cast<size_t>(
+                                        global)];
+                                    glyph = '@';
+                                } else if (color.empty()) {
+                                    color = wallBase;
+                                }
                             }
                             if (options.color && !color.empty()) {
                                 out += color;
-                                out += cells[local];
+                                out += glyph;
                                 out += "\x1b[0m";
                             } else {
-                                out += cells[local];
+                                out += glyph;
                             }
                         }
                         out += '\n';
@@ -875,8 +927,22 @@ namespace parallel {
                             map.offset + static_cast<int>(local);
                         const char glyph = cells[local];
                         if (glyph == '#') {
-                            art[local] =
-                                wallArt(portalEdges[static_cast<size_t>(global)]);
+                            const bool oracleCenter =
+                                map.oracle &&
+                                local ==
+                                    static_cast<size_t>(
+                                        (map.height / 2) * map.width +
+                                        map.width / 2);
+                            if (oracleCenter && wallOwner >= 0) {
+                                art[local] = oracleCenterArt(
+                                    map.oracleEpsilon,
+                                    dynamicGlyphs[static_cast<size_t>(wallOwner)],
+                                    wallBase);
+                            } else {
+                                art[local] = wallArt(
+                                    portalEdges[static_cast<size_t>(global)],
+                                    wallBase);
+                            }
                             continue;
                         }
                         if (glyph == '.') {
@@ -923,6 +989,8 @@ namespace parallel {
                                     }
                                 }
                                 if (options.color && hasCharColor) {
+                                    const std::string_view rowColor =
+                                        cell.rowColors[static_cast<size_t>(sub)];
                                     for (int c = 0; c < options.cellWidth; ++c) {
                                         const std::string_view color =
                                             cell.charColors[static_cast<size_t>(sub)]
@@ -932,6 +1000,10 @@ namespace parallel {
                                                      [static_cast<size_t>(c)];
                                         if (!color.empty()) {
                                             out += color;
+                                            out += glyph;
+                                            out += "\x1b[0m";
+                                        } else if (!rowColor.empty()) {
+                                            out += rowColor;
                                             out += glyph;
                                             out += "\x1b[0m";
                                         } else {
@@ -956,8 +1028,9 @@ namespace parallel {
         }
 
         if (options.legend) {
-            out += "图例: # 墙  . 空地  O 箱子  k 钥匙  x 目标  ^>v< 传送带  "
-                   "D/d 门  _/= 压力板  s/S 开关  h/H 钥匙孔  l/L 灯\n";
+            out += "图例: # 墙  @ 传送门(墙)  . 空地  O 箱子  k 钥匙  x 目标  "
+                   "^>v< 传送带  D/d 门  _/= 压力板  s/S 开关  h/H 钥匙孔  "
+                   "l/L 灯\n";
             for (int slot = 0; slot < rules.entityCount; ++slot) {
                 if (!world.visible(rules, slot))
                     continue;

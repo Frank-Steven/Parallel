@@ -290,7 +290,73 @@ TEST(render_宽格传送门) {
 
 TEST(render_窄格传送门墙颜色) {
     const std::string text = renderInitial("levels/4-5.json", true);
-    EXPECT_TRUE(has(text, "\x1b[97m#"));
+    EXPECT_TRUE(has(text, "\x1b[97m@"));
+    EXPECT_FALSE(has(text, "\x1b[97m#"));
+}
+
+TEST(render_窄格传送门在墙上显示at) {
+    const std::string text = renderInitial("levels/4-5.json");
+    EXPECT_TRUE(has(text, "@"));
+}
+
+TEST(render_父箱视图上色) {
+    const RuleSet rules = parseRules(R"({
+        "maps": [{"id": "m",
+                  "tiles": ["WWWWW", "....W", ".W..W", "....W", "WWWWW"]}],
+        "objects": [
+            {"type": "parabox", "id": "p", "map": "m",
+             "position": {"x": 0, "y": 2}, "target": "m"},
+            {"type": "clone", "id": "pc", "of": "p", "map": "m",
+             "position": {"x": 3, "y": 3}},
+            {"type": "player", "id": "A", "map": "m",
+             "position": {"x": 1, "y": 1}},
+            {"type": "flag", "id": "fa", "map": "m",
+             "position": {"x": 3, "y": 1}},
+            {"type": "flag", "id": "fb", "map": "oracle:m:epsilon",
+             "position": {"x": 1, "y": 1}}
+        ],
+        "conditions": []
+    })");
+    RenderOptions options;
+    options.color = true;
+    options.legend = false;
+    const std::string text =
+        renderWorld(rules, World::initial(rules), options);
+    EXPECT_TRUE(has(text, "parent:\x1b[31mp\x1b[0m \x1b[31m[1]\x1b[0m"));
+    EXPECT_TRUE(has(text, "\x1b[31m#\x1b[0m"));
+}
+
+TEST(render_宽格父箱墙与Oracle标识) {
+    const RuleSet rules = parseRules(R"({
+        "maps": [{"id": "m",
+                  "tiles": ["WWWWW", "....W", ".W..W", "....W", "WWWWW"]}],
+        "objects": [
+            {"type": "parabox", "id": "p", "map": "m",
+             "position": {"x": 0, "y": 2}, "target": "m"},
+            {"type": "clone", "id": "pc", "of": "p", "map": "m",
+             "position": {"x": 3, "y": 3}},
+            {"type": "player", "id": "A", "map": "m",
+             "position": {"x": 1, "y": 1}},
+            {"type": "flag", "id": "fa", "map": "m",
+             "position": {"x": 3, "y": 1}},
+            {"type": "flag", "id": "fb", "map": "oracle:m:epsilon",
+             "position": {"x": 1, "y": 1}},
+            {"type": "flag", "id": "fc", "map": "oracle:m:infinity",
+             "position": {"x": 3, "y": 3}}
+        ],
+        "conditions": []
+    })");
+    RenderOptions options;
+    options.cellWidth = 5;
+    options.cellHeight = 3;
+    options.color = true;
+    options.legend = false;
+    const std::string text =
+        renderWorld(rules, World::initial(rules), options);
+    EXPECT_TRUE(has(text, "\x1b[31m#eps#\x1b[0m"));
+    EXPECT_TRUE(has(text, "\x1b[31m#[1]#\x1b[0m"));
+    EXPECT_TRUE(has(text, "\x1b[31m#inf#\x1b[0m"));
+    EXPECT_TRUE(has(text, "\x1b[31m#####\x1b[0m"));
 }
 
 TEST(render_宽格开门与压力板) {
