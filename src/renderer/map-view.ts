@@ -5,9 +5,10 @@ import type { Vec2 } from "../core/direction";
  * 地图视框（MapView）：一张地图在世界中的呈现框架，多 map / 多视角平铺 /
  * parabox 共用的基础抽象（设计方案见 docs/multiview-parabox.md 第三章）。
  *
- * 图内坐标 → 世界坐标：world = origin + local · scale。当前所有视框都是
- * 恒等框架（origin = 0、scale = 1，与过去的单图行为一致）；非恒等框架
- * （平铺错开排布、parabox 箱内缩微）随实施路线逐步启用。
+ * 图内坐标 → 世界坐标：world = origin + local · scale。菜单类场景为恒等
+ * 框架；多图关卡由 arrangeMaps 把各图摆到「镜像最终槽位布局」的世界原点
+ * （scale 恒 1，docs/multiview-parabox.md 6.6），未入槽的图停放远处；
+ * parabox 箱内缩微（非恒等 scale）随实施路线逐步启用。
  */
 
 /** 菜单类场景（没有关卡地图概念）共用的视框 id。 */

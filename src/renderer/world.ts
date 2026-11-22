@@ -7,10 +7,12 @@ import type { BackgroundKind } from "./background";
 import { Blackout } from "./blackout";
 import { CameraRig } from "./camera";
 import type { FramingRect } from "./camera";
+import { devWarn } from "./dev-warn";
 import { Effects } from "./effects";
 import type { Rect } from "./geometry";
 import { rectHeight } from "./geometry";
 import { MAIN_MAP_ID, localToWorld, makeMapView } from "./map-view";
+import { LayerPool } from "./layer-pool";
 import { ViewportLayout } from "./viewport-layout";
 import type { SlotPlan, ViewportRequest } from "./viewport-layout";
 import type { MapView, TerrainSpec } from "./map-view";
@@ -123,6 +125,17 @@ interface PlayerRig {
   blinkT: number;
 }
 
+/** 实体登记项：网格与它的逻辑位置/补间目标。位置协议的类型化收口——
+ *  取代 mesh.userData.pos/target 的隐式约定（docs/renderer-robustness.md 2.2），
+ *  所有读写经记录进行，坐标均为世界格。 */
+interface EntityEntry {
+  object: THREE.Object3D;
+  /** 当前渲染位置（经补间后的实际画面位置） */
+  pos: Vec2;
+  /** 补间目标（undefined = 静止在 pos） */
+  target?: Vec2;
+}
+
 /** 整组移除并销毁（几何体/材质；挂在视框 group 下的内容随视框一起销毁）。 */
 function disposeGroup(group: THREE.Group): void {
   group.removeFromParent();
@@ -169,7 +182,7 @@ export class WorldRenderer {
   readonly background: Background;
   readonly effects: Effects;
   readonly blackout: Blackout;
-  private readonly entityMeshes = new Map<string, THREE.Object3D>();
+  private readonly entities = new Map<string, EntityEntry>();
   private readonly facingGroups = new Map<string, THREE.Group>();
   private readonly playerRigs = new Map<string, PlayerRig>();
   /** 各实体当前应用的朝向/镜像（sync/setOrientation 时更新；转场判定角色是否为同一个用） */
@@ -212,12 +225,12 @@ export class WorldRenderer {
   private signalLinks: { rig: SignalLinkRig; source: string; activeT: number; active: boolean }[] = [];
   /** 录制/投影：每张需要呈现的图一个录制器（离屏纹理 + 精确取景整图的相机） */
   private readonly recorders = new Map<string, MapRecorder>();
-  /** 地图 → three.js layer（录制相机按 layer 只录本图内容） */
-  private readonly mapLayers = new Map<string, number>();
+  /** 地图 → three.js layer（录制相机按 layer 只录本图内容；池化回收——
+   *  单调分配会在 32 层掩码回绕后把新图录进错误纹理，见 layer-pool.ts） */
+  private readonly mapLayers = new LayerPool();
   /** 地图尺寸（格数，地形放置时记录）与清屏色（染色的地板色） */
   private readonly mapCells = new Map<string, { w: number; h: number }>();
   private readonly mapColors = new Map<string, THREE.Color>();
-  private nextLayer = 1;
   /** 地形/机关内容变化后置位：下一帧重刷各图视框下内容的 layer */
   private layersDirty = false;
   /** 投影合成：屏幕空间场景（背景 → 各槽地图纹理四边形），相机逐帧对齐画布像素 */
@@ -281,11 +294,12 @@ export class WorldRenderer {
     /** 时长（秒，由 LevelPage 按种类给） */
     duration: number;
     t: number;
+    /** 本动画的叠加四边形（合成空间；按需创建，动画收尾时回收）——按动画
+     *  调和而非共享单例：并发变焦时每个动画都有可见叠加层 */
+    quad?: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>;
   }[] = [];
   /** 钻箱变焦的录制取景覆盖（boxMap → 本帧取景矩形，世界坐标；ensureRecorder 应用） */
   private readonly diveZooms = new Map<string, { cx: number; cy: number; hw: number; hh: number }>();
-  /** 钻箱变焦的叠加四边形（合成空间，复用一面） */
-  private diveQuad: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial> | null = null;
   /** 进行中的切割动画（碎块分离 + 粒子烟雾，见 playCut） */
   private readonly cutAnims: {
     t: number;
@@ -298,6 +312,21 @@ export class WorldRenderer {
   private pixelRatioIndex: number;
   private frameMsEma = 16;
   private sinceAdjust = 0;
+  /** 容器尺寸监听：ResizeObserver 覆盖非窗口事件的布局变化（CSS/分栏等），
+   *  window resize 作兜底；两者都在 dispose 时摘除 */
+  private readonly onResize = (): void => {
+    this.renderer.setSize(this.container.clientWidth, this.container.clientHeight);
+    this.updateLayoutArea();
+  };
+  private resizeObserver: ResizeObserver | null = null;
+  /** WebGL 上下文丢失（移动端 GPU 压力）：preventDefault 才允许恢复，
+   *  恢复后 three 自动重建 GPU 资源，这里重新应用尺寸/像素比 */
+  private readonly onContextLost = (event: Event): void => {
+    event.preventDefault();
+  };
+  private readonly onContextRestored = (): void => {
+    this.applyPixelRatio();
+  };
 
   constructor(container: HTMLElement) {
     this.container = container;
@@ -322,12 +351,15 @@ export class WorldRenderer {
       setEntityVisible: (id, visible) => this.setEntityVisible(id, visible),
     });
 
-    const resize = () => {
-      this.renderer.setSize(container.clientWidth, container.clientHeight);
-      this.updateLayoutArea();
-    };
-    window.addEventListener("resize", resize);
-    resize();
+    window.addEventListener("resize", this.onResize);
+    if (typeof ResizeObserver !== "undefined") {
+      this.resizeObserver = new ResizeObserver(this.onResize);
+      this.resizeObserver.observe(container);
+    }
+    this.onResize();
+    const canvas = this.renderer.domElement;
+    canvas.addEventListener("webglcontextlost", this.onContextLost);
+    canvas.addEventListener("webglcontextrestored", this.onContextRestored);
 
     this.renderer.setAnimationLoop(() => this.animate());
   }
@@ -335,6 +367,13 @@ export class WorldRenderer {
   dispose(): void {
     this.renderer.setAnimationLoop(null);
     this.frameListeners.clear();
+    window.removeEventListener("resize", this.onResize);
+    this.resizeObserver?.disconnect();
+    const canvas = this.renderer.domElement;
+    canvas.removeEventListener("webglcontextlost", this.onContextLost);
+    canvas.removeEventListener("webglcontextrestored", this.onContextRestored);
+    for (const rec of this.recorders.values()) rec.target.dispose();
+    this.recorders.clear();
     this.renderer.dispose();
     this.renderer.domElement.remove();
   }
@@ -403,6 +442,10 @@ export class WorldRenderer {
    *  换地形同时结束平铺（退回直渲）——关卡会在自己的 onSwapIn 里重新开张，
    *  因此转场期间地图排列保持到黑场盖满为止（docs/multiview-parabox.md 6.6）。 */
   setTerrains(terrains: TerrainSpec[]): void {
+    devWarn(
+      this.mapViews.size > 0 && this.blackout.value() < 0.98,
+      "setTerrains 在黑场未盖满时换地形（旧内容会被看见拆解）",
+    );
     this.endTiling();
     for (const view of this.mapViews.values()) disposeGroup(view.group);
     this.mapViews.clear();
@@ -436,7 +479,7 @@ export class WorldRenderer {
     }
     for (const key of [...this.mapLayers.keys()]) {
       if (!keep.has(key)) {
-        this.mapLayers.delete(key);
+        this.mapLayers.release(key);
         this.mapCells.delete(key);
         this.mapColors.delete(key);
       }
@@ -461,7 +504,7 @@ export class WorldRenderer {
     this.mapViews.set(mapId, view);
     this.scene.add(view.group);
     this.stripCursor += width + MAP_STRIP_GAP;
-    this.mapLayers.set(mapId, this.mapLayers.get(mapId) ?? this.nextLayer++);
+    this.mapLayers.acquire(mapId);
     this.mapCells.set(mapId, {
       w: Math.max(Math.round(width), 1),
       h: Math.max(Math.round(bounds.max.z - bounds.min.z), 1),
@@ -496,7 +539,7 @@ export class WorldRenderer {
 
   /** 实体分派到所属地图的 layer（场景根的实体不参与视框刷新，逐个维护）。 */
   private setEntityLayer(id: string, mapId: string): void {
-    const mesh = this.entityMeshes.get(id);
+    const mesh = this.entities.get(id)?.object;
     this.entityMap.set(id, mapId);
     if (!mesh) return;
     const layer = this.layerOf(mapId);
@@ -511,6 +554,10 @@ export class WorldRenderer {
       this.endTiling();
       return;
     }
+    devWarn(
+      !this.tiling && !this.layoutFrozen && !this.cameraSettled(),
+      "镜头未就位时开张平铺（非转场冻结期）——模式切换可能跳变",
+    );
     this.tiling = true;
     this.layout.setRequests(requests);
   }
@@ -573,6 +620,7 @@ export class WorldRenderer {
    *  黑场掩护下、地形换入后调用（makeMapView 只在构造时落位，需手动同步）。
    *  未入槽的图（Oracle 空间等）停放到远处：直渲阶段镜头再宽也扫不到。 */
   arrangeMaps(origins: ReadonlyMap<string, Vec2>): void {
+    devWarn(this.mapViews.size === 0, "arrangeMaps 在没有任何地形时调用");
     let parkX = PARK_ORIGIN_X;
     for (const [mapId, view] of this.mapViews) {
       const parked = !origins.has(mapId);
@@ -685,9 +733,9 @@ export class WorldRenderer {
     this.tiling = false;
     this.layout.clear();
     this.lastPlans = [];
+    for (const anim of this.diveAnims) this.disposeDiveQuad(anim);
     this.diveAnims.length = 0;
     this.diveZooms.clear();
-    if (this.diveQuad) this.diveQuad.visible = false;
     for (const [key, quad] of [...this.quads]) {
       quad.removeFromParent();
       quad.geometry.dispose();
@@ -733,13 +781,12 @@ export class WorldRenderer {
     return { x: rect.left + point.x, y: rect.top + point.y };
   }
 
-  /** 解析 mapId 对应的视框：未指名或找不到时回落到缺省视框。 */
+  /** 解析 mapId 对应的视框：未指名或找不到时回落到缺省视框（指名却找不到
+   *  属于契约破坏——机关会挂错图，dev 报出）。 */
   private mapViewFor(mapId?: string): MapView | undefined {
-    return (
-      (mapId !== undefined ? this.mapViews.get(mapId) : undefined) ??
-      this.mapViews.get(this.defaultMapId) ??
-      this.mapViews.values().next().value
-    );
+    const named = mapId !== undefined ? this.mapViews.get(mapId) : undefined;
+    devWarn(mapId !== undefined && !named, `找不到地图 ${mapId} 的视框，回落到缺省视框`);
+    return named ?? this.mapViews.get(this.defaultMapId) ?? this.mapViews.values().next().value;
   }
 
   /** 图内坐标 → 世界坐标（实体挂在场景根，需手动过视框变换）。 */
@@ -804,7 +851,7 @@ export class WorldRenderer {
 
   /** 添加常驻角色（存在则不动，避免可见瞬移）；color 缺省按加入顺序从配色表取。 */
   addPlayer(id: string, position: Vec2, color?: number): void {
-    if (this.entityMeshes.has(id)) return;
+    if (this.entities.has(id)) return;
     const playerColor =
       color ?? this.playerColors.get(id) ?? PLAYER_COLORS[this.playerColors.size % PLAYER_COLORS.length];
     this.playerColors.set(id, playerColor);
@@ -849,8 +896,7 @@ export class WorldRenderer {
     root.add(tilt);
     // 角色高于黑场遮罩，场景变暗时保持常亮（见 blackout.ts）
     root.position.set(position.x, LAYER.player, position.y);
-    root.userData.pos = { x: position.x, y: position.y };
-    this.entityMeshes.set(id, root);
+    this.entities.set(id, { object: root, pos: { x: position.x, y: position.y } });
     this.facingGroups.set(id, facing);
     this.playerRigs.set(id, {
       squash,
@@ -873,20 +919,20 @@ export class WorldRenderer {
 
   /** 移除不在保留列表中的角色（启动直落就位用，画面尚未呈现）。 */
   removePlayersExcept(keep: ReadonlySet<string>): void {
-    for (const id of [...this.entityMeshes.keys()]) {
+    for (const id of [...this.entities.keys()]) {
       if (this.playerRigs.has(id) && !keep.has(id)) this.removePlayer(id);
     }
   }
 
   /** 立即移除单个角色（角色走出画面后调用；几何体是共享的模块级常量，只销毁材质）。 */
   removePlayer(id: string): void {
-    const mesh = this.entityMeshes.get(id);
+    const mesh = this.entities.get(id)?.object;
     if (!mesh || !this.playerRigs.has(id)) return;
     this.scene.remove(mesh);
     mesh.traverse((obj) => {
       ((obj as THREE.Mesh).material as THREE.Material | undefined)?.dispose?.();
     });
-    this.entityMeshes.delete(id);
+    this.entities.delete(id);
     this.playerRigs.delete(id);
     this.facingGroups.delete(id);
     this.playerColors.delete(id);
@@ -920,28 +966,27 @@ export class WorldRenderer {
   /** 确保箱子实体存在（不存在则创建在指定格；已存在则不动，避免可见瞬移）。
    *  color：区分色（与绑定目标圆环同色），缺省中性灰蓝。 */
   ensureBox(id: string, position: Vec2, color?: number): void {
-    if (this.entityMeshes.has(id)) return;
+    if (this.entities.has(id)) return;
     const mesh = new THREE.Mesh(
       new THREE.PlaneGeometry(0.7, 0.7),
       new THREE.MeshBasicMaterial({ color: color ?? BOX_COLOR, transparent: true }),
     );
     mesh.rotation.x = -Math.PI / 2;
     mesh.position.set(position.x, LAYER.device, position.y);
-    mesh.userData.pos = { x: position.x, y: position.y };
-    this.entityMeshes.set(id, mesh);
+    this.entities.set(id, { object: mesh, pos: { x: position.x, y: position.y } });
     this.scene.add(mesh);
   }
 
   /** 移除不在保留列表中的箱子/钥匙/parabox（角色常驻不由这里移除；黑场掩护下调用）。 */
   removeBoxesExcept(keep: ReadonlySet<string>): void {
-    for (const [id, mesh] of this.entityMeshes) {
+    for (const [id, entry] of this.entities) {
       if (this.playerRigs.has(id) || keep.has(id)) continue;
-      this.scene.remove(mesh);
-      mesh.traverse((obj) => {
+      this.scene.remove(entry.object);
+      entry.object.traverse((obj) => {
         (obj as THREE.Mesh).geometry?.dispose();
         ((obj as THREE.Mesh).material as THREE.Material | undefined)?.dispose?.();
       });
-      this.entityMeshes.delete(id);
+      this.entities.delete(id);
       this.paraboxRigs.delete(id);
     }
   }
@@ -957,7 +1002,7 @@ export class WorldRenderer {
     for (const box of boxes) {
       const position = this.worldPos(box.position, box.mapId);
       this.ensureBox(box.id, position, box.color);
-      const mesh = this.entityMeshes.get(box.id) as THREE.Mesh | undefined;
+      const mesh = this.entities.get(box.id)?.object as THREE.Mesh | undefined;
       if (!mesh) continue;
       (mesh.material as THREE.MeshBasicMaterial).color.set(box.color ?? BOX_COLOR);
       this.teleportEntity(box.id, position);
@@ -1079,8 +1124,9 @@ export class WorldRenderer {
     },
     echo?: { position: Vec2; mapId?: string }[],
   ): void {
-    const mesh = this.entityMeshes.get(id);
-    if (!mesh) return;
+    const entry = this.entities.get(id);
+    if (!entry) return;
+    const mesh = entry.object;
     this.cancelTransfer(id);
     const fromW = this.worldPos(from.position, from.mapId);
     const toW = this.worldPos(to.position, to.mapId);
@@ -1110,7 +1156,7 @@ export class WorldRenderer {
       this.scene.add(obj);
       echoes.push({ obj, ox: eW.x - base.x, oy: eW.y - base.y, grow });
     }
-    mesh.userData.target = toW;
+    entry.target = { x: toW.x, y: toW.y };
     const toLayer = this.layerOf(to.mapId);
     const mask = (1 << this.layerOf(from.mapId)) | (1 << toLayer);
     mesh.traverse((obj) => (obj.layers.mask = mask));
@@ -1152,12 +1198,13 @@ export class WorldRenderer {
     if (!anim) return;
     anim.ghost.removeFromParent();
     for (const echo of anim.echoes) echo.obj.removeFromParent();
-    const mesh = this.entityMeshes.get(id);
-    if (mesh) {
-      mesh.scale.setScalar(1);
-      mesh.userData.pos = { x: anim.ghostTo.x, y: anim.ghostTo.y };
-      mesh.position.set(anim.ghostTo.x, mesh.position.y, anim.ghostTo.y);
-      mesh.traverse((obj) => obj.layers.set(anim.toLayer));
+    const entry = this.entities.get(id);
+    if (entry) {
+      entry.object.scale.setScalar(1);
+      entry.pos = { x: anim.ghostTo.x, y: anim.ghostTo.y };
+      entry.target = undefined;
+      entry.object.position.set(anim.ghostTo.x, entry.object.position.y, anim.ghostTo.y);
+      entry.object.traverse((obj) => obj.layers.set(anim.toLayer));
     }
     this.transferAnims.delete(id);
   }
@@ -1199,12 +1246,11 @@ export class WorldRenderer {
    *  与箱子共用实体表（sync 驱动位移、removeBoxesExcept 统一清理）。 */
   setKeys(keys: { id: string; position: Vec2; shape: KeyShape; color: number; mapId?: string }[]): void {
     for (const key of keys) {
-      if (this.entityMeshes.has(key.id)) continue;
+      if (this.entities.has(key.id)) continue;
       const group = makeKeyMesh(key.shape, key.color);
       const position = this.worldPos(key.position, key.mapId);
       group.position.set(position.x, 0, position.y);
-      group.userData.pos = { x: position.x, y: position.y };
-      this.entityMeshes.set(key.id, group);
+      this.entities.set(key.id, { object: group, pos: { x: position.x, y: position.y } });
       this.setEntityLayer(key.id, this.mapViewFor(key.mapId)?.mapId ?? this.defaultMapId);
       this.scene.add(group);
     }
@@ -1217,12 +1263,11 @@ export class WorldRenderer {
     boxes: { id: string; position: Vec2; target: string; clone?: boolean; mapId?: string }[],
   ): void {
     for (const box of boxes) {
-      if (this.entityMeshes.has(box.id)) continue;
+      if (this.entities.has(box.id)) continue;
       const rig = makeParabox(box.clone ?? false);
       const position = this.worldPos(box.position, box.mapId);
       rig.group.position.set(position.x, 0, position.y);
-      rig.group.userData.pos = { x: position.x, y: position.y };
-      this.entityMeshes.set(box.id, rig.group);
+      this.entities.set(box.id, { object: rig.group, pos: { x: position.x, y: position.y } });
       this.paraboxRigs.set(box.id, { rig, target: box.target });
       this.setEntityLayer(box.id, this.mapViewFor(box.mapId)?.mapId ?? this.defaultMapId);
       this.scene.add(rig.group);
@@ -1329,9 +1374,10 @@ export class WorldRenderer {
   /** 切割视觉：物体裂成两半向两侧分离淡出，伴随一小团粒子烟雾（见 docs/vision.md）。
    *  原实体立即隐藏（状态恢复时由界面层重新置为可见）；delay 用于连锁切割的错拍播放。 */
   playCut(id: string, delay = 0): void {
-    const mesh = this.entityMeshes.get(id);
-    if (!mesh || !mesh.visible) return;
-    const pos = mesh.userData.pos as Vec2;
+    const entry = this.entities.get(id);
+    if (!entry || !entry.object.visible) return;
+    const mesh = entry.object;
+    const pos = entry.pos;
     let color = this.playerColors.get(id) ?? BOX_COLOR;
     if (!this.playerColors.has(id)) {
       mesh.traverse((obj) => {
@@ -1385,12 +1431,10 @@ export class WorldRenderer {
    *  实体的 layer 随所属地图分派（录制只录本图内容）。 */
   sync(state: GameState): void {
     for (const entity of state.entities.values()) {
-      const mesh = this.entityMeshes.get(entity.id);
-      const previous = (mesh?.userData.target ?? mesh?.userData.pos) as
-        | { x: number; y: number }
-        | undefined;
+      const entry = this.entities.get(entity.id);
+      const previous = entry?.target ?? entry?.pos;
       const world = this.worldPos(entity.position, entity.mapId);
-      if (mesh) mesh.userData.target = world;
+      if (entry) entry.target = world;
       // 传送动画期间双 layer 掩码由动画持有，落定后归还目标图
       if (!this.transferAnims.has(entity.id)) this.setEntityLayer(entity.id, entity.mapId);
       else this.entityMap.set(entity.id, entity.mapId);
@@ -1416,10 +1460,10 @@ export class WorldRenderer {
 
   /** 直接设置实体的目标位置并看向移动方向（菜单等非规则场景使用）。 */
   moveEntity(id: string, position: Vec2): void {
-    const mesh = this.entityMeshes.get(id);
-    if (!mesh) return;
-    const current = (mesh.userData.target ?? mesh.userData.pos) as Vec2;
-    mesh.userData.target = { x: position.x, y: position.y };
+    const entry = this.entities.get(id);
+    if (!entry) return;
+    const current = entry.target ?? entry.pos;
+    entry.target = { x: position.x, y: position.y };
     const rig = this.playerRigs.get(id);
     const dx = position.x - current.x;
     const dy = position.y - current.y;
@@ -1428,18 +1472,18 @@ export class WorldRenderer {
 
   /** 立即把实体放到某格（无补间），用于黑场掩护下的就位。 */
   teleportEntity(id: string, position: Vec2): void {
-    const mesh = this.entityMeshes.get(id);
-    if (!mesh) return;
-    mesh.userData.pos = { x: position.x, y: position.y };
-    mesh.userData.target = { x: position.x, y: position.y };
+    const entry = this.entities.get(id);
+    if (!entry) return;
+    entry.pos = { x: position.x, y: position.y };
+    entry.target = undefined;
   }
 
   /** 实体的所有基础材质（特效层做淡入淡出用）。 */
   entityMaterials(id: string): THREE.MeshBasicMaterial[] {
-    const mesh = this.entityMeshes.get(id);
-    if (!mesh) return [];
+    const object = this.entities.get(id)?.object;
+    if (!object) return [];
     const mats: THREE.MeshBasicMaterial[] = [];
-    mesh.traverse((obj) => {
+    object.traverse((obj) => {
       const mat = (obj as THREE.Mesh).material as THREE.MeshBasicMaterial | undefined;
       if (mat?.isMeshBasicMaterial) mats.push(mat);
     });
@@ -1448,14 +1492,13 @@ export class WorldRenderer {
 
   /** 显示/隐藏实体（淡出后彻底移除出画面用）。 */
   setEntityVisible(id: string, visible: boolean): void {
-    const mesh = this.entityMeshes.get(id);
-    if (mesh) mesh.visible = visible;
+    const object = this.entities.get(id)?.object;
+    if (object) object.visible = visible;
   }
 
   /** 实体的当前渲染位置（经补间后的实际画面位置）。 */
   entityPosition(id: string): Vec2 | undefined {
-    const mesh = this.entityMeshes.get(id);
-    return mesh ? (mesh.userData.pos as Vec2) : undefined;
+    return this.entities.get(id)?.pos;
   }
 
   // ---------- 渲染循环 ----------
@@ -1520,10 +1563,11 @@ export class WorldRenderer {
       this.background.tick(now, view, canvas.height);
     }
 
-    for (const [id, root] of this.entityMeshes) {
+    for (const [id, entry] of this.entities) {
       if (this.transferAnims.has(id)) continue; // 传送动画接管位置与缩放
-      const pos = root.userData.pos as { x: number; y: number };
-      const target = root.userData.target as { x: number; y: number } | undefined;
+      const root = entry.object;
+      const pos = entry.pos;
+      const target = entry.target;
       let vx = 0;
       let vy = 0;
       if (target) {
@@ -1670,13 +1714,14 @@ export class WorldRenderer {
       anim.t += dt / TRANSFER_DURATION;
       const k = Math.min(anim.t, 1);
       const ease = k * k * (3 - 2 * k);
-      const mesh = this.entityMeshes.get(id);
-      if (!mesh) {
+      const entry = this.entities.get(id);
+      if (!entry) {
         anim.ghost.removeFromParent();
         for (const echo of anim.echoes) echo.obj.removeFromParent();
         this.transferAnims.delete(id);
         continue;
       }
+      const mesh = entry.object;
       // 层叠高度（y）保持原值：角色在黑场之上、机关在地板之上，补间只写 x/z
       mesh.position.set(
         anim.meshFrom.x + (anim.meshTo.x - anim.meshFrom.x) * ease,
@@ -1705,7 +1750,8 @@ export class WorldRenderer {
         anim.ghost.removeFromParent();
         for (const echo of anim.echoes) echo.obj.removeFromParent();
         mesh.scale.setScalar(1);
-        mesh.userData.pos = { x: anim.ghostTo.x, y: anim.ghostTo.y };
+        entry.pos = { x: anim.ghostTo.x, y: anim.ghostTo.y };
+        entry.target = undefined;
         mesh.position.set(anim.ghostTo.x, mesh.position.y, anim.ghostTo.y);
         mesh.traverse((obj) => obj.layers.set(anim.toLayer));
         this.transferAnims.delete(id);
@@ -1797,7 +1843,14 @@ export class WorldRenderer {
       }
       this.rig.render(this.renderer, this.scene, w, h);
     }
-    for (const callback of this.frameListeners) callback();
+    for (const callback of this.frameListeners) {
+      // 单个监听器出错不能炸掉整个渲染循环（setAnimationLoop 的异常会每帧复发）
+      try {
+        callback();
+      } catch (error) {
+        console.error("[WorldRenderer] 帧回调异常（已隔离，渲染循环继续）", error);
+      }
+    }
   }
 
   // ---------- 录制 / 投影（多视角平铺） ----------
@@ -1957,6 +2010,7 @@ export class WorldRenderer {
     exit?: Vec2;
     duration: number;
   }): void {
+    devWarn(this.diveAnims.length > 0, "并发登记多个钻箱变焦（契约：同一时刻至多一个）");
     this.diveAnims.push({ ...spec, t: 0 });
   }
 
@@ -2024,7 +2078,17 @@ export class WorldRenderer {
     };
   }
 
-  /** 钻箱变焦叠加层的逐帧呈现（renderTiling 内、录制与槽四边形之后调用）。 */
+  /** 回收一个钻箱动画的叠加四边形（动画收尾/拆台时调用）。 */
+  private disposeDiveQuad(anim: { quad?: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial> }): void {
+    if (!anim.quad) return;
+    anim.quad.removeFromParent();
+    anim.quad.geometry.dispose();
+    anim.quad.material.dispose();
+    anim.quad = undefined;
+  }
+
+  /** 钻箱变焦叠加层的逐帧呈现（renderTiling 内、录制与槽四边形之后调用）。
+   *  叠加层按动画调和：每个动画一面四边形，并发变焦互不覆盖。 */
   private renderDiveOverlays(plans: SlotPlan[], w: number, h: number): void {
     for (let i = this.diveAnims.length - 1; i >= 0; i--) {
       const anim = this.diveAnims[i];
@@ -2043,6 +2107,7 @@ export class WorldRenderer {
         (holdTillSwap && plan.mapId !== anim.boxMap);
       if (done) {
         this.diveZooms.delete(anim.boxMap);
+        this.disposeDiveQuad(anim);
         this.diveAnims.splice(i, 1);
         continue;
       }
@@ -2056,6 +2121,7 @@ export class WorldRenderer {
         // 进无穷大：源图纹理向出界格加速缩没（越来越快）
         const cells = this.mapCells.get(anim.overlayMap);
         if (!cells || !anim.exit) {
+          this.disposeDiveQuad(anim);
           this.diveAnims.splice(i, 1);
           continue;
         }
@@ -2084,18 +2150,16 @@ export class WorldRenderer {
       }
       if (!rect) {
         this.diveZooms.delete(anim.boxMap);
+        this.disposeDiveQuad(anim);
         this.diveAnims.splice(i, 1);
         continue;
       }
-      if (!this.diveQuad) {
-        this.diveQuad = new THREE.Mesh(
-          new THREE.PlaneGeometry(1, 1),
-          new THREE.MeshBasicMaterial({ transparent: true }),
-        );
-        this.compositeScene.add(this.diveQuad);
-      }
-      const quad = this.diveQuad;
-      quad.visible = true;
+      anim.quad ??= new THREE.Mesh(
+        new THREE.PlaneGeometry(1, 1),
+        new THREE.MeshBasicMaterial({ transparent: true }),
+      );
+      if (!anim.quad.parent) this.compositeScene.add(anim.quad);
+      const quad = anim.quad;
       if (quad.material.map !== rec.target.texture) {
         quad.material.map = rec.target.texture;
         quad.material.needsUpdate = true;
@@ -2104,7 +2168,6 @@ export class WorldRenderer {
       quad.position.set((rect.x + rect.w / 2) * w, (rect.y + rect.h / 2) * h, 0.2);
       quad.scale.set(rect.w * w, rect.h * h, 1);
     }
-    if (this.diveAnims.length === 0 && this.diveQuad) this.diveQuad.visible = false;
   }
 
   /** 槽四边形与槽方案调和：每个槽一面贴本图录制纹理的屏幕空间四边形，

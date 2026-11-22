@@ -1,5 +1,6 @@
 import type { Vec2 } from "../core/direction";
 import type { ViewportRect } from "./camera";
+import { devWarn } from "./dev-warn";
 
 /**
  * 平铺布局器（ViewportLayout）：把「哪些地图需要视口」求解为「每个视口
@@ -116,7 +117,7 @@ export class ViewportLayout {
     const best = solve(keys, cellsOf, innerW, innerH, GAP_PX);
     if (!best) return null;
     const rects = new Map<string, { x: number; y: number; w: number; h: number }>();
-    place(best.tree, cellsOf, area.x + margin, area.y + margin, innerW, innerH, best.s, GAP_PX, rects);
+    place(best.tree, cellsOf, area.x + margin, area.y + margin, innerW, innerH, best.s, best.gap, rects);
     return { scale: best.s, rects };
   }
 
@@ -261,12 +262,12 @@ export class ViewportLayout {
     if (!best) return;
 
     // 滞回：成员没变且新树形提升不足阈值时保持原树形（s* 随 resize 连续重算）
-    const members = [...keys].sort().join("");
+    const members = subsetId(keys);
     let chosen = best;
     if (this.tree && members === this.treeMembers) {
-      const kept = evalTree(this.tree, cellsOf, innerW, innerH, GAP_PX);
+      const kept = evalTree(this.tree, cellsOf, innerW, innerH, best.gap);
       if (kept !== null && best.s < kept * HYSTERESIS) {
-        chosen = { tree: this.tree, s: kept };
+        chosen = { tree: this.tree, s: kept, gap: best.gap };
       }
     }
     this.tree = chosen.tree;
@@ -274,7 +275,7 @@ export class ViewportLayout {
 
     // 自顶向下按 s* 与需求比例分配；槽内多余留白居中
     const rects = new Map<string, { x: number; y: number; w: number; h: number }>();
-    place(chosen.tree, cellsOf, area.x + margin, area.y + margin, innerW, innerH, chosen.s, GAP_PX, rects);
+    place(chosen.tree, cellsOf, area.x + margin, area.y + margin, innerW, innerH, chosen.s, chosen.gap, rects);
     for (const slot of visible) {
       const rect = rects.get(slot.key)!;
       slot.target = {
@@ -292,6 +293,12 @@ export class ViewportLayout {
       slot.target = offscreen(slot.rect);
     }
   }
+}
+
+/** 成员集的稳定标识（滞回/memo 用）：\0 分隔——slotKey 含冒号，
+ *  空串拼接会把不同成员集（["a:b","c"] 与 ["a","b:c"]）拼成同一串。 */
+export function subsetId(keys: string[]): string {
+  return [...keys].sort().join("\0");
 }
 
 /** 把矩形平移到最近的屏幕边缘之外（归一化坐标，y 自底向上）：槽滑入/滑出的端点。 */
@@ -315,7 +322,7 @@ function enumerate(
   cellsOf: Map<string, { w: number; h: number }>,
   memo: Map<string, { req: Req; tree: Tree }[]>,
 ): { req: Req; tree: Tree }[] {
-  const id = [...keys].sort().join("");
+  const id = subsetId(keys);
   const cached = memo.get(id);
   if (cached) return cached;
   let out: { req: Req; tree: Tree }[];
@@ -402,8 +409,28 @@ function evalTree(
   return Math.min(availW / req.wc, availH / req.hc);
 }
 
-/** 切分树求解：枚举全部树形，取统一格宽 s* 最大者（平局取总占用面积大的）。 */
+/** 切分树求解：枚举全部树形，取统一格宽 s* 最大者（平局取总占用面积大的）。
+ *  返回实际使用的间距——极小区域下间距让位（间距是观感优化不是硬约束：
+ *  标准间距无解时缩到 0 重解，gap=0 且可用区 ≥1px 时 evalTree 恒可解）。 */
 function solve(
+  keys: string[],
+  cellsOf: Map<string, { w: number; h: number }>,
+  w: number,
+  h: number,
+  gap: number,
+): { tree: Tree; s: number; gap: number } | null {
+  for (const g of gap > 0 ? [gap, 0] : [gap]) {
+    const best = solveWithGap(keys, cellsOf, w, h, g);
+    if (best) {
+      devWarn(g < gap, `切分树在 ${Math.round(w)}×${Math.round(h)} 内按间距 ${gap}px 无解，间距让位为 ${g}px`);
+      return { ...best, gap: g };
+    }
+  }
+  return null;
+}
+
+/** 按给定间距求解（不可行为 null）。 */
+function solveWithGap(
   keys: string[],
   cellsOf: Map<string, { w: number; h: number }>,
   w: number,
