@@ -23,12 +23,17 @@ export function findPath(blocked: Blocked, from: Vec2, to: Vec2): Vec2[] {
   return findPathWhere(blocked, from, (p) => sameCell(p, to));
 }
 
+// 防御上限：blocked 谓词按约定必须把可活动范围之外判为阻挡、保证搜索有限，
+// 但小数起点等意外输入可能让目标永远不可达——搜索爆内存前放弃（返回空）
+const SEARCH_LIMIT = 100_000;
+
 /** BFS 寻路到满足条件（如进入某区域）的最近格子；已在目标上或不可达时返回空。 */
 export function findPathWhere(blocked: Blocked, from: Vec2, goal: (p: Vec2) => boolean): Vec2[] {
   if (goal(from)) return [];
   const prev = new Map<string, Vec2 | null>([[cellKey(from), null]]);
   const queue: Vec2[] = [from];
   while (queue.length > 0) {
+    if (prev.size > SEARCH_LIMIT) return [];
     const current = queue.shift()!;
     for (const delta of STEP_DELTAS) {
       const next = { x: current.x + delta.x, y: current.y + delta.y };

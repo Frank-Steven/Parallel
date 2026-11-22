@@ -44,19 +44,64 @@ async function main(): Promise<void> {
   manager.register(new LevelSelectPage(stage, manager));
 
   // 虚拟按键（gameboy 模式）：按设置与屏幕比例切换镜头取景有效区 +
-  // 容器模式类（虚拟按键呈现的挂载点）；旋转窗口/改动设置时重评估
+  // 容器模式类（虚拟按键呈现的挂载点）；旋转窗口/改动设置时重评估。
+  // 三种状态切换平滑过渡（ui.css 的 vpad-off 滑出态 + transform 补间）：
+  // 无 → 有：从屏幕边缘滑入；有 → 无：向屏幕边缘滑出后卸载；
+  // 横 ↔ 竖：先按旧布局滑出，换新布局再从边缘滑入
+  let gbShown: "portrait" | "landscape" | null = null;
+  let gbTimer: number | null = null;
+  const GB_SLIDE_MS = 320;
+  const setGameboyClasses = (layout: "portrait" | "landscape" | null) => {
+    container.classList.toggle("gameboy", layout !== null);
+    container.classList.toggle("gameboy-portrait", layout === "portrait");
+    container.classList.toggle("gameboy-landscape", layout === "landscape");
+  };
   const applyGameboy = () => {
     // 页面级暂停（如键位设置页）：恢复全屏取景、隐藏虚拟按键
     const layout = gameboySuspended() ? null : gameboyLayout(loadSettings());
     world.setFraming(layout ? GAMEBOY_FRAMING[layout] : null);
-    container.classList.toggle("gameboy", layout !== null);
-    container.classList.toggle("gameboy-portrait", layout === "portrait");
-    container.classList.toggle("gameboy-landscape", layout === "landscape");
     // 横屏按键居中系数：比例越接近正方形按键越靠屏幕中央（见 ui.css）
     container.style.setProperty(
       "--gb-center",
       layout === "landscape" ? landscapeCenterBias().toFixed(3) : "0",
     );
+    const exiting = container.classList.contains("vpad-off");
+    if (layout === gbShown && !exiting) return;
+    if (gbTimer !== null) {
+      window.clearTimeout(gbTimer);
+      gbTimer = null;
+    }
+    if (layout === gbShown) {
+      // 滑出途中折返：取消滑出，原布局滑回
+      container.classList.remove("vpad-off");
+      return;
+    }
+    if (gbShown === null) {
+      // 无 → 有：先以滑出态挂载，强制重排后放开，从边缘滑入
+      setGameboyClasses(layout);
+      container.classList.add("vpad-off");
+      void container.offsetHeight;
+      container.classList.remove("vpad-off");
+      gbShown = layout;
+      return;
+    }
+    // 有 → 无 / 横 ↔ 竖：先滑出，到位后切换（新布局从边缘滑入）
+    container.classList.add("vpad-off");
+    gbTimer = window.setTimeout(() => {
+      gbTimer = null;
+      const swap = layout !== null && layout !== gbShown;
+      setGameboyClasses(layout);
+      gbShown = layout;
+      if (swap) {
+        // 换布局时滑出方向不同（竖屏向下/横屏向两侧）：瞬间换形不参与补间，
+        // 否则按钮会从一侧滑出态斜滑到下滑出态
+        container.classList.add("vpad-cut");
+        void container.offsetHeight;
+        container.classList.remove("vpad-cut");
+        void container.offsetHeight;
+      }
+      container.classList.remove("vpad-off");
+    }, GB_SLIDE_MS);
   };
   applyGameboy();
   window.addEventListener("resize", applyGameboy);

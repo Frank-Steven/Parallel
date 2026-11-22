@@ -160,6 +160,9 @@
   white-space: nowrap;
   padding: 0 12px;
   box-sizing: border-box;
+  /* 竖屏 gameboy 收起/展开虚拟按键时提示随滑出/滑入同步下移/上移
+     （与 vpad-zone 的 0.3s 滑动补间同节奏） */
+  transition: bottom 0.3s ease;
 }
 
 /* 覆盖在场景块/踏板/开关上的透明点击区 */
@@ -396,6 +399,27 @@
   position: absolute;
   pointer-events: auto;
   touch-action: none;
+  /* 三态切换的滑动补间（main.ts 的 vpad-off 滑出态）：无 ↔ 有从屏幕边缘
+     滑入/滑出，横 ↔ 竖先滑出再滑入 */
+  transition: transform 0.3s ease;
+}
+
+/* 换布局的瞬间：滑出态换形不参与补间（见 main.ts 的横 ↔ 竖切换） */
+.vpad-cut .vpad-zone {
+  transition: none;
+}
+
+/* 滑出态（挂载/卸载与布局切换的中间态）：按键区整体移出屏幕边缘 */
+.gameboy-portrait.vpad-off .vpad-zone {
+  transform: translateY(115%);
+}
+
+.gameboy-landscape.vpad-off .vpad-left {
+  transform: translateX(-115%);
+}
+
+.gameboy-landscape.vpad-off .vpad-right {
+  transform: translateX(115%);
 }
 
 .vpad-zone::before {
@@ -650,6 +674,12 @@
 .gameboy-portrait .menu-hint {
   bottom: calc(46% + 8px);
   font-size: calc(min(11.5vw, 5.9vh) * 0.28);
+}
+
+/* 竖屏收起虚拟按键的滑出期间（main.ts 的 vpad-off 中间态）：提示同步回落
+   到底部默认位置，而不是等 320ms 后布局类切换（或横屏按钮出来）才动 */
+.gameboy-portrait.vpad-off .menu-hint {
+  bottom: 6%;
 }
 
 .gameboy-landscape .menu-hint {

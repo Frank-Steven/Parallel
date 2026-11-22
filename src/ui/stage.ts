@@ -344,8 +344,31 @@ export class Stage {
     // 进场允许穿越界外与地形（转场表现：从画面外径直走进来）；限制搜索范围防无界寻路
     const outOfReach = (x: number, y: number) =>
       x < view.minX - 5 || x > view.maxX + 5 || y < view.minY - 5 || y > view.maxY + 5;
-    char.path = findPathToRegion(outOfReach, entry, spec.target, []);
-    if (char.path.length === 0) char.offstage = false; // 入口即站位（极端）：直接算到场
+    // 与 walkToTargets 相同的整数化寻路 + 终点小数偏移吸收（点站位带小数时
+    // 走位终点就是最终地图上的精确位置；入口本身是整数格，无需吸收起点偏移）
+    const region = {
+      minX: Math.round(spec.target.minX),
+      minY: Math.round(spec.target.minY),
+      maxX: Math.round(spec.target.maxX),
+      maxY: Math.round(spec.target.maxY),
+    };
+    const exact =
+      spec.target.minX === spec.target.maxX && spec.target.minY === spec.target.maxY
+        ? { x: spec.target.minX, y: spec.target.minY }
+        : null;
+    const path = findPathToRegion(outOfReach, entry, region, []);
+    if (path.length === 0) {
+      char.offstage = false; // 入口即站位（极端）：直接算到场
+    } else {
+      const endCell = path[path.length - 1];
+      const endOff = exact
+        ? { x: exact.x - endCell.x, y: exact.y - endCell.y }
+        : { x: 0, y: 0 };
+      char.path = path.map((p, i) => {
+        const t = (i + 1) / path.length;
+        return { x: p.x + endOff.x * t, y: p.y + endOff.y * t };
+      });
+    }
     char.lastStep = now;
     char.idleSince = now;
   }
@@ -390,7 +413,46 @@ export class Stage {
       if (!spec || char.held) return;
       char.region = spec.region;
       const others = this.characters.filter((c) => c !== char).map((c) => c.pos);
-      char.path = findPathToRegion(blocked, char.pos, spec.target, others);
+      // 两端小数偏移吸收（世界排布镜像槽位布局时出生点带小数，走位终点必须
+      // 就是最终地图上的位置）：BFS 按整数格寻路（就近取整，小数起点永远踩
+      // 不到整数格，会把搜索跑爆），起点与终点的小数偏移沿路径线性收敛——
+      // 每步大致沿轴移动且偏移逐步归零，最后一步正好落在精确终点，揭示时
+      // 与平铺槽位逐像素对齐，全程无突变
+      const region = {
+        minX: Math.round(spec.target.minX),
+        minY: Math.round(spec.target.minY),
+        maxX: Math.round(spec.target.maxX),
+        maxY: Math.round(spec.target.maxY),
+      };
+      // 点站位才有「精确终点」（范围站位走到范围内最近的格子即可）
+      const exact =
+        spec.target.minX === spec.target.maxX && spec.target.minY === spec.target.maxY
+          ? { x: spec.target.minX, y: spec.target.minY }
+          : null;
+      const start = { x: Math.round(char.pos.x), y: Math.round(char.pos.y) };
+      const path = findPathToRegion(blocked, start, region, others);
+      if (path.length === 0) {
+        // 取整起点已在站位范围内：滑步收敛掉偏移（有精确终点就落到精确终点）
+        char.path =
+          exact && (char.pos.x !== exact.x || char.pos.y !== exact.y)
+            ? [exact]
+            : Number.isInteger(char.pos.x) && Number.isInteger(char.pos.y)
+              ? []
+              : [start];
+      } else {
+        const startOff = { x: char.pos.x - start.x, y: char.pos.y - start.y };
+        const endCell = path[path.length - 1];
+        const endOff = exact
+          ? { x: exact.x - endCell.x, y: exact.y - endCell.y }
+          : { x: 0, y: 0 };
+        char.path = path.map((p, i) => {
+          const t = (i + 1) / path.length;
+          return {
+            x: p.x + startOff.x * (1 - t) + endOff.x * t,
+            y: p.y + startOff.y * (1 - t) + endOff.y * t,
+          };
+        });
+      }
       char.idleSince = now;
     });
   }
@@ -404,6 +466,20 @@ export class Stage {
       char.pos = { ...pos };
       char.path = [];
       char.idleSince = now;
+    }
+  }
+
+  /** 把角色连同网格瞬移到给定世界坐标（平铺拆回直渲的「画面位置不变」
+   *  收拢：黑场中世界坐标系切换，角色在屏幕上的位置保持连续）。 */
+  snapToPositions(positions: ReadonlyMap<string, Vec2>): void {
+    const now = performance.now();
+    for (const char of this.characters) {
+      const pos = positions.get(char.id);
+      if (!pos) continue;
+      char.pos = { ...pos };
+      char.path = [];
+      char.idleSince = now;
+      this.world.teleportEntity(char.id, pos);
     }
   }
 
@@ -442,6 +518,19 @@ export class Stage {
     if (enter) return this.stationOf(enter.spec);
     const pre = this.preRegistered.get(id);
     return pre ? this.stationOf(pre.spec) : null;
+  }
+
+  /**
+   * 渲染位置对齐舞台逻辑位置（黑场掩护下、onSwapIn 之后调用）：场景的
+   * onSwapIn 做规则同步（world.sync）时会把角色的补间目标甩到规则出生点
+   * （多图关卡的条带远端），渲染位置随即 visibly 飞向出生点、再被舞台走位
+   * 拉回——转场走位期间渲染必须跟随舞台。
+   */
+  reassertRenderPositions(): void {
+    for (const char of this.characters) {
+      if (char.held) continue; // 待进场角色放行时才落位（见 startEnter）
+      this.world.teleportEntity(char.id, char.pos);
+    }
   }
 
   /** 关卡内由游戏规则驱动角色：舞台角色逻辑停摆/恢复（游走、交互）。 */

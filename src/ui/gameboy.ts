@@ -15,7 +15,8 @@ import type { Settings } from "./store";
 
 export type GameboyLayout = "portrait" | "landscape";
 
-/** 自动启用的竖屏比例范围（宽/高）：覆盖常见手机竖屏 */
+/** 自动启用的比例范围（窄边/长边）：覆盖常见手机竖屏；横竖屏对称判定，
+ *  手机横屏同样在默认启用范围内（横屏用 switch 式布局） */
 const AUTO_PORTRAIT_MIN = 0.4;
 const AUTO_PORTRAIT_MAX = 0.75;
 
@@ -48,12 +49,14 @@ export function setGameboySuspended(value: boolean): void {
   window.dispatchEvent(new CustomEvent(GAMEBOY_SUSPENDED));
 }
 
-/** 虚拟按键当前是否生效（显式设置优先；auto 时移动设备 + 竖屏比例范围内启用）。 */
+/** 虚拟按键当前是否生效（显式设置优先；auto 时移动设备 + 手机屏幕比例范围内启用）。 */
 export function virtualButtonsActive(settings: Settings): boolean {
   if (settings.virtualButtons !== "auto") return settings.virtualButtons;
   const coarse = window.matchMedia?.("(pointer: coarse)").matches ?? false;
   const a = aspect();
-  return coarse && a >= AUTO_PORTRAIT_MIN && a <= AUTO_PORTRAIT_MAX;
+  // 横竖屏对称：取窄边/长边，横屏落在手机比例范围同样默认启用
+  const narrow = Math.min(a, 1 / a);
+  return coarse && narrow >= AUTO_PORTRAIT_MIN && narrow <= AUTO_PORTRAIT_MAX;
 }
 
 /** 当前布局（未启用为 null）：竖屏 gameboy 式 / 横屏 switch 式。 */

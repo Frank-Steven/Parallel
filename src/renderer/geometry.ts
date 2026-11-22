@@ -60,6 +60,17 @@ export function padRect(r: Rect, padding: number): Rect {
   };
 }
 
+/** 四边各内缩 d 的矩形（镜头精确复刻取景框用：fit 的 +1 格端点约定
+ *  由 0.5 内缩抵消，见 Camera.fit）。 */
+export function insetRect(r: Rect, d: number): Rect {
+  return {
+    minX: r.minX + d,
+    minY: r.minY + d,
+    maxX: r.maxX - d,
+    maxY: r.maxY - d,
+  };
+}
+
 /** 矩形中心（浮点世界坐标，格子中心为整数坐标）。 */
 export function rectCenter(r: Rect): Vec2 {
   return { x: (r.minX + r.maxX) / 2, y: (r.minY + r.maxY) / 2 };

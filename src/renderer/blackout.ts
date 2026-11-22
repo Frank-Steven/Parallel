@@ -30,6 +30,11 @@ export class Blackout {
     this.opacity = this.target = startBlack ? 1 : 0;
   }
 
+  /** 当前黑场程度（0–1）：平铺投影合成层的遮罩与它保持一致（见 world.ts）。 */
+  value(): number {
+    return this.opacity;
+  }
+
   /** 立即彻底黑（从黑场中抵达的入场起点）。 */
   now(): void {
     this.opacity = 1;

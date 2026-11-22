@@ -721,13 +721,35 @@ export function makePortalFace(color: number): { group: THREE.Group; glowMat: TH
 /** 观测窗尺寸（格）：parabox 箱格内微缩绘制目标地图的正方形窗口边长 */
 export const PARABOX_WINDOW = 0.62;
 
+/** 神谕空间（运行时 Oracle map）的地面水印：巨大的 ∞/ε（无穷大/无穷小），
+ *  墙色低透明度，像刻在地板上（docs/multiview-parabox.md 7.8）。 */
+export function makeOracleMark(glyph: string, color: THREE.Color, cells: { w: number; h: number }): THREE.Mesh {
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 256;
+  const ctx = canvas.getContext("2d")!;
+  ctx.fillStyle = `#${color.getHexString()}`;
+  ctx.font = "600 190px ui-rounded, system-ui, sans-serif";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(glyph, 128, 132);
+  const texture = new THREE.CanvasTexture(canvas);
+  const size = Math.min(cells.w, cells.h) * 0.74;
+  const mesh = new THREE.Mesh(
+    new THREE.PlaneGeometry(size, size),
+    new THREE.MeshBasicMaterial({ map: texture, transparent: true, opacity: 0.5 }),
+  );
+  mesh.rotation.x = -Math.PI / 2;
+  mesh.position.set((cells.w - 1) / 2, LAYER.wall + 0.002, (cells.h - 1) / 2);
+  return mesh;
+}
+
 /**
  * parabox：装着一张图的箱子——边框 + 观测窗。观测窗是一面贴着目标地图
  * 实时录制纹理的屏幕（WorldRenderer 每帧维护 windowMat.map）：窗内是目标图
  * 的完整画面——实体、机关开合、传送带滚动等动画一律实时呈现；长方形地图
  * 按轴向拉伸落进正方形窗（显示区域 ≠ 观测区域，见
  * docs/multiview-parabox.md §7.6/7.7）。克隆与父箱内容相同（共享 target），
- * 边框更暗并带一道扫过的镜像反光条。
+ * 边框更亮以示区分。
  */
 export interface ParaboxRig {
   group: THREE.Group;
@@ -735,12 +757,11 @@ export interface ParaboxRig {
   windowMat: THREE.MeshBasicMaterial;
   /** 观测窗网格（隐藏/显示用） */
   windowMesh: THREE.Mesh;
-  /** 克隆的镜像反光条（父箱为 undefined） */
-  shine?: THREE.Mesh;
 }
 
 export function makeParabox(clone: boolean): ParaboxRig {
-  const frameColor = clone ? BLOCK_BORDER.clone().lerp(BLOCK_BG, 0.45) : BLOCK_BORDER.clone();
+  // 克隆体用更亮的边框表示（与父箱内容相同，只是「另一个」）
+  const frameColor = clone ? BLOCK_BORDER.clone().lerp(new THREE.Color(0xffffff), 0.4) : BLOCK_BORDER.clone();
   const frame = flatMesh(roundedRectGeometry(0.86, 0.86, 0.12), frameColor, LAYER.device);
   const backing = flatMesh(
     new THREE.PlaneGeometry(0.7, 0.7),
@@ -754,13 +775,7 @@ export function makeParabox(clone: boolean): ParaboxRig {
   windowMesh.visible = false; // 贴上录制纹理后才显示
   const group = new THREE.Group();
   group.add(frame, backing, windowMesh);
-  const rig: ParaboxRig = { group, windowMat, windowMesh };
-  if (clone) {
-    const shine = flatMesh(new THREE.PlaneGeometry(0.1, 0.62), 0xffffff, LAYER.device + 0.024, 0.28);
-    rig.shine = shine;
-    group.add(shine);
-  }
-  return rig;
+  return { group, windowMat, windowMesh };
 }
 
 /** 信号绑定：从信号源到消费装置的一串地面虚点（dot.userData.frac = 在线上的位置 0→1）。

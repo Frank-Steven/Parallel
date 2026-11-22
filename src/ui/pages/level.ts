@@ -9,6 +9,7 @@ import type { ViewportRequest } from "../../renderer/viewport-layout";
 import { activeSignalSources, litLamps, openDoors } from "../../core/signals";
 import { boundsOfTiles, solidCellsOfTiles } from "../tiles";
 import type { Rect } from "../../renderer/geometry";
+import { insetRect } from "../../renderer/geometry";
 import type { TerrainSpec } from "../../renderer/map-view";
 import { KEY_COLORS, KEY_SHAPES, MAP_TINTS, makeTerrain, PLAYER_COLORS, PORTAL_COLORS } from "../../renderer/theme";
 import type { KeyShape } from "../../renderer/theme";
@@ -40,6 +41,14 @@ const ARROW_TO_DIRECTION: Record<string, Direction> = {
 
 /** 中间状态的播放间隔（毫秒）：动量循环的每一帧都是一个合法的中间状态，逐帧呈现 */
 const FRAME_MS = 140;
+/** 钻箱变焦时长（毫秒，普通进出）；与 world.ts 动画时长保持一致 */
+const DIVE_MS = 400;
+/** 神谕空间变焦时长（毫秒）：无穷放大/缩小要读出加速感，稍长 */
+const ORACLE_DIVE_MS = 650;
+
+/** 钻箱变焦种类：normal=普通进出；magnify=进无穷小（原地图加速放大直到看不清）；
+ *  shrink=进无穷大（原地图加速缩小缩没）（docs/multiview-parabox.md 7.8） */
+type DiveKind = "normal" | "magnify" | "shrink";
 
 const ACTION_TO_DIRECTION: Partial<Record<KeyAction, Direction>> = {
   up: Direction.North,
@@ -56,10 +65,27 @@ export class LevelPage extends Page {
   private history: GameState[] = [];
   /** 中间状态播放中（逐帧呈现动量循环）；播放期间不介入操作 */
   private playing = false;
+  /** 动量循环播放链进行中（与钻箱变焦共同决定 playing 锁） */
+  private chaining = false;
   /** 焦点图：最近一次有角色跨图移动的目标图，初始为出生图（docs/multiview-parabox.md 5.2） */
   private focusMap: string;
   /** 槽分配：mapId → slotKey（「同一槽换图」沿用 slotKey 实现钻箱变焦，docs 7.3） */
   private slotOf = new Map<string, string>();
+  /** 进行中的钻箱变焦（docs/multiview-parabox.md 7.3/7.8）：hold 时槽留在来源图
+   *  直到变焦完成（同一槽换图）；否则槽立即按正常逻辑换图 */
+  private dive: {
+    key: string;
+    source: string;
+    target: string;
+    boxMap: string;
+    box: Vec2;
+    direction: "in" | "out";
+    kind: DiveKind;
+    /** 变焦期间槽留在来源图（单角色图的进入/放大）；结束时目标图承接同一槽 */
+    hold: boolean;
+    /** shrink 专用：收缩终点（源图内坐标，角色出界前所在格） */
+    exit?: Vec2;
+  } | null = null;
   /** 地图配色：按分配顺序从 MAP_TINTS 取色（低饱和，逐图可辨；parabox 观测窗与目标图同色） */
   private tints = new Map<string, number>();
   /** 本次尝试的统计：成功移动的步数与撤销次数（重置清零），通关时展示 */
@@ -134,10 +160,56 @@ export class LevelPage extends Page {
     );
   }
 
-  /** 镜头追踪整张地图（始终完整居中可见）；零留白与平铺槽的精确取景一致，
-   *  到达后切入录制/投影时画面无缝衔接。 */
+  /** 最终槽位布局的预先求解（懒算缓存）：世界排布镜像槽位布局
+   *  （docs/multiview-parabox.md 6.6）——地图按 origins 排布、主镜头以
+   *  padding 0 追踪 insetRect(frame, 0.5) 时，黑场走位（直渲）的画面与
+   *  揭示后的平铺槽画面逐像素一致，走位终点就是最终地图上的位置。 */
+  private arrangement: { frame: Rect; scale: number; origins: Map<string, Vec2> } | null | undefined;
+
+  /** 初始视口请求：与揭示时 updateTiling 的首次调用产出完全一致
+   *  （成员 = 有角色的图 ∪ 出生焦点图；槽键/焦点/排序同规则）。 */
+  private initialRequests(): ViewportRequest[] {
+    const withPlayers = new Set<string>();
+    for (const entity of this.state.entities.values()) {
+      if (entity.type === "player") withPlayers.add(entity.mapId);
+    }
+    const focus = this.focusMap;
+    const membership = new Set([...withPlayers, focus]);
+    const requests: ViewportRequest[] = [...membership].map((mapId) => ({
+      slotKey: `slot:${mapId}`,
+      mapId,
+      cells: this.mapCells(mapId),
+      focus: mapId === focus,
+    }));
+    // 焦点槽排最前：切分树布局上优先落在左/上（与 updateTiling 一致）
+    requests.sort((a, b) => Number(b.focus ?? false) - Number(a.focus ?? false));
+    return requests;
+  }
+
+  private computeArrange(): { frame: Rect; scale: number; origins: Map<string, Vec2> } | null {
+    if (this.arrangement === undefined) {
+      this.arrangement = this.stage.world.solveTiling(this.initialRequests());
+    }
+    return this.arrangement;
+  }
+
+  /** 等效取景框（世界格坐标，未内缩；收拢反投影用），非平铺场景为 null。 */
+  tilingFrame(): Rect | null {
+    return this.computeArrange()?.frame ?? null;
+  }
+
+  /** 镜头追踪目标：排布镜像槽位布局时追踪等效取景框（inset 0.5 抵消
+   *  Camera.fit 的 +1 端点约定），padding 0 下直渲与平铺槽逐像素一致；
+   *  求解失败时退化为整张地图带的并集（含图间空隙）。 */
   cameraTarget() {
-    return () => boundsOfTiles(this.tiles);
+    const arrangement = this.computeArrange();
+    if (arrangement) {
+      const frame = arrangement.frame;
+      return () => insetRect(frame, 0.5);
+    }
+    return () =>
+      this.stage.world.stripBounds(this.level.maps.map((map) => map.id)) ??
+      boundsOfTiles(this.tiles);
   }
 
   /** 镜头留白：关卡内为零（与平铺槽取景一致，直渲 ↔ 录制/投影无缝切换）。 */
@@ -145,18 +217,28 @@ export class LevelPage extends Page {
     return 0;
   }
 
-  /** 关卡玩家编制：出生点即转场站位（单格范围），数量为关卡玩家数；朝向/镜像随关卡数据。 */
+  /** 关卡玩家编制：出生点即转场站位（单格范围，世界坐标——排布镜像槽位
+   *  布局时按预先求解的槽位原点精确落位，走位终点就是揭示后平铺槽里的
+   *  最终位置；数量为关卡玩家数；朝向/镜像随关卡数据。 */
   characters(): CharacterSpec[] {
     const interior = this.bounds();
+    const origins = this.computeArrange()?.origins;
     return this.level.objects
       .filter((o) => o.type === "player")
-      .map((o) => ({
-        id: o.id,
-        spawn: o.position,
-        target: { minX: o.position.x, minY: o.position.y, maxX: o.position.x, maxY: o.position.y },
-        region: interior,
-        orientation: normalizeOrientation(o.orientation),
-      }));
+      .map((o) => {
+        const mapId = o.map ?? this.level.maps[0].id;
+        const origin = origins?.get(mapId);
+        const spawn = origin
+          ? { x: origin.x + o.position.x, y: origin.y + o.position.y }
+          : this.stage.world.mapToWorld(o.position, mapId);
+        return {
+          id: o.id,
+          spawn,
+          target: { minX: spawn.x, minY: spawn.y, maxX: spawn.x, maxY: spawn.y },
+          region: interior,
+          orientation: normalizeOrientation(o.orientation),
+        };
+      });
   }
 
   bounds(): Rect {
@@ -168,18 +250,24 @@ export class LevelPage extends Page {
   }
 
   terrains(): TerrainSpec[] {
-    // 全部地图都建地形（沿 +x 排开的世界条带，见 WorldRenderer.setTerrains）；
-    // 运行时生成的 Oracle map 首次进入平铺成员时由 updateTiling 补建
-    return this.level.maps.map((map) => ({
+    // 全部地图都建地形（先按声明 origin 落位，onSwapIn 时 arrangeMaps 重排为
+    // 镜像最终槽位的世界布局），含规则构建时已生成的运行时 Oracle map
+    // （rules.fromLevel）：其中的目标环/机关从开局就落在正确的地图里，
+    // 首次进入时槽内容与目标环同时就位
+    return [...this.state.rules.maps.values()].map((map) => ({
       mapId: map.id,
-      group: makeTerrain(map.tiles, "W", this.tints.get(map.id)),
-      tint: this.tints.get(map.id),
+      group: makeTerrain(map.tiles, "W", this.tintOf(map.id)),
+      tint: this.tintOf(map.id),
     }));
   }
 
   /** 黑场盖满后换入关卡岛：实体换为关卡实体，传送带按出口定向，目标圆环按绑定角色分段。 */
   onSwapIn(stage: Stage): void {
     this.focusMap = this.level.maps[0].id;
+    // 排布镜像槽位布局：地形按最终槽位的世界原点落位（在实体同步之前——
+    // 实体世界坐标由视框变换给出，视框先就位才不会用错坐标架）
+    const arrangement = this.computeArrange();
+    if (arrangement) stage.world.arrangeMaps(arrangement.origins);
     this.slotOf.clear();
     const entities = [...this.state.entities.values()];
     // 箱子配色：紧接角色之后从配色表取，箱子与其目标圆环同色以区分归属
@@ -287,6 +375,11 @@ export class LevelPage extends Page {
           }),
         ),
     );
+    // 实体分派 layer（多视角平铺在 onReveal 开张——走位结束之后：走位全程
+    // 直渲，角色在黑场上走位可见；开张时槽直接落在最终布局，地图亮出时已
+    // 就位；观测窗内容全程实时录制，与地图同时亮出目标图，
+    // docs/multiview-parabox.md 6.6）
+    this.stage.world.sync(this.state);
     // 机关开合/激活与实体可见性在黑场掩护下立即就位
     this.applyDeviceState(this.state, true);
     // HUD 随揭示就位（黑场掩护下淡入，不等角色进场走完——否则揭示后长时间没有关卡名）
@@ -371,22 +464,51 @@ export class LevelPage extends Page {
 
   /** 传送（传送门/容器进出）：两帧间位置跳变超过一格或跨图的实体播钻入/钻出动画。
    *  普通移动/传送带每帧至多走一格，跳变只会来自传送。
-   *  跨图转移（parabox 进出）锚定到箱格：进入时缩进箱格，离开时从箱格长出（docs 7.3）。 */
+   *  跨图转移（parabox 进出）锚定到箱格、移动与缩放同时进行：进入时原体移动到
+   *  箱格缩没，离开时分身从箱格长出走到落点；单角色图另有钻箱变焦（docs 7.3）。 */
   private playTransfers(before: GameState, after: GameState): void {
     for (const entity of after.entities.values()) {
       const prev = before.entities.get(entity.id);
       if (!prev) continue;
       if (prev.mapId !== entity.mapId) {
-        const box = this.transferBox(prev.mapId, entity.mapId);
+        const box = this.transferBox(prev.mapId, entity.mapId, prev.position);
         const entry = box !== undefined && box.mapId === prev.mapId;
+        // 进无穷大（shrink）：角色走出边界原地缩没，不锚定箱格
+        const shrink =
+          entity.mapId.startsWith("oracle:") && entity.mapId.endsWith(":infinity");
         this.stage.world.playTransfer(
           entity.id,
-          { position: entry ? box.position : prev.position, mapId: prev.mapId },
-          {
-            position: entry || !box ? entity.position : box.position,
-            mapId: entity.mapId,
-          },
+          { position: prev.position, mapId: prev.mapId },
+          { position: entity.position, mapId: entity.mapId },
+          box && !shrink
+            ? entry
+              ? { mesh: { position: box.position, mapId: prev.mapId } }
+              : { ghost: { position: box.position, mapId: entity.mapId } }
+            : undefined,
+          // 本体/克隆是同一个箱子：同族箱格上同步复制呈现同一段动画（纯视觉）
+          box && !shrink
+            ? this.echoBoxes(box, entry ? prev.mapId : entity.mapId)
+            : undefined,
         );
+        // 单角色图的钻箱变焦（updateTiling 已登记）：进入从观测窗放大铺满槽，离开缩回
+        if (this.dive && this.dive.source === prev.mapId && this.dive.target === entity.mapId) {
+          this.stage.world.playDive({
+            key: this.dive.key,
+            boxMap: this.dive.boxMap,
+            box: this.dive.box,
+            overlayMap:
+              this.dive.kind === "normal" && this.dive.direction === "in"
+                ? this.dive.target
+                : this.dive.source,
+            direction: this.dive.direction,
+            kind: this.dive.kind,
+            // 录制相机随变焦推近/拉回（悖论与所在空间一起缩放）；多角色图的
+            // 进无穷小不占用整图镜头——改用叠加层爆散（shrink 本就无需镜头）
+            zoom: this.dive.kind === "normal" || (this.dive.kind === "magnify" && this.dive.hold),
+            exit: this.dive.exit,
+            duration: (this.dive.kind === "normal" ? DIVE_MS : ORACLE_DIVE_MS) / 1000,
+          });
+        }
         continue;
       }
       const jump = Math.max(
@@ -404,15 +526,49 @@ export class LevelPage extends Page {
   }
 
   /** 跨图转移涉及的容器箱：两图之一中的 parabox/克隆，其 target 指向另一图
-   *  （自指箱的目标即本图，跨图对端是运行时 Oracle map）。 */
-  private transferBox(fromMap: string, toMap: string): Entity | undefined {
+   *  （自指箱的目标即本图，跨图对端是运行时 Oracle map）。
+   *  离开时容器恒为源图的父箱（真 parabox），优先返回；进入时本体与克隆同图
+   *  都链接两图，优先取与实体原位置（near）相邻的那个（被推的正是相邻的箱）。 */
+  private transferBox(fromMap: string, toMap: string, near?: Vec2): Entity | undefined {
     const links = (box: Entity & { target: string }, a: string, b: string) =>
       box.mapId === a && (box.target === b || (box.target === a && b.startsWith(`oracle:${a}:`)));
+    const containerId = this.state.rules.parentOfMap(fromMap);
+    let fallback: Entity | undefined;
     for (const entity of this.state.entities.values()) {
       if (entity.type !== "parabox" && entity.type !== "clone") continue;
-      if (links(entity, fromMap, toMap) || links(entity, toMap, fromMap)) return entity;
+      if (!links(entity, fromMap, toMap) && !links(entity, toMap, fromMap)) continue;
+      fallback ??= entity;
+      // 离开：源图的父箱（在目标图里）
+      if (containerId !== undefined && entity.id === containerId && entity.mapId === toMap) {
+        return entity;
+      }
+      // 进入：与实体相邻的箱（在源图里）
+      if (
+        near &&
+        entity.mapId === fromMap &&
+        Math.max(Math.abs(entity.position.x - near.x), Math.abs(entity.position.y - near.y)) === 1
+      ) {
+        return entity;
+      }
     }
-    return undefined;
+    return fallback;
+  }
+
+  /** 与本体/克隆同族（同一父箱组）且同图的其余箱格：交互动画在这些箱格上
+   *  同步复制呈现（本体/克隆是同一个箱子；纯视觉，动画结束后各按本体逻辑）。 */
+  private echoBoxes(box: Entity, mapId: string): { position: Vec2; mapId: string }[] {
+    if (box.type !== "parabox" && box.type !== "clone") return [];
+    const parentId = box.type === "clone" ? this.state.rules.cloneParent(box.id) : box.id;
+    if (!parentId) return [];
+    const echoes: { position: Vec2; mapId: string }[] = [];
+    for (const entity of this.state.entities.values()) {
+      if (entity.id === box.id || entity.mapId !== mapId) continue;
+      const sameParent =
+        entity.id === parentId ||
+        (entity.type === "clone" && this.state.rules.cloneParent(entity.id) === parentId);
+      if (sameParent) echoes.push({ position: { ...entity.position }, mapId: entity.mapId });
+    }
+    return echoes;
   }
 
   /** 地图尺寸（格数；含运行时生成的 Oracle map）。 */
@@ -437,8 +593,11 @@ export class LevelPage extends Page {
    * （焦点图被腾空且另有有角色的图时才让位）。槽按 slotKey 调和：
    * 来源图腾空的跨图移动沿用其 slotKey（同一槽换图 = 钻箱变焦），
    * 否则开新槽（从最近的屏幕边缘滑入）。
+   * animate（移动播放帧）时检测单角色图经 parabox 跨图：登记钻箱变焦——
+   * 进入（in）时槽留在箱所在图直到变焦结束（观测窗放大成为地图），
+   * 离开（out）时槽立即按正常逻辑换图（叠加层缩回观测窗）。
    */
-  private updateTiling(state: GameState, previous?: GameState): void {
+  private updateTiling(state: GameState, previous?: GameState, animate = false): void {
     const withPlayers = new Set<string>();
     for (const entity of state.entities.values()) {
       if (entity.type === "player") withPlayers.add(entity.mapId);
@@ -448,11 +607,71 @@ export class LevelPage extends Page {
       for (const entity of state.entities.values()) {
         if (entity.type !== "player") continue;
         const before = previous.entities.get(entity.id);
-        if (before && before.mapId !== entity.mapId) {
-          this.focusMap = entity.mapId;
-          crossed = true;
+        if (!before || before.mapId === entity.mapId) continue;
+        this.focusMap = entity.mapId;
+        crossed = true;
+        // 单角色图经 parabox 跨图：登记钻箱变焦（移动与缩放同时进行，docs 7.3）
+        if (animate && !this.dive) {
+          const box = this.transferBox(before.mapId, entity.mapId, before.position);
+          const sourceCount = [...previous.entities.values()].filter(
+            (e) => e.type === "player" && e.mapId === before.mapId,
+          ).length;
+          // 神谕空间（运行时 Oracle map，docs 7.8）：进无穷小=原地图加速放大
+          // （magnify），进无穷大=原地图加速缩小（shrink）；多角色图同样呈现
+          const oracle = entity.mapId.startsWith("oracle:") ? entity.mapId.split(":")[2] : undefined;
+          const kind: DiveKind =
+            oracle === "epsilon" ? "magnify" : oracle === "infinity" ? "shrink" : "normal";
+          // 目标图已在可视（有槽）：角色直接进，不做钻箱变焦
+          if (box && (sourceCount === 1 || kind !== "normal") && !this.slotOf.has(entity.mapId)) {
+            const direction = box.mapId === before.mapId ? "in" : "out";
+            // 单角色图的进入/放大：变焦期间槽留在来源图直到变焦完成
+            const hold = sourceCount === 1 && (direction === "in" || kind === "magnify");
+            // 变焦叠加层锚定箱所在图的槽（观测窗在其中）；in 时来源图即箱图，
+            // out 时来源图被腾空离席，箱图（目标图）的槽承接缩回动画
+            const key = this.slotOf.get(box.mapId) ?? `slot:${box.mapId}`;
+            this.dive = {
+              key,
+              source: before.mapId,
+              target: entity.mapId,
+              boxMap: box.mapId,
+              box: { ...box.position },
+              direction,
+              kind,
+              hold,
+              exit: kind === "shrink" ? { ...before.position } : undefined,
+            };
+            if (hold) {
+              // 变焦期间槽留在来源图；结束时目标图承接同一槽（同一槽换图）
+              this.slotOf.set(entity.mapId, key);
+            }
+            this.later(() => this.endDive(), kind === "normal" ? DIVE_MS : ORACLE_DIVE_MS);
+          }
         }
       }
+    }
+    // 钻箱变焦（进入/放大）进行中（含本帧刚登记）：槽留在箱所在图直到变焦结束
+    // （观测窗放大成为地图/原地图加速放大），变焦叠加层由渲染层呈现
+    if (this.dive?.hold) {
+      // 目标图地形（Oracle map 可能首次出现）：变焦叠加层需要它的录制
+      if (!this.stage.world.mapView(this.dive.target)) {
+        const map = state.rules.maps.get(this.dive.target);
+        if (map) {
+          this.stage.world.addTerrain(
+            this.dive.target,
+            makeTerrain(map.tiles, "W", this.tintOf(this.dive.target)),
+            this.tintOf(this.dive.target),
+          );
+        }
+      }
+      this.stage.world.setViewportRequests([
+        {
+          slotKey: this.dive.key,
+          mapId: this.dive.source,
+          cells: this.mapCells(this.dive.source),
+          focus: true,
+        },
+      ]);
+      return;
     }
     if (!crossed && !withPlayers.has(this.focusMap) && withPlayers.size > 0) {
       this.focusMap = [...withPlayers][0];
@@ -505,6 +724,15 @@ export class LevelPage extends Page {
     this.stage.world.setViewportRequests(requests);
   }
 
+  /** 钻箱变焦结束：进入的槽换到目标图（同一槽换图），恢复输入。 */
+  private endDive(): void {
+    if (!this.dive) return;
+    this.dive = null;
+    this.updateTiling(this.state);
+    // 动量循环播放链可能仍在进行：锁只释放到它结束
+    this.playing = this.chaining;
+  }
+
   /** 通关条件图标：绑定实体的小图形（角色=带眼睛的圆角方块、箱子=方块）→ 同色目标圆环。 */
   private renderConds(stage: Stage, boxColors: Map<string, number>): void {
     if (!this.condsEl) return;
@@ -542,19 +770,25 @@ export class LevelPage extends Page {
     });
   }
 
-  /** 亮起后：角色位置同步回舞台（走位终点即出生点），朝向/镜像就位，多视角平铺开张。 */
+  /** 黑场盖满、走位结束之后：多视角平铺在黑场掩护下开张（槽直接落在
+   *  最终布局，不做可见滑动——走位全程直渲，角色在黑场上走位可见；
+   *  地图亮出时已排在最终位置，无亮出后再重排的跳变）。 */
+  onReveal(): void {
+    this.updateTiling(this.state);
+  }
+
+  /** 亮起后：角色位置同步回舞台（走位终点即出生点），朝向/镜像就位。 */
   onArrive(): void {
     this.stage.syncCharPositions(this.playerPositions());
     this.stage.world.sync(this.state);
-    this.updateTiling(this.state);
-    // 平铺成员就位后刷新机关与实体可见性（录制/投影自此接管呈现）
+    // 平铺成员就位后刷新机关与实体可见性（录制/投影已接管呈现）
     this.applyDeviceState(this.state, true);
   }
 
   onDepart(): void {
     this.hud.style.opacity = "0";
-    // 转场回到单镜头追踪（多槽合并/拆分编排随实施路线推进，docs/multiview-parabox.md 6.6）
-    this.stage.world.setViewportRequests(null);
+    // 平铺保持渲染到黑场盖满（地图排列在转场期间不变）；退回直渲由
+    // WorldRenderer.setTerrains 在黑场掩护下完成（docs/multiview-parabox.md 6.6）
     document.getElementById("overlay")!.classList.remove("show");
     // 被切角色的网格只是隐藏（舞台角色常驻），离开时恢复可见，不影响后续场景
     for (const object of this.level.objects) {
@@ -632,12 +866,13 @@ export class LevelPage extends Page {
     looped: boolean,
   ): void {
     this.playing = true;
+    this.chaining = true;
     states.forEach((state, index) => {
       this.later(() => {
         const before = index === 0 ? previous : states[index - 1];
         this.state = state;
-        // 先更新平铺成员（必要时补建 Oracle 地形），传送动画与同步都需要视框就位
-        this.updateTiling(state, before);
+        // 先更新平铺成员（必要时补建 Oracle 地形、登记钻箱变焦），传送动画与同步都需要视框就位
+        this.updateTiling(state, before, true);
         this.playCuts(before, state);
         this.playTransfers(before, state);
         this.stage.world.sync(state);
@@ -645,7 +880,9 @@ export class LevelPage extends Page {
         this.applyDeviceState(state);
         this.updateConds();
         if (index === states.length - 1) {
-          this.playing = false;
+          // 钻箱变焦期间保持锁定：变焦结束（endDive）才恢复输入
+          this.chaining = false;
+          this.playing = this.dive !== null;
           this.finishMove(previous, direction, looped);
         }
       }, FRAME_MS * (index + 1));

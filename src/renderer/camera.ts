@@ -115,6 +115,14 @@ export class Camera {
     }
   }
 
+  /** 镜头是否已就位到当前目标（定向模式为给定视野）：转场揭示等
+   *  「镜头到位」用——取景没就位就揭示，画面会在亮起后继续漂移。 */
+  settled(aspect: number): boolean {
+    const tv = this.directed ?? this.fit(this.target(), aspect);
+    const v = this.view;
+    return Math.abs(tv.cx - v.cx) + Math.abs(tv.cy - v.cy) + Math.abs(tv.h - v.h) < 0.01;
+  }
+
   /** 当前视野覆盖的世界矩形（黑场遮罩跟随用）。 */
   viewRect(aspect: number): Rect {
     const v = this.view;

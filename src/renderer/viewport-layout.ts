@@ -12,9 +12,10 @@ import type { ViewportRect } from "./camera";
  *   子树需求尺寸（s = 1 时的 px 尺寸 + 固定间距）自底向上封闭计算，
  *   按叶子子集记忆化并做支配剪枝；取 s* 最大者；
  * - 滞回（docs 6.3）：成员没变且新树形 s* 提升不足阈值时保持原树形；
- * - 重排走指数趋近补间（投影位置平滑移动），resize 直接就位不补间（docs 6.5）；
- * - 槽进出可视空间：新槽从最近的屏幕边缘滑入（冷启动时焦点槽就地就位），
- *   退出槽向最近的屏幕边缘滑出。
+ * - 重排与 resize 都走指数趋近补间（布局变化时地图平滑移动过渡）；
+ * - 槽进出可视空间：新槽从最近的屏幕边缘滑入；冷启动（关卡揭示，全部
+ *   槽新建）直接落在最终布局——揭示在黑场掩护下进行，地图亮出时已排
+ *   在最终位置，不做可见滑动；退出槽向最近的屏幕边缘滑出。
  */
 
 /** 一个视口请求：这张地图需要在屏幕上占一个槽。 */
@@ -24,7 +25,7 @@ export interface ViewportRequest {
   mapId: string;
   /** 地图尺寸（格数） */
   cells: { w: number; h: number };
-  /** 焦点槽：滞回与降级取舍的锚；布局上优先排在左/上；冷启动时就地就位（其余槽从屏幕边缘滑入） */
+  /** 焦点槽：滞回与降级取舍的锚；布局上优先排在左/上 */
   focus?: boolean;
 }
 
@@ -46,7 +47,12 @@ export interface SlotPlan {
 /** 槽矩形/透明度的趋近速度（指数趋近系数） */
 const LAYOUT_SPEED = 6;
 /** 槽间距（px） */
-const GAP_PX = 8;
+const GAP_PX = 12;
+/** 布局外边距：有效区短边的比例与上下限（px）——槽不顶到屏幕边缘，
+ *  底部也避开按键提示区 */
+const MARGIN_RATIO = 0.05;
+const MARGIN_MIN_PX = 14;
+const MARGIN_MAX_PX = 72;
 /** 滞回阈值：成员没变时，新树形 s* 提升不足该比例就保持原树形（docs 6.3） */
 const HYSTERESIS = 1.08;
 /** 每个叶子子集保留的非支配候选上限（N ≤ 6 时远用不到，防御性截断） */
@@ -76,7 +82,7 @@ interface SlotState {
   targetScale: number;
   /** 0 标记 = 退出中（向最近的屏幕边缘滑出，到位后移除） */
   targetAlpha: number;
-  /** 新建槽：等首次目标分配后决定起始位置（焦点槽就地 / 其余从屏幕边缘滑入） */
+  /** 新建槽：等首次目标分配后决定起始位置（冷启动直接落位 / 局内新增从屏幕边缘滑入） */
   fresh: boolean;
 }
 
@@ -89,6 +95,31 @@ interface Area {
 }
 
 export class ViewportLayout {
+  /** 一次布局的静态解（px，y 自顶向下）：与 setRequests/resize 的求解完全
+   *  同源（外边距/切分树/槽位分配——冷启动无滞回，树形必为最优解），
+   *  供「把将平铺的关卡预先按最终槽位排布到世界里」用（docs 6.6）。 */
+  static solve(
+    entries: { key: string; cells: { w: number; h: number }; focus?: boolean }[],
+    area: Area,
+  ): { scale: number; rects: Map<string, { x: number; y: number; w: number; h: number }> } | null {
+    // 焦点槽优先：与 retarget 的枚举顺序一致（keys[0] 优先排在左/上）
+    const sorted = [...entries].sort((a, b) => Number(b.focus ?? false) - Number(a.focus ?? false));
+    if (sorted.length === 0) return null;
+    const margin = Math.min(
+      Math.max(Math.min(area.w, area.h) * MARGIN_RATIO, MARGIN_MIN_PX),
+      MARGIN_MAX_PX,
+    );
+    const innerW = Math.max(area.w - margin * 2, 1);
+    const innerH = Math.max(area.h - margin * 2, 1);
+    const keys = sorted.map((entry) => entry.key);
+    const cellsOf = new Map(sorted.map((entry) => [entry.key, entry.cells]));
+    const best = solve(keys, cellsOf, innerW, innerH, GAP_PX);
+    if (!best) return null;
+    const rects = new Map<string, { x: number; y: number; w: number; h: number }>();
+    place(best.tree, cellsOf, area.x + margin, area.y + margin, innerW, innerH, best.s, GAP_PX, rects);
+    return { scale: best.s, rects };
+  }
+
   private slots = new Map<string, SlotState>();
   private canvasW = 1;
   private canvasH = 1;
@@ -98,8 +129,8 @@ export class ViewportLayout {
   private treeMembers = "";
 
   /** 成员变化：按 slotKey 调和——存续槽保留连续性；新槽从最近的屏幕边缘滑入
-   *  （冷启动时焦点槽直接就位，画面无缝衔接单镜头取景）；退出槽向最近的屏幕
-   *  边缘滑出，到位后移除。 */
+   *  （冷启动——全部槽新建，即关卡揭示——直接落在最终布局，揭示时地图已在
+   *  最终位置）；退出槽向最近的屏幕边缘滑出，到位后移除。 */
   setRequests(requests: ViewportRequest[]): void {
     const cold = [...this.slots.values()].every((slot) => slot.targetAlpha === 0);
     const seen = new Set<string>();
@@ -133,9 +164,11 @@ export class ViewportLayout {
       if (!seen.has(slot.key)) slot.targetAlpha = 0;
     }
     this.retarget();
-    // 新槽起始位置：冷启动的焦点槽直接就位（无缝衔接），其余从最近的屏幕边缘滑入
+    // 新槽起始位置：冷启动（关卡揭示）直接落在最终布局——揭示全程黑场
+    // 掩护，地图亮出时已排在最终位置（不做可见滑动）；局内新增的槽从
+    // 最近的屏幕边缘滑入
     for (const slot of fresh) {
-      if (cold && slot.focus) {
+      if (cold) {
         slot.rect = { ...slot.target };
         slot.scale = slot.targetScale;
       } else {
@@ -146,17 +179,32 @@ export class ViewportLayout {
     }
   }
 
+  /** 拆台（黑场掩护下退回直渲）：立即清空所有槽。槽的滑出回收只在平铺渲染
+   *  中推进，拆台后 tick 停摆——不清空的话遗留槽会在下次开张时撞 slotKey
+   *  撞名被当作存续槽、跳过冷启动直接落位，角色在揭示瞬间瞬移到旧槽位。 */
+  clear(): void {
+    this.slots.clear();
+    this.tree = null;
+    this.treeMembers = "";
+  }
+
+  /** 当前目标格宽 s*（px/格；任一在席槽的 targetScale，无槽为 null）：
+   *  平铺拆回直渲时按等效取景框反投影用（世界排布镜像槽位布局，格宽连续）。 */
+  targetScale(): number | null {
+    for (const slot of this.slots.values()) {
+      if (slot.targetAlpha > 0) return slot.targetScale;
+    }
+    return null;
+  }
+
   /** 画布尺寸（px）与有效屏幕区（px，y 自顶向下）变化：目标矩形立即重算，
-   *  当前值直接就位（resize 不补间，docs 6.5）。 */
+   *  槽矩形/格宽由 tick 平滑趋近（布局变化时地图平滑移动过渡，含 resize
+   *  与 gameboy 取景有效区切换）。 */
   resize(canvasW: number, canvasH: number, area?: Area): void {
     this.canvasW = Math.max(canvasW, 1);
     this.canvasH = Math.max(canvasH, 1);
     this.area = area ?? { x: 0, y: 0, w: this.canvasW, h: this.canvasH };
     this.retarget();
-    for (const slot of this.slots.values()) {
-      slot.rect = { ...slot.target };
-      slot.scale = slot.targetScale;
-    }
   }
 
   /** 每帧推进：槽矩形/格宽向目标趋近（投影位置平滑移动），返回当前方案。 */
@@ -199,17 +247,24 @@ export class ViewportLayout {
       .sort((a, b) => Number(b.focus) - Number(a.focus));
     if (visible.length === 0) return;
     const { area } = this;
+    // 外边距：槽群整体内缩，不顶到屏幕边缘（底部顺带避开按键提示区）
+    const margin = Math.min(
+      Math.max(Math.min(area.w, area.h) * MARGIN_RATIO, MARGIN_MIN_PX),
+      MARGIN_MAX_PX,
+    );
+    const innerW = Math.max(area.w - margin * 2, 1);
+    const innerH = Math.max(area.h - margin * 2, 1);
 
     const keys = visible.map((slot) => slot.key);
     const cellsOf = new Map(visible.map((slot) => [slot.key, slot.cells]));
-    const best = solve(keys, cellsOf, area.w, area.h, GAP_PX);
+    const best = solve(keys, cellsOf, innerW, innerH, GAP_PX);
     if (!best) return;
 
     // 滞回：成员没变且新树形提升不足阈值时保持原树形（s* 随 resize 连续重算）
     const members = [...keys].sort().join("");
     let chosen = best;
     if (this.tree && members === this.treeMembers) {
-      const kept = evalTree(this.tree, cellsOf, area.w, area.h, GAP_PX);
+      const kept = evalTree(this.tree, cellsOf, innerW, innerH, GAP_PX);
       if (kept !== null && best.s < kept * HYSTERESIS) {
         chosen = { tree: this.tree, s: kept };
       }
@@ -219,7 +274,7 @@ export class ViewportLayout {
 
     // 自顶向下按 s* 与需求比例分配；槽内多余留白居中
     const rects = new Map<string, { x: number; y: number; w: number; h: number }>();
-    place(chosen.tree, cellsOf, area.x, area.y, area.w, area.h, chosen.s, GAP_PX, rects);
+    place(chosen.tree, cellsOf, area.x + margin, area.y + margin, innerW, innerH, chosen.s, GAP_PX, rects);
     for (const slot of visible) {
       const rect = rects.get(slot.key)!;
       slot.target = {

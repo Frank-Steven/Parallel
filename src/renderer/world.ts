@@ -9,6 +9,7 @@ import { CameraRig } from "./camera";
 import type { FramingRect } from "./camera";
 import { Effects } from "./effects";
 import type { Rect } from "./geometry";
+import { rectHeight } from "./geometry";
 import { MAIN_MAP_ID, localToWorld, makeMapView } from "./map-view";
 import { ViewportLayout } from "./viewport-layout";
 import type { SlotPlan, ViewportRequest } from "./viewport-layout";
@@ -23,6 +24,7 @@ import {
   KEYHOLE_HOLE,
   KNOB_OFF,
   LAYER,
+  PARABOX_WINDOW,
   PLATE_PAD,
   PLATE_PAD_PRESS,
   PLAYER_COLORS,
@@ -33,6 +35,7 @@ import {
   makeKeyhole,
   makeKeyMesh,
   makeLamp,
+  makeOracleMark,
   makeParabox,
   makePlate,
   makePortalFace,
@@ -40,6 +43,7 @@ import {
   makeSwitch,
   roundedRectGeometry,
   tintedFloor,
+  tintedWall,
   BLADE_OFF_Z,
   BLADE_ON_Z,
 } from "./theme";
@@ -69,12 +73,17 @@ const FRAME_HEADROOM_MS = 13; // 帧耗 EMA 持续低于 → 升一档
 const ADJUST_INTERVAL_S = 1.5; // 两次调整的最小间隔（秒）
 const TRANSFER_DURATION = 0.36; // 传送钻入/钻出动画时长（秒）
 const TRANSFER_SINK = 0.32; // 钻入/钻出时向传送门内/外沉降的距离（格）
+const DIVE_THROUGH = 3; // 进无穷小：录制相机推过观测窗的倍率（加速深入直到看不清）
 const GLANCE_FORWARD_CHANCE = 0.35; // 闲置瞥视时正视前方（眼睛回中）的概率
 const SHINE_PERIOD = 2.6; // 镜像反光扫过一遍的时长（秒）
 const SHINE_RANGE = 0.24;
 const CONVEYOR_SPEED = 1.2; // 传送带条纹滚动速度（格/秒）
 const CONVEYOR_END_FADE = 0.16; // 皮带断头处条纹淡入淡出的宽度（格）
 const MAP_STRIP_GAP = 3; // 世界排布中相邻地图的间隔（格）
+/** 未入槽地图的停放位置（世界格）：直渲阶段（揭示运镜/黑场走位）镜头再宽
+ *  也扫不到；录制相机按视框原点取景，停放不影响录制 */
+const PARK_ORIGIN_X = 100000;
+const PARK_ORIGIN_GAP = 1000;
 
 const PLAYER_BODY_GEOMETRY = roundedRectGeometry(0.72, 0.72, 0.12);
 const EYE_GEOMETRY = new THREE.CircleGeometry(0.085, 20);
@@ -136,6 +145,9 @@ interface MapRecorder {
   color: THREE.Color;
 }
 
+/** 录制内黑场的共享几何（各图一面，缩放/定位随图；材质各自独立调透明度） */
+const BLACKOUT_PLANE = new THREE.PlaneGeometry(1, 1);
+
 /**
  * 常驻世界渲染器：2D 俯视（正交相机 + 平面图形）。整个游戏只有一个世界，
  * 场景切换时地形整组换入换出、实体按需增删；角色与镜头常驻。
@@ -193,7 +205,7 @@ export class WorldRenderer {
   /** 传送门标记点（世界坐标；传送钻入/钻出动画的方向判定用，见 playTransfer） */
   private portalMarks: Vec2[] = [];
   /** parabox/克隆：观测窗贴目标地图的录制纹理（每帧维护 windowMat.map） */
-  private readonly paraboxRigs = new Map<string, { rig: ParaboxRig; target: string; shinePhase: number }>();
+  private readonly paraboxRigs = new Map<string, { rig: ParaboxRig; target: string }>();
   /** 各视框下的信号连线组（源→消费装置的地面虚点，随场景重建） */
   private readonly signalLinkGroups = new Map<string, THREE.Group>();
   /** 信号连线的激活动画（activeT 趋近 active ? 1 : 0；行波在渲染循环推进） */
@@ -213,6 +225,12 @@ export class WorldRenderer {
   private readonly compositeCamera = new THREE.OrthographicCamera();
   private readonly compositeBg: Background;
   private readonly quads = new Map<string, THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>>();
+  /** 各图录制内的黑场遮罩（平铺时主场景黑场不入镜）：高于地形/机关、低于角色，
+   *  角色跨场景常亮（docs/multiview-parabox.md 6.6）；合成层背景由 compositeBg.setDim 匹配 */
+  private readonly mapBlackouts = new Map<
+    string,
+    THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>
+  >();
   /** 门的开合动画（openT 趋近 open ? 1 : 0） */
   private readonly doorRigs = new Map<string, { rig: DoorRig; openT: number; open: boolean }>();
   /** 压力板的激活动画（activeT 趋近 active ? 1 : 0） */
@@ -226,11 +244,48 @@ export class WorldRenderer {
     string,
     { rig: KeyholeRig; color: THREE.Color; activeT: number; active: boolean }
   >();
-  /** 进行中的传送钻入/钻出动画（见 playTransfer），id → 动画状态 */
+  /** 进行中的传送钻入/钻出动画（见 playTransfer），id → 动画状态。
+   *  原体从 meshFrom 移到 meshTo 并缩没，分身从 ghostFrom 移到 ghostTo 并长大；
+   *  echoes 是本体/克隆同族箱格上的复制动画（纯视觉，随所属部分同步缩放）。 */
   private readonly transferAnims = new Map<
     string,
-    { ghost: THREE.Object3D; from: Vec2; to: Vec2; dirIn: Vec2; dirOut: Vec2; t: number; toLayer: number }
+    {
+      ghost: THREE.Object3D;
+      echoes: { obj: THREE.Object3D; ox: number; oy: number; grow: boolean }[];
+      meshFrom: Vec2;
+      meshTo: Vec2;
+      ghostFrom: Vec2;
+      ghostTo: Vec2;
+      t: number;
+      toLayer: number;
+    }
   >();
+  /** 钻箱变焦（docs/multiview-parabox.md 7.3/7.8）：
+   *  normal：箱所在图的录制相机向观测窗推近（in）/拉回（out）——悖论与所在空间
+   *    相对位置尺寸不变；叠加层贴目标图（in）/来源图（out）的录制纹理，逐帧精确
+   *    盖住观测窗的屏幕矩形（纹理按槽级 texel 录制，缩放保持清晰）；
+   *  magnify（进无穷小）：zoom=录制相机加速推过观测窗深入（自嵌套递归反馈直到
+   *    看不清）；否则叠加层以源图纹理绕窗口中心加速放大爆散、淡出交棒；
+   *  shrink（进无穷大）：叠加层以源图纹理向出界格加速缩没。 */
+  private readonly diveAnims: {
+    key: string;
+    boxMap: string;
+    box: Vec2;
+    overlayMap: string;
+    direction: "in" | "out";
+    kind: "normal" | "magnify" | "shrink";
+    /** magnify 专用：true=录制相机推入（单角色图，递归可见）；false=叠加层爆散 */
+    zoom: boolean;
+    /** shrink 专用：收缩终点（源图内坐标） */
+    exit?: Vec2;
+    /** 时长（秒，由 LevelPage 按种类给） */
+    duration: number;
+    t: number;
+  }[] = [];
+  /** 钻箱变焦的录制取景覆盖（boxMap → 本帧取景矩形，世界坐标；ensureRecorder 应用） */
+  private readonly diveZooms = new Map<string, { cx: number; cy: number; hw: number; hh: number }>();
+  /** 钻箱变焦的叠加四边形（合成空间，复用一面） */
+  private diveQuad: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial> | null = null;
   /** 进行中的切割动画（碎块分离 + 粒子烟雾，见 playCut） */
   private readonly cutAnims: {
     t: number;
@@ -255,8 +310,9 @@ export class WorldRenderer {
 
     this.background = new Background(this.scene);
     this.blackout = new Blackout(this.scene);
-    // 投影合成的背景：与主背景同种（setBackground 两边同步），只在平铺投影时呈现
-    this.compositeBg = new Background(this.compositeScene, this.background.current());
+    // 投影合成的背景：与主背景同种（setBackground 两边同步），只在平铺投影时呈现；
+    // flat 屏幕空间模式——星星独立于各槽的投影画面，直接铺满画布
+    this.compositeBg = new Background(this.compositeScene, this.background.current(), { flat: true });
     this.compositeCamera.position.z = 1;
     this.compositeCamera.near = 0.1;
     this.compositeCamera.far = 10;
@@ -300,21 +356,54 @@ export class WorldRenderer {
     this.updateLayoutArea();
   }
 
-  /** 平铺布局的画布尺寸与有效屏幕区（framing 之内；无 framing 为全画布）。 */
+  /** 转场期间冻结平铺布局（ui/scene.ts）：resize/framing 变化暂不重排，
+   *  solveTiling/collapseFrame/槽位求解都沿用冻结时的有效屏幕区，转场
+   *  衔接不受窗口尺寸变化影响；解冻后一次性重排，槽位平滑滑动到新布局。 */
+  private layoutFrozen = false;
+  private frozenArea: { x: number; y: number; w: number; h: number } | null = null;
+
+  /** 冻结/解冻平铺布局：冻结时记下当前有效屏幕区并忽略后续尺寸变化；
+   *  解冻时按最新尺寸一次性重排（槽矩形/格宽由 tick 平滑趋近）。 */
+  setLayoutFrozen(frozen: boolean): void {
+    if (frozen === this.layoutFrozen) return;
+    this.layoutFrozen = frozen;
+    if (frozen) {
+      this.frozenArea = this.computeLayoutArea();
+    } else {
+      this.frozenArea = null;
+      this.updateLayoutArea();
+    }
+  }
+
+  /** 平铺布局的画布尺寸与有效屏幕区（framing 之内；无 framing 为全画布）。
+   *  冻结期间忽略尺寸变化（转场结束解冻时一次性应用）。 */
   private updateLayoutArea(): void {
+    if (this.layoutFrozen) return;
+    const w = this.container.clientWidth || 1;
+    const h = this.container.clientHeight || 1;
+    this.layout.resize(w, h, this.computeLayoutArea());
+  }
+
+  /** 有效屏幕区（px，y 自顶向下）：冻结期间返回冻结值，否则按 framing
+   *  即时计算（无 framing 为全画布）。 */
+  private layoutArea(): { x: number; y: number; w: number; h: number } {
+    return this.frozenArea ?? this.computeLayoutArea();
+  }
+
+  private computeLayoutArea(): { x: number; y: number; w: number; h: number } {
     const w = this.container.clientWidth || 1;
     const h = this.container.clientHeight || 1;
     const f = this.framing;
-    this.layout.resize(
-      w,
-      h,
-      f ? { x: f.x * w, y: f.y * h, w: f.w * w, h: f.h * h } : { x: 0, y: 0, w, h },
-    );
+    return f ? { x: f.x * w, y: f.y * h, w: f.w * w, h: f.h * h } : { x: 0, y: 0, w, h };
   }
 
   /** 整组换入各地图的地形（黑场掩护下调用）：旧视框连同其上的机关整组销毁。
-   *  各地图沿 +x 依次排开（首图原点为 0，与过去的单图行为一致）。 */
+   *  各地图先沿 +x 依次排开（首图原点为 0）；关卡场景随后在 onSwapIn 里用
+   *  arrangeMaps 把各图改排到「镜像最终槽位布局」的世界原点（docs 6.6）。
+   *  换地形同时结束平铺（退回直渲）——关卡会在自己的 onSwapIn 里重新开张，
+   *  因此转场期间地图排列保持到黑场盖满为止（docs/multiview-parabox.md 6.6）。 */
   setTerrains(terrains: TerrainSpec[]): void {
+    this.endTiling();
     for (const view of this.mapViews.values()) disposeGroup(view.group);
     this.mapViews.clear();
     this.flagsGroups.clear();
@@ -338,6 +427,12 @@ export class WorldRenderer {
       if (keep.has(mapId)) continue;
       rec.target.dispose();
       this.recorders.delete(mapId);
+    }
+    for (const [mapId, mask] of [...this.mapBlackouts]) {
+      if (keep.has(mapId)) continue;
+      mask.removeFromParent();
+      mask.material.dispose();
+      this.mapBlackouts.delete(mapId);
     }
     for (const key of [...this.mapLayers.keys()]) {
       if (!keep.has(key)) {
@@ -372,6 +467,15 @@ export class WorldRenderer {
       h: Math.max(Math.round(bounds.max.z - bounds.min.z), 1),
     });
     this.mapColors.set(mapId, tintedFloor(spec.tint));
+    // 神谕空间（无穷大/无穷小）：地面中央画一个巨大的 ∞/ε 水印
+    if (mapId.startsWith("oracle:")) {
+      view.group.add(
+        makeOracleMark(mapId.endsWith(":epsilon") ? "ε" : "∞", tintedWall(spec.tint), {
+          w: Math.max(Math.round(width), 1),
+          h: Math.max(Math.round(bounds.max.z - bounds.min.z), 1),
+        }),
+      );
+    }
     this.layersDirty = true;
   }
 
@@ -399,17 +503,199 @@ export class WorldRenderer {
     mesh.traverse((obj) => obj.layers.set(layer));
   }
 
-  /** 多视角平铺：驱动各槽的有效框与取景（null 退回单镜头追踪模式）。 */
+  /** 多视角平铺：驱动各槽的有效框与取景（null 退回单镜头追踪模式）。
+   *  冷启动（直渲 → 平铺，关卡揭示）槽直接落在最终布局——开张在黑场
+   *  掩护下进行，地图亮出时已排在最终位置。 */
   setViewportRequests(requests: ViewportRequest[] | null): void {
     if (requests === null) {
-      this.tiling = false;
-      this.layout.setRequests([]);
-      this.rig.arrange([{ x: 0, y: 0, w: 1, h: 1 }]);
-      this.rig.direct(0, null);
+      this.endTiling();
       return;
     }
     this.tiling = true;
     this.layout.setRequests(requests);
+  }
+
+  /** 平铺是否开张中（转场在黑场掩护下拆/装平铺时需要知道）。 */
+  isTiling(): boolean {
+    return this.tiling;
+  }
+
+  /** 主镜头是否已就位到当前追踪目标（开平铺前等「镜头到位」用：该取景
+   *  下直渲与槽视图逐像素一致，模式切换零跳变）。 */
+  cameraSettled(): boolean {
+    const canvas = this.renderer.domElement;
+    return this.rig.primary.settled(canvas.width / Math.max(canvas.height, 1));
+  }
+
+  /**
+   * 静态求解一组视口请求的最终槽位布局，并把槽位换算成世界排布
+   * （docs/multiview-parabox.md 6.6「排布镜像槽位布局」）：
+   * - origins：各图视框的世界原点（格，可带小数）——地图按此排布后，直渲
+   *   视图与揭示后的平铺槽视图逐像素一致；
+   * - frame：等效取景框（世界格坐标）——主镜头以 padding 0 追踪
+   *   insetRect(frame, 0.5) 时，1 世界格恰好等于 scale px（见 Camera.fit）。
+   */
+  solveTiling(
+    requests: ViewportRequest[],
+  ): { frame: Rect; scale: number; origins: Map<string, Vec2> } | null {
+    const area = this.layoutArea();
+    const solved = ViewportLayout.solve(
+      requests.map((request) => ({
+        key: request.slotKey,
+        cells: request.cells,
+        focus: request.focus,
+      })),
+      area,
+    );
+    if (!solved) return null;
+    const s = solved.scale;
+    const origins = new Map<string, Vec2>();
+    for (const request of requests) {
+      const rect = solved.rects.get(request.slotKey);
+      // 槽矩形左边是地图边缘（图内 −0.5），视框原点是 (0,0) 格中心——内移半格；
+      // 这样直渲（世界 w ↔ clientX = rect.left + w·s）与平铺槽（录制纹理 UV
+      // 含 +0.5 格心约定）对同一世界坐标的投影逐像素一致
+      if (rect) origins.set(request.mapId, { x: rect.x / s + 0.5, y: rect.y / s + 0.5 });
+    }
+    return {
+      frame: {
+        minX: area.x / s,
+        minY: area.y / s,
+        maxX: (area.x + area.w) / s,
+        maxY: (area.y + area.h) / s,
+      },
+      scale: s,
+      origins,
+    };
+  }
+
+  /** 把各地图按求解出的世界原点排布（镜像最终槽位布局；scale 归 1）。
+   *  黑场掩护下、地形换入后调用（makeMapView 只在构造时落位，需手动同步）。
+   *  未入槽的图（Oracle 空间等）停放到远处：直渲阶段镜头再宽也扫不到。 */
+  arrangeMaps(origins: ReadonlyMap<string, Vec2>): void {
+    let parkX = PARK_ORIGIN_X;
+    for (const [mapId, view] of this.mapViews) {
+      const parked = !origins.has(mapId);
+      const origin = origins.get(mapId) ?? { x: parkX, y: 0 };
+      if (parked) parkX += PARK_ORIGIN_GAP;
+      view.origin = { ...origin };
+      view.scale = 1;
+      view.group.position.set(origin.x, 0, origin.y);
+      view.group.scale.set(1, 1, 1);
+    }
+  }
+
+  /** 平铺拆回直渲时的等效取景框（世界格坐标）与格宽（px/格）：按 live 布局
+   *  的目标格宽与当前有效屏幕区换算——收拢反投影用它，主镜头格宽与槽格宽
+   *  连续，角色尺寸不跳变。非平铺或无槽时为 null。 */
+  collapseFrame(): { frame: Rect; scale: number } | null {
+    const s = this.layout.targetScale();
+    if (s === null || s <= 0) return null;
+    const area = this.layoutArea();
+    return {
+      frame: {
+        minX: area.x / s,
+        minY: area.y / s,
+        maxX: (area.x + area.w) / s,
+        maxY: (area.y + area.h) / s,
+      },
+      scale: s,
+    };
+  }
+
+  /** 屏幕（client）位置按等效取景框反投影到世界格坐标（收拢用；世界排布
+   *  镜像槽位布局时逐像素精确，不像 screenToWorld 那样受全画布取景影响）。 */
+  screenToWorldFrame(point: { x: number; y: number }, frame: Rect, scale: number): Vec2 {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    const area = this.layoutArea();
+    return {
+      x: frame.minX + (point.x - rect.left - area.x) / scale,
+      y: frame.minY + (point.y - rect.top - area.y) / scale,
+    };
+  }
+
+  /** 各地图（指定 id 集合）在世界里占据的格区并集（镜头整带取景用）；
+   *  尚未放置任何相关地形时为 undefined。 */
+  stripBounds(mapIds: string[]): Rect | undefined {
+    let out: Rect | undefined;
+    for (const mapId of mapIds) {
+      const view = this.mapViews.get(mapId);
+      if (!view) continue;
+      const cells = this.mapCells.get(mapId) ?? { w: 1, h: 1 };
+      const rect: Rect = {
+        minX: view.origin.x,
+        minY: view.origin.y,
+        maxX: view.origin.x + cells.w - 1,
+        maxY: view.origin.y + cells.h - 1,
+      };
+      out = out
+        ? {
+            minX: Math.min(out.minX, rect.minX),
+            minY: Math.min(out.minY, rect.minY),
+            maxX: Math.max(out.maxX, rect.maxX),
+            maxY: Math.max(out.maxY, rect.maxY),
+          }
+        : rect;
+    }
+    return out;
+  }
+
+  /** 平铺中各实体的屏幕（client）位置：经所属槽的方案换算；不在任何槽
+   *  录制范围内的实体（图间空隙）跳过——它们本就不可见，无需保持连续。 */
+  entityScreenPositions(ids: string[]): Map<string, { x: number; y: number }> {
+    const out = new Map<string, { x: number; y: number }>();
+    if (!this.tiling) return out;
+    for (const id of ids) {
+      const mapId = this.entityMap.get(id);
+      const pos = this.entityPosition(id);
+      const view = mapId ? this.mapViews.get(mapId) : undefined;
+      const cells = mapId ? this.mapCells.get(mapId) : undefined;
+      if (!mapId || !pos || !view || !cells) continue;
+      if (!this.lastPlans.some((p) => p.mapId === mapId)) continue;
+      const local = {
+        x: (pos.x - view.origin.x) / view.scale,
+        y: (pos.y - view.origin.y) / view.scale,
+      };
+      if (local.x < -0.5 || local.x > cells.w - 0.5 || local.y < -0.5 || local.y > cells.h - 0.5)
+        continue;
+      out.set(id, this.cellToScreen(local, mapId));
+    }
+    return out;
+  }
+
+  /** 屏幕（client）位置反投影到世界格坐标（缺省主镜头当前视野；可指定视野
+   *  ——平铺拆回直渲时按「揭示后的最终取景」反投影，角色在最终平铺排列中
+   *  的实际屏幕位置就近匹配新场景网格，黑场中连续走位、揭示时精确对齐）。 */
+  screenToWorld(point: { x: number; y: number }, view?: Rect): Vec2 {
+    const canvas = this.renderer.domElement;
+    const rect = canvas.getBoundingClientRect();
+    const w = canvas.width / this.renderer.getPixelRatio();
+    const h = canvas.height / this.renderer.getPixelRatio();
+    const v = view ?? this.rig.viewRect(w, h);
+    // 相机 up=(0,0,-1)：屏幕上沿对应世界 minY（世界 +y 朝屏幕下方，
+    // 与 project()/cellToScreen 的约定一致）
+    return {
+      x: v.minX + ((point.x - rect.left) / Math.max(w, 1)) * (v.maxX - v.minX),
+      y: v.minY + ((point.y - rect.top) / Math.max(h, 1)) * (v.maxY - v.minY),
+    };
+  }
+
+  /** 结束平铺：退回直渲，清掉槽四边形与钻箱叠加层（黑场掩护下调用）。 */
+  private endTiling(): void {
+    this.tiling = false;
+    this.layout.clear();
+    this.lastPlans = [];
+    this.diveAnims.length = 0;
+    this.diveZooms.clear();
+    if (this.diveQuad) this.diveQuad.visible = false;
+    for (const [key, quad] of [...this.quads]) {
+      quad.removeFromParent();
+      quad.geometry.dispose();
+      quad.material.dispose();
+      this.quads.delete(key);
+    }
+    this.rig.arrange([{ x: 0, y: 0, w: 1, h: 1 }]);
+    this.rig.direct(0, null);
   }
 
   /** 地图视框（只读；平铺取景需要图内坐标 → 世界坐标的变换）。 */
@@ -772,24 +1058,58 @@ export class WorldRenderer {
   }
 
   /**
-   * 传送动画：实体在入口侧的标记点里边缩没边钻入，分身同时从出口侧的标记点
-   *  钻出并长大到原尺寸（钻进去同时钻出来），结束后原体在出口就位。
-   *  from/to 为图内坐标 + mapId（传送前后的位置）。跨图时原体与分身同时挂
-   *  两端地图的 layer（两份录制里都能看到钻入/钻出）。
+   * 传送动画：原体从 from 移向 meshTo（缺省沿传送门方向沉降）边缩没，
+   *  分身同时从 ghostFrom（缺省出口标记点外侧）移向 to 边长大——移动与缩放
+   *  同时进行（钻进去同时钻出来），结束后原体在 to 就位。
+   *  from/to 为图内坐标 + mapId（传送前后的位置）；parabox 进出经 anchor 锚定
+   *  箱格：进入时原体移动到箱格缩没，离开时分身从箱格长出走到落点（docs 7.3）。
+   *  跨图时原体与分身同时挂两端地图的 layer（两份录制里都能看到钻入/钻出）。
+   *  echo：本体/克隆同族的其余箱格——同一段动画在那些箱格上同步复制呈现
+   * （本体/克隆是同一个箱子，动画同步；纯视觉，不影响状态）。
    */
   playTransfer(
     id: string,
     from: { position: Vec2; mapId?: string },
     to: { position: Vec2; mapId?: string },
+    anchor?: {
+      /** 原体缩没的移动终点（parabox 进入：箱格）；缺省 = from + 传送门方向沉降 */
+      mesh?: { position: Vec2; mapId?: string };
+      /** 分身钻出的起点（parabox 离开：箱格）；缺省 = to − 出口方向沉降 */
+      ghost?: { position: Vec2; mapId?: string };
+    },
+    echo?: { position: Vec2; mapId?: string }[],
   ): void {
     const mesh = this.entityMeshes.get(id);
     if (!mesh) return;
     this.cancelTransfer(id);
     const fromW = this.worldPos(from.position, from.mapId);
     const toW = this.worldPos(to.position, to.mapId);
+    const dirIn = this.portalDirection(fromW, false);
+    const dirOut = this.portalDirection(toW, true);
+    const meshTo = anchor?.mesh
+      ? this.worldPos(anchor.mesh.position, anchor.mesh.mapId)
+      : { x: fromW.x + dirIn.x * TRANSFER_SINK, y: fromW.y + dirIn.y * TRANSFER_SINK };
+    const ghostFrom = anchor?.ghost
+      ? this.worldPos(anchor.ghost.position, anchor.ghost.mapId)
+      : { x: toW.x - dirOut.x * TRANSFER_SINK, y: toW.y - dirOut.y * TRANSFER_SINK };
     const ghost = mesh.clone();
     ghost.scale.setScalar(0.001);
     this.scene.add(ghost);
+    // 本体/克隆同族箱格上的复制动画（纯视觉）：跟随所属部分（缩没/长出）平移缩放
+    const echoes: { obj: THREE.Object3D; ox: number; oy: number; grow: boolean }[] = [];
+    for (const cell of echo ?? []) {
+      const eW = this.worldPos(cell.position, cell.mapId);
+      const grow = anchor?.ghost !== undefined;
+      const base = grow ? ghostFrom : meshTo;
+      const start = grow ? ghostFrom : fromW;
+      const obj = mesh.clone();
+      const echoMask = 1 << this.layerOf(cell.mapId);
+      obj.traverse((o) => (o.layers.mask = echoMask));
+      obj.position.set(start.x + eW.x - base.x, mesh.position.y, start.y + eW.y - base.y);
+      obj.scale.setScalar(grow ? 0.001 : 1);
+      this.scene.add(obj);
+      echoes.push({ obj, ox: eW.x - base.x, oy: eW.y - base.y, grow });
+    }
     mesh.userData.target = toW;
     const toLayer = this.layerOf(to.mapId);
     const mask = (1 << this.layerOf(from.mapId)) | (1 << toLayer);
@@ -797,10 +1117,11 @@ export class WorldRenderer {
     ghost.traverse((obj) => (obj.layers.mask = mask));
     this.transferAnims.set(id, {
       ghost,
-      from: fromW,
-      to: toW,
-      dirIn: this.portalDirection(fromW, false),
-      dirOut: this.portalDirection(toW, true),
+      echoes,
+      meshFrom: fromW,
+      meshTo,
+      ghostFrom,
+      ghostTo: toW,
       t: 0,
       toLayer,
     });
@@ -830,11 +1151,12 @@ export class WorldRenderer {
     const anim = this.transferAnims.get(id);
     if (!anim) return;
     anim.ghost.removeFromParent();
+    for (const echo of anim.echoes) echo.obj.removeFromParent();
     const mesh = this.entityMeshes.get(id);
     if (mesh) {
       mesh.scale.setScalar(1);
-      mesh.userData.pos = { x: anim.to.x, y: anim.to.y };
-      mesh.position.set(anim.to.x, mesh.position.y, anim.to.y);
+      mesh.userData.pos = { x: anim.ghostTo.x, y: anim.ghostTo.y };
+      mesh.position.set(anim.ghostTo.x, mesh.position.y, anim.ghostTo.y);
       mesh.traverse((obj) => obj.layers.set(anim.toLayer));
     }
     this.transferAnims.delete(id);
@@ -901,11 +1223,7 @@ export class WorldRenderer {
       rig.group.position.set(position.x, 0, position.y);
       rig.group.userData.pos = { x: position.x, y: position.y };
       this.entityMeshes.set(box.id, rig.group);
-      this.paraboxRigs.set(box.id, {
-        rig,
-        target: box.target,
-        shinePhase: Math.random() * SHINE_PERIOD,
-      });
+      this.paraboxRigs.set(box.id, { rig, target: box.target });
       this.setEntityLayer(box.id, this.mapViewFor(box.mapId)?.mapId ?? this.defaultMapId);
       this.scene.add(rig.group);
     }
@@ -1184,6 +1502,10 @@ export class WorldRenderer {
     this.rig.update(dt, w, h);
     const view = this.rig.viewRect(w, h);
     this.blackout.tick(dt, view);
+    // 录制内黑场（透明度打孔系数）与全局黑场同值；直渲时撤销（主场景黑场
+    // 平面接管，避免双层叠加）
+    const maskOpacity = this.tiling ? this.blackout.value() : 0;
+    for (const mask of this.mapBlackouts.values()) mask.material.opacity = maskOpacity;
     this.effects.tick(dt);
 
     // 平铺：逐槽方案 → 各图录制（只含地图内容）→ 投影合成（背景 + 槽四边形）；
@@ -1302,10 +1624,12 @@ export class WorldRenderer {
         for (const white of rig.eyeWhites) white.scale.y = scaleY;
       }
 
-      // 镜像反光：纵向亮条缓慢水平扫过
+      // 镜像反光：纵向亮条缓慢水平扫过；反光是地图特效而非角色本体——
+      // 随黑场一起淡入淡出（角色本体跨场景常亮，见 docs/multiview-parabox.md 6.6）
       if (rig.shine.visible) {
         const phase = ((now + rig.shinePhase) % SHINE_PERIOD) / SHINE_PERIOD;
         rig.shine.position.x = -SHINE_RANGE + phase * SHINE_RANGE * 2;
+        (rig.shine.material as THREE.MeshBasicMaterial).opacity = 0.45 * (1 - this.blackout.value());
       }
     }
 
@@ -1341,15 +1665,7 @@ export class WorldRenderer {
       (stripe.material as THREE.MeshBasicMaterial).opacity = Math.max(0, Math.min(1, alpha));
     }
 
-    // 克隆的镜像反光条：缓慢扫过观测窗
-    for (const parabox of this.paraboxRigs.values()) {
-      const shine = parabox.rig.shine;
-      if (!shine) continue;
-      const phase = ((now + parabox.shinePhase) % SHINE_PERIOD) / SHINE_PERIOD;
-      shine.position.x = -0.26 + phase * 0.52;
-    }
-
-    // 传送钻入/钻出：原体在入口标记点缩没，分身同时从出口标记点长出（见 playTransfer）
+    // 传送钻入/钻出：原体移向缩没点边移动边缩没，分身从钻出点边移动边长大（见 playTransfer）
     for (const [id, anim] of [...this.transferAnims]) {
       anim.t += dt / TRANSFER_DURATION;
       const k = Math.min(anim.t, 1);
@@ -1357,27 +1673,40 @@ export class WorldRenderer {
       const mesh = this.entityMeshes.get(id);
       if (!mesh) {
         anim.ghost.removeFromParent();
+        for (const echo of anim.echoes) echo.obj.removeFromParent();
         this.transferAnims.delete(id);
         continue;
       }
       // 层叠高度（y）保持原值：角色在黑场之上、机关在地板之上，补间只写 x/z
       mesh.position.set(
-        anim.from.x + anim.dirIn.x * TRANSFER_SINK * ease,
+        anim.meshFrom.x + (anim.meshTo.x - anim.meshFrom.x) * ease,
         mesh.position.y,
-        anim.from.y + anim.dirIn.y * TRANSFER_SINK * ease,
+        anim.meshFrom.y + (anim.meshTo.y - anim.meshFrom.y) * ease,
       );
       mesh.scale.setScalar(Math.max(1 - ease, 0.001));
       anim.ghost.position.set(
-        anim.to.x - anim.dirOut.x * TRANSFER_SINK * (1 - ease),
+        anim.ghostFrom.x + (anim.ghostTo.x - anim.ghostFrom.x) * ease,
         anim.ghost.position.y,
-        anim.to.y - anim.dirOut.y * TRANSFER_SINK * (1 - ease),
+        anim.ghostFrom.y + (anim.ghostTo.y - anim.ghostFrom.y) * ease,
       );
       anim.ghost.scale.setScalar(Math.max(ease, 0.001));
+      // 本体/克隆同族箱格上的复制动画：与所属部分同步（纯视觉）
+      for (const echo of anim.echoes) {
+        const from = echo.grow ? anim.ghostFrom : anim.meshFrom;
+        const to = echo.grow ? anim.ghostTo : anim.meshTo;
+        echo.obj.position.set(
+          from.x + (to.x - from.x) * ease + echo.ox,
+          echo.obj.position.y,
+          from.y + (to.y - from.y) * ease + echo.oy,
+        );
+        echo.obj.scale.setScalar(Math.max(echo.grow ? ease : 1 - ease, 0.001));
+      }
       if (anim.t >= 1) {
         anim.ghost.removeFromParent();
+        for (const echo of anim.echoes) echo.obj.removeFromParent();
         mesh.scale.setScalar(1);
-        mesh.userData.pos = { x: anim.to.x, y: anim.to.y };
-        mesh.position.set(anim.to.x, mesh.position.y, anim.to.y);
+        mesh.userData.pos = { x: anim.ghostTo.x, y: anim.ghostTo.y };
+        mesh.position.set(anim.ghostTo.x, mesh.position.y, anim.ghostTo.y);
         mesh.traverse((obj) => obj.layers.set(anim.toLayer));
         this.transferAnims.delete(id);
       }
@@ -1453,8 +1782,19 @@ export class WorldRenderer {
     }
 
     if (tilingPlans) {
-      this.renderTiling(tilingPlans, w, h, now);
+      this.renderTiling(tilingPlans, w, h, now, dt);
     } else {
+      // 直渲：parabox 目标图照常录制——转场（揭示/黑场走位）走直渲，
+      // 观测窗内容因此与地图同时亮出、全程实时（docs/multiview-parabox.md 6.6）
+      if (this.paraboxRigs.size > 0) {
+        const needed = new Set<string>();
+        for (const parabox of this.paraboxRigs.values()) needed.add(parabox.target);
+        const cellPx = h / Math.max(rectHeight(view), 1e-3);
+        this.recordMaps(needed, (mapId) => {
+          const cells = this.mapCells.get(mapId);
+          return (cellPx * PARABOX_WINDOW) / Math.max(cells?.w ?? 1, 1);
+        });
+      }
       this.rig.render(this.renderer, this.scene, w, h);
     }
     for (const callback of this.frameListeners) callback();
@@ -1468,13 +1808,39 @@ export class WorldRenderer {
    * 因此拿到实时画面），再做投影合成——屏幕空间绘制背景（星空/纯色）与
    * 各槽的地图纹理四边形（投影位置随布局方案平滑移动）。
    */
-  private renderTiling(plans: SlotPlan[], w: number, h: number, now: number): void {
+  private renderTiling(plans: SlotPlan[], w: number, h: number, now: number, dt: number): void {
     const pixelRatio = this.renderer.getPixelRatio();
     const wanted = new Map(plans.map((plan) => [plan.mapId, plan.scale * pixelRatio]));
+    // 变焦叠加层贴图的图按槽级 texel 录制（放大铺满槽时保持清晰）
+    for (const anim of this.diveAnims) {
+      const plan = plans.find((p) => p.key === anim.key);
+      if (plan) wanted.set(anim.overlayMap, plan.scale * pixelRatio);
+    }
     const needed = new Set(plans.map((plan) => plan.mapId));
     for (const parabox of this.paraboxRigs.values()) needed.add(parabox.target);
-    // 依赖序：parabox 的目标图先录（父图录制时观测窗采到本帧的子图纹理）；
-    // 循环引用（自指箱）按访问标记截断，滞后一帧不可察觉
+    this.applyDives(dt);
+    this.recordMaps(needed, (mapId) => wanted.get(mapId) ?? 32);
+
+    this.syncQuads(plans, w, h);
+    this.renderDiveOverlays(plans, w, h);
+    this.compositeBg.tick(now, { minX: 0, minY: 0, maxX: w, maxY: h }, this.renderer.domElement.height);
+    // 合成层黑场：地图纹理经录制内的透明度打孔随黑场淡出（星空从地图
+    // 区域透出，角色保持常亮），这里只淡化合成层背景（星空）与全局黑场
+    // 同值——地图排列保持到遮满
+    this.compositeBg.setDim(this.blackout.value());
+    const cam = this.compositeCamera;
+    cam.left = 0;
+    cam.right = w;
+    cam.top = h;
+    cam.bottom = 0;
+    cam.updateProjectionMatrix();
+    this.renderer.render(this.compositeScene, cam);
+  }
+
+  /** 录制一组图：依赖序（parabox 的目标图先录，父图录制时观测窗采到本帧的
+   *  子图纹理；循环引用（自指箱）按访问标记截断，滞后一帧不可察觉）。
+   *  texelOf 给出各图期望的每格像素数。 */
+  private recordMaps(needed: ReadonlySet<string>, texelOf: (mapId: string) => number): void {
     const order: string[] = [];
     const visited = new Set<string>();
     const visit = (mapId: string) => {
@@ -1490,7 +1856,7 @@ export class WorldRenderer {
     this.renderer.setScissorTest(false);
     const previousBg = this.scene.background;
     for (const mapId of order) {
-      const rec = this.ensureRecorder(mapId, wanted.get(mapId) ?? 32);
+      const rec = this.ensureRecorder(mapId, texelOf(mapId));
       if (!rec) continue;
       this.scene.background = rec.color;
       this.renderer.setRenderTarget(rec.target);
@@ -1498,16 +1864,6 @@ export class WorldRenderer {
     }
     this.scene.background = previousBg;
     this.renderer.setRenderTarget(null);
-
-    this.syncQuads(plans, w, h);
-    this.compositeBg.tick(now, { minX: 0, minY: 0, maxX: w, maxY: h }, this.renderer.domElement.height);
-    const cam = this.compositeCamera;
-    cam.left = 0;
-    cam.right = w;
-    cam.top = h;
-    cam.bottom = 0;
-    cam.updateProjectionMatrix();
-    this.renderer.render(this.compositeScene, cam);
   }
 
   /** 取（或按需重建）一张图的录制器：录制相机精确取景整张地图（录制位置 =
@@ -1539,6 +1895,32 @@ export class WorldRenderer {
     const half = (cells.h / 2) * view.scale;
     const aspect = cells.w / cells.h;
     const center = localToWorld(view, { x: (cells.w - 1) / 2, y: (cells.h - 1) / 2 });
+    // 录制内黑场 = 透明度打孔：遮罩不改颜色，只把纹理 alpha 乘上
+    // (1 − 黑场值)——投影四边形（transparent）因此整体淡出，星空从地图
+    // 区域透出来，而不是地图单独变暗成一块没有星星的纯黑；遮罩平面高于
+    // 地形/机关、低于角色（深度测试），角色的 alpha 保持 1——转场常亮
+    let mask = this.mapBlackouts.get(mapId);
+    if (!mask) {
+      const material = new THREE.MeshBasicMaterial({
+        transparent: true,
+        opacity: this.tiling ? this.blackout.value() : 0,
+        depthWrite: false,
+      });
+      // RGB 保持（dst.rgb 不变），alpha 相乘：dst.a *= 1 − src.a
+      material.blending = THREE.CustomBlending;
+      material.blendSrc = THREE.ZeroFactor;
+      material.blendDst = THREE.OneFactor;
+      material.blendEquationAlpha = THREE.AddEquation;
+      material.blendSrcAlpha = THREE.ZeroFactor;
+      material.blendDstAlpha = THREE.OneMinusSrcAlphaFactor;
+      mask = new THREE.Mesh(BLACKOUT_PLANE, material);
+      mask.rotation.x = -Math.PI / 2;
+      mask.position.set(center.x, LAYER.blackout, center.y);
+      mask.scale.set((cells.w + 2) * view.scale, (cells.h + 2) * view.scale, 1);
+      mask.layers.set(layer);
+      this.scene.add(mask);
+      this.mapBlackouts.set(mapId, mask);
+    }
     const cam = rec.camera;
     cam.position.set(center.x, 10, center.y);
     cam.up.set(0, 0, -1);
@@ -1547,8 +1929,182 @@ export class WorldRenderer {
     cam.bottom = -half;
     cam.left = -half * aspect;
     cam.right = half * aspect;
+    // 钻箱变焦：录制取景覆盖（向观测窗推近/拉回），槽四边形不动——
+    // 悖论与所在空间一起缩放，相对位置尺寸不变（applyDives 逐帧给出）
+    const zoom = this.diveZooms.get(mapId);
+    if (zoom) {
+      cam.position.set(zoom.cx, 10, zoom.cy);
+      cam.lookAt(zoom.cx, 0, zoom.cy);
+      cam.top = zoom.hh;
+      cam.bottom = -zoom.hh;
+      cam.left = -zoom.hw;
+      cam.right = zoom.hw;
+    }
     cam.updateProjectionMatrix();
     return rec;
+  }
+
+  /** 钻箱变焦（docs/multiview-parabox.md 7.3/7.8）：登记一次变焦动画。
+   *  key 为槽标识（进出共用一槽）；duration 秒。 */
+  playDive(spec: {
+    key: string;
+    boxMap: string;
+    box: Vec2;
+    overlayMap: string;
+    direction: "in" | "out";
+    kind: "normal" | "magnify" | "shrink";
+    zoom: boolean;
+    exit?: Vec2;
+    duration: number;
+  }): void {
+    this.diveAnims.push({ ...spec, t: 0 });
+  }
+
+  /** 变焦逐帧推进（renderTiling 内、录制之前调用）：推进补间并给出本帧的
+   *  录制取景覆盖——箱所在图的录制相机向观测窗推近/拉回，悖论与所在空间
+   *  相对位置尺寸不变；magnify 推过观测窗 DIVE_THROUGH 倍（加速深入递归）。 */
+  private applyDives(dt: number): void {
+    for (const anim of this.diveAnims) {
+      anim.t += dt / anim.duration;
+      if (!anim.zoom) continue;
+      const view = this.mapViews.get(anim.boxMap);
+      const cells = this.mapCells.get(anim.boxMap);
+      if (!view || !cells) continue;
+      const k = Math.min(Math.max(anim.t, 0), 1);
+      // magnify 用加速曲线（越来越快）；normal 用 smoothstep
+      const ease = anim.kind === "magnify" ? k * k : k * k * (3 - 2 * k);
+      const scale = view.scale;
+      const mapC = localToWorld(view, { x: (cells.w - 1) / 2, y: (cells.h - 1) / 2 });
+      const mapHH = (cells.h / 2) * scale;
+      const mapHW = (cells.w / 2) * scale;
+      const winC = localToWorld(view, anim.box);
+      const winH = (PARABOX_WINDOW / 2) * scale;
+      const targetH = anim.kind === "magnify" ? winH / DIVE_THROUGH : winH;
+      // in：整图 → 窗口（magnify 越过窗口深入）；out：窗口 → 整图
+      const f = anim.direction === "in" ? ease : 1 - ease;
+      this.diveZooms.set(anim.boxMap, {
+        cx: mapC.x + (winC.x - mapC.x) * f,
+        cy: mapC.y + (winC.y - mapC.y) * f,
+        hw: mapHW + (targetH - mapHW) * f,
+        hh: mapHH + (targetH - mapHH) * f,
+      });
+    }
+  }
+
+  /** 箱格观测窗的本帧屏幕矩形：由录制取景矩形（变焦中）与槽矩形推出——
+   *  窗口在录制纹理中的 UV 随变焦连续变化，叠加层据此精确盖住窗口。 */
+  private diveWindowRect(
+    anim: { boxMap: string; box: Vec2 },
+    plan: SlotPlan,
+  ): { x: number; y: number; w: number; h: number } | null {
+    const view = this.mapViews.get(anim.boxMap);
+    const cells = this.mapCells.get(anim.boxMap);
+    if (!view || !cells) return null;
+    const scale = view.scale;
+    const zoom = this.diveZooms.get(anim.boxMap);
+    const c = zoom ?? {
+      ...(() => {
+        const mapC = localToWorld(view, { x: (cells.w - 1) / 2, y: (cells.h - 1) / 2 });
+        return { cx: mapC.x, cy: mapC.y };
+      })(),
+      hw: (cells.w / 2) * scale,
+      hh: (cells.h / 2) * scale,
+    };
+    const winC = localToWorld(view, anim.box);
+    const winH = (PARABOX_WINDOW / 2) * scale;
+    const su0 = (winC.x - winH - (c.cx - c.hw)) / (2 * c.hw);
+    const su1 = (winC.x + winH - (c.cx - c.hw)) / (2 * c.hw);
+    const sv0 = (winC.y - winH - (c.cy - c.hh)) / (2 * c.hh);
+    const sv1 = (winC.y + winH - (c.cy - c.hh)) / (2 * c.hh);
+    return {
+      x: plan.rect.x + su0 * plan.rect.w,
+      y: plan.rect.y + (1 - sv1) * plan.rect.h,
+      w: (su1 - su0) * plan.rect.w,
+      h: (sv1 - sv0) * plan.rect.h,
+    };
+  }
+
+  /** 钻箱变焦叠加层的逐帧呈现（renderTiling 内、录制与槽四边形之后调用）。 */
+  private renderDiveOverlays(plans: SlotPlan[], w: number, h: number): void {
+    for (let i = this.diveAnims.length - 1; i >= 0; i--) {
+      const anim = this.diveAnims[i];
+      const plan = plans.find((p) => p.key === anim.key);
+      const rec = this.recorders.get(anim.overlayMap);
+      // 槽锁定类（normal 进入 / magnify 推入）：槽换图后叠加层与槽内容一致即收尾
+      // （宽限到 1.5 倍时长防止计时器抖动）；out/shrink/爆散：补间完成即收尾；
+      // 槽消失/录制缺失等异常直接收尾
+      const holdTillSwap =
+        (anim.kind === "normal" && anim.direction === "in") ||
+        (anim.kind === "magnify" && anim.zoom);
+      const done =
+        !plan ||
+        !rec ||
+        anim.t >= (holdTillSwap ? 1.5 : 1) ||
+        (holdTillSwap && plan.mapId !== anim.boxMap);
+      if (done) {
+        this.diveZooms.delete(anim.boxMap);
+        this.diveAnims.splice(i, 1);
+        continue;
+      }
+      const k = Math.min(Math.max(anim.t, 0), 1);
+      let rect: { x: number; y: number; w: number; h: number } | null = null;
+      let opacity = 1;
+      if (anim.kind === "normal") {
+        // 叠加层逐帧精确盖住观测窗的屏幕矩形（随变焦连续放大/缩小）
+        rect = this.diveWindowRect(anim, plan);
+      } else if (anim.kind === "shrink") {
+        // 进无穷大：源图纹理向出界格加速缩没（越来越快）
+        const cells = this.mapCells.get(anim.overlayMap);
+        if (!cells || !anim.exit) {
+          this.diveAnims.splice(i, 1);
+          continue;
+        }
+        const ease = k * k;
+        const px = plan.rect.x + ((anim.exit.x + 0.5) / cells.w) * plan.rect.w;
+        const py = plan.rect.y + (1 - (anim.exit.y + 0.5) / cells.h) * plan.rect.h;
+        rect = {
+          x: plan.rect.x + (px - plan.rect.x) * ease,
+          y: plan.rect.y + (py - plan.rect.y) * ease,
+          w: plan.rect.w * (1 - ease),
+          h: plan.rect.h * (1 - ease),
+        };
+      } else if (!anim.zoom) {
+        // 多角色图的进无穷小：源图纹理绕窗口中心加速放大爆散，淡出交棒给新槽
+        const win = this.diveWindowRect(anim, plan);
+        if (win) {
+          const ease = k * k;
+          const grow = 1 + 2.4 * ease; // 加速放大至 3 倍以上（直到看不清）
+          const cx = win.x + win.w / 2;
+          const cy = win.y + win.h / 2;
+          rect = { x: cx - (win.w * grow) / 2, y: cy - (win.h * grow) / 2, w: win.w * grow, h: win.h * grow };
+          opacity = 1 - ease;
+        }
+      } else {
+        continue; // magnify 推入：无叠加层（录制相机深入递归反馈，直到看不清）
+      }
+      if (!rect) {
+        this.diveZooms.delete(anim.boxMap);
+        this.diveAnims.splice(i, 1);
+        continue;
+      }
+      if (!this.diveQuad) {
+        this.diveQuad = new THREE.Mesh(
+          new THREE.PlaneGeometry(1, 1),
+          new THREE.MeshBasicMaterial({ transparent: true }),
+        );
+        this.compositeScene.add(this.diveQuad);
+      }
+      const quad = this.diveQuad;
+      quad.visible = true;
+      if (quad.material.map !== rec.target.texture) {
+        quad.material.map = rec.target.texture;
+        quad.material.needsUpdate = true;
+      }
+      quad.material.opacity = opacity;
+      quad.position.set((rect.x + rect.w / 2) * w, (rect.y + rect.h / 2) * h, 0.2);
+      quad.scale.set(rect.w * w, rect.h * h, 1);
+    }
+    if (this.diveAnims.length === 0 && this.diveQuad) this.diveQuad.visible = false;
   }
 
   /** 槽四边形与槽方案调和：每个槽一面贴本图录制纹理的屏幕空间四边形，

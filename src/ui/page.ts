@@ -218,7 +218,8 @@ export abstract class Page implements Scene {
    * 字号始终与格子匹配：CSS 按 --cell 比例缩放（无下限），内容再宽于块宽时
    * 这里按超出比例收缩字号——文字不溢出块外。先全部定位（写），再统一测量
    * （读），最后收缩（写）：读写分离，每帧至多一次整体重排。
-   * 底部按键提示锚定地图的水平投影范围：宽不超出地图、随镜头平移。
+   * 底部按键提示：水平位置始终居中于屏幕（多地图平铺时没有唯一的地图锚点），
+   * 宽度锚定地图的水平投影范围（宽不超出地图）。
    */
   layout(): void {
     const a = this.stage.world.cellToScreen({ x: 0, y: 0 });
@@ -231,7 +232,7 @@ export abstract class Page implements Scene {
       const x0 = this.stage.world.cellToScreen({ x: bd.minX, y: 0 }).x - cellPx / 2;
       const x1 = this.stage.world.cellToScreen({ x: bd.maxX, y: 0 }).x + cellPx / 2;
       for (const hint of this.hints) {
-        hint.style.left = `${(x0 + x1) / 2}px`;
+        hint.style.left = `${window.innerWidth / 2}px`;
         hint.style.width = `${x1 - x0}px`;
         // 提示永远单行：比地图宽时收缩字号适配（减去左右各 12px 内边距）
         const text = hint.textContent ?? "";

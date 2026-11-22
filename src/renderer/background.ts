@@ -49,7 +49,16 @@ function hash01(n: number): number {
   return ((x ^ (x >>> 15)) >>> 0) / 4294967296;
 }
 
-const VERTEX_SHADER = /* glsl */ `
+/** 世界坐标表达式：直渲时星空铺在地面（xz 平面）上；flat 模式铺在屏幕
+ *  （xy 平面，z 为深度）上——投影合成层用，星星独立于各槽投影画面。 */
+function worldExpr(flat: boolean): string {
+  return flat
+    ? `vec3(uCenter.x + (uv.x - 0.5) * uSpan.x, uCenter.y + (uv.y - 0.5) * uSpan.y, ${STAR_LAYER})`
+    : `vec3(uCenter.x + (uv.x - 0.5) * uSpan.x, ${STAR_LAYER}, uCenter.y + (uv.y - 0.5) * uSpan.y)`;
+}
+
+function vertexShader(flat: boolean): string {
+  return /* glsl */ `
   attribute vec2 aUv;
   attribute vec2 aDrift;
   attribute vec3 aColor;
@@ -68,11 +77,7 @@ const VERTEX_SHADER = /* glsl */ `
 
   void main() {
     vec2 uv = fract(aUv + aDrift * uNow);
-    vec3 world = vec3(
-      uCenter.x + (uv.x - 0.5) * uSpan.x,
-      ${STAR_LAYER},
-      uCenter.y + (uv.y - 0.5) * uSpan.y
-    );
+    vec3 world = ${worldExpr(flat)};
     vColor = aColor;
     vTwinkle = aTwinkle;
     float side = min(uSpan.x, uSpan.y);
@@ -80,15 +85,17 @@ const VERTEX_SHADER = /* glsl */ `
     gl_Position = projectionMatrix * modelViewMatrix * vec4(world, 1.0);
   }
 `;
+}
 
 const FRAGMENT_SHADER = /* glsl */ `
   uniform float uNow;
+  uniform float uDim;
   varying vec3 vColor;
   varying vec4 vTwinkle;
 
   void main() {
     float pulse = 0.5 + 0.5 * sin(uNow * vTwinkle.z + vTwinkle.w);
-    float opacity = vTwinkle.x + vTwinkle.y * pulse * pulse;
+    float opacity = (vTwinkle.x + vTwinkle.y * pulse * pulse) * uDim;
     gl_FragColor = vec4(vColor, opacity);
   }
 `;
@@ -101,6 +108,7 @@ export class Background {
   constructor(
     private readonly scene: THREE.Scene,
     kind: BackgroundKind = "starfield",
+    options: { flat?: boolean } = {},
   ) {
     // 星空：单个 Points 承载全部星星（方形点精灵恰好是设计中的小方块）。
     // position 属性只是占位（着色器从 aUv 推出世界坐标），个数决定绘制数量。
@@ -143,13 +151,14 @@ export class Background {
     geometry.setAttribute("aSize", new THREE.BufferAttribute(sizes, 1));
 
     this.material = new THREE.ShaderMaterial({
-      vertexShader: VERTEX_SHADER,
+      vertexShader: vertexShader(options.flat ?? false),
       fragmentShader: FRAGMENT_SHADER,
       uniforms: {
         uNow: { value: 0 },
         uCenter: { value: new THREE.Vector2() },
         uSpan: { value: new THREE.Vector2(1, 1) },
         uPxPerWorld: { value: 1 },
+        uDim: { value: 1 },
       },
       transparent: true,
       depthWrite: false,
@@ -175,6 +184,13 @@ export class Background {
 
   current(): BackgroundKind {
     return this.kind;
+  }
+
+  /** 黑场淡化（平铺合成层用）：星星整体调暗以匹配全局黑场——必须走
+   *  着色器 uniform（ShaderMaterial 的 material.opacity 不会被着色器
+   *  消费，是空操作）；纯色/纯黑背景本身已是黑场目标色，无需变化。 */
+  setDim(dim: number): void {
+    this.material.uniforms.uDim.value = 1 - dim;
   }
 
   /** 每帧：只推进时间/视野 uniform，星星的漂移与闪烁全在着色器里。 */
