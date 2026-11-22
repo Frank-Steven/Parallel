@@ -50,11 +50,14 @@ function hash01(n: number): number {
 }
 
 /** 世界坐标表达式：直渲时星空铺在地面（xz 平面）上；flat 模式铺在屏幕
- *  （xy 平面，z 为深度）上——投影合成层用，星星独立于各槽投影画面。 */
+ *  （xy 平面，z 为深度）上——投影合成层用，星星独立于各槽投影画面。
+ *  两个分支的 uv → 屏幕映射必须逐像素一致（直渲 ↔ 平铺切换时星空不跳变）：
+ *  flat 相机 top=h（uv.y=1 → 屏幕上方），而主相机 up=(0,0,-1) 使世界 +y
+ *  朝屏幕下方——地面系的 y 因此要取反（0.5 − uv.y）才与 flat 同向。 */
 function worldExpr(flat: boolean): string {
   return flat
     ? `vec3(uCenter.x + (uv.x - 0.5) * uSpan.x, uCenter.y + (uv.y - 0.5) * uSpan.y, ${STAR_LAYER})`
-    : `vec3(uCenter.x + (uv.x - 0.5) * uSpan.x, ${STAR_LAYER}, uCenter.y + (uv.y - 0.5) * uSpan.y)`;
+    : `vec3(uCenter.x + (uv.x - 0.5) * uSpan.x, ${STAR_LAYER}, uCenter.y + (0.5 - uv.y) * uSpan.y)`;
 }
 
 function vertexShader(flat: boolean): string {
