@@ -1559,9 +1559,10 @@ export class WorldRenderer {
       this.lastPlans = plans;
       if (plans.length > 0) tilingPlans = plans;
     }
-    if (!this.tiling) {
-      this.background.tick(now, view, canvas.height);
-    }
+    // 两个背景每帧同步推进（同一时钟）：平铺期间主背景不渲染但时钟不能冻结，
+    // 否则切回直渲时星星位置按漂移量 × 冻结时长跳变；直渲期间合成层同理
+    this.background.tick(now, view, canvas.height);
+    this.compositeBg.tick(now, { minX: 0, minY: 0, maxX: w, maxY: h }, canvas.height);
 
     for (const [id, entry] of this.entities) {
       if (this.transferAnims.has(id)) continue; // 传送动画接管位置与缩放
@@ -1828,7 +1829,7 @@ export class WorldRenderer {
     }
 
     if (tilingPlans) {
-      this.renderTiling(tilingPlans, w, h, now, dt);
+      this.renderTiling(tilingPlans, w, h, dt);
     } else {
       // 直渲：parabox 目标图照常录制——转场（揭示/黑场走位）走直渲，
       // 观测窗内容因此与地图同时亮出、全程实时（docs/multiview-parabox.md 6.6）
@@ -1861,7 +1862,7 @@ export class WorldRenderer {
    * 因此拿到实时画面），再做投影合成——屏幕空间绘制背景（星空/纯色）与
    * 各槽的地图纹理四边形（投影位置随布局方案平滑移动）。
    */
-  private renderTiling(plans: SlotPlan[], w: number, h: number, now: number, dt: number): void {
+  private renderTiling(plans: SlotPlan[], w: number, h: number, dt: number): void {
     const pixelRatio = this.renderer.getPixelRatio();
     const wanted = new Map(plans.map((plan) => [plan.mapId, plan.scale * pixelRatio]));
     // 变焦叠加层贴图的图按槽级 texel 录制（放大铺满槽时保持清晰）
@@ -1876,7 +1877,6 @@ export class WorldRenderer {
 
     this.syncQuads(plans, w, h);
     this.renderDiveOverlays(plans, w, h);
-    this.compositeBg.tick(now, { minX: 0, minY: 0, maxX: w, maxY: h }, this.renderer.domElement.height);
     // 合成层黑场：地图纹理经录制内的透明度打孔随黑场淡出（星空从地图
     // 区域透出，角色保持常亮），这里只淡化合成层背景（星空）与全局黑场
     // 同值——地图排列保持到遮满
@@ -1968,12 +1968,14 @@ export class WorldRenderer {
       material.blendDstAlpha = THREE.OneMinusSrcAlphaFactor;
       mask = new THREE.Mesh(BLACKOUT_PLANE, material);
       mask.rotation.x = -Math.PI / 2;
-      mask.position.set(center.x, LAYER.blackout, center.y);
-      mask.scale.set((cells.w + 2) * view.scale, (cells.h + 2) * view.scale, 1);
       mask.layers.set(layer);
       this.scene.add(mask);
       this.mapBlackouts.set(mapId, mask);
     }
+    // 位置/尺寸每帧跟随录制取景：地图视框变化（重排/缩放）后遮罩若停在
+    // 旧位置，黑场只盖住录制帧的一部分，淡出出现半亮半暗的硬边
+    mask.position.set(center.x, LAYER.blackout, center.y);
+    mask.scale.set((cells.w + 2) * view.scale, (cells.h + 2) * view.scale, 1);
     const cam = rec.camera;
     cam.position.set(center.x, 10, center.y);
     cam.up.set(0, 0, -1);

@@ -228,8 +228,11 @@ export class SceneManager {
     const revealView = this.stage.world.previewViewRect(primaryTarget(scene)());
     const exitView = unionRects(this.stage.world.currentViewRect(), revealView);
     // 一、变焦拉近：不再留任的角色立即走向画面外（世界仍可见），镜头收到
-    // 框住所有场上角色（留任 + 即将进场的站位）的矩形上，世界同时淡入黑场
-    this.stage.beginRosterExit(scene.characters(), exitView);
+    // 框住所有场上角色（留任 + 即将进场的站位）的矩形上，世界同时淡入黑场。
+    // 平铺时例外：角色一走出所在地图就出了录制帧，会在投影槽边缘被切断——
+    // 退场推迟到黑场盖满、拆回直渲并收拢之后（阶段二），在直渲里走出屏幕边缘
+    const deferRosterExit = this.stage.world.isTiling();
+    if (!deferRosterExit) this.stage.beginRosterExit(scene.characters(), exitView);
     this.stage.world.setCameraTarget(() => this.stage.charactersRect());
     from?.layer.classList.add("hidden");
     this.stage.world.blackout.set(1, () => {
@@ -244,13 +247,8 @@ export class SceneManager {
       this.stage.world.setTerrains(scene.terrains());
       this.stage.clearWalls();
       const specs = scene.characters();
-      this.stage.ensureCharacters(specs);
-      scene.onSwapIn(this.stage);
-      // onSwapIn 的规则同步（world.sync）会把角色补间目标甩到规则出生点——
-      // 黑场走位期间渲染位置必须跟随舞台，重断言拉回（否则常亮的角色在黑场中
-      //  visibly 飞向出生点再被走位拉回，被读作位置跳变）
-      this.stage.reassertRenderPositions();
-      this.stage.setNoWander(scene.noWanderCells?.() ?? []);
+      // 收拢贴位先于 ensureCharacters/onSwapIn：它不依赖二者，且补发的退场走位
+      // 必须从收拢后的屏幕精确位置起步（否则常亮角色在黑场中 visibly 跳位）
       if (collapse && collapse.size > 0) {
         const snapped = new Map<string, Vec2>();
         if (cf) {
@@ -272,6 +270,23 @@ export class SceneManager {
           this.stage.snapToPositions(snapped);
         }
       }
+      // 平铺时推迟的退场此刻补发（须在 ensureCharacters 前，后者消费其预创建的
+      // 替换角色）：角色已贴到收拢后位置，从直渲画面里正常走出屏幕边缘。退场
+      // 终点须在转场全程的取景之外——收拢等效框（阶段二镜头）不一定被 exitView
+      // 盖住，取并集防止角色在画面内走到终点被移除（可见的凭空消失）
+      if (deferRosterExit) {
+        const walkoutView = cf
+          ? unionRects(exitView, cf.frame)
+          : unionRects(exitView, this.stage.world.currentViewRect());
+        this.stage.beginRosterExit(specs, walkoutView);
+      }
+      this.stage.ensureCharacters(specs);
+      scene.onSwapIn(this.stage);
+      // onSwapIn 的规则同步（world.sync）会把角色补间目标甩到规则出生点——
+      // 黑场走位期间渲染位置必须跟随舞台，重断言拉回（否则常亮的角色在黑场中
+      //  visibly 飞向出生点再被走位拉回，被读作位置跳变）
+      this.stage.reassertRenderPositions();
+      this.stage.setNoWander(scene.noWanderCells?.() ?? []);
       this.stage.walkToTargets(specs);
       // 新角色也在黑场中进场：从画面外走进来，揭示前到位（揭示时与新岛一起出现）
       this.stage.releaseEntrances(exitView);

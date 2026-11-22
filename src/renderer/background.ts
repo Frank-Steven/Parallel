@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import type { Rect } from "./geometry";
-import { rectCenter, rectHeight, rectWidth } from "./geometry";
+import { rectCenter } from "./geometry";
 import { BACKGROUND_COLOR } from "./theme";
 
 /**
@@ -196,16 +196,20 @@ export class Background {
     this.material.uniforms.uDim.value = 1 - dim;
   }
 
-  /** 每帧：只推进时间/视野 uniform，星星的漂移与闪烁全在着色器里。 */
+  /** 每帧：只推进时间/视野 uniform，星星的漂移与闪烁全在着色器里。
+   *  view 是连续世界矩形（镜头视野 / 合成层画布），跨度取 max−min——不能用
+   *  rectWidth/rectHeight（格语义含端点会 +1，小视野下星空被拉宽几个百分点）。 */
   tick(now: number, view: Rect, deviceHeightPx: number): void {
     if (!this.group.visible) return;
     const center = rectCenter(view);
-    const w = rectWidth(view) * (1 + STAR_MARGIN);
-    const h = rectHeight(view) * (1 + STAR_MARGIN);
+    const spanX = view.maxX - view.minX;
+    const spanY = view.maxY - view.minY;
+    const w = spanX * (1 + STAR_MARGIN);
+    const h = spanY * (1 + STAR_MARGIN);
     this.material.uniforms.uNow.value = now;
     (this.material.uniforms.uCenter.value as THREE.Vector2).set(center.x, center.y);
     (this.material.uniforms.uSpan.value as THREE.Vector2).set(w, h);
     // 像素密度按真实视野算（不含星空边沿）
-    this.material.uniforms.uPxPerWorld.value = deviceHeightPx / Math.max(rectHeight(view), 1e-4);
+    this.material.uniforms.uPxPerWorld.value = deviceHeightPx / Math.max(spanY, 1e-4);
   }
 }
