@@ -7,13 +7,14 @@
 
 namespace parallel {
 
-    /** 打包后的本源状态；宽度由 KeyLayout 决定（最多 4×64 位） */
+    /** 打包后的本源状态；宽度由 KeyLayout 决定（最多 4×64 位状态 + 1 位循环标记） */
     struct Key {
-        uint64_t words[4] = {};
+        uint64_t words[5] = {};
 
         bool operator==(const Key &other) const {
             return words[0] == other.words[0] && words[1] == other.words[1] &&
-                   words[2] == other.words[2] && words[3] == other.words[3];
+                   words[2] == other.words[2] && words[3] == other.words[3] &&
+                   words[4] == other.words[4];
         }
     };
 
@@ -102,7 +103,21 @@ namespace parallel {
     Orientation exitOrientation(Orientation player, const RuleSet &rules,
                                 int boxSlot);
 
+    /** 单条通关条件的判定结果；lamps 等可给出完成进度 */
+    struct ConditionStatus {
+        bool met = false;
+        int satisfied = 0;
+        int total = 1;
+    };
+
+    /** 判定单条通关条件；`looped` 只影响 loop 条件 */
+    ConditionStatus evaluateCondition(const RuleSet &rules, const World &world,
+                                      const RuleSet::Condition &condition,
+                                      bool looped = false);
+
     /** 是否满足全部通关条件 */
-    bool isSolved(const RuleSet &rules, const World &world);
+    /** 是否满足全部通关条件；loop 条件需要本回合是否形成真循环 */
+    bool isSolved(const RuleSet &rules, const World &world,
+                  bool looped = false);
 
 } // namespace parallel

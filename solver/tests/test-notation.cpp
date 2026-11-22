@@ -70,3 +70,46 @@ TEST(notation_别名与名称) {
     EXPECT_EQ(std::string(notationName(Notation::Emacs)), std::string("emacs"));
     EXPECT_FALSE(parseNotation("unknown", notation));
 }
+
+TEST(notation_ascii箭头) {
+    EXPECT_EQ(encodeMove(Direction::North, Notation::Arrows, true),
+              std::string("^"));
+    EXPECT_EQ(encodeMove(Direction::South, Notation::Arrows, true),
+              std::string("v"));
+    EXPECT_EQ(encodeMove(Direction::West, Notation::Arrows, true),
+              std::string("<"));
+    EXPECT_EQ(encodeMove(Direction::East, Notation::Arrows, true),
+              std::string(">"));
+    EXPECT_EQ(encodeMoves("NSEW", Notation::Arrows, true),
+              std::string("^v><"));
+    EXPECT_EQ(encodeMoves("NSEW", Notation::Arrows), std::string("↑↓→←"));
+    EXPECT_EQ(encodeMoves("NSEW", Notation::Wasd, true), std::string("wsda"));
+
+    std::vector<Direction> moves;
+    std::string error;
+    EXPECT_TRUE(decodeMoves("^v><", Notation::Arrows, moves, error, true));
+    EXPECT_EQ(moves.size(), size_t{4});
+    EXPECT_TRUE(moves[0] == Direction::North);
+    EXPECT_TRUE(moves[1] == Direction::South);
+    EXPECT_TRUE(moves[2] == Direction::East);
+    EXPECT_TRUE(moves[3] == Direction::West);
+    EXPECT_TRUE(decodeMoves("V", Notation::Arrows, moves, error, true));
+    EXPECT_EQ(moves.size(), size_t{1});
+    EXPECT_TRUE(moves[0] == Direction::South);
+}
+
+TEST(notation_ascii错误文案) {
+    std::vector<Direction> moves;
+    std::string error;
+    EXPECT_FALSE(decodeMoves("^x", Notation::Arrows, moves, error, true));
+    EXPECT_TRUE(error.find("position 2 is not an arrow key (^ v < >)") !=
+                std::string::npos);
+    EXPECT_FALSE(decodeMoves("kjx", Notation::Vim, moves, error, true));
+    EXPECT_TRUE(error.find("unrecognized key at position 3: x") !=
+                std::string::npos);
+
+    moves.clear();
+    error.clear();
+    EXPECT_FALSE(decodeMoves("^", Notation::Arrows, moves, error));
+    EXPECT_TRUE(error.find("↑ ↓ ← →") != std::string::npos);
+}

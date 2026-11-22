@@ -5,19 +5,28 @@
 #include "engine/world.h"
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <utility>
 #include <vector>
 
 namespace parallel {
 
+    /** 每产生一个新帧时回调；只读，可为 nullptr */
+    using FrameObserver = std::function<void(const World &)>;
+
     /** 一次输入的推进结果 */
     struct TurnResult {
         /** 每轮循环后的帧数（不含起始帧，也不含回到旧状态的那一帧） */
         int frames = 0;
-        /** 出现循环时，环在帧序列里的起点；没有循环为 -1 */
+        /** 出现循环时，环在帧序列里的起点；没有循环为 -1；单帧自环时为 frames - 1 */
         int loopFrom = -1;
     };
+
+    /** 回合是否形成真循环（环长至少为 2；单帧自环表示装置顶住物体） */
+    inline bool hasRealCycle(const TurnResult &result) {
+        return result.loopFrom >= 0 && result.frames - result.loopFrom >= 2;
+    }
 
     struct MovePlan {
         Cell cell;
@@ -73,9 +82,11 @@ namespace parallel {
     /**
      * 执行一次玩家输入，按动量循环反复推进直到稳定
      * @param world - 输入帧；返回时若 `frames > 0` 则为最后一帧
+     * @param observer - 可选；每产生一个新帧时回调（真循环的重复帧不回调）
      * @returns 帧数与循环起点；`frames == 0` 表示没有动量、没有移动
      */
     TurnResult runTurn(const RuleSet &rules, World &world, Direction input,
-                       TurnScratch &scratch);
+                       TurnScratch &scratch,
+                       FrameObserver *observer = nullptr);
 
 } // namespace parallel

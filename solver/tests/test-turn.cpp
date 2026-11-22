@@ -154,6 +154,26 @@ TEST(turn_自指父箱进入落点是墙时不动) {
     EXPECT_EQ(world.cell[slotOf(rules, "b")].x, int16_t{3});
 }
 
+TEST(turn_装置顶住物体时loopFrom指向最后一帧) {
+    const RuleSet rules = parseRules(R"({
+        "maps": [{"id": "m", "tiles": ["WWWWW", "W...W", "WWWWW"]}],
+        "objects": [
+            {"type": "conveyor", "id": "c", "position": {"x": 2, "y": 1},
+             "entrance": "west", "exit": "north"},
+            {"type": "box", "id": "b", "position": {"x": 2, "y": 1}}
+        ],
+        "conditions": []
+    })");
+    World world = World::initial(rules);
+    TurnScratch scratch;
+    const TurnResult result = runTurn(rules, world, Direction::East, scratch);
+    EXPECT_EQ(result.frames, 1);
+    EXPECT_EQ(result.loopFrom, result.frames - 1);
+    const Cell &box = world.cell[slotOf(rules, "b")];
+    EXPECT_EQ(box.x, int16_t{2});
+    EXPECT_EQ(box.y, int16_t{1});
+}
+
 TEST(turn_传送带多轮推进) {
     const RuleSet rules = parseRules(R"({
         "maps": [{"id": "m", "tiles": ["WWWWW", "W...W", "WWWWW"]}],

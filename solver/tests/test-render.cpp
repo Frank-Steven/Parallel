@@ -24,6 +24,25 @@ namespace {
         return renderWorld(rules, world, options);
     }
 
+    std::string renderAscii(const std::string &path, bool wide = false) {
+        const RuleSet rules =
+            RuleSet::fromLevel(loadLevelFile(repoPath(path)));
+        const World world = World::initial(rules);
+        RenderOptions options;
+        options.ascii = true;
+        options.cellWidth = wide ? 5 : 1;
+        options.cellHeight = wide ? 3 : 1;
+        return renderWorld(rules, world, options);
+    }
+
+    bool pureAscii(const std::string &text) {
+        for (unsigned char c : text) {
+            if (c >= 0x80)
+                return false;
+        }
+        return true;
+    }
+
 } // namespace
 
 TEST(render_1_1初始棋盘) {
@@ -462,4 +481,373 @@ TEST(render_颜色开关) {
     const std::string colored = renderInitial("levels/1-1.json", true);
     EXPECT_FALSE(has(plain, "\x1b["));
     EXPECT_TRUE(has(colored, "\x1b["));
+}
+
+TEST(render_新条件文本) {
+    const RuleSet rules = parseRules(R"({
+        "maps": [
+            {"id": "m", "tiles": ["WWWWW", "W...W", "W...W", "W...W",
+                                   "WWWWW"]},
+            {"id": "t", "tiles": ["WWWWW", "W...W", "WWWWW"]}
+        ],
+        "objects": [
+            {"type": "player", "id": "A", "map": "m",
+             "position": {"x": 1, "y": 1}},
+            {"type": "lamp", "id": "l", "map": "m",
+             "position": {"x": 2, "y": 1}, "signals": ["s"]},
+            {"type": "switch", "id": "s", "map": "m",
+             "position": {"x": 3, "y": 1}},
+            {"type": "box", "id": "b", "map": "m",
+             "position": {"x": 1, "y": 2}},
+            {"type": "parabox", "id": "p", "map": "m",
+             "position": {"x": 2, "y": 2}, "target": "m"}
+        ],
+        "conditions": [
+            {"type": "enter-oracle", "player": "A", "source": "m",
+             "kind": "epsilon"},
+            {"type": "lamps", "on": ["l"]},
+            {"type": "map-cut", "map": "t"},
+            {"type": "entity-cut", "player": "b"},
+            {"type": "self-contain", "player": "p"},
+            {"type": "loop"}
+        ]
+    })");
+    const std::string text =
+        renderWorld(rules, World::initial(rules), RenderOptions{});
+    EXPECT_TRUE(has(text, "A -> oracle:m:epsilon"));
+    EXPECT_TRUE(has(text, "灯 l 亮"));
+    EXPECT_TRUE(has(text, "切地图 t"));
+    EXPECT_TRUE(has(text, "b 被切"));
+    EXPECT_TRUE(has(text, "p 在自己空间"));
+    EXPECT_TRUE(has(text, "构造循环"));
+}
+
+TEST(render_宽格目标压板) {
+    const RuleSet rules = parseRules(R"({
+        "maps": [{"id": "m", "tiles": ["WWWWW", "W...W", "WWWWW"]}],
+        "objects": [
+            {"type": "player", "id": "A", "position": {"x": 1, "y": 1}},
+            {"type": "flag", "id": "f", "position": {"x": 2, "y": 1}},
+            {"type": "plate", "id": "p", "position": {"x": 2, "y": 1}}
+        ],
+        "conditions": [{"type": "match", "player": "A", "flag": "f"}]
+    })");
+    RenderOptions options;
+    options.cellWidth = 5;
+    options.cellHeight = 3;
+    const std::string text =
+        renderWorld(rules, World::initial(rules), options);
+    EXPECT_TRUE(has(text, "| x |"));
+    EXPECT_TRUE(has(text, "+___+"));
+}
+
+TEST(render_宽格目标传送带) {
+    const RuleSet rules = parseRules(R"({
+        "maps": [{"id": "m",
+                  "tiles": ["WWWWW", "W...W", "W...W", "W...W", "WWWWW"]}],
+        "objects": [
+            {"type": "player", "id": "A", "position": {"x": 1, "y": 1}},
+            {"type": "flag", "id": "f", "position": {"x": 2, "y": 1}},
+            {"type": "conveyor", "id": "c", "position": {"x": 2, "y": 1},
+             "entrance": "north", "exit": "south"}
+        ],
+        "conditions": [{"type": "match", "player": "A", "flag": "f"}]
+    })");
+    RenderOptions options;
+    options.cellWidth = 5;
+    options.cellHeight = 3;
+    const std::string text =
+        renderWorld(rules, World::initial(rules), options);
+    EXPECT_TRUE(has(text, "+-v-+"));
+    EXPECT_TRUE(has(text, "| v |"));
+    EXPECT_TRUE(has(text, "+_v_+"));
+}
+
+TEST(render_宽格压力板静态重合) {
+    const RuleSet rules = parseRules(R"({
+        "maps": [{"id": "m",
+                  "tiles": ["WWWWW", "W...W", "W...W", "W...W", "WWWWW"]}],
+        "objects": [
+            {"type": "plate", "id": "p1", "position": {"x": 1, "y": 1}},
+            {"type": "switch", "id": "s", "position": {"x": 1, "y": 1}},
+            {"type": "plate", "id": "p2", "position": {"x": 2, "y": 1}},
+            {"type": "conveyor", "id": "c", "position": {"x": 2, "y": 1},
+             "entrance": "north", "exit": "south"}
+        ],
+        "conditions": []
+    })");
+    RenderOptions options;
+    options.cellWidth = 5;
+    options.cellHeight = 3;
+    const std::string text =
+        renderWorld(rules, World::initial(rules), options);
+    EXPECT_TRUE(has(text, "| s |"));
+    EXPECT_TRUE(has(text, "+___+"));
+    EXPECT_TRUE(has(text, "+-v-+"));
+    EXPECT_TRUE(has(text, "+_v_+"));
+}
+
+TEST(render_宽格压力板单独与激活) {
+    const RuleSet alone = parseRules(R"({
+        "maps": [{"id": "m", "tiles": ["WWWWW", "W...W", "WWWWW"]}],
+        "objects": [
+            {"type": "plate", "id": "p", "position": {"x": 2, "y": 1}}
+        ],
+        "conditions": []
+    })");
+    RenderOptions options;
+    options.cellWidth = 5;
+    options.cellHeight = 3;
+    const std::string plateText =
+        renderWorld(alone, World::initial(alone), options);
+    EXPECT_TRUE(has(plateText, "| _ |"));
+    EXPECT_TRUE(has(plateText, "+___+"));
+
+    const RuleSet pressed = parseRules(R"({
+        "maps": [{"id": "m", "tiles": ["WWWWW", "W...W", "WWWWW"]}],
+        "objects": [
+            {"type": "plate", "id": "p", "position": {"x": 2, "y": 1}},
+            {"type": "box", "id": "b", "position": {"x": 2, "y": 1}}
+        ],
+        "conditions": []
+    })");
+    const std::string pressedText =
+        renderWorld(pressed, World::initial(pressed), options);
+    EXPECT_TRUE(has(pressedText, "|///|"));
+    EXPECT_TRUE(has(pressedText, "+===+"));
+}
+
+TEST(render_压力板状态颜色) {
+    const RuleSet alone = parseRules(R"({
+        "maps": [{"id": "m", "tiles": ["WWWWW", "W...W", "WWWWW"]}],
+        "objects": [
+            {"type": "plate", "id": "p", "position": {"x": 2, "y": 1}}
+        ],
+        "conditions": []
+    })");
+    RenderOptions options;
+    options.cellWidth = 5;
+    options.cellHeight = 3;
+    options.color = true;
+    const std::string aloneText =
+        renderWorld(alone, World::initial(alone), options);
+    EXPECT_TRUE(has(aloneText, "\x1b[90m| _ |"));
+    EXPECT_TRUE(has(aloneText, "\x1b[90m+___+"));
+    EXPECT_TRUE(has(aloneText, "\x1b[90m_\x1b[0m 压力板"));
+
+    RenderOptions compact;
+    compact.color = true;
+    const std::string compactText =
+        renderWorld(alone, World::initial(alone), compact);
+    EXPECT_TRUE(has(compactText, "\x1b[90m_"));
+
+    const RuleSet pressed = parseRules(R"({
+        "maps": [{"id": "m", "tiles": ["WWWWW", "W...W", "WWWWW"]}],
+        "objects": [
+            {"type": "plate", "id": "p", "position": {"x": 2, "y": 1}},
+            {"type": "box", "id": "b", "position": {"x": 2, "y": 1}}
+        ],
+        "conditions": []
+    })");
+    const std::string pressedText =
+        renderWorld(pressed, World::initial(pressed), options);
+    EXPECT_TRUE(has(pressedText, "\x1b[92m=\x1b[0m"));
+    EXPECT_TRUE(!has(pressedText, "\x1b[92m+"));
+    EXPECT_TRUE(has(pressedText, "\x1b[92m=\x1b[0m 压力板"));
+
+    const RuleSet flag = parseRules(R"({
+        "maps": [{"id": "m", "tiles": ["WWWWW", "W...W", "WWWWW"]}],
+        "objects": [
+            {"type": "player", "id": "A", "position": {"x": 1, "y": 1}},
+            {"type": "flag", "id": "f", "position": {"x": 2, "y": 1}},
+            {"type": "plate", "id": "p", "position": {"x": 2, "y": 1}}
+        ],
+        "conditions": [{"type": "match", "player": "A", "flag": "f"}]
+    })");
+    const std::string flagText =
+        renderWorld(flag, World::initial(flag), options);
+    EXPECT_TRUE(has(flagText, "\x1b[31m| x |"));
+    EXPECT_TRUE(has(flagText, "\x1b[90m_\x1b[0m"));
+    EXPECT_TRUE(has(flagText, "\x1b[31m+\x1b[0m"));
+    EXPECT_TRUE(!has(flagText, "\x1b[90m+"));
+
+    const RuleSet conveyor = parseRules(R"({
+        "maps": [{"id": "m", "tiles": ["WWWWW", "W...W", "WWWWW"]}],
+        "objects": [
+            {"type": "plate", "id": "p", "position": {"x": 2, "y": 1}},
+            {"type": "conveyor", "id": "c", "position": {"x": 2, "y": 1},
+             "entrance": "north", "exit": "south"}
+        ],
+        "conditions": []
+    })");
+    const std::string conveyorText =
+        renderWorld(conveyor, World::initial(conveyor), options);
+    EXPECT_TRUE(has(conveyorText, "\x1b[90m_\x1b[0m"));
+    EXPECT_TRUE(!has(conveyorText, "\x1b[90mv"));
+    EXPECT_TRUE(!has(conveyorText, "\x1b[90m+"));
+}
+
+TEST(render_宽格重叠角标) {
+    RenderOptions options;
+    options.cellWidth = 5;
+    options.cellHeight = 3;
+
+    const RuleSet conveyor = parseRules(R"({
+        "maps": [{"id": "m",
+                  "tiles": ["WWWWW", "W...W", "W...W", "W...W", "WWWWW"]}],
+        "objects": [
+            {"type": "box", "id": "b", "position": {"x": 2, "y": 1}},
+            {"type": "conveyor", "id": "c", "position": {"x": 2, "y": 1},
+             "entrance": "north", "exit": "south"}
+        ],
+        "conditions": []
+    })");
+    const std::string conveyorText =
+        renderWorld(conveyor, World::initial(conveyor), options);
+    EXPECT_TRUE(has(conveyorText, "+--~+"));
+
+    const RuleSet plateConveyor = parseRules(R"({
+        "maps": [{"id": "m",
+                  "tiles": ["WWWWW", "W...W", "W...W", "W...W", "WWWWW"]}],
+        "objects": [
+            {"type": "box", "id": "b", "position": {"x": 2, "y": 1}},
+            {"type": "plate", "id": "p", "position": {"x": 2, "y": 1}},
+            {"type": "conveyor", "id": "c", "position": {"x": 2, "y": 1},
+             "entrance": "north", "exit": "south"}
+        ],
+        "conditions": []
+    })");
+    const std::string plateConveyorText =
+        renderWorld(plateConveyor, World::initial(plateConveyor), options);
+    EXPECT_TRUE(has(plateConveyorText, "+==~+"));
+
+    EXPECT_TRUE(has(conveyorText, "~ 传送带(重叠)"));
+
+    const RuleSet doorBox = parseRules(R"({
+        "maps": [{"id": "m",
+                  "tiles": ["WWWWW", "W...W", "W...W", "W...W", "WWWWW"]}],
+        "objects": [
+            {"type": "box", "id": "b", "position": {"x": 2, "y": 1}},
+            {"type": "door", "id": "d", "position": {"x": 2, "y": 1},
+             "signals": ["p2"]},
+            {"type": "plate", "id": "p2", "position": {"x": 1, "y": 1}},
+            {"type": "box", "id": "b2", "position": {"x": 1, "y": 1}}
+        ],
+        "conditions": []
+    })");
+    const std::string doorBoxText =
+        renderWorld(doorBox, World::initial(doorBox), options);
+    EXPECT_TRUE(has(doorBoxText, "+d--+"));
+
+    const RuleSet switchConveyor = parseRules(R"({
+        "maps": [{"id": "m",
+                  "tiles": ["WWWWW", "W...W", "W...W", "W...W", "WWWWW"]}],
+        "objects": [
+            {"type": "box", "id": "b", "position": {"x": 2, "y": 1}},
+            {"type": "switch", "id": "s", "position": {"x": 2, "y": 1}},
+            {"type": "conveyor", "id": "c", "position": {"x": 2, "y": 1},
+             "entrance": "north", "exit": "south"}
+        ],
+        "conditions": []
+    })");
+    const std::string switchConveyorText =
+        renderWorld(switchConveyor, World::initial(switchConveyor), options);
+    EXPECT_TRUE(has(switchConveyorText, "+s-~+"));
+
+    const RuleSet switchBox = parseRules(R"({
+        "maps": [{"id": "m",
+                  "tiles": ["WWWWW", "W...W", "W...W", "W...W", "WWWWW"]}],
+        "objects": [
+            {"type": "box", "id": "b", "position": {"x": 2, "y": 1}},
+            {"type": "switch", "id": "s", "position": {"x": 2, "y": 1}}
+        ],
+        "conditions": []
+    })");
+    const std::string switchText =
+        renderWorld(switchBox, World::initial(switchBox), options);
+    EXPECT_TRUE(has(switchText, "+s--+"));
+}
+
+TEST(render_关联信息着色) {
+    const std::string text = renderInitial("levels/3-7.json", true);
+    EXPECT_TRUE(has(text, "\x1b[33mk1\x1b[0m"));
+    EXPECT_TRUE(has(text, "\x1b[33mh1\x1b[0m"));
+    EXPECT_TRUE(has(text, "\x1b[90mp1\x1b[0m"));
+    EXPECT_TRUE(has(text, "条件: \x1b[31mA\x1b[0m"));
+    EXPECT_TRUE(has(text, "条件: \x1b[31mA\x1b[0m -> \x1b[31ma\x1b[0m"));
+    EXPECT_TRUE(has(text, "\x1b[32mB\x1b[0m -> \x1b[32mb\x1b[0m"));
+
+    const std::string portals = renderInitial("levels/4-5.json", true);
+    EXPECT_TRUE(has(portals, "\x1b[31mp1\x1b[0m (1):"));
+    EXPECT_TRUE(has(portals, "\x1b[32mp2\x1b[0m (2):"));
+}
+
+TEST(render_ascii英文图例与关联) {
+    const std::string text = renderAscii("levels/3-7.json");
+    EXPECT_TRUE(has(text, "[map 1 11x9]"));
+    EXPECT_TRUE(has(text, "A player A @ 1(2,4) facing N"));
+    EXPECT_TRUE(has(text, "k key k1 @ 1(3,2)"));
+    EXPECT_TRUE(has(text, "h keyhole h1 @ 1(1,2) (inactive)"));
+    EXPECT_TRUE(has(text, "D door d1 @ 1(5,4) (closed)"));
+    EXPECT_TRUE(has(text, "legend: # wall  @ portal(wall)"));
+    EXPECT_TRUE(has(text, "relations:"));
+    EXPECT_TRUE(has(text, "key k1 -> keyhole h1 (inactive)"));
+    EXPECT_TRUE(has(text, "door d1 <- h1, p1 (all, now closed)"));
+    EXPECT_TRUE(has(text, "lamp l1 <- h1 (any, now off)"));
+    EXPECT_TRUE(has(text, "conditions: A -> a, B -> b"));
+    EXPECT_TRUE(pureAscii(text));
+}
+
+TEST(render_ascii宽格与传送带详情) {
+    const std::string wide = renderAscii("levels/5-5.json", true);
+    EXPECT_TRUE(has(wide, "[map m 5x5 parent:p [1]]"));
+    EXPECT_TRUE(has(wide, "[oracle m:epsilon 5x5]"));
+    EXPECT_TRUE(has(wide, "parabox p @ m(0,2) -> m"));
+    EXPECT_TRUE(has(wide, "x target fb @ oracle:m:epsilon(1,1)"));
+    EXPECT_TRUE(pureAscii(wide));
+
+    const std::string conveyors = renderAscii("levels/2-1.json");
+    EXPECT_TRUE(has(conveyors, "(in: west -> out: east)"));
+    EXPECT_TRUE(pureAscii(conveyors));
+}
+
+TEST(render_parent标题着色) {
+    const std::string text = renderInitial("levels/5-1.json", true);
+    EXPECT_TRUE(has(text, "parent:\x1b["));
+    EXPECT_TRUE(has(text, "parent:"));
+}
+
+TEST(render_灯条件与颜色) {
+    const RuleSet rules = parseRules(R"({
+        "maps": [{"id": "m",
+                  "tiles": ["WWWWW", "W...W", "W...W", "W...W", "WWWWW"]}],
+        "objects": [
+            {"type": "switch", "id": "s", "position": {"x": 2, "y": 2}},
+            {"type": "lamp", "id": "l1", "position": {"x": 1, "y": 1},
+             "signals": ["s"]},
+            {"type": "lamp", "id": "l2", "position": {"x": 2, "y": 1},
+             "signals": ["s"]},
+            {"type": "lamp", "id": "l3", "position": {"x": 3, "y": 1},
+             "signals": ["s"]}
+        ],
+        "conditions": [{"type": "lamps", "on": ["l1", "l2"],
+                        "off": ["l3"]}]
+    })");
+    const World world = World::initial(rules);
+    const std::vector<std::string_view> colors = entityColors(rules);
+    EXPECT_FALSE(colors[static_cast<size_t>(slotOf(rules, "l1"))].empty());
+    EXPECT_FALSE(colors[static_cast<size_t>(slotOf(rules, "l2"))].empty());
+    EXPECT_FALSE(colors[static_cast<size_t>(slotOf(rules, "l3"))].empty());
+
+    RenderOptions options;
+    options.ascii = true;
+    options.showMap = false;
+    options.legend = true;
+    const std::string text = renderWorld(rules, world, options);
+    EXPECT_TRUE(has(text,
+                    "conditions: lamp l1 on, lamp l2 on, lamp l3 off"));
+
+    options.color = true;
+    const std::string colored = renderWorld(rules, world, options);
+    EXPECT_TRUE(colored.find("\x1b[") != std::string::npos);
 }

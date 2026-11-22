@@ -971,11 +971,24 @@ function settleClosedDoors(
 }
 
 /**
+ * 回合是否形成真循环（环长至少为 2）
+ * @description 单帧自环表示装置把物体顶住，不算真循环。
+ * @param result - 一次玩家输入的推进结果
+ */
+export function hasRealCycle(result: MovementResult): boolean {
+  return (
+    result.loopFrom !== undefined &&
+    result.states.length - result.loopFrom >= 2
+  );
+}
+
+/**
  * 执行一次玩家输入，按文档的四个阶段反复推进直到稳定。
  *
  * @returns `states`：每轮循环后的帧，不含起始帧，也不含「回到旧状态」的那一帧；
  * `loopFrom`：出现循环时，环在 `states` 里的起始下标（`states[loopFrom..]` 首尾相接），
- * 没有循环则为 `undefined`。
+ * 没有循环则为 `undefined`；单帧自环（`loopFrom === states.length - 1`）表示装置顶住物体，
+ * 是否算无限循环由消费方判断。
  * @internal 仅供 `GameState.applyMovement` 使用
  */
 export function runTurn(start: GameState, direction: Direction): MovementResult {

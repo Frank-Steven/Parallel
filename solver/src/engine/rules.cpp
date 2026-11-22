@@ -465,15 +465,53 @@ namespace parallel {
         }
 
         // 6. 通关条件
-        for (const WinCondition &condition : level.conditions) {
-            auto subject = rules.slotById.find(condition.player);
-            auto flag = rules.slotById.find(condition.flag);
-            if (subject == rules.slotById.end() ||
-                flag == rules.slotById.end()) {
-                fail("通关条件引用了不存在的实体");
+        for (const WinCondition &win : level.conditions) {
+            Condition condition;
+            condition.kind = win.type;
+            const auto subjectSlot = [&](const std::string &id) {
+                auto it = rules.slotById.find(id);
+                if (it == rules.slotById.end()) {
+                    fail("通关条件引用了不存在的实体：" + id);
+                }
+                return it->second;
+            };
+            const auto mapIndex = [&](const std::string &id) {
+                auto it = rules.mapIndexById.find(id);
+                if (it == rules.mapIndexById.end()) {
+                    fail("通关条件引用了不存在的地图：" + id);
+                }
+                return it->second;
+            };
+            switch (win.type) {
+            case WinConditionType::Match:
+                condition.subjectSlot = subjectSlot(win.player);
+                condition.flagSlot = subjectSlot(win.flag);
+                break;
+            case WinConditionType::EnterOracle:
+                condition.subjectSlot = subjectSlot(win.player);
+                condition.mapIndex = mapIndex(win.source);
+                condition.oracleEpsilon = win.oracleEpsilon;
+                break;
+            case WinConditionType::Lamps:
+                for (const std::string &id : win.on) {
+                    condition.lampStates.emplace_back(subjectSlot(id), true);
+                }
+                for (const std::string &id : win.off) {
+                    condition.lampStates.emplace_back(subjectSlot(id), false);
+                }
+                break;
+            case WinConditionType::MapCut:
+                condition.mapIndex = mapIndex(win.map);
+                break;
+            case WinConditionType::EntityCut:
+            case WinConditionType::SelfContain:
+                condition.subjectSlot = subjectSlot(win.player);
+                break;
+            case WinConditionType::Loop:
+                rules.hasLoopCondition = true;
+                break;
             }
-            rules.conditions.push_back(
-                Condition{subject->second, flag->second});
+            rules.conditions.push_back(std::move(condition));
         }
 
         // 7. key 位宽布局

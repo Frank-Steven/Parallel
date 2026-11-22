@@ -930,7 +930,7 @@ describe("传送带", () => {
     expect(positionOf(state, "c")).toEqual({ x: 2, y: 1 });
   });
 
-  it("装置持续产出的动量被挡住时报告循环", () => {
+  it("装置持续产出的动量被挡住时 loopFrom 指向最后一帧", () => {
     const state = make(
       ["WWWWW", "W...W", "WWWWW"],
       [
@@ -939,8 +939,8 @@ describe("传送带", () => {
       ],
     );
     const { states, loopFrom } = state.applyMovement(Direction.East);
-    expect(loopFrom).toBe(0);
-    expect(states.length).toBe(1); // 回到旧状态的那一帧不再入列
+    expect(loopFrom).toBe(states.length - 1);
+    expect(states.length).toBe(1); // 被顶住的那一帧仍保留
   });
 
   it("没有装置反复产出时不算循环", () => {

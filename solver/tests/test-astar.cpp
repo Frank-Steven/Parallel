@@ -140,3 +140,54 @@ TEST(astar_全部关卡) {
                   << safe.expanded << "\n";
     }
 }
+
+TEST(astar_不可能条件剪枝) {
+    {
+        const RuleSet rules = parseRules(R"({
+            "maps": [{"id": "m", "tiles": ["WWWWW", "W...W", "WWWWW"]}],
+            "objects": [
+                {"type": "player", "id": "A", "position": {"x": 1, "y": 1}}
+            ],
+            "conditions": [{"type": "map-cut", "map": "m"}]
+        })");
+        const World world = World::initial(rules);
+        EXPECT_TRUE(Heuristic(rules, Heuristic::Mode::Safe).dead(world));
+        EXPECT_TRUE(Heuristic(rules, Heuristic::Mode::Fast).dead(world));
+    }
+    {
+        const RuleSet rules = parseRules(R"({
+            "maps": [{"id": "m", "tiles": ["WWWWW", "W...W", "WWWWW"]}],
+            "objects": [
+                {"type": "player", "id": "A", "position": {"x": 1, "y": 1}}
+            ],
+            "conditions": [
+                {"type": "enter-oracle", "player": "A", "source": "m",
+                 "kind": "epsilon"}
+            ]
+        })");
+        EXPECT_TRUE(
+            Heuristic(rules, Heuristic::Mode::Safe).dead(World::initial(rules)));
+    }
+    {
+        const RuleSet rules = parseRules(R"({
+            "maps": [{"id": "m", "tiles": ["WWWWW", "W...W", "WWWWW"]}],
+            "objects": [
+                {"type": "lamp", "id": "l", "position": {"x": 1, "y": 1},
+                 "signals": ["s"]},
+                {"type": "switch", "id": "s", "position": {"x": 2, "y": 1}}
+            ],
+            "conditions": [{"type": "entity-cut", "player": "l"}]
+        })");
+        EXPECT_TRUE(
+            Heuristic(rules, Heuristic::Mode::Safe).dead(World::initial(rules)));
+    }
+    {
+        const RuleSet rules =
+            RuleSet::fromLevel(loadLevelFile(
+                repoPath("solver/tests/astar-levels/cut-goal.json")));
+        EXPECT_FALSE(
+            Heuristic(rules, Heuristic::Mode::Safe).dead(World::initial(rules)));
+        EXPECT_FALSE(
+            Heuristic(rules, Heuristic::Mode::Fast).dead(World::initial(rules)));
+    }
+}

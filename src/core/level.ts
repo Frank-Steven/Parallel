@@ -146,7 +146,49 @@ export interface MatchCondition {
   flag: string;
 }
 
-export type WinCondition = MatchCondition;
+export interface EnterOracleCondition {
+  type: "enter-oracle";
+  player: string;
+  /** 源地图 id（必须是关卡里声明的地图，不能是 oracle） */
+  source: string;
+  kind: OracleKind;
+}
+
+export interface LampsCondition {
+  type: "lamps";
+  /** 必须亮着的灯 */
+  on: string[];
+  /** 必须灭着的灯 */
+  off: string[];
+}
+
+export interface MapCutCondition {
+  type: "map-cut";
+  map: string;
+}
+
+export interface EntityCutCondition {
+  type: "entity-cut";
+  player: string;
+}
+
+export interface SelfContainCondition {
+  type: "self-contain";
+  player: string;
+}
+
+export interface LoopCondition {
+  type: "loop";
+}
+
+export type WinCondition =
+  | MatchCondition
+  | EnterOracleCondition
+  | LampsCondition
+  | MapCutCondition
+  | EntityCutCondition
+  | SelfContainCondition
+  | LoopCondition;
 
 export interface LevelData {
   maps: MapData[];
@@ -345,13 +387,49 @@ function parseCondition(raw: unknown, index: number): WinCondition {
   if (!isRecord(raw)) fail(`${where} 必须是对象`);
 
   const type = requireString(raw.type, `${where}.type`);
-  if (type !== "match") fail(`${where}.type 未知：${type}`);
-
-  return {
-    type: "match",
-    player: requireString(raw.player, `${where}.player`),
-    flag: requireString(raw.flag, `${where}.flag`),
-  };
+  switch (type) {
+    case "match":
+      return {
+        type,
+        player: requireString(raw.player, `${where}.player`),
+        flag: requireString(raw.flag, `${where}.flag`),
+      };
+    case "enter-oracle": {
+      const kind = requireString(raw.kind, `${where}.kind`);
+      if (kind !== "epsilon" && kind !== "infinity") {
+        fail(`${where}.kind 必须是 epsilon 或 infinity`);
+      }
+      return {
+        type,
+        player: requireString(raw.player, `${where}.player`),
+        source: requireString(raw.source, `${where}.source`),
+        kind,
+      };
+    }
+    case "lamps": {
+      const parseList = (value: unknown, field: string): string[] => {
+        if (value === undefined) return [];
+        if (!Array.isArray(value)) fail(`${where}.${field} 必须是字符串数组`);
+        return value.map((item, itemIndex) =>
+          requireString(item, `${where}.${field}[${itemIndex}]`),
+        );
+      };
+      return {
+        type,
+        on: parseList(raw.on, "on"),
+        off: parseList(raw.off, "off"),
+      };
+    }
+    case "map-cut":
+      return { type, map: requireString(raw.map, `${where}.map`) };
+    case "entity-cut":
+    case "self-contain":
+      return { type, player: requireString(raw.player, `${where}.player`) };
+    case "loop":
+      return { type };
+    default:
+      return fail(`${where}.type 未知：${type}`);
+  }
 }
 
 function normalizePortalEnd(
@@ -423,6 +501,30 @@ export function parseLevel(data: unknown): LevelData {
   for (const object of objects) {
     if (byId.has(object.id)) fail(`对象 id 重复：${object.id}`);
     byId.set(object.id, object);
+  }
+
+  // 门格只允许空地、钥匙孔、flag 和可移动物体；静态机关不能与门重合。
+  const movableTypes = new Set(["player", "box", "key", "parabox", "clone"]);
+  for (const door of objects) {
+    if (door.type !== "door") continue;
+    const doorMap = door.map ?? maps[0].id;
+    for (const other of objects) {
+      if (other === door || other.type === "portal") continue;
+      const otherMap = other.map ?? maps[0].id;
+      if (
+        otherMap !== doorMap ||
+        other.position.x !== door.position.x ||
+        other.position.y !== door.position.y
+      ) {
+        continue;
+      }
+      if (movableTypes.has(other.type)) continue;
+      if (other.type === "flag" || other.type === "keyhole") continue;
+      fail(
+        `门 ${door.id} 的格子里不能放置 ${other.type} ${other.id}；` +
+          "只允许空地、钥匙孔、flag 和可移动物体",
+      );
+    }
   }
 
   const mapIds = new Set(maps.map((map) => map.id));
@@ -503,11 +605,58 @@ export function parseLevel(data: unknown): LevelData {
   );
 
   for (const condition of conditions) {
-    if (!byId.has(condition.player)) {
-      fail(`通关条件引用了不存在的实体：${condition.player}`);
-    }
-    if (byId.get(condition.flag)?.type !== "flag") {
-      fail(`通关条件的 flag 不是目标点：${condition.flag}`);
+    switch (condition.type) {
+      case "match":
+        if (!byId.has(condition.player)) {
+          fail(`通关条件引用了不存在的实体：${condition.player}`);
+        }
+        if (byId.get(condition.flag)?.type !== "flag") {
+          fail(`通关条件的 flag 不是目标点：${condition.flag}`);
+        }
+        break;
+      case "enter-oracle":
+        if (!byId.has(condition.player)) {
+          fail(`通关条件引用了不存在的实体：${condition.player}`);
+        }
+        if (!mapIds.has(condition.source)) {
+          fail(`通关条件的 source 不是声明地图：${condition.source}`);
+        }
+        break;
+      case "lamps": {
+        if (condition.on.length === 0 && condition.off.length === 0) {
+          fail("通关条件 lamps 至少需要一盏灯");
+        }
+        const lamps = new Set<string>();
+        for (const id of [...condition.on, ...condition.off]) {
+          if (lamps.has(id)) {
+            fail(`通关条件 lamps 重复引用了灯：${id}`);
+          }
+          lamps.add(id);
+          if (byId.get(id)?.type !== "lamp") {
+            fail(`通关条件 lamps 引用的不是灯：${id}`);
+          }
+        }
+        break;
+      }
+      case "map-cut":
+        if (!placeableMaps.has(condition.map)) {
+          fail(`通关条件 map-cut 引用了不存在的地图：${condition.map}`);
+        }
+        break;
+      case "entity-cut":
+        if (!byId.has(condition.player)) {
+          fail(`通关条件引用了不存在的实体：${condition.player}`);
+        }
+        break;
+      case "self-contain":
+        if (byId.get(condition.player)?.type !== "parabox") {
+          fail(
+            `通关条件 self-contain 引用的不是 parabox：${condition.player}`,
+          );
+        }
+        break;
+      case "loop":
+        break;
     }
   }
 

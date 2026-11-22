@@ -1,6 +1,6 @@
-#include "harness.h"
 #include "engine/level.h"
 #include "engine/rules.h"
+#include "harness.h"
 
 #include <stdexcept>
 #include <string>
@@ -96,4 +96,211 @@ TEST(level_传送门表面唯一) {
         threw = true;
     }
     EXPECT_TRUE(threw);
+}
+
+TEST(level_新通关条件解析) {
+    const auto level = parallel::parseLevel(parallel::parseJson(R"({
+        "maps": [{"id": "m", "tiles": ["WWWWW", "W...W", "W...W", "W...W", "WWWWW"]}],
+        "objects": [
+            {"type": "player", "id": "A", "position": {"x": 1, "y": 1}},
+            {"type": "lamp", "id": "l1", "position": {"x": 2, "y": 1},
+             "signals": ["s"]},
+            {"type": "switch", "id": "s", "position": {"x": 4, "y": 1}},
+            {"type": "box", "id": "b", "position": {"x": 1, "y": 2}},
+            {"type": "parabox", "id": "p", "position": {"x": 2, "y": 2},
+             "target": "m"}
+        ],
+        "conditions": [
+            {"type": "enter-oracle", "player": "A", "source": "m",
+             "kind": "epsilon"},
+            {"type": "lamps", "on": ["l1"]},
+            {"type": "map-cut", "map": "m"},
+            {"type": "entity-cut", "player": "b"},
+            {"type": "self-contain", "player": "p"},
+            {"type": "loop"}
+        ]
+    })"));
+    EXPECT_EQ(level.conditions.size(), size_t{6});
+    EXPECT_TRUE(level.conditions[0].type ==
+                parallel::WinConditionType::EnterOracle);
+    EXPECT_TRUE(level.conditions[0].oracleEpsilon);
+    EXPECT_TRUE(level.conditions[1].type ==
+                parallel::WinConditionType::Lamps);
+    EXPECT_EQ(level.conditions[1].on.size(), size_t{1});
+    EXPECT_TRUE(level.conditions[2].type ==
+                parallel::WinConditionType::MapCut);
+    EXPECT_TRUE(level.conditions[3].type ==
+                parallel::WinConditionType::EntityCut);
+    EXPECT_TRUE(level.conditions[4].type ==
+                parallel::WinConditionType::SelfContain);
+    EXPECT_TRUE(level.conditions[5].type ==
+                parallel::WinConditionType::Loop);
+
+    const RuleSet rules = RuleSet::fromLevel(level);
+    EXPECT_TRUE(rules.hasLoopCondition);
+    EXPECT_EQ(rules.conditions.size(), size_t{6});
+    EXPECT_EQ(rules.conditions[0].mapIndex, 0);
+    EXPECT_EQ(rules.conditions[1].lampStates.size(), size_t{1});
+    EXPECT_TRUE(rules.conditions[1].lampStates[0].second);
+    EXPECT_EQ(rules.conditions[2].mapIndex, 0);
+}
+
+TEST(level_新通关条件引用校验) {
+    const auto throws = [](const std::string &conditions) {
+        const std::string json =
+            R"({"maps": [{"id": "m", "tiles": ["WWWWW", "W...W", "WWWWW"]}],
+                "objects": [
+                    {"type": "player", "id": "A", "position": {"x": 1, "y": 1}},
+                    {"type": "lamp", "id": "l1", "position": {"x": 2, "y": 1},
+                     "signals": ["s"]},
+                    {"type": "switch", "id": "s", "position": {"x": 3, "y": 1}},
+                    {"type": "clone", "id": "pc", "of": "p",
+                     "position": {"x": 1, "y": 2}},
+                    {"type": "parabox", "id": "p", "position": {"x": 2, "y": 2},
+                     "target": "m"}
+                ],
+                "conditions": )" +
+            conditions + "}";
+        try {
+            parallel::parseLevel(parallel::parseJson(json));
+            return false;
+        } catch (const std::runtime_error &) {
+            return true;
+        }
+    };
+    EXPECT_TRUE(throws(R"([{"type": "enter-oracle", "player": "A",
+                             "source": "oracle:m:epsilon", "kind": "epsilon"}])"));
+    EXPECT_TRUE(throws(R"([{"type": "enter-oracle", "player": "A",
+                             "source": "m", "kind": "both"}])"));
+    EXPECT_TRUE(throws(R"([{"type": "lamps"}])"));
+    EXPECT_TRUE(throws(R"([{"type": "lamps", "on": ["A"]}])"));
+    EXPECT_TRUE(throws(R"([{"type": "lamps", "on": ["l1"], "off": ["l1"]}])"));
+    EXPECT_TRUE(throws(R"([{"type": "map-cut", "map": "nope"}])"));
+    EXPECT_TRUE(throws(R"([{"type": "entity-cut", "player": "nope"}])"));
+    EXPECT_TRUE(throws(R"([{"type": "self-contain", "player": "pc"}])"));
+    EXPECT_TRUE(throws(R"([{"type": "bogus"}])"));
+}
+
+TEST(level_新通关条件边界) {
+    const auto level = parallel::parseLevel(parallel::parseJson(R"({
+        "maps": [{"id": "m", "tiles": ["WWWWW", "W...W", "WWWWW"]}],
+        "objects": [
+            {"type": "player", "id": "A", "position": {"x": 1, "y": 1}},
+            {"type": "lamp", "id": "l", "position": {"x": 2, "y": 1},
+             "signals": ["s"]},
+            {"type": "switch", "id": "s", "position": {"x": 3, "y": 1}}
+        ],
+        "conditions": [
+            {"type": "enter-oracle", "player": "A", "source": "m",
+             "kind": "infinity"},
+            {"type": "lamps", "off": ["l"]},
+            {"type": "map-cut", "map": "oracle:m:epsilon"}
+        ]
+    })"));
+    EXPECT_FALSE(level.conditions[0].oracleEpsilon);
+    EXPECT_EQ(level.conditions[1].off.size(), size_t{1});
+
+    const RuleSet rules = RuleSet::fromLevel(level);
+    auto oracle = rules.mapIndexById.find("oracle:m:epsilon");
+    EXPECT_TRUE(oracle != rules.mapIndexById.end());
+    EXPECT_EQ(rules.conditions[2].mapIndex, oracle->second);
+}
+
+TEST(level_新通关条件缺少字段) {
+    const auto throws = [](const std::string &condition) {
+        const std::string json =
+            R"({"maps": [{"id": "m", "tiles": ["WWWWW", "W...W", "WWWWW"]}],
+                "objects": [{"type": "player", "id": "A",
+                             "position": {"x": 1, "y": 1}}],
+                "conditions": )" +
+            condition + "}";
+        try {
+            parallel::parseLevel(parallel::parseJson(json));
+            return false;
+        } catch (const std::runtime_error &) {
+            return true;
+        }
+    };
+    EXPECT_TRUE(throws(
+        R"([{"type": "enter-oracle", "player": "A", "source": "m"}])"));
+    EXPECT_TRUE(throws(
+        R"([{"type": "enter-oracle", "player": "A", "kind": "epsilon"}])"));
+    EXPECT_TRUE(throws(
+        R"([{"type": "enter-oracle", "source": "m", "kind": "epsilon"}])"));
+    EXPECT_TRUE(throws(R"([{"type": "map-cut", "map": ""}])"));
+    EXPECT_TRUE(throws(R"([{"type": "self-contain"}])"));
+    EXPECT_TRUE(throws(R"([{"type": "entity-cut"}])"));
+}
+
+TEST(level_门内静态机关校验) {
+    const auto throws = [](const std::string &objects) {
+        const std::string json =
+            R"({"maps": [{"id": "m", "tiles": ["WWWWW", "W...W", "W...W", "W...W", "WWWWW"]}],
+                "objects": )" +
+            objects + R"(, "conditions": []})";
+        try {
+            parallel::parseLevel(parallel::parseJson(json));
+            return false;
+        } catch (const std::runtime_error &) {
+            return true;
+        }
+    };
+    EXPECT_TRUE(throws(R"([
+        {"type": "switch", "id": "s", "position": {"x": 3, "y": 3}},
+        {"type": "door", "id": "d", "position": {"x": 2, "y": 2},
+         "signals": ["s"]},
+        {"type": "conveyor", "id": "c", "position": {"x": 2, "y": 2},
+         "entrance": "north", "exit": "south"}
+    ])"));
+    EXPECT_TRUE(throws(R"([
+        {"type": "switch", "id": "s", "position": {"x": 3, "y": 3}},
+        {"type": "door", "id": "d", "position": {"x": 2, "y": 2},
+         "signals": ["s"]},
+        {"type": "plate", "id": "p", "position": {"x": 2, "y": 2}}
+    ])"));
+    EXPECT_TRUE(throws(R"([
+        {"type": "switch", "id": "s", "position": {"x": 2, "y": 2}},
+        {"type": "door", "id": "d", "position": {"x": 2, "y": 2},
+         "signals": ["s"]}
+    ])"));
+    EXPECT_TRUE(throws(R"([
+        {"type": "switch", "id": "s", "position": {"x": 3, "y": 3}},
+        {"type": "door", "id": "d", "position": {"x": 2, "y": 2},
+         "signals": ["s"]},
+        {"type": "lamp", "id": "l", "position": {"x": 2, "y": 2},
+         "signals": ["s"]}
+    ])"));
+    EXPECT_TRUE(throws(R"([
+        {"type": "switch", "id": "s", "position": {"x": 3, "y": 3}},
+        {"type": "door", "id": "d1", "position": {"x": 2, "y": 2},
+         "signals": ["s"]},
+        {"type": "door", "id": "d2", "position": {"x": 2, "y": 2},
+         "signals": ["s"]}
+    ])"));
+
+    EXPECT_FALSE(throws(R"([
+        {"type": "switch", "id": "s", "position": {"x": 3, "y": 3}},
+        {"type": "door", "id": "d", "position": {"x": 2, "y": 2},
+         "signals": ["s"]}
+    ])"));
+    EXPECT_FALSE(throws(R"([
+        {"type": "switch", "id": "s", "position": {"x": 3, "y": 3}},
+        {"type": "door", "id": "d", "position": {"x": 2, "y": 2},
+         "signals": ["s"]},
+        {"type": "flag", "id": "f", "position": {"x": 2, "y": 2}}
+    ])"));
+    EXPECT_FALSE(throws(R"([
+        {"type": "switch", "id": "s", "position": {"x": 3, "y": 3}},
+        {"type": "door", "id": "d", "position": {"x": 2, "y": 2},
+         "signals": ["s"]},
+        {"type": "box", "id": "b", "position": {"x": 2, "y": 2}}
+    ])"));
+    EXPECT_FALSE(throws(R"([
+        {"type": "switch", "id": "s", "position": {"x": 3, "y": 3}},
+        {"type": "door", "id": "d", "position": {"x": 2, "y": 2},
+         "signals": ["s"]},
+        {"type": "key", "id": "k", "position": {"x": 1, "y": 1}},
+        {"type": "keyhole", "id": "h", "position": {"x": 2, "y": 2},
+         "key": "k"}
+    ])"));
 }

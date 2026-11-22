@@ -40,6 +40,162 @@ namespace parallel {
             adj[static_cast<size_t>(from)].push_back(to);
         }
 
+        void addCell(const RuleSet &rules, const Cell &cell,
+                     std::vector<int> &roots) {
+            const int id = rules.cellId(cell);
+            if (id >= 0)
+                roots.push_back(id);
+        }
+
+        void addMapCells(const RuleSet &rules, int mapIndex,
+                         std::vector<int> &roots) {
+            if (mapIndex < 0 ||
+                mapIndex >= static_cast<int>(rules.maps.size()))
+                return;
+            const MapInfo &map = rules.maps[static_cast<size_t>(mapIndex)];
+            for (int y = 0; y < map.height; ++y) {
+                for (int x = 0; x < map.width; ++x) {
+                    const Cell cell{static_cast<int16_t>(mapIndex),
+                                    static_cast<int16_t>(x),
+                                    static_cast<int16_t>(y)};
+                    if (!rules.blocked(cell))
+                        addCell(rules, cell, roots);
+                }
+            }
+        }
+
+        void addSignalSources(const RuleSet &rules, const EntityDef &def,
+                              std::vector<int> &roots) {
+            for (int slot = 0; slot < rules.entityCount; ++slot) {
+                if (((def.signalMask >> static_cast<uint64_t>(slot)) & 1) ==
+                    0) {
+                    continue;
+                }
+                const EntityDef &source =
+                    rules.entities[static_cast<size_t>(slot)];
+                addCell(rules, source.home, roots);
+                if (source.isKeyhole && source.keySlot >= 0) {
+                    addCell(rules,
+                            rules.entities[static_cast<size_t>(source.keySlot)]
+                                .home,
+                            roots);
+                }
+            }
+        }
+
+        /** 收集切掉 map 的静态触发来源：父箱格上的门，必要时沿父箱链向上 */
+        bool addCutTriggerRoots(const RuleSet &rules, int mapIndex,
+                                std::vector<int> &roots) {
+            std::vector<uint8_t> visited(rules.maps.size(), 0);
+            bool found = false;
+            int current = mapIndex;
+            while (current >= 0 &&
+                   current < static_cast<int>(rules.maps.size()) &&
+                   !visited[static_cast<size_t>(current)]) {
+                visited[static_cast<size_t>(current)] = 1;
+                const int parent = rules.parentOfMap(current);
+                if (parent < 0)
+                    break;
+                const EntityDef &box =
+                    rules.entities[static_cast<size_t>(parent)];
+                for (int slot = 0; slot < rules.entityCount; ++slot) {
+                    const EntityDef &door =
+                        rules.entities[static_cast<size_t>(slot)];
+                    if (!door.isDoor)
+                        continue;
+                    if (door.home.map != box.home.map ||
+                        door.home.x != box.home.x ||
+                        door.home.y != box.home.y) {
+                        continue;
+                    }
+                    const size_t before = roots.size();
+                    addSignalSources(rules, door, roots);
+                    if (roots.size() > before)
+                        found = true;
+                }
+                current = box.home.map;
+            }
+            return found;
+        }
+
+        void addLoopRoots(const RuleSet &rules, std::vector<int> &roots) {
+            for (int slot : rules.conveyorSlots) {
+                addCell(rules,
+                        rules.entities[static_cast<size_t>(slot)].home,
+                        roots);
+            }
+            for (const PortalLink &link : rules.portalLinks) {
+                if (link.fromMap < 0 || link.toMap < 0)
+                    continue;
+                Cell from{static_cast<int16_t>(link.fromMap),
+                          static_cast<int16_t>(link.fromX),
+                          static_cast<int16_t>(link.fromY)};
+                from = stepCell(from, link.fromNormal);
+                addCell(rules, from, roots);
+                Cell to{static_cast<int16_t>(link.toMap),
+                        static_cast<int16_t>(link.toX),
+                        static_cast<int16_t>(link.toY)};
+                to = stepCell(to, link.toNormal);
+                addCell(rules, to, roots);
+            }
+        }
+
+        bool conditionSatisfied(const RuleSet &rules, const World &world,
+                                const RuleSet::Condition &condition,
+                                uint64_t lamps) {
+            switch (condition.kind) {
+            case WinConditionType::Match: {
+                if (!world.visible(rules, condition.subjectSlot) ||
+                    !world.visible(rules, condition.flagSlot)) {
+                    return false;
+                }
+                const Cell &subject = world.cell[condition.subjectSlot];
+                const Cell &flag = world.cell[condition.flagSlot];
+                return subject.map == flag.map && subject.x == flag.x &&
+                       subject.y == flag.y;
+            }
+            case WinConditionType::EnterOracle: {
+                if (!world.visible(rules, condition.subjectSlot))
+                    return false;
+                const int oracle =
+                    rules.oracleOf(condition.mapIndex,
+                                   condition.oracleEpsilon);
+                return oracle >= 0 &&
+                       world.cell[condition.subjectSlot].map == oracle;
+            }
+            case WinConditionType::Lamps:
+                for (const auto &[slot, lit] : condition.lampStates) {
+                    if (!world.visible(rules, slot))
+                        return false;
+                    const bool actual =
+                        ((lamps >> static_cast<uint64_t>(slot)) & 1) != 0;
+                    if (actual != lit)
+                        return false;
+                }
+                return true;
+            case WinConditionType::MapCut:
+                return condition.mapIndex >= 0 &&
+                       ((world.cut >> static_cast<uint32_t>(
+                                          condition.mapIndex)) &
+                        1) != 0;
+            case WinConditionType::EntityCut:
+                return !world.visible(rules, condition.subjectSlot);
+            case WinConditionType::SelfContain: {
+                if (!world.visible(rules, condition.subjectSlot))
+                    return false;
+                const EntityDef &def =
+                    rules.entities[static_cast<size_t>(
+                        condition.subjectSlot)];
+                return def.isParabox &&
+                       world.cell[condition.subjectSlot].map ==
+                           def.targetMap;
+            }
+            case WinConditionType::Loop:
+                return false;
+            }
+            return false;
+        }
+
     } // namespace
 
     Heuristic::Heuristic(const RuleSet &rules, Mode mode)
@@ -141,6 +297,9 @@ namespace parallel {
                         sources.push_back(rules_.cellId(neighbor));
                 }
                 for (bool epsilon : {true, false}) {
+                    // 自指容器：infinity 只能从源地图边界离开，不能从容器格直接进
+                    if (!epsilon && def.home.map == def.targetMap)
+                        continue;
                     const int oracle = rules_.oracleOf(def.home.map, epsilon);
                     if (oracle < 0)
                         continue;
@@ -152,6 +311,54 @@ namespace parallel {
                         const int spawnId = rules_.cellId(spawn);
                         for (int source : sources)
                             addEdge(reverseAdj, source, spawnId);
+                    }
+                }
+            }
+
+            // 5b. 自指父箱：从源地图的任意可走边界格离开会进入 infinity
+            for (int map = 0; map < rules_.declaredMapCount; ++map) {
+                const int parent = rules_.parentOfMap(map);
+                if (parent < 0)
+                    continue;
+                const EntityDef &box =
+                    rules_.entities[static_cast<size_t>(parent)];
+                if (box.home.map != map)
+                    continue;
+                const int infinity = rules_.oracleOf(map, false);
+                if (infinity < 0)
+                    continue;
+                std::vector<int> spawns;
+                for (Direction direction : kDirections) {
+                    Cell spawn = oracleSpawn(false, direction);
+                    spawn.map = static_cast<int16_t>(infinity);
+                    if (!walkable(rules_, spawn))
+                        continue;
+                    const int spawnId = rules_.cellId(spawn);
+                    if (spawnId >= 0)
+                        spawns.push_back(spawnId);
+                }
+                if (spawns.empty())
+                    continue;
+                const MapInfo &info = rules_.maps[static_cast<size_t>(map)];
+                for (int y = 0; y < info.height; ++y) {
+                    for (int x = 0; x < info.width; ++x) {
+                        const Cell cell{static_cast<int16_t>(map),
+                                        static_cast<int16_t>(x),
+                                        static_cast<int16_t>(y)};
+                        if (!walkable(rules_, cell))
+                            continue;
+                        bool boundary = false;
+                        for (Direction direction : kDirections) {
+                            if (rules_.boundaryCell(cell, direction)) {
+                                boundary = true;
+                                break;
+                            }
+                        }
+                        if (!boundary)
+                            continue;
+                        const int from = rules_.cellId(cell);
+                        for (int spawn : spawns)
+                            addEdge(reverseAdj, from, spawn);
                     }
                 }
             }
@@ -379,30 +586,35 @@ namespace parallel {
             }
         }
 
-        // 8. 每个条件 flag 的反向 0-1 BFS
+        // 8. 每个条件的多根距离场
         distances_.assign(rules_.conditions.size(), {});
-        for (size_t index = 0; index < rules_.conditions.size(); ++index) {
-            const RuleSet::Condition &condition = rules_.conditions[index];
-            std::vector<int> &distance = distances_[index];
-            distance.assign(static_cast<size_t>(totalCells), -1);
-            const EntityDef &flag =
-                rules_.entities[static_cast<size_t>(condition.flagSlot)];
-            const int flagId = rules_.cellId(flag.home);
-            if (flagId < 0)
-                continue;
+        lampFields_.assign(rules_.conditions.size(), {});
+        conditionHasTrigger_.assign(rules_.conditions.size(), 0);
+        const auto buildField = [&](const std::vector<int> &roots) {
+            std::vector<int> distance(static_cast<size_t>(totalCells), -1);
             std::deque<int> queue;
-            distance[static_cast<size_t>(flagId)] = 0;
-            queue.push_back(flagId);
+            for (int root : roots) {
+                if (root < 0 || root >= totalCells)
+                    continue;
+                if (distance[static_cast<size_t>(root)] >= 0)
+                    continue;
+                distance[static_cast<size_t>(root)] = 0;
+                queue.push_back(root);
+            }
             while (!queue.empty()) {
                 const int current = queue.front();
                 queue.pop_front();
                 const int currentDistance =
                     distance[static_cast<size_t>(current)];
-                for (const Edge &edge : reverseAdj[static_cast<size_t>(current)]) {
+                for (const Edge &edge :
+                     reverseAdj[static_cast<size_t>(current)]) {
                     const int previous = edge.from;
+                    if (previous < 0 || previous >= totalCells)
+                        continue;
                     const int candidate = currentDistance + edge.cost;
                     if (distance[static_cast<size_t>(previous)] >= 0 &&
-                        candidate >= distance[static_cast<size_t>(previous)]) {
+                        candidate >=
+                            distance[static_cast<size_t>(previous)]) {
                         continue;
                     }
                     distance[static_cast<size_t>(previous)] = candidate;
@@ -413,15 +625,172 @@ namespace parallel {
                     }
                 }
             }
+            return distance;
+        };
+
+        for (size_t index = 0; index < rules_.conditions.size(); ++index) {
+            const RuleSet::Condition &condition = rules_.conditions[index];
+            std::vector<int> roots;
+            bool needField = false;
+            switch (condition.kind) {
+            case WinConditionType::Match: {
+                const int flagId = rules_.cellId(
+                    rules_.entities[static_cast<size_t>(condition.flagSlot)]
+                        .home);
+                if (flagId >= 0) {
+                    roots.push_back(flagId);
+                    needField = true;
+                }
+                break;
+            }
+            case WinConditionType::EnterOracle:
+                if (mode_ == Mode::Fast) {
+                    const int oracle = rules_.oracleOf(
+                        condition.mapIndex, condition.oracleEpsilon);
+                    addMapCells(rules_, oracle, roots);
+                    needField = !roots.empty();
+                }
+                break;
+            case WinConditionType::SelfContain: {
+                const EntityDef &def =
+                    rules_.entities[static_cast<size_t>(
+                        condition.subjectSlot)];
+                addMapCells(rules_, def.targetMap, roots);
+                needField = !roots.empty();
+                break;
+            }
+            case WinConditionType::Lamps:
+                if (mode_ == Mode::Fast) {
+                    for (const auto &[slot, lit] :
+                         condition.lampStates) {
+                        addSignalSources(
+                            rules_,
+                            rules_.entities[static_cast<size_t>(slot)],
+                            roots);
+                    }
+                    needField = !roots.empty();
+                }
+                break;
+            case WinConditionType::MapCut: {
+                const bool found = addCutTriggerRoots(
+                    rules_, condition.mapIndex, roots);
+                conditionHasTrigger_[index] = found ? 1 : 0;
+                if (mode_ == Mode::Fast)
+                    needField = !roots.empty();
+                break;
+            }
+            case WinConditionType::EntityCut:
+                if (mode_ == Mode::Fast &&
+                    condition.subjectSlot >= 0) {
+                    const EntityDef &def =
+                        rules_.entities[static_cast<size_t>(
+                            condition.subjectSlot)];
+                    addCutTriggerRoots(rules_, def.home.map, roots);
+                    if (def.movable) {
+                        for (const EntityDef &door : rules_.entities) {
+                            if (door.isDoor &&
+                                door.home.map == def.home.map) {
+                                addSignalSources(rules_, door, roots);
+                            }
+                        }
+                    }
+                    needField = !roots.empty();
+                }
+                break;
+            case WinConditionType::Loop:
+                if (mode_ == Mode::Fast) {
+                    addLoopRoots(rules_, roots);
+                    needField = !roots.empty();
+                }
+                break;
+            }
+            if (needField)
+                distances_[index] = buildField(roots);
         }
     }
 
+    int Heuristic::nearestMoverDistance(const std::vector<int> &field,
+                                        const World &world) const {
+        if (field.empty())
+            return -1;
+        int best = -1;
+        const auto consider = [&](int slot) {
+            if (!world.visible(rules_, slot))
+                return;
+            const int id = rules_.cellId(world.cell[slot]);
+            if (id < 0)
+                return;
+            const int distance = field[static_cast<size_t>(id)];
+            if (distance >= 0 && (best < 0 || distance < best))
+                best = distance;
+        };
+        for (int slot : rules_.playerSlots)
+            consider(slot);
+        if (best < 0) {
+            for (int slot : rules_.dynamicSlots)
+                consider(slot);
+        }
+        return best;
+    }
+
     bool Heuristic::dead(const World &world) const {
-        for (const RuleSet::Condition &condition : rules_.conditions) {
-            if (!world.visible(rules_, condition.subjectSlot))
-                return true;
-            if (!world.visible(rules_, condition.flagSlot))
-                return true;
+        const uint64_t lamps = world.litLamps(rules_);
+        for (size_t index = 0; index < rules_.conditions.size(); ++index) {
+            const RuleSet::Condition &condition = rules_.conditions[index];
+            switch (condition.kind) {
+            case WinConditionType::Match:
+                if (!world.visible(rules_, condition.subjectSlot))
+                    return true;
+                if (!world.visible(rules_, condition.flagSlot))
+                    return true;
+                break;
+            case WinConditionType::EnterOracle:
+                if (!world.visible(rules_, condition.subjectSlot))
+                    return true;
+                // 没有容器时无法通过转移链进入神谕；除非主体本来就在里面
+                if (!conditionSatisfied(rules_, world, condition, lamps) &&
+                    !rules_.hasContainers) {
+                    return true;
+                }
+                break;
+            case WinConditionType::SelfContain:
+                if (!world.visible(rules_, condition.subjectSlot))
+                    return true;
+                break;
+            case WinConditionType::Lamps:
+                for (const auto &[slot, lit] : condition.lampStates) {
+                    if (!world.visible(rules_, slot))
+                        return true;
+                    if (!lit &&
+                        !rules_.entities[static_cast<size_t>(slot)]
+                             .hasSignals) {
+                        // 没有信号源的灯常亮，无法满足 off
+                        return true;
+                    }
+                }
+                break;
+            case WinConditionType::MapCut:
+                if (!conditionSatisfied(rules_, world, condition, lamps) &&
+                    !conditionHasTrigger_[index]) {
+                    return true;
+                }
+                break;
+            case WinConditionType::EntityCut: {
+                if (!world.visible(rules_, condition.subjectSlot))
+                    break; // 已经被切，条件已满足
+                const EntityDef &def =
+                    rules_.entities[static_cast<size_t>(
+                        condition.subjectSlot)];
+                // 静态实体只能通过切图被切；没有父箱就没有切图来源
+                if (!def.movable &&
+                    rules_.parentOfMap(def.home.map) < 0) {
+                    return true;
+                }
+                break;
+            }
+            case WinConditionType::Loop:
+                break;
+            }
         }
         return false;
     }
@@ -432,39 +801,106 @@ namespace parallel {
         if (dead(world))
             return 0;
 
+        const uint64_t lamps = world.litLamps(rules_);
         int total = 0;
         for (size_t index = 0; index < rules_.conditions.size(); ++index) {
             const RuleSet::Condition &condition = rules_.conditions[index];
-            const Cell &subject = world.cell[condition.subjectSlot];
-            const int subjectId = rules_.cellId(subject);
-            int distance = subjectId >= 0
-                               ? distances_[index][static_cast<size_t>(
-                                     subjectId)]
-                               : -1;
-
-            if (distance < 0 && mode_ == Mode::Fast &&
-                !mapDistances_.empty()) {
-                const int subjectMap = subject.map;
-                const int flagMap =
-                    rules_.entities[static_cast<size_t>(condition.flagSlot)]
-                        .home.map;
-                if (subjectMap >= 0 && flagMap >= 0 &&
-                    subjectMap < static_cast<int>(mapDistances_.size()) &&
-                    flagMap < static_cast<int>(mapDistances_.size())) {
-                    distance =
-                        mapDistances_[static_cast<size_t>(subjectMap)]
-                                     [static_cast<size_t>(flagMap)];
+            int contribution = 0;
+            switch (condition.kind) {
+            case WinConditionType::Match: {
+                const Cell &subject = world.cell[condition.subjectSlot];
+                const int subjectId = rules_.cellId(subject);
+                int distance =
+                    subjectId >= 0 && !distances_[index].empty()
+                        ? distances_[index][static_cast<size_t>(subjectId)]
+                        : -1;
+                if (distance < 0 && mode_ == Mode::Fast &&
+                    !mapDistances_.empty()) {
+                    const int subjectMap = subject.map;
+                    const int flagMap =
+                        rules_
+                            .entities[static_cast<size_t>(
+                                condition.flagSlot)]
+                            .home.map;
+                    if (subjectMap >= 0 && flagMap >= 0 &&
+                        subjectMap <
+                            static_cast<int>(mapDistances_.size()) &&
+                        flagMap <
+                            static_cast<int>(mapDistances_.size())) {
+                        distance =
+                            mapDistances_[static_cast<size_t>(subjectMap)]
+                                         [static_cast<size_t>(flagMap)];
+                    }
                 }
+                if (distance < 0)
+                    distance = 0;
+                contribution = distance;
+                break;
             }
-            if (distance < 0)
-                distance = 0;
+            case WinConditionType::EnterOracle: {
+                if (conditionSatisfied(rules_, world, condition, lamps))
+                    break;
+                if (mode_ == Mode::Safe) {
+                    contribution = 1;
+                    break;
+                }
+                const int id =
+                    rules_.cellId(world.cell[condition.subjectSlot]);
+                const int distance =
+                    id >= 0 && !distances_[index].empty()
+                        ? distances_[index][static_cast<size_t>(id)]
+                        : -1;
+                contribution = distance >= 0 ? distance : 1;
+                break;
+            }
+            case WinConditionType::SelfContain: {
+                if (conditionSatisfied(rules_, world, condition, lamps))
+                    break;
+                const int id =
+                    rules_.cellId(world.cell[condition.subjectSlot]);
+                const int distance =
+                    id >= 0 && !distances_[index].empty()
+                        ? distances_[index][static_cast<size_t>(id)]
+                        : -1;
+                contribution = distance >= 0 ? distance : 1;
+                break;
+            }
+            case WinConditionType::Lamps: {
+                if (conditionSatisfied(rules_, world, condition, lamps))
+                    break;
+                if (mode_ == Mode::Safe) {
+                    contribution = 1;
+                    break;
+                }
+                const int distance =
+                    nearestMoverDistance(distances_[index], world);
+                contribution = distance >= 0 ? distance + 1 : 1;
+                break;
+            }
+            case WinConditionType::MapCut:
+            case WinConditionType::EntityCut:
+            case WinConditionType::Loop: {
+                if (condition.kind != WinConditionType::Loop &&
+                    conditionSatisfied(rules_, world, condition, lamps)) {
+                    break;
+                }
+                if (mode_ == Mode::Safe) {
+                    contribution = 1;
+                    break;
+                }
+                const int distance =
+                    nearestMoverDistance(distances_[index], world);
+                contribution = distance >= 0 ? distance + 1 : 1;
+                break;
+            }
+            }
 
             if (mode_ == Mode::Fast) {
-                total += distance;
+                total += contribution;
                 if (total > 100000)
                     total = 100000;
-            } else if (distance > total) {
-                total = distance;
+            } else if (contribution > total) {
+                total = contribution;
             }
         }
         return total;

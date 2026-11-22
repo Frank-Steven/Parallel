@@ -1,0 +1,29 @@
+{
+  "maps": [
+    { "id": "m", "tiles": ["WWWWW", "W...W", "W...W", "W...W", "WWWWW"] },
+    { "id": "t", "tiles": ["WWWWW", "W...W", "WWWWW"] }
+  ],
+  "objects": [
+    { "type": "switch", "id": "s", "map": "m", "position": { "x": 1, "y": 1 } },
+    {
+      "type": "door",
+      "id": "d",
+      "map": "m",
+      "position": { "x": 3, "y": 2 },
+      "signals": ["s"]
+    },
+    {
+      "type": "parabox",
+      "id": "p",
+      "map": "m",
+      "position": { "x": 3, "y": 2 },
+      "target": "t"
+    },
+    { "type": "box", "id": "b", "map": "t", "position": { "x": 1, "y": 1 } },
+    { "type": "player", "id": "A", "map": "m", "position": { "x": 2, "y": 2 } }
+  ],
+  "conditions": [
+    { "type": "map-cut", "map": "t" },
+    { "type": "entity-cut", "player": "b" }
+  ]
+}

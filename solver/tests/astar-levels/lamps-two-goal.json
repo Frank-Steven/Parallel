@@ -1,0 +1,20 @@
+{
+  "maps": [
+    {
+      "id": "m",
+      "tiles": ["WWWWWWWWW", "W.......W", "W.......W", "W.......W",
+                "W.......W", "W.......W", "W.......W", "W.......W",
+                "WWWWWWWWW"]
+    }
+  ],
+  "objects": [
+    { "type": "player", "id": "A", "position": { "x": 1, "y": 1 } },
+    { "type": "switch", "id": "s1", "position": { "x": 7, "y": 1 } },
+    { "type": "switch", "id": "s2", "position": { "x": 1, "y": 7 } },
+    { "type": "lamp", "id": "l1", "position": { "x": 7, "y": 2 },
+      "signals": ["s1"] },
+    { "type": "lamp", "id": "l2", "position": { "x": 2, "y": 7 },
+      "signals": ["s2"] }
+  ],
+  "conditions": [{ "type": "lamps", "on": ["l1", "l2"] }]
+}

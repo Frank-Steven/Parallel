@@ -771,7 +771,7 @@ namespace parallel {
     } // namespace
 
     TurnResult runTurn(const RuleSet &rules, World &world, Direction input,
-                       TurnScratch &scratch) {
+                       TurnScratch &scratch, FrameObserver *observer) {
         Momentum *momentums = scratch.momentums;
         seedMomentums(rules, world, input, momentums);
 
@@ -791,6 +791,8 @@ namespace parallel {
             ++result.frames;
             scratch.lastFrame = world;
             scratch.hasLastFrame = true;
+            if (observer != nullptr)
+                (*observer)(world);
             return false;
         };
 

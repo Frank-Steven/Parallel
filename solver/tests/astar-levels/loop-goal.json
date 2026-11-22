@@ -1,0 +1,40 @@
+{
+  "maps": [
+    {
+      "id": "m",
+      "tiles": ["WWWWWWWWW", "W.......W", "W.......W", "W.......W", "WWWWWWWWW"]
+    }
+  ],
+  "objects": [
+    {
+      "type": "conveyor",
+      "id": "a",
+      "position": { "x": 1, "y": 1 },
+      "entrance": "west",
+      "exit": "east"
+    },
+    {
+      "type": "conveyor",
+      "id": "b",
+      "position": { "x": 2, "y": 1 },
+      "entrance": "north",
+      "exit": "south"
+    },
+    {
+      "type": "conveyor",
+      "id": "c",
+      "position": { "x": 2, "y": 2 },
+      "entrance": "east",
+      "exit": "west"
+    },
+    {
+      "type": "conveyor",
+      "id": "d",
+      "position": { "x": 1, "y": 2 },
+      "entrance": "south",
+      "exit": "north"
+    },
+    { "type": "box", "id": "x", "position": { "x": 1, "y": 1 } }
+  ],
+  "conditions": [{ "type": "loop" }]
+}

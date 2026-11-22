@@ -5,6 +5,7 @@ import { Direction } from "./direction";
 import { parseLevel } from "./level";
 import type { LevelData } from "./level";
 import { GameState } from "./state";
+import type { MovementResult } from "./state";
 
 /**
  * 关卡清单（levels/index.json）与清单内关卡的验收：全部能解析、
@@ -26,12 +27,17 @@ function loadLevelFile(file: string): LevelData {
   return parseLevel(JSON.parse(readFileSync(join(LEVELS_DIR, file), "utf-8")));
 }
 
-function run(level: LevelData, directions: Direction[]): GameState {
+function run(
+  level: LevelData,
+  directions: Direction[],
+): { state: GameState; turn: MovementResult | undefined } {
   let state = GameState.fromLevel(level);
+  let turn: MovementResult | undefined;
   for (const direction of directions) {
-    state = state.applyMovement(direction).states.at(-1) ?? state;
+    turn = state.applyMovement(direction);
+    state = turn.states.at(-1) ?? state;
   }
-  return state;
+  return { state, turn };
 }
 
 const { North, South, East, West } = Direction;
@@ -76,8 +82,8 @@ describe("关卡清单", () => {
 
   for (const [file, solution] of Object.entries(SOLUTIONS)) {
     it(`${file} 按参考解法可通关`, () => {
-      const state = run(loadLevelFile(file), solution);
-      expect(state.isSolved()).toBe(true);
+      const { state, turn } = run(loadLevelFile(file), solution);
+      expect(state.isSolved(turn)).toBe(true);
     });
   }
 });

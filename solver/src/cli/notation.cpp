@@ -1,5 +1,7 @@
 #include "cli/notation.h"
 
+#include "cli/text.h"
+
 #include <cctype>
 #include <stdexcept>
 
@@ -42,7 +44,8 @@ namespace parallel {
         return "nsew";
     }
 
-    std::string encodeMove(Direction direction, Notation notation) {
+    std::string encodeMove(Direction direction, Notation notation,
+                           bool ascii) {
         switch (notation) {
         case Notation::Nsew:
             switch (direction) {
@@ -83,13 +86,13 @@ namespace parallel {
         case Notation::Arrows:
             switch (direction) {
             case Direction::North:
-                return "↑";
+                return tr(ascii, "↑", "^");
             case Direction::South:
-                return "↓";
+                return tr(ascii, "↓", "v");
             case Direction::West:
-                return "←";
+                return tr(ascii, "←", "<");
             case Direction::East:
-                return "→";
+                return tr(ascii, "→", ">");
             }
             break;
         case Notation::Wasd:
@@ -120,27 +123,27 @@ namespace parallel {
         return "?";
     }
 
-    std::string encodeMoves(std::string_view canonicalNsew,
-                            Notation notation) {
+    std::string encodeMoves(std::string_view canonicalNsew, Notation notation,
+                            bool ascii) {
         std::string out;
         out.reserve(canonicalNsew.size() * 3);
         for (char c : canonicalNsew) {
             switch (c) {
             case 'N':
             case 'n':
-                out += encodeMove(Direction::North, notation);
+                out += encodeMove(Direction::North, notation, ascii);
                 break;
             case 'S':
             case 's':
-                out += encodeMove(Direction::South, notation);
+                out += encodeMove(Direction::South, notation, ascii);
                 break;
             case 'W':
             case 'w':
-                out += encodeMove(Direction::West, notation);
+                out += encodeMove(Direction::West, notation, ascii);
                 break;
             case 'E':
             case 'e':
-                out += encodeMove(Direction::East, notation);
+                out += encodeMove(Direction::East, notation, ascii);
                 break;
             default:
                 break;
@@ -151,7 +154,8 @@ namespace parallel {
 
     namespace {
 
-        bool arrowAt(std::string_view text, size_t position, Direction &out) {
+        bool arrowAt(std::string_view text, size_t position, Direction &out,
+                     size_t &length, bool ascii) {
             struct Entry {
                 std::string_view glyph;
                 Direction direction;
@@ -165,10 +169,31 @@ namespace parallel {
             for (const Entry &entry : kArrows) {
                 if (text.substr(position, entry.glyph.size()) == entry.glyph) {
                     out = entry.direction;
+                    length = entry.glyph.size();
                     return true;
                 }
             }
-            return false;
+            if (!ascii)
+                return false;
+            switch (text[position]) {
+            case '^':
+                out = Direction::North;
+                break;
+            case 'v':
+            case 'V':
+                out = Direction::South;
+                break;
+            case '<':
+                out = Direction::West;
+                break;
+            case '>':
+                out = Direction::East;
+                break;
+            default:
+                return false;
+            }
+            length = 1;
+            return true;
         }
 
         bool letterDirection(char letter, Notation notation, Direction &out) {
@@ -269,7 +294,8 @@ namespace parallel {
     } // namespace
 
     bool decodeMoves(std::string_view text, Notation notation,
-                     std::vector<Direction> &out, std::string &error) {
+                     std::vector<Direction> &out, std::string &error,
+                     bool ascii) {
         out.clear();
         size_t position = 0;
         int unit = 0;
@@ -282,18 +308,29 @@ namespace parallel {
             ++unit;
             Direction direction = Direction::North;
             if (notation == Notation::Arrows) {
-                if (arrowAt(text, position, direction)) {
-                    position += 3;
+                size_t length = 0;
+                if (arrowAt(text, position, direction, length, ascii)) {
+                    position += length;
                     out.push_back(direction);
                     continue;
                 }
-                error = "第 " + std::to_string(unit) +
-                        " 个字符不是方向键（↑ ↓ ← →）";
+                if (ascii) {
+                    error = "position " + std::to_string(unit) +
+                            " is not an arrow key (^ v < >)";
+                } else {
+                    error = "第 " + std::to_string(unit) +
+                            " 个字符不是方向键（↑ ↓ ← →）";
+                }
                 return false;
             }
             if (!letterDirection(c, notation, direction)) {
-                error = "第 " + std::to_string(unit) + " 个字符无法识别：" +
-                        std::string(1, c);
+                if (ascii) {
+                    error = "unrecognized key at position " +
+                            std::to_string(unit) + ": " + std::string(1, c);
+                } else {
+                    error = "第 " + std::to_string(unit) +
+                            " 个字符无法识别：" + std::string(1, c);
+                }
                 return false;
             }
             ++position;

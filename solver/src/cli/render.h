@@ -4,11 +4,14 @@
 #include "engine/world.h"
 
 #include <string>
+#include <vector>
 
 namespace parallel {
 
     struct RenderOptions {
         bool color = false;
+        /** 是否输出英文纯 ASCII 文案 */
+        bool ascii = false;
         bool legend = true;
         bool hash = false;
         /** 是否输出地图本体 */
@@ -25,5 +28,8 @@ namespace parallel {
     /** 把一帧渲染成 ASCII 棋盘（可带 ANSI 颜色与图例） */
     std::string renderWorld(const RuleSet &rules, const World &world,
                             const RenderOptions &options = {});
+
+    /** 每个实体槽位的配色；空表示不着色。TUI 侧栏/条件复用同一套颜色 */
+    std::vector<std::string_view> entityColors(const RuleSet &rules);
 
 } // namespace parallel

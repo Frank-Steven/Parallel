@@ -194,17 +194,63 @@
 
 ## 通关条件
 
+所有条件按「全部满足」判定；`conditions` 为空时 `isSolved()` 直接返回 `true`。`loop` 需要本回合结果（`isSolved(turn)`），初始状态、撤销后或 reset 后没有回合上下文，恒不满足。
+
+### match
+
 ```jsonc
-{
-  "type": "match",
-  "player": "A",
-  "flag": "a",
-}
+{ "type": "match", "player": "A", "flag": "a" }
 ```
 
-`match` 表示 `player` 指向的实体与 `flag` 指向的目标重合。`player` 是实体 id，不要求必须是角色，箱子等物体也可以作为主体；`flag` 必须是 `flag` 类型的对象。多条条件全部满足时才通关；`conditions` 为空时 `isSolved()` 直接返回 `true`。
+`player` 指向的实体与 `flag` 指向的目标重合。`player` 是实体 id，不要求必须是角色，箱子等物体也可以；`flag` 必须是 `flag` 类型的对象。
 
-扩展通关条件尚未实现 [todo]：无限循环、进入 epsilon 空间、灯的组合状态等目前都没有对应的条件类型。
+### enter-oracle
+
+```jsonc
+{ "type": "enter-oracle", "player": "A", "source": "m", "kind": "epsilon" }
+```
+
+实体最终位于 `oracle:<source>:<kind>`。`source` 必须是关卡里声明的地图（不能是 oracle），`kind` 为 `epsilon` 或 `infinity`。
+
+### lamps
+
+```jsonc
+{ "type": "lamps", "on": ["l1"], "off": ["l2"] }
+```
+
+`on` 中的灯必须亮，`off` 中的灯必须灭；未列出的灯不限。灯必须存在且所在地图未被切，被切的灯既不满足 on 也不满足 off。
+
+### map-cut
+
+```jsonc
+{ "type": "map-cut", "map": "t" }
+```
+
+指定地图被切。`map` 可以是声明地图或运行时 oracle 地图 id。
+
+### entity-cut
+
+```jsonc
+{ "type": "entity-cut", "player": "b" }
+```
+
+指定实体已被切掉。实体所在地图被切时同样视为不存在。
+
+### self-contain
+
+```jsonc
+{ "type": "self-contain", "player": "p" }
+```
+
+真 parabox 位于自己的 target map 里。`player` 必须是 `parabox`，克隆不接受。
+
+### loop
+
+```jsonc
+{ "type": "loop" }
+```
+
+产生当前状态的回合出现真循环：`states.length - loopFrom >= 2`。单帧自环（装置把物体顶住）不算。
 
 ## 加载期校验
 
@@ -220,7 +266,12 @@
 - `parabox` 缺少 `target`，或 `target` 不是已存在的地图；同一张地图有多个父箱。
 - `clone` 的 `of` 不是 `parabox`；`clone` 写了 `target`。
 - `player`/`box`/`key`/`parabox`/`clone` 的初始位置越界或在墙上。
-- `match` 的 `type` 不是 `match`；`player`/`flag` 为空；`player` 引用的实体不存在；`flag` 引用的对象不是目标点。
+- 门所在的格子里只能有空气、钥匙孔、flag 或可移动物体（`player`/`box`/`key`/`parabox`/`clone`）；传送带、压力板、开关、灯、另一扇门等静态机关不能与门重合。
+- 通关条件类型未知；`match` 的 `player`/`flag` 为空、`player` 引用的实体不存在，或 `flag` 引用的对象不是目标点。
+- `enter-oracle` 的 `source` 不是声明地图，或 `kind` 不是 epsilon/infinity。
+- `lamps` 的 `on`/`off` 都为空、引用了不存在的灯、引用了非 lamp，或同一盏灯重复出现。
+- `map-cut` 引用了不存在的地图；`entity-cut` 引用了不存在的实体。
+- `self-contain` 引用的不是真 parabox。
 
 ## 未校验与限制
 
@@ -233,7 +284,7 @@
 - 字符画里出现 `W`/`.` 之外的字符。
 - `orientation.rotation` 超出 0–3（运行时取模）。
 - 传送门几何：表面是否在墙上、工作格是否越界或在墙上、跨图策略。
-- 除了 `match` 之外的扩展通关条件。
+- 条件 JSON 中的未知额外字段（目前只按类型读取已知字段）。
 
 ## 相关文档
 

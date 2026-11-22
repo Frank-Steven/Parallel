@@ -1,0 +1,17 @@
+{
+  "maps": [
+    {
+      "id": "m",
+      "tiles": ["WWWWWWWWW", "W.......W", "W.......W", "W.......W",
+                "W.......W", "W.......W", "W.......W", "W.......W",
+                "WWWWWWWWW"]
+    }
+  ],
+  "objects": [
+    { "type": "player", "id": "A", "position": { "x": 1, "y": 1 } },
+    { "type": "switch", "id": "s", "position": { "x": 7, "y": 7 } },
+    { "type": "lamp", "id": "l", "position": { "x": 7, "y": 1 },
+      "signals": ["s"] }
+  ],
+  "conditions": [{ "type": "lamps", "on": ["l"] }]
+}
