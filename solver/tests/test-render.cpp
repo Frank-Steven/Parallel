@@ -851,3 +851,14 @@ TEST(render_灯条件与颜色) {
     const std::string colored = renderWorld(rules, world, options);
     EXPECT_TRUE(colored.find("\x1b[") != std::string::npos);
 }
+
+TEST(render_详情显示parabox朝向) {
+    const RuleSet rules = loadRepoRules("levels/5-1.json");
+    const World world = World::initial(rules);
+    RenderOptions options;
+    options.ascii = true;
+    options.legend = true;
+    const std::string text = renderWorld(rules, world, options);
+    EXPECT_TRUE(has(text, "parabox p"));
+    EXPECT_TRUE(has(text, "facing N"));
+}

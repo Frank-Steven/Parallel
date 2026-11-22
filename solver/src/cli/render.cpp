@@ -628,6 +628,8 @@ namespace parallel {
                     line += " -> " +
                             rules.maps[static_cast<size_t>(def.targetMap)].id;
                 }
+                line += tr(ascii, " 朝", " facing ");
+                line += facingName(Orientation{world.orient[slot]}, ascii);
                 if (orientationMirrored(Orientation{world.orient[slot]}))
                     line += tr(ascii, " 镜像", " mirrored");
             } else if (def.isClone) {
@@ -640,6 +642,8 @@ namespace parallel {
                     line += " -> " +
                             rules.maps[static_cast<size_t>(def.targetMap)].id;
                 }
+                line += tr(ascii, " 朝", " facing ");
+                line += facingName(Orientation{world.orient[slot]}, ascii);
                 if (orientationMirrored(Orientation{world.orient[slot]}))
                     line += tr(ascii, " 镜像", " mirrored");
             } else if (def.isDoor) {

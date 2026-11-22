@@ -1231,6 +1231,7 @@ namespace parallel {
 
             SearchResult analysis;
             bool hasAnalysis = false;
+            bool loopLocked = false;
             const auto invalidate = [&]() { hasAnalysis = false; };
             const auto analyze = [&]() -> const SearchResult & {
                 if (!hasAnalysis) {
@@ -1266,7 +1267,6 @@ namespace parallel {
                        tr(options.ascii, "初始状态", "initial state"));
             if (session.solved()) {
                 printVictory(session, options.ascii);
-                return 0;
             }
             printPlayHelp(options);
 
@@ -1434,6 +1434,7 @@ namespace parallel {
                                       << "\n";
                             continue;
                         }
+                        loopLocked = false;
                         invalidate();
                         printState(rules, session.world(), options,
                                    std::string(tr(options.ascii, "撤销 ",
@@ -1524,6 +1525,7 @@ namespace parallel {
                     }
                     if (name == "r" || name == "reset") {
                         session.reset();
+                        loopLocked = false;
                         invalidate();
                         printState(rules, session.world(), options,
                                    tr(options.ascii, "重置", "reset"));
@@ -1540,6 +1542,21 @@ namespace parallel {
 
                 std::vector<Direction> moves;
                 std::string error;
+                if (session.solved() || loopLocked) {
+                    std::cout
+                        << (session.solved()
+                                ? tr(options.ascii,
+                                     "已通关，不能继续移动（:u 可撤销）",
+                                     "already solved; movement disabled "
+                                     "(:u to undo)")
+                                : tr(options.ascii,
+                                     "已进入无限循环，不能继续移动"
+                                     "（:u 可撤销）",
+                                     "in an infinite loop; movement disabled "
+                                     "(:u to undo)"))
+                        << "\n";
+                    continue;
+                }
                 if (!decodeMoves(line, options.notation, moves, error,
                                  options.ascii)) {
                     std::cout << error << "\n";
@@ -1547,32 +1564,57 @@ namespace parallel {
                 }
                 invalidate();
                 for (Direction direction : moves) {
-                    const TurnResult turn = session.apply(direction);
-                    std::string header =
+                    std::vector<World> frames;
+                    FrameObserver observer = [&frames](const World &frame) {
+                        frames.push_back(frame);
+                    };
+                    const TurnResult turn =
+                        session.apply(direction, &observer);
+                    const std::string stepHeader =
                         std::string(tr(options.ascii, "第 ", "step ")) +
                         std::to_string(session.steps()) +
                         tr(options.ascii, " 步: ", ": ") +
                         encodeMove(direction, options.notation, options.ascii);
                     const int cycleLength =
                         turn.loopFrom >= 0 ? turn.frames - turn.loopFrom : 0;
-                    if (hasRealCycle(turn)) {
-                        header += tr(options.ascii, "（进入无限循环：环长 ",
-                                     " (entered an infinite loop: cycle ");
-                        header += std::to_string(cycleLength);
-                        header += tr(options.ascii, "，:u 可撤销）",
-                                     ", :u to undo)");
-                    }
                     if (turn.frames == 0) {
                         std::cout
-                            << header
-                            << tr(options.ascii, "（无移动）", " (no movement)")
+                            << stepHeader
+                            << tr(options.ascii, "（无移动）",
+                                  " (no movement)")
                             << "\n";
                         continue;
                     }
-                    printState(rules, session.world(), options, header);
+                    if (hasRealCycle(turn)) {
+                        for (size_t i = 0; i < frames.size(); ++i) {
+                            const bool last = i + 1 == frames.size();
+                            RenderOptions render = renderOptions(
+                                options, useColor(options.color), last, -1);
+                            render.conveyorDetails = false;
+                            std::cout
+                                << stepHeader
+                                << tr(options.ascii, " 帧 ", " frame ")
+                                << i + 1 << "/" << frames.size() << "\n"
+                                << renderWorld(rules, frames[i], render)
+                                << "\n";
+                        }
+                        std::cout
+                            << stepHeader
+                            << tr(options.ascii,
+                                  "（进入无限循环：环长 ",
+                                  " (entered an infinite loop: cycle ")
+                            << cycleLength
+                            << tr(options.ascii, "，:u 可撤销）",
+                                  ", :u to undo)")
+                            << "\n";
+                        loopLocked = true;
+                    } else {
+                        printState(rules, session.world(), options,
+                                   stepHeader);
+                    }
                     if (session.solved()) {
                         printVictory(session, options.ascii);
-                        return 0;
+                        break;
                     }
                 }
             }

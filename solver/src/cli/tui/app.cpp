@@ -336,6 +336,9 @@ namespace parallel::tui {
         bool replayActive = options.replay && !replayMoves.empty();
         const bool replayStep = options.step;
         size_t replayIndex = 0;
+        bool loopAnimating = false;
+        std::vector<World> loopFrames;
+        size_t loopIndex = 0;
         std::vector<Direction> appliedMoves;
         std::vector<Direction> redoStack;
         std::deque<KeyEvent> deferred;
@@ -558,7 +561,17 @@ namespace parallel::tui {
             const TurnResult turn =
                 animate ? session.apply(direction, &observer)
                         : session.apply(direction);
-            if (animate && frames.size() > 1) {
+            if (animate && turn.loopFrom >= 0 && !frames.empty()) {
+                loopFrames.assign(
+                    frames.begin() +
+                        std::min<size_t>(static_cast<size_t>(turn.loopFrom),
+                                         frames.size()),
+                    frames.end());
+                if (loopFrames.empty())
+                    loopFrames = frames;
+                loopIndex = 0;
+                loopAnimating = true;
+            } else if (animate && frames.size() > 1) {
                 const int delay = frames.size() <= 6
                                       ? 80
                                       : (frames.size() <= 12 ? 50 : 30);
@@ -592,6 +605,15 @@ namespace parallel::tui {
                 message = tr(options.ascii, "已通关：", "solved in ") +
                           std::to_string(session.steps()) +
                           tr(options.ascii, " 步", " steps");
+                if (hasRealCycle(turn)) {
+                    message += tr(options.ascii, "（构造循环，环长 ",
+                                  " (loop, cycle ") +
+                               std::to_string(turn.frames - turn.loopFrom) +
+                               ")";
+                }
+                message += tr(options.ascii, "（", " (") +
+                           actions.undoLabel +
+                           tr(options.ascii, " 可撤销）", " to undo)");
             }
             if (focusMap < 0 || mapWithPlayer(rules, session.world(),
                                               focusMap) < 0) {
@@ -864,11 +886,22 @@ namespace parallel::tui {
                 }
                 // 提示开启时保持 100ms 轮询，避免 worker 恰好在判定后完成
                 // 而主线程又阻塞在无限等待里；自动回放用 350ms 节奏
+                if (loopAnimating)
+                    return screen.readKey(80);
                 if (replayActive && !replayStep)
                     return screen.readKey(350);
                 return screen.readKey(hintEnabled ? 100 : -1);
             }();
             if (!key) {
+                if (loopAnimating) {
+                    if (!loopFrames.empty()) {
+                        loopIndex = (loopIndex + 1) % loopFrames.size();
+                        view.steps = session.steps();
+                        view.solved = session.solved();
+                        drawWorld(loopFrames[loopIndex]);
+                    }
+                    continue;
+                }
                 if (replayActive && !replayStep) {
                     replayAdvance();
                     redraw();
@@ -905,6 +938,52 @@ namespace parallel::tui {
                     running = false;
                     break;
                 }
+            }
+
+            if (loopAnimating) {
+                const char lower =
+                    key->kind == KeyKind::Char
+                        ? static_cast<char>(std::tolower(
+                              static_cast<unsigned char>(key->ch)))
+                        : 0;
+                bool undo = key->kind == KeyKind::Backspace ||
+                            (key->kind == KeyKind::Char &&
+                             actions.undo != 0 && lower == actions.undo) ||
+                            (options.notation == Notation::Emacs &&
+                             key->kind == KeyKind::Ctrl && key->ch == '/');
+                if (emacsPrefixX) {
+                    emacsPrefixX = false;
+                    if (key->kind == KeyKind::Char && key->ch == 'u')
+                        undo = true;
+                }
+                const bool reset = key->kind == KeyKind::Char &&
+                                   actions.reset != 0 &&
+                                   lower == actions.reset;
+                const bool quit = key->kind == KeyKind::Char &&
+                                  actions.quit != 0 && lower == actions.quit;
+                if (undo) {
+                    loopAnimating = false;
+                    loopFrames.clear();
+                    if (!undoOne()) {
+                        message = tr(options.ascii, "没有可撤销的步",
+                                     "nothing to undo");
+                    }
+                    updateHint();
+                    redraw();
+                } else if (reset) {
+                    loopAnimating = false;
+                    loopFrames.clear();
+                    confirmReset = true;
+                    message = tr(
+                        options.ascii,
+                        "确认重置？Y 确认 / N 或 Esc 取消",
+                        "reset? Y to confirm / N or Esc to cancel");
+                    redraw();
+                } else if (quit) {
+                    running = false;
+                    break;
+                }
+                continue;
             }
 
             if (replayActive) {
