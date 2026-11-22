@@ -155,25 +155,48 @@ namespace parallel::tui {
         return result;
     }
 
-    std::string conditionLine(const RuleSet &rules, const World &world,
-                              const RuleSet::Condition &condition,
-                              bool ascii, bool looped) {
-        const ConditionStatus status =
-            evaluateCondition(rules, world, condition, looped);
-        std::string line;
-        if (status.met) {
-            line = "[x] ";
-        } else if (status.total > 1) {
-            line = "[" + std::to_string(status.satisfied) + "/" +
-                   std::to_string(status.total) + "] ";
-        } else {
-            line = "[ ] ";
-        }
+    std::vector<std::string> conditionLines(const RuleSet &rules,
+                                            const World &world,
+                                            const RuleSet::Condition &condition,
+                                            bool ascii, bool looped,
+                                            bool color) {
+        const std::vector<std::string_view> palette = entityColors(rules);
         const auto entityId = [&](int slot) -> std::string {
             if (slot < 0)
                 return "?";
-            return rules.entities[static_cast<size_t>(slot)].id;
+            const std::string &id =
+                rules.entities[static_cast<size_t>(slot)].id;
+            if (!color || slot >= static_cast<int>(palette.size()) ||
+                palette[static_cast<size_t>(slot)].empty()) {
+                return id;
+            }
+            std::string out;
+            out += palette[static_cast<size_t>(slot)];
+            out += id;
+            out += "\x1b[0m";
+            return out;
         };
+
+        if (condition.kind == WinConditionType::Lamps) {
+            const uint64_t lamps = world.litLamps(rules);
+            std::vector<std::string> lines;
+            lines.reserve(condition.lampStates.size());
+            for (const auto &[slot, wanted] : condition.lampStates) {
+                const bool visible = world.visible(rules, slot);
+                const bool actual =
+                    ((lamps >> static_cast<uint64_t>(slot)) & 1) != 0;
+                const bool met = visible && actual == wanted;
+                lines.push_back(
+                    std::string(met ? "[x] " : "[ ] ") + entityId(slot) +
+                    (wanted ? tr(ascii, " 亮", " on")
+                            : tr(ascii, " 灭", " off")));
+            }
+            return lines;
+        }
+
+        const ConditionStatus status =
+            evaluateCondition(rules, world, condition, looped);
+        std::string line = status.met ? "[x] " : "[ ] ";
         switch (condition.kind) {
         case WinConditionType::Match:
             line += entityId(condition.subjectSlot) + " -> " +
@@ -186,15 +209,6 @@ namespace parallel::tui {
                     (condition.oracleEpsilon ? ":epsilon" : ":infinity");
             break;
         case WinConditionType::Lamps:
-            line += tr(ascii, "灯 ", "lamp ");
-            for (size_t i = 0; i < condition.lampStates.size(); ++i) {
-                if (i > 0)
-                    line += ", ";
-                line += entityId(condition.lampStates[i].first);
-                line += condition.lampStates[i].second
-                            ? tr(ascii, " 亮", " on")
-                            : tr(ascii, " 灭", " off");
-            }
             break;
         case WinConditionType::MapCut:
             line += tr(ascii, "切地图 ", "cut map ") +
@@ -213,26 +227,31 @@ namespace parallel::tui {
             line += tr(ascii, "构造循环", "loop");
             break;
         }
-        return line;
+        return {line};
     }
 
     std::vector<std::string> detailLines(const RuleSet &rules,
                                          const World &world, bool ascii,
-                                         bool looped, bool color) {
+                                         bool looped, bool color,
+                                         bool conveyorDetails) {
         RenderOptions options;
         options.color = color;
         options.ascii = ascii;
         options.showMap = false;
         options.legend = true;
-        options.conveyorDetails = true;
+        options.conveyorDetails = conveyorDetails;
         std::vector<std::string> lines =
             splitLines(renderWorld(rules, world, options));
         if (!rules.conditions.empty()) {
             lines.emplace_back();
             lines.push_back(tr(ascii, "条件", "conditions"));
-            for (const RuleSet::Condition &condition : rules.conditions)
-                lines.push_back(
-                    conditionLine(rules, world, condition, ascii, looped));
+            for (const RuleSet::Condition &condition : rules.conditions) {
+                const std::vector<std::string> conditionText =
+                    conditionLines(rules, world, condition, ascii, looped,
+                                   color);
+                lines.insert(lines.end(), conditionText.begin(),
+                             conditionText.end());
+            }
         }
         return lines;
     }
@@ -400,7 +419,7 @@ namespace parallel::tui {
                                               int width) {
             const std::vector<std::string> details =
                 detailLines(rules, world, state.ascii, state.looped,
-                            state.color);
+                            state.color, false);
             std::vector<std::string> lines;
             lines.push_back(tr(state.ascii, "详情", "details"));
             for (const std::string &raw : details) {

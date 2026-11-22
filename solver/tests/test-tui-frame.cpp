@@ -178,13 +178,14 @@ TEST(tui_条件进度与详情文本) {
     const RuleSet rules = loadRepoRules("levels/5-5.json");
     const World world = World::initial(rules);
     EXPECT_EQ(rules.conditions.size(), size_t{2});
-    const std::string first =
-        conditionLine(rules, world, rules.conditions[0], true, false);
-    EXPECT_TRUE(has(first, "[ ] "));
-    EXPECT_TRUE(has(first, "A -> fa"));
+    const std::vector<std::string> first =
+        conditionLines(rules, world, rules.conditions[0], true, false, false);
+    EXPECT_EQ(first.size(), size_t{1});
+    EXPECT_TRUE(has(first[0], "[ ] "));
+    EXPECT_TRUE(has(first[0], "A -> fa"));
 
     const std::vector<std::string> details =
-        detailLines(rules, world, true, false, false);
+        detailLines(rules, world, true, false, false, true);
     std::string joined;
     for (const std::string &line : details)
         joined += line + "\n";
@@ -222,10 +223,57 @@ TEST(tui_详情保留颜色) {
     const RuleSet rules = loadRepoRules("levels/5-5.json");
     const World world = World::initial(rules);
     const std::vector<std::string> lines =
-        detailLines(rules, world, true, false, true);
+        detailLines(rules, world, true, false, true, true);
     std::string joined;
     for (const std::string &line : lines)
         joined += line + "\n";
     EXPECT_TRUE(joined.find("\x1b[") != std::string::npos);
     EXPECT_TRUE(has(joined, "player A"));
+}
+
+TEST(tui_灯条件逐盏拆分) {
+    const RuleSet rules = parseRules(R"({
+        "maps": [{"id": "m",
+                  "tiles": ["WWWWW", "W...W", "W...W", "W...W", "WWWWW"]}],
+        "objects": [
+            {"type": "switch", "id": "s", "position": {"x": 2, "y": 2}},
+            {"type": "lamp", "id": "l1", "position": {"x": 1, "y": 1},
+             "signals": ["s"]},
+            {"type": "lamp", "id": "l2", "position": {"x": 2, "y": 1},
+             "signals": ["s"]},
+            {"type": "lamp", "id": "l3", "position": {"x": 3, "y": 1},
+             "signals": ["s"]}
+        ],
+        "conditions": [{"type": "lamps", "on": ["l1", "l2"],
+                        "off": ["l3"]}]
+    })");
+    const World world = World::initial(rules);
+    const std::vector<std::string> lines =
+        conditionLines(rules, world, rules.conditions[0], false, false, false);
+    EXPECT_EQ(lines.size(), size_t{3});
+    EXPECT_TRUE(has(lines[0], "[ ] l1 亮"));
+    EXPECT_TRUE(has(lines[1], "[ ] l2 亮"));
+    EXPECT_TRUE(has(lines[2], "[x] l3 灭"));
+
+    const std::vector<std::string> colored =
+        conditionLines(rules, world, rules.conditions[0], false, false, true);
+    EXPECT_TRUE(colored[0].find("\x1b[") != std::string::npos);
+}
+
+TEST(tui_侧栏隐藏传送带实例) {
+    const RuleSet rules = loadRepoRules("levels/2-1.json");
+    const World world = World::initial(rules);
+    const ViewState state = asciiView();
+    const Frame frame = composeFrame(rules, world, state, 120, 34);
+    std::string sidebar;
+    for (const std::string &line : frame.lines)
+        sidebar += line + "\n";
+    EXPECT_FALSE(has(sidebar, "conveyor C1"));
+
+    const std::vector<std::string> overlay =
+        detailLines(rules, world, true, false, false, true);
+    std::string details;
+    for (const std::string &line : overlay)
+        details += line + "\n";
+    EXPECT_TRUE(has(details, "conveyor C1"));
 }

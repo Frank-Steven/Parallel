@@ -21,15 +21,17 @@ namespace parallel::tui {
     /** 当前世界下会显示的地图索引（声明地图 + 有可见实体的地图） */
     std::vector<int> visibleMapIndices(const RuleSet &rules, const World &world);
 
-    /** 单条通关条件的可读描述，如 `[x] A -> a`、`[1/2] l1 on` */
-    std::string conditionLine(const RuleSet &rules, const World &world,
-                              const RuleSet::Condition &condition,
-                              bool ascii, bool looped);
+    /** 单条通关条件的可读描述；lamps 会拆成每盏灯一行 */
+    std::vector<std::string> conditionLines(
+        const RuleSet &rules, const World &world,
+        const RuleSet::Condition &condition, bool ascii, bool looped,
+        bool color);
 
     /** 详情栏/浮层正文：实例、关联与逐条条件（不含标题） */
     std::vector<std::string> detailLines(const RuleSet &rules,
                                          const World &world, bool ascii,
-                                         bool looped, bool color);
+                                         bool looped, bool color,
+                                         bool conveyorDetails);
 
     /** 一帧要显示的界面状态；由 app 填充，frame 只负责排版 */
     struct ViewState {

@@ -378,7 +378,7 @@ namespace parallel::tui {
             if (overlay == Overlay::Details) {
                 view.overlayLines =
                     detailLines(rules, session.world(), options.ascii,
-                                session.looped(), options.color);
+                                session.looped(), options.color, true);
             } else if (overlay == Overlay::Help) {
                 view.overlayLines =
                     helpLines(options.ascii, options.notation, actions);

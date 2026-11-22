@@ -338,6 +338,15 @@ namespace parallel {
                     ++nextGroup;
                 }
             }
+            // 每盏灯独立配色，亮灭状态与灯 id 都能在 TUI/CLI 中区分
+            for (int slot = 0; slot < rules.entityCount; ++slot) {
+                const EntityDef &def =
+                    rules.entities[static_cast<size_t>(slot)];
+                if (def.isLamp && groups[static_cast<size_t>(slot)] < 0) {
+                    groups[static_cast<size_t>(slot)] = nextGroup;
+                    ++nextGroup;
+                }
+            }
 
             constexpr size_t paletteSize = kPaletteSize;
             for (int slot = 0; slot < rules.entityCount; ++slot) {
@@ -826,11 +835,11 @@ namespace parallel {
                                                          : ":infinity");
                         break;
                     case WinConditionType::Lamps:
-                        line += tr(ascii, "灯 ", "lamp ");
                         for (size_t lamp = 0;
                              lamp < condition.lampStates.size(); ++lamp) {
                             if (lamp > 0)
                                 line += ", ";
+                            line += tr(ascii, "灯 ", "lamp ");
                             line += entityName(
                                 condition.lampStates[lamp].first);
                             line += condition.lampStates[lamp].second
@@ -864,6 +873,10 @@ namespace parallel {
         }
 
     } // namespace
+
+    std::vector<std::string_view> entityColors(const RuleSet &rules) {
+        return assignSlotColors(rules);
+    }
 
     std::string renderWorld(const RuleSet &rules, const World &world,
                             const RenderOptions &options) {

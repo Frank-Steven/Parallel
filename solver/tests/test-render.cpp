@@ -816,3 +816,38 @@ TEST(render_parent标题着色) {
     EXPECT_TRUE(has(text, "parent:\x1b["));
     EXPECT_TRUE(has(text, "parent:"));
 }
+
+TEST(render_灯条件与颜色) {
+    const RuleSet rules = parseRules(R"({
+        "maps": [{"id": "m",
+                  "tiles": ["WWWWW", "W...W", "W...W", "W...W", "WWWWW"]}],
+        "objects": [
+            {"type": "switch", "id": "s", "position": {"x": 2, "y": 2}},
+            {"type": "lamp", "id": "l1", "position": {"x": 1, "y": 1},
+             "signals": ["s"]},
+            {"type": "lamp", "id": "l2", "position": {"x": 2, "y": 1},
+             "signals": ["s"]},
+            {"type": "lamp", "id": "l3", "position": {"x": 3, "y": 1},
+             "signals": ["s"]}
+        ],
+        "conditions": [{"type": "lamps", "on": ["l1", "l2"],
+                        "off": ["l3"]}]
+    })");
+    const World world = World::initial(rules);
+    const std::vector<std::string_view> colors = entityColors(rules);
+    EXPECT_FALSE(colors[static_cast<size_t>(slotOf(rules, "l1"))].empty());
+    EXPECT_FALSE(colors[static_cast<size_t>(slotOf(rules, "l2"))].empty());
+    EXPECT_FALSE(colors[static_cast<size_t>(slotOf(rules, "l3"))].empty());
+
+    RenderOptions options;
+    options.ascii = true;
+    options.showMap = false;
+    options.legend = true;
+    const std::string text = renderWorld(rules, world, options);
+    EXPECT_TRUE(has(text,
+                    "conditions: lamp l1 on, lamp l2 on, lamp l3 off"));
+
+    options.color = true;
+    const std::string colored = renderWorld(rules, world, options);
+    EXPECT_TRUE(colored.find("\x1b[") != std::string::npos);
+}
