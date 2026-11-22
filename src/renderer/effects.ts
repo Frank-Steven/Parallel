@@ -136,6 +136,17 @@ export class Effects {
     this.indicator = null;
   }
 
+  /** 本帧是否有进行中的特效（录制缓存用：特效归属不定，活跃时全图重录）。 */
+  isActive(): boolean {
+    return (
+      this.fades.length > 0 ||
+      this.flashes.length > 0 ||
+      this.pulses.length > 0 ||
+      this.slides.length > 0 ||
+      this.indicator !== null
+    );
+  }
+
   /** 每帧推进（dt 秒）。 */
   tick(dt: number): void {
     // 淡入淡出

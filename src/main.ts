@@ -32,6 +32,11 @@ async function main(): Promise<void> {
   const container = document.getElementById("app")!;
 
   const world = new WorldRenderer(container);
+  // 开发诊断·帧探针（?probe）：单帧跳变自动捕获 + F9 帧回放（见 dev/frame-probe.ts）
+  if (new URLSearchParams(location.search).has("probe")) {
+    const { FrameProbe } = await import("./dev/frame-probe");
+    new FrameProbe(world);
+  }
   const stage = new Stage(world);
   const manager = new SceneManager(
     container,

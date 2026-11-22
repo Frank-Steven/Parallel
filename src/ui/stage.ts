@@ -36,6 +36,17 @@ interface Entrance {
   side?: -1 | 1;
 }
 
+/** 走位/退场的占位判定阈值（格心距）：角色身体宽约 0.7 格，中心距小于此值即视觉重叠。 */
+const OVERLAP_DIST = 0.75;
+
+/**
+ * 占位重叠判定：转场走位带小数偏移（收拢贴位/偏移收敛），等值比较（sameCell）
+ * 在小数坐标下几乎永不命中、防重叠形同虚设——按格心距判定（切比雪夫距离）。
+ */
+function occupying(a: Vec2, b: Vec2): boolean {
+  return Math.abs(a.x - b.x) < OVERLAP_DIST && Math.abs(a.y - b.y) < OVERLAP_DIST;
+}
+
 /** 水平直走出/走进画面的路径（不含起点，含终点；转场走位中无遮拦，直线即可）。 */
 function straightPathTo(from: Vec2, to: Vec2): Vec2[] {
   const path: Vec2[] = [];
@@ -412,7 +423,10 @@ export class Stage {
       // 待进场的角色放行时才走位（见 releaseEntrances）
       if (!spec || char.held) return;
       char.region = spec.region;
-      const others = this.characters.filter((c) => c !== char).map((c) => c.pos);
+      // 占位按取整格计算：转场走位带小数偏移，cellKey 等值匹配对小数坐标失效
+      const others = this.characters
+        .filter((c) => c !== char)
+        .map((c) => ({ x: Math.round(c.pos.x), y: Math.round(c.pos.y) }));
       // 两端小数偏移吸收（世界排布镜像槽位布局时出生点带小数，走位终点必须
       // 就是最终地图上的位置）：BFS 按整数格寻路（就近取整，小数起点永远踩
       // 不到整数格，会把搜索跑爆），起点与终点的小数偏移沿路径线性收敛——
@@ -760,17 +774,40 @@ export class Stage {
           if (now - char.lastStep < interval) continue;
           // 不与其他角色重叠：对方正站在下一格就等它走开；
           // 等太久（对向相遇/对方停在路上）就绕开对方当前位置重新寻路
-          const blocker = others.find((c) => sameCell(c.pos, char.path[0]));
+          const blocker = others.find((c) => occupying(c.pos, char.path[0]));
           if (blocker) {
             char.lastStep = now;
             if (char.blockedSince === null) char.blockedSince = now;
-            if (now - char.blockedSince > DETOUR_AFTER) {
+            const blockedFor = now - char.blockedSince;
+            if (blockedFor > DETOUR_AFTER) {
+              // 小数坐标下按取整格寻路（小数起点的 BFS 永远踩不到小数终点），
+              // 起终点偏移沿路径线性收敛（同 walkToTargets）
               const destination = char.path[char.path.length - 1];
+              const start = { x: Math.round(char.pos.x), y: Math.round(char.pos.y) };
+              const goal = { x: Math.round(destination.x), y: Math.round(destination.y) };
               const blockedBy = (x: number, y: number) =>
-                this.blocked(x, y) || sameCell(blocker.pos, { x, y });
-              const detour = findPath(blockedBy, char.pos, destination);
-              if (detour.length > 0) char.path = detour;
-              char.blockedSince = null;
+                this.blocked(x, y) || occupying(blocker.pos, { x, y });
+              const detour = findPath(blockedBy, start, goal);
+              if (detour.length > 0) {
+                const startOff = { x: char.pos.x - start.x, y: char.pos.y - start.y };
+                const endOff = { x: destination.x - goal.x, y: destination.y - goal.y };
+                char.path = detour.map((p, i) => {
+                  const t = (i + 1) / detour.length;
+                  return {
+                    x: p.x + startOff.x * (1 - t) + endOff.x * t,
+                    y: p.y + startOff.y * (1 - t) + endOff.y * t,
+                  };
+                });
+                char.blockedSince = null;
+              } else if (blockedFor > DETOUR_AFTER * 6) {
+                // 绕行无果（极端，如终点被对方占据）：强行通过——短暂重叠好过
+                // 转场被卡死（whenIdle 等不到空路径，与退场兜底一致）
+                char.blockedSince = null;
+                char.pos = char.path.shift()!;
+                char.idleSince = now;
+                this.world.moveEntity(char.id, char.pos);
+                if (char.path.length === 0) char.offstage = false;
+              }
             }
             continue;
           }
@@ -813,7 +850,7 @@ export class Stage {
     if (this.charsActive) {
       const occupiedByOther = (exit: (typeof this.exiting)[number], cell: Vec2) =>
         [...this.characters, ...this.exiting].some(
-          (c) => c !== exit && sameCell(c.pos, cell),
+          (c) => c !== exit && occupying(c.pos, cell),
         );
       for (let i = this.exiting.length - 1; i >= 0; i--) {
         const exit = this.exiting[i];

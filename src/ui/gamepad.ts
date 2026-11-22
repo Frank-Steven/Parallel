@@ -108,24 +108,29 @@ export class VirtualPad {
     this.buttons.push({ action, label });
     let delay: number | null = null;
     let repeat: number | null = null;
-    const fire = () => {
-      // 每次按键重读键位绑定：改键立即生效
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: loadSettings().keymap[action] }));
+    let heldKey: string | null = null;
+    const fire = (repeated: boolean) => {
+      if (heldKey === null) return;
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: heldKey, repeat: repeated }));
     };
     const release = () => {
       btn.classList.remove("held");
       if (delay !== null) window.clearTimeout(delay);
       if (repeat !== null) window.clearInterval(repeat);
       delay = repeat = null;
+      // 与真实键盘对齐：按住期间产生 repeat 重复的 keydown，松开补 keyup
+      if (heldKey !== null) window.dispatchEvent(new KeyboardEvent("keyup", { key: heldKey }));
+      heldKey = null;
     };
     btn.addEventListener("pointerdown", (event) => {
       event.preventDefault();
       btn.setPointerCapture(event.pointerId);
       release();
       btn.classList.add("held");
-      fire();
+      heldKey = loadSettings().keymap[action];
+      fire(false);
       delay = window.setTimeout(() => {
-        repeat = window.setInterval(fire, REPEAT_INTERVAL_MS);
+        repeat = window.setInterval(() => fire(true), REPEAT_INTERVAL_MS);
       }, REPEAT_DELAY_MS);
     });
     btn.addEventListener("pointerup", release);

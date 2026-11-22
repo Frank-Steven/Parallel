@@ -77,6 +77,14 @@ const TRANSFER_DURATION = 0.36; // 传送钻入/钻出动画时长（秒）
 const TRANSFER_SINK = 0.32; // 钻入/钻出时向传送门内/外沉降的距离（格）
 const DIVE_THROUGH = 3; // 进无穷小：录制相机推过观测窗的倍率（加速深入直到看不清）
 const GLANCE_FORWARD_CHANCE = 0.35; // 闲置瞥视时正视前方（眼睛回中）的概率
+// 补间到位吸附阈值（亚像素）：指数趋近只渐近收敛，残差低于阈值即落位——
+// 位置精确，且录制缓存的「安静」判定有一个可到达的终点
+const TWEEN_ARRIVE_EPS = 1e-3;
+const EYE_ARRIVE_EPS = 1e-3;
+const DEVICE_ARRIVE_EPS = 0.002;
+// 录制缓存：连续跳过重录达到该帧数后兜底重录一次——任何漏标的视觉变化
+// 最多滞留这么久（保险丝；正常路径不靠它）
+const RECORD_REFRESH_FRAMES = 300;
 const SHINE_PERIOD = 2.6; // 镜像反光扫过一遍的时长（秒）
 const SHINE_RANGE = 0.24;
 const CONVEYOR_SPEED = 1.2; // 传送带条纹滚动速度（格/秒）
@@ -156,6 +164,8 @@ interface MapRecorder {
   texel: number;
   /** 清屏色（染色的地板色；地板不透明，正常不可见） */
   color: THREE.Color;
+  /** 新建/重建的纹理：首帧必录（录制缓存跳过的例外） */
+  fresh: boolean;
 }
 
 /** 录制内黑场的共享几何（各图一面，缩放/定位随图；材质各自独立调透明度） */
@@ -222,9 +232,32 @@ export class WorldRenderer {
   /** 各视框下的信号连线组（源→消费装置的地面虚点，随场景重建） */
   private readonly signalLinkGroups = new Map<string, THREE.Group>();
   /** 信号连线的激活动画（activeT 趋近 active ? 1 : 0；行波在渲染循环推进） */
-  private signalLinks: { rig: SignalLinkRig; source: string; activeT: number; active: boolean }[] = [];
+  private signalLinks: {
+    rig: SignalLinkRig;
+    source: string;
+    activeT: number;
+    active: boolean;
+    mapId: string | undefined;
+  }[] = [];
   /** 录制/投影：每张需要呈现的图一个录制器（离屏纹理 + 精确取景整图的相机） */
   private readonly recorders = new Map<string, MapRecorder>();
+  /** 录制缓存：本帧有视觉活动的图（animate 中 markMapActive 逐源收集）；
+   *  安静图沿用录制纹理跳过重录（GPU 占用的大头在逐图离屏渲染） */
+  private readonly recordActiveMaps = new Set<string>();
+  /** 本帧全图重录（结构性变更/特效/黑场变化等无法归属单图的活动） */
+  private recordAllMaps = true;
+  /** 全图强制重录的剩余帧数（变更入口 invalidateRecordings 置位） */
+  private recordForceFrames = 0;
+  /** 各图连续跳过重录的帧数（满 RECORD_REFRESH_FRAMES 兜底重录一次） */
+  private readonly recordIdle = new Map<string, number>();
+  /** 上一帧录制时的黑场值（平铺中黑场变化 → 遮罩透明度变 → 全图重录） */
+  private lastRecordBlackout = -1;
+  /** 开发诊断（frame-probe）：录制器重建计数（重建 = 旧纹理 dispose 换新） */
+  private recorderEpoch = 0;
+  /** 开发诊断（frame-probe）：本帧实际重录的图数（0 = 全部沿用缓存纹理） */
+  private lastRecordedCount = -1;
+  /** layer → 地图反查（传送动画的目标图定位；applyLayers 重建） */
+  private layerToMap = new Map<number, string>();
   /** 地图 → three.js layer（录制相机按 layer 只录本图内容；池化回收——
    *  单调分配会在 32 层掩码回绕后把新图录进错误纹理，见 layer-pool.ts） */
   private readonly mapLayers = new LayerPool();
@@ -245,17 +278,26 @@ export class WorldRenderer {
     THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>
   >();
   /** 门的开合动画（openT 趋近 open ? 1 : 0） */
-  private readonly doorRigs = new Map<string, { rig: DoorRig; openT: number; open: boolean }>();
+  private readonly doorRigs = new Map<
+    string,
+    { rig: DoorRig; openT: number; open: boolean; mapId: string | undefined }
+  >();
   /** 压力板的激活动画（activeT 趋近 active ? 1 : 0） */
-  private readonly plateRigs = new Map<string, { mats: PlateMats; activeT: number; active: boolean }>();
+  private readonly plateRigs = new Map<
+    string,
+    { mats: PlateMats; activeT: number; active: boolean; mapId: string | undefined }
+  >();
   /** 开关：刀闸滑动走 effects.slide，这里只记锁存态做颜色切换 */
   private readonly switchRigs = new Map<string, { rig: SwitchMats & { group: THREE.Group }; on: boolean }>();
   /** 灯的亮灭动画（litT 趋近 lit ? 1 : 0） */
-  private readonly lampRigs = new Map<string, { rig: LampRig; litT: number; lit: boolean }>();
+  private readonly lampRigs = new Map<
+    string,
+    { rig: LampRig; litT: number; lit: boolean; mapId: string | undefined }
+  >();
   /** 钥匙孔的填实/辉光动画（activeT 趋近 active ? 1 : 0） */
   private readonly keyholeRigs = new Map<
     string,
-    { rig: KeyholeRig; color: THREE.Color; activeT: number; active: boolean }
+    { rig: KeyholeRig; color: THREE.Color; activeT: number; active: boolean; mapId: string | undefined }
   >();
   /** 进行中的传送钻入/钻出动画（见 playTransfer），id → 动画状态。
    *  原体从 meshFrom 移到 meshTo 并缩没，分身从 ghostFrom 移到 ghostTo 并长大；
@@ -305,6 +347,7 @@ export class WorldRenderer {
     t: number;
     duration: number;
     pieces: { obj: THREE.Object3D; mat: THREE.MeshBasicMaterial; base: number; vx: number; vy: number }[];
+    mapId: string | undefined;
   }[] = [];
   private readonly clock = new THREE.Clock();
   private readonly frameListeners = new Set<() => void>();
@@ -330,7 +373,9 @@ export class WorldRenderer {
 
   constructor(container: HTMLElement) {
     this.container = container;
-    this.renderer = new THREE.WebGLRenderer({ antialias: true });
+    // 双 GPU 设备（集显/独显）上请求高性能 GPU：本作的负载（多路离屏录制 +
+    // 高分屏 MSAA）值得独占GPU调度，浏览器仍可按策略忽略
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
     const cap = Math.min(window.devicePixelRatio, PIXEL_RATIO_CAP);
     this.pixelRatioIndex = PIXEL_RATIO_STEPS.findIndex((r) => r <= cap);
     if (this.pixelRatioIndex < 0) this.pixelRatioIndex = PIXEL_RATIO_STEPS.length - 1;
@@ -442,6 +487,7 @@ export class WorldRenderer {
    *  换地形同时结束平铺（退回直渲）——关卡会在自己的 onSwapIn 里重新开张，
    *  因此转场期间地图排列保持到黑场盖满为止（docs/multiview-parabox.md 6.6）。 */
   setTerrains(terrains: TerrainSpec[]): void {
+    this.invalidateRecordings();
     devWarn(
       this.mapViews.size > 0 && this.blackout.value() < 0.98,
       "setTerrains 在黑场未盖满时换地形（旧内容会被看见拆解）",
@@ -470,6 +516,7 @@ export class WorldRenderer {
       if (keep.has(mapId)) continue;
       rec.target.dispose();
       this.recorders.delete(mapId);
+      this.recordIdle.delete(mapId);
     }
     for (const [mapId, mask] of [...this.mapBlackouts]) {
       if (keep.has(mapId)) continue;
@@ -489,6 +536,7 @@ export class WorldRenderer {
 
   /** 运行时补建地形（Oracle map 首次进入平铺成员时）：排到世界条带末尾。 */
   addTerrain(mapId: string, group: THREE.Group, tint?: number): void {
+    this.invalidateRecordings();
     if (this.mapViews.has(mapId)) return;
     this.placeTerrain({ mapId, group, tint });
   }
@@ -526,8 +574,10 @@ export class WorldRenderer {
   private applyLayers(): void {
     if (!this.layersDirty) return;
     this.layersDirty = false;
+    this.layerToMap = new Map<number, string>();
     for (const [mapId, view] of this.mapViews) {
       const layer = this.mapLayers.get(mapId) ?? 0;
+      this.layerToMap.set(layer, mapId);
       view.group.traverse((obj) => obj.layers.set(layer));
     }
   }
@@ -535,6 +585,19 @@ export class WorldRenderer {
   /** 地图的 layer（录制分派用；未知图归 layer 0——直渲恒可见）。 */
   private layerOf(mapId?: string): number {
     return this.mapLayers.get(mapId ?? this.defaultMapId) ?? 0;
+  }
+
+  /** 录制缓存：标记某图本帧有视觉活动（需重录）。归属不明时宁可全图重录，
+   *  也不冒纹理滞留的风险（漏标 = 安静图显示过期内容）。 */
+  private markMapActive(mapId: string | undefined): void {
+    if (mapId === undefined) this.recordAllMaps = true;
+    else this.recordActiveMaps.add(mapId);
+  }
+
+  /** 结构性视觉变更（换地形/换位/朝向/机关重建等）：强制全图重录两帧——
+   *  变更发生在帧外，覆盖本帧与下一帧，确保任何连带变化都落进纹理。 */
+  private invalidateRecordings(): void {
+    this.recordForceFrames = 2;
   }
 
   /** 实体分派到所属地图的 layer（场景根的实体不参与视框刷新，逐个维护）。 */
@@ -550,6 +613,7 @@ export class WorldRenderer {
    *  冷启动（直渲 → 平铺，关卡揭示）槽直接落在最终布局——开张在黑场
    *  掩护下进行，地图亮出时已排在最终位置。 */
   setViewportRequests(requests: ViewportRequest[] | null): void {
+    this.invalidateRecordings();
     if (requests === null) {
       this.endTiling();
       return;
@@ -842,6 +906,35 @@ export class WorldRenderer {
     this.frameListeners.delete(callback);
   }
 
+  /** 开发诊断（frame-probe）：画布元素与当帧渲染状态快照（生产无消费者）。 */
+  debugCanvas(): HTMLCanvasElement {
+    return this.renderer.domElement;
+  }
+
+  debugFrameState(): Record<string, unknown> {
+    const canvas = this.renderer.domElement;
+    const view = this.rig.viewRect(
+      canvas.width / this.renderer.getPixelRatio(),
+      canvas.height / this.renderer.getPixelRatio(),
+    );
+    const round = (n: number) => Math.round(n * 100) / 100;
+    const firstMask = this.mapBlackouts.values().next().value;
+    return {
+      tiling: this.tiling ? 1 : 0,
+      blackout: round(this.blackout.value()),
+      plans: this.lastPlans.length,
+      recs: this.recorders.size,
+      forceAll: this.recordAllMaps ? 1 : 0,
+      px: PIXEL_RATIO_STEPS[this.pixelRatioIndex],
+      view: `${round(view.minX)},${round(view.minY)}~${round(view.maxX)},${round(view.maxY)}`,
+      epoch: this.recorderEpoch,
+      recorded: this.lastRecordedCount,
+      maskOp: firstMask ? round(firstMask.material.opacity) : -1,
+      starDim: round(this.compositeBg.debugDim()),
+      quads: this.quads.size,
+    };
+  }
+
   // ---------- 实体 ----------
 
   /** 角色颜色（目标圆环按绑定角色分段用）。 */
@@ -851,6 +944,7 @@ export class WorldRenderer {
 
   /** 添加常驻角色（存在则不动，避免可见瞬移）；color 缺省按加入顺序从配色表取。 */
   addPlayer(id: string, position: Vec2, color?: number): void {
+    this.invalidateRecordings();
     if (this.entities.has(id)) return;
     const playerColor =
       color ?? this.playerColors.get(id) ?? PLAYER_COLORS[this.playerColors.size % PLAYER_COLORS.length];
@@ -919,6 +1013,7 @@ export class WorldRenderer {
 
   /** 移除不在保留列表中的角色（启动直落就位用，画面尚未呈现）。 */
   removePlayersExcept(keep: ReadonlySet<string>): void {
+    this.invalidateRecordings();
     for (const id of [...this.entities.keys()]) {
       if (this.playerRigs.has(id) && !keep.has(id)) this.removePlayer(id);
     }
@@ -926,6 +1021,7 @@ export class WorldRenderer {
 
   /** 立即移除单个角色（角色走出画面后调用；几何体是共享的模块级常量，只销毁材质）。 */
   removePlayer(id: string): void {
+    this.invalidateRecordings();
     const mesh = this.entities.get(id)?.object;
     if (!mesh || !this.playerRigs.has(id)) return;
     this.scene.remove(mesh);
@@ -946,6 +1042,7 @@ export class WorldRenderer {
 
   /** 应用朝向/镜像：facing 组变换 + 镜像特征（眼睛反色、扫过身体的反光条）。 */
   setOrientation(id: string, orientation: Orientation): void {
+    this.invalidateRecordings();
     this.orientations.set(id, orientation);
     const facing = this.facingGroups.get(id);
     if (facing) setFacing(facing, orientation);
@@ -966,6 +1063,7 @@ export class WorldRenderer {
   /** 确保箱子实体存在（不存在则创建在指定格；已存在则不动，避免可见瞬移）。
    *  color：区分色（与绑定目标圆环同色），缺省中性灰蓝。 */
   ensureBox(id: string, position: Vec2, color?: number): void {
+    this.invalidateRecordings();
     if (this.entities.has(id)) return;
     const mesh = new THREE.Mesh(
       new THREE.PlaneGeometry(0.7, 0.7),
@@ -979,6 +1077,7 @@ export class WorldRenderer {
 
   /** 移除不在保留列表中的箱子/钥匙/parabox（角色常驻不由这里移除；黑场掩护下调用）。 */
   removeBoxesExcept(keep: ReadonlySet<string>): void {
+    this.invalidateRecordings();
     for (const [id, entry] of this.entities) {
       if (this.playerRigs.has(id) || keep.has(id)) continue;
       this.scene.remove(entry.object);
@@ -998,6 +1097,7 @@ export class WorldRenderer {
    * position 为图内坐标，按 mapId 过视框变换落到世界。
    */
   setBoxes(boxes: { id: string; position: Vec2; color?: number; mapId?: string }[]): void {
+    this.invalidateRecordings();
     this.removeBoxesExcept(new Set(boxes.map((box) => box.id)));
     for (const box of boxes) {
       const position = this.worldPos(box.position, box.mapId);
@@ -1012,6 +1112,7 @@ export class WorldRenderer {
   /** 重建传送带视觉：带面按出口方向定向（转角带按入口加转弯环），滚动动画在渲染循环中统一推进。
    *  position 为图内坐标，按 mapId 挂到对应视框下；传送链不跨图（寻址键带所属视框）。 */
   setConveyors(conveyors: { position: Vec2; entrance: Direction; exit: Direction; mapId?: string }[]): void {
+    this.invalidateRecordings();
     for (const group of this.conveyorGroups.values()) disposeGroup(group);
     this.conveyorGroups.clear();
     this.conveyorBelts = [];
@@ -1076,6 +1177,7 @@ export class WorldRenderer {
         stripe.userData.fadeIn = fadeIn;
         stripe.userData.fadeOut = fadeOut;
         stripe.userData.phase = phase;
+        stripe.userData.mapId = conveyor.mapId;
       }
       this.conveyorBelts.push(...made.stripes);
       this.deviceGroup(this.conveyorGroups, conveyor.mapId).add(made.group);
@@ -1088,6 +1190,7 @@ export class WorldRenderer {
   setPortals(spec: {
     ends?: { id: string; position: Vec2; direction: Direction; color: number; mapId?: string }[];
   }): void {
+    this.invalidateRecordings();
     for (const group of this.portalGroups.values()) disposeGroup(group);
     this.portalGroups.clear();
     this.portalMarks = [];
@@ -1124,6 +1227,7 @@ export class WorldRenderer {
     },
     echo?: { position: Vec2; mapId?: string }[],
   ): void {
+    this.invalidateRecordings();
     const entry = this.entities.get(id);
     if (!entry) return;
     const mesh = entry.object;
@@ -1194,6 +1298,7 @@ export class WorldRenderer {
 
   /** 连续传送/场景切换：收掉进行中的动画，原体直接落到出口。 */
   private cancelTransfer(id: string): void {
+    this.invalidateRecordings();
     const anim = this.transferAnims.get(id);
     if (!anim) return;
     anim.ghost.removeFromParent();
@@ -1212,19 +1317,21 @@ export class WorldRenderer {
   /** 重建信号绑定连线：每个信号源到其消费装置的一串地面虚点（常态暗淡，
    *  源激活时点亮成行波流向装置；激活态由 updateDevices 的 sourcesActive 驱动）。 */
   setSignalLinks(links: { from: Vec2; to: Vec2; source: string; mapId?: string }[]): void {
+    this.invalidateRecordings();
     for (const group of this.signalLinkGroups.values()) disposeGroup(group);
     this.signalLinkGroups.clear();
     this.signalLinks = [];
     for (const link of links) {
       const rig = makeSignalLink(link.from, link.to);
       this.deviceGroup(this.signalLinkGroups, link.mapId).add(rig.group);
-      this.signalLinks.push({ rig, source: link.source, activeT: 0, active: false });
+      this.signalLinks.push({ rig, source: link.source, activeT: 0, active: false, mapId: link.mapId });
     }
   }
 
   /** 重建目标点圆环：按绑定角色的颜色分段，未绑定的目标为中性色。
    *  position 为图内坐标，按 mapId 挂到对应视框下。 */
   setFlags(flags: { id: string; position: Vec2; colors: number[]; mapId?: string }[]): void {
+    this.invalidateRecordings();
     for (const group of this.flagsGroups.values()) disposeGroup(group);
     this.flagsGroups.clear();
     for (const flag of flags) {
@@ -1245,6 +1352,7 @@ export class WorldRenderer {
   /** 重建钥匙实体：配对形状的小图形（见 theme.keyShapeGeometry），随状态移动。
    *  与箱子共用实体表（sync 驱动位移、removeBoxesExcept 统一清理）。 */
   setKeys(keys: { id: string; position: Vec2; shape: KeyShape; color: number; mapId?: string }[]): void {
+    this.invalidateRecordings();
     for (const key of keys) {
       if (this.entities.has(key.id)) continue;
       const group = makeKeyMesh(key.shape, key.color);
@@ -1262,6 +1370,7 @@ export class WorldRenderer {
   setParaboxes(
     boxes: { id: string; position: Vec2; target: string; clone?: boolean; mapId?: string }[],
   ): void {
+    this.invalidateRecordings();
     for (const box of boxes) {
       if (this.entities.has(box.id)) continue;
       const rig = makeParabox(box.clone ?? false);
@@ -1283,6 +1392,7 @@ export class WorldRenderer {
     lamps?: { id: string; position: Vec2; mode?: "any" | "all"; mapId?: string }[];
     keyholes?: { id: string; position: Vec2; shape: KeyShape; color: number; mapId?: string }[];
   }): void {
+    this.invalidateRecordings();
     for (const group of this.deviceGroups.values()) disposeGroup(group);
     this.deviceGroups.clear();
     this.doorRigs.clear();
@@ -1294,13 +1404,13 @@ export class WorldRenderer {
       const rig = makeDoor(door.rotation ?? 0, door.mode ?? "any");
       rig.group.position.set(door.position.x, 0, door.position.y);
       this.deviceGroup(this.deviceGroups, door.mapId).add(rig.group);
-      this.doorRigs.set(door.id, { rig, openT: 0, open: false });
+      this.doorRigs.set(door.id, { rig, openT: 0, open: false, mapId: door.mapId });
     }
     for (const plate of spec.plates ?? []) {
       const made = makePlate();
       made.group.position.set(plate.position.x, 0, plate.position.y);
       this.deviceGroup(this.deviceGroups, plate.mapId).add(made.group);
-      this.plateRigs.set(plate.id, { mats: made, activeT: 0, active: false });
+      this.plateRigs.set(plate.id, { mats: made, activeT: 0, active: false, mapId: plate.mapId });
     }
     for (const sw of spec.switches ?? []) {
       const rig = makeSwitch(false);
@@ -1312,7 +1422,7 @@ export class WorldRenderer {
       const rig = makeLamp(lamp.mode ?? "any");
       rig.group.position.set(lamp.position.x, 0, lamp.position.y);
       this.deviceGroup(this.deviceGroups, lamp.mapId).add(rig.group);
-      this.lampRigs.set(lamp.id, { rig, litT: 0, lit: false });
+      this.lampRigs.set(lamp.id, { rig, litT: 0, lit: false, mapId: lamp.mapId });
     }
     for (const keyhole of spec.keyholes ?? []) {
       const rig = makeKeyhole(keyhole.shape, keyhole.color);
@@ -1323,6 +1433,7 @@ export class WorldRenderer {
         color: new THREE.Color(keyhole.color),
         activeT: 0,
         active: false,
+        mapId: keyhole.mapId,
       });
     }
   }
@@ -1340,6 +1451,7 @@ export class WorldRenderer {
     },
     snap = false,
   ): void {
+    this.invalidateRecordings();
     for (const [id, door] of this.doorRigs) {
       door.open = state.doorsOpen?.has(id) ?? door.open;
       if (snap) door.openT = door.open ? 1 : 0;
@@ -1374,6 +1486,7 @@ export class WorldRenderer {
   /** 切割视觉：物体裂成两半向两侧分离淡出，伴随一小团粒子烟雾（见 docs/vision.md）。
    *  原实体立即隐藏（状态恢复时由界面层重新置为可见）；delay 用于连锁切割的错拍播放。 */
   playCut(id: string, delay = 0): void {
+    this.invalidateRecordings();
     const entry = this.entities.get(id);
     if (!entry || !entry.object.visible) return;
     const mesh = entry.object;
@@ -1414,7 +1527,7 @@ export class WorldRenderer {
       const speed = 0.9 + Math.random() * 1.4;
       pieces.push({ obj: puff, mat, base: 0.65, vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed });
     }
-    this.cutAnims.push({ t: -delay, duration: 0.45, pieces });
+    this.cutAnims.push({ t: -delay, duration: 0.45, pieces, mapId: this.entityMap.get(id) });
   }
 
   /** 显式改变角色的注视方向（移动或挤压时），并重置闲置计时。 */
@@ -1430,6 +1543,7 @@ export class WorldRenderer {
    *  实体位置为图内坐标（Cell），按其 mapId 的视框变换落到世界；
    *  实体的 layer 随所属地图分派（录制只录本图内容）。 */
   sync(state: GameState): void {
+    this.invalidateRecordings();
     for (const entity of state.entities.values()) {
       const entry = this.entities.get(entity.id);
       const previous = entry?.target ?? entry?.pos;
@@ -1451,6 +1565,7 @@ export class WorldRenderer {
 
   /** 移动被阻挡时的视觉反馈：向挤压方向挤出（缩短/拉长/位移）再弹回。 */
   nudge(id: string, direction: Direction): void {
+    this.invalidateRecordings();
     const rig = this.playerRigs.get(id);
     if (!rig) return;
     const delta = DIRECTION_DELTAS[direction];
@@ -1460,6 +1575,7 @@ export class WorldRenderer {
 
   /** 直接设置实体的目标位置并看向移动方向（菜单等非规则场景使用）。 */
   moveEntity(id: string, position: Vec2): void {
+    this.invalidateRecordings();
     const entry = this.entities.get(id);
     if (!entry) return;
     const current = entry.target ?? entry.pos;
@@ -1472,6 +1588,7 @@ export class WorldRenderer {
 
   /** 立即把实体放到某格（无补间），用于黑场掩护下的就位。 */
   teleportEntity(id: string, position: Vec2): void {
+    this.invalidateRecordings();
     const entry = this.entities.get(id);
     if (!entry) return;
     entry.pos = { x: position.x, y: position.y };
@@ -1492,6 +1609,7 @@ export class WorldRenderer {
 
   /** 显示/隐藏实体（淡出后彻底移除出画面用）。 */
   setEntityVisible(id: string, visible: boolean): void {
+    this.invalidateRecordings();
     const object = this.entities.get(id)?.object;
     if (object) object.visible = visible;
   }
@@ -1543,8 +1661,20 @@ export class WorldRenderer {
 
     // 镜头：追踪矩形平滑就位（平铺时主镜头仍追随目标——切回直渲无缝衔接）
     this.rig.update(dt, w, h);
-    const view = this.rig.viewRect(w, h);
+    let view = this.rig.viewRect(w, h);
     this.blackout.tick(dt, view);
+    // 黑场盖满的「换岛」回调在 tick 内同步执行，可能把镜头快照到新取景——
+    // 遮罩必须立即改盖新视野，否则换场帧新视野超出旧遮罩的边带会亮一帧
+    const settledView = this.rig.viewRect(w, h);
+    if (
+      settledView.minX !== view.minX ||
+      settledView.minY !== view.minY ||
+      settledView.maxX !== view.maxX ||
+      settledView.maxY !== view.maxY
+    ) {
+      this.blackout.cover(settledView);
+      view = settledView;
+    }
     // 录制内黑场（透明度打孔系数）与全局黑场同值；直渲时撤销（主场景黑场
     // 平面接管，避免双层叠加）
     const maskOpacity = this.tiling ? this.blackout.value() : 0;
@@ -1564,6 +1694,22 @@ export class WorldRenderer {
     this.background.tick(now, view, canvas.height);
     this.compositeBg.tick(now, { minX: 0, minY: 0, maxX: w, maxY: h }, canvas.height);
 
+    // 录制缓存：帧首重置活跃集。强制额度（变更入口）/特效/平铺黑场变化/
+    // 钻箱变焦无法归属单图或跨图，直接全图重录；逐图源在下方各动画循环标记
+    this.recordActiveMaps.clear();
+    this.lastRecordedCount = -1;
+    this.recordAllMaps = this.recordForceFrames > 0;
+    if (this.effects.isActive()) this.recordAllMaps = true;
+    const blackoutNow = this.blackout.value();
+    if (this.tiling && Math.abs(blackoutNow - this.lastRecordBlackout) > 1e-4) {
+      this.recordAllMaps = true;
+    }
+    this.lastRecordBlackout = blackoutNow;
+    for (const anim of this.diveAnims) {
+      this.markMapActive(anim.boxMap);
+      this.markMapActive(anim.overlayMap);
+    }
+
     for (const [id, entry] of this.entities) {
       if (this.transferAnims.has(id)) continue; // 传送动画接管位置与缩放
       const root = entry.object;
@@ -1572,14 +1718,23 @@ export class WorldRenderer {
       let vx = 0;
       let vy = 0;
       if (target) {
-        // 帧率无关的指数趋近补间
-        const t = 1 - Math.exp(-TWEEN_SPEED * dt);
-        const nx = pos.x + (target.x - pos.x) * t;
-        const ny = pos.y + (target.y - pos.y) * t;
-        vx = (nx - pos.x) / Math.max(dt, 1e-4);
-        vy = (ny - pos.y) / Math.max(dt, 1e-4);
-        pos.x = nx;
-        pos.y = ny;
+        // 到位吸附：指数补间只会渐近收敛，残差进入亚像素后落位并清除目标——
+        // 位置精确（录制缓存的安静判定依赖「无事发生」可被达到）
+        if (Math.abs(target.x - pos.x) < TWEEN_ARRIVE_EPS && Math.abs(target.y - pos.y) < TWEEN_ARRIVE_EPS) {
+          pos.x = target.x;
+          pos.y = target.y;
+          entry.target = undefined;
+        } else {
+          // 帧率无关的指数趋近补间
+          const t = 1 - Math.exp(-TWEEN_SPEED * dt);
+          const nx = pos.x + (target.x - pos.x) * t;
+          const ny = pos.y + (target.y - pos.y) * t;
+          vx = (nx - pos.x) / Math.max(dt, 1e-4);
+          vy = (ny - pos.y) / Math.max(dt, 1e-4);
+          pos.x = nx;
+          pos.y = ny;
+          this.markMapActive(this.entityMap.get(id));
+        }
       }
       root.position.x = pos.x;
       root.position.z = pos.y;
@@ -1593,6 +1748,7 @@ export class WorldRenderer {
       let ox = 0;
       let oy = 0;
       if (rig.squeeze) {
+        this.markMapActive(this.entityMap.get(id));
         rig.squeeze.t += dt / SQUEEZE_DURATION;
         if (rig.squeeze.t >= 1) {
           rig.squeeze = null;
@@ -1635,10 +1791,19 @@ export class WorldRenderer {
         rig.nextGlance = now + GLANCE_MIN + Math.random() * GLANCE_SPAN;
       }
 
-      // 眼睛：缓动到注视方向（tilt 系），瞳孔偏移更多
-      const et = 1 - Math.exp(-EYE_EASE * dt);
-      rig.look.x += (rig.lookTarget.x - rig.look.x) * et;
-      rig.look.y += (rig.lookTarget.y - rig.look.y) * et;
+      // 眼睛：缓动到注视方向（tilt 系），瞳孔偏移更多；到位吸附（渐近收敛
+      // 永不精确相等，安静判定需要一个可到达的终点）
+      const lookDx = rig.lookTarget.x - rig.look.x;
+      const lookDy = rig.lookTarget.y - rig.look.y;
+      if (Math.abs(lookDx) < EYE_ARRIVE_EPS && Math.abs(lookDy) < EYE_ARRIVE_EPS) {
+        rig.look.x = rig.lookTarget.x;
+        rig.look.y = rig.lookTarget.y;
+      } else {
+        const et = 1 - Math.exp(-EYE_EASE * dt);
+        rig.look.x += lookDx * et;
+        rig.look.y += lookDy * et;
+        this.markMapActive(this.entityMap.get(id));
+      }
       // 注视方向定义在 tilt 系，而眼睛在 facing 组（带朝向旋转/镜像翻转）内：
       // 直接写局部坐标会让镜像角色的眼睛偏向与行走方向相反，需变换到 facing 局部系
       const theta = rig.facing.rotation.z;
@@ -1659,6 +1824,7 @@ export class WorldRenderer {
         rig.nextBlink = now + 2 + Math.random() * 4;
       }
       if (rig.blinkT >= 0) {
+        this.markMapActive(this.entityMap.get(id));
         rig.blinkT += dt / BLINK_DURATION;
         let scaleY = 1;
         if (rig.blinkT >= 1) {
@@ -1672,6 +1838,8 @@ export class WorldRenderer {
       // 镜像反光：纵向亮条缓慢水平扫过；反光是地图特效而非角色本体——
       // 随黑场一起淡入淡出（角色本体跨场景常亮，见 docs/multiview-parabox.md 6.6）
       if (rig.shine.visible) {
+        // 反光扫动是持续动画：所在图保持录制活跃
+        this.markMapActive(this.entityMap.get(id));
         const phase = ((now + rig.shinePhase) % SHINE_PERIOD) / SHINE_PERIOD;
         rig.shine.position.x = -SHINE_RANGE + phase * SHINE_RANGE * 2;
         (rig.shine.material as THREE.MeshBasicMaterial).opacity = 0.45 * (1 - this.blackout.value());
@@ -1684,6 +1852,8 @@ export class WorldRenderer {
     // 走出出口格缘后隐藏待命，由下游带的人字接管。
     const beltOffset = now * CONVEYOR_SPEED;
     for (const stripe of this.conveyorBelts) {
+      // 条纹持续滚动：所在图保持录制活跃
+      this.markMapActive(stripe.userData.mapId as string | undefined);
       const phase = (stripe.userData.phase as number | undefined) ?? 0;
       const raw = (stripe.userData.baseX as number) + beltOffset + phase + CONVEYOR_WRAP / 2;
       const x = ((raw % CONVEYOR_WRAP) + CONVEYOR_WRAP) % CONVEYOR_WRAP - CONVEYOR_WRAP / 2;
@@ -1712,6 +1882,9 @@ export class WorldRenderer {
 
     // 传送钻入/钻出：原体移向缩没点边移动边缩没，分身从钻出点边移动边长大（见 playTransfer）
     for (const [id, anim] of [...this.transferAnims]) {
+      // 动画跨图：源图与目标图都保持录制活跃
+      this.markMapActive(this.entityMap.get(id));
+      this.markMapActive(this.layerToMap.get(anim.toLayer));
       anim.t += dt / TRANSFER_DURATION;
       const k = Math.min(anim.t, 1);
       const ease = k * k * (3 - 2 * k);
@@ -1759,10 +1932,16 @@ export class WorldRenderer {
       }
     }
 
-    // 机关状态动画：开合/激活参数指数趋近目标，材质随参数插值
+    // 机关状态动画：开合/激活参数指数趋近目标（到位吸附，见实体补间），
+    // 材质随参数插值；过渡中的图保持录制活跃
     const deviceEase = 1 - Math.exp(-10 * dt);
+    const deviceSettle = (current: number, goal: number, mapId: string | undefined): number => {
+      if (Math.abs(goal - current) < DEVICE_ARRIVE_EPS) return goal;
+      this.markMapActive(mapId);
+      return current + (goal - current) * deviceEase;
+    };
     for (const door of this.doorRigs.values()) {
-      door.openT += ((door.open ? 1 : 0) - door.openT) * deviceEase;
+      door.openT = deviceSettle(door.openT, door.open ? 1 : 0, door.mapId);
       const [left, right] = door.rig.halves;
       left.position.x = -0.25 - door.openT * 0.38;
       right.position.x = 0.25 + door.openT * 0.38;
@@ -1772,22 +1951,24 @@ export class WorldRenderer {
       door.rig.seamMat.opacity = 1 - door.openT;
     }
     for (const plate of this.plateRigs.values()) {
-      plate.activeT += ((plate.active ? 1 : 0) - plate.activeT) * deviceEase;
+      plate.activeT = deviceSettle(plate.activeT, plate.active ? 1 : 0, plate.mapId);
       plate.mats.padMat.color.copy(PLATE_PAD).lerp(PLATE_PAD_PRESS, plate.activeT);
     }
     for (const lamp of this.lampRigs.values()) {
-      lamp.litT += ((lamp.lit ? 1 : 0) - lamp.litT) * deviceEase;
+      lamp.litT = deviceSettle(lamp.litT, lamp.lit ? 1 : 0, lamp.mapId);
       lamp.rig.coreMat.color.copy(KNOB_OFF).lerp(ACCENT, lamp.litT);
       lamp.rig.glowMat.opacity = lamp.litT * 0.4;
     }
     for (const keyhole of this.keyholeRigs.values()) {
-      keyhole.activeT += ((keyhole.active ? 1 : 0) - keyhole.activeT) * deviceEase;
+      keyhole.activeT = deviceSettle(keyhole.activeT, keyhole.active ? 1 : 0, keyhole.mapId);
       keyhole.rig.fillMat.color.copy(KEYHOLE_HOLE).lerp(keyhole.color, keyhole.activeT);
       keyhole.rig.glowMat.opacity = keyhole.activeT * 0.35;
     }
-    // 信号连线：常态暗淡；源激活时点亮，行波沿连线流向消费装置
+    // 信号连线：常态暗淡；源激活时点亮，行波沿连线流向消费装置——行波在
+    // activeT > 0 期间持续滚动，所在图保持录制活跃
     for (const link of this.signalLinks) {
-      link.activeT += ((link.active ? 1 : 0) - link.activeT) * deviceEase;
+      link.activeT = deviceSettle(link.activeT, link.active ? 1 : 0, link.mapId);
+      if (link.activeT > DEVICE_ARRIVE_EPS) this.markMapActive(link.mapId);
       for (const dot of link.rig.dots) {
         const frac = dot.userData.frac as number;
         const wave = Math.max(0, Math.sin((frac - now * 0.6) * Math.PI * 2)) ** 2;
@@ -1801,6 +1982,7 @@ export class WorldRenderer {
       const anim = this.cutAnims[i];
       anim.t += dt;
       if (anim.t < 0) continue;
+      this.markMapActive(anim.mapId);
       const p = Math.min(anim.t / anim.duration, 1);
       const fade = 1 - p * p; // 加速淡出
       for (const piece of anim.pieces) {
@@ -1852,6 +2034,8 @@ export class WorldRenderer {
         console.error("[WorldRenderer] 帧回调异常（已隔离，渲染循环继续）", error);
       }
     }
+    // 录制缓存：帧尾扣减强制重录额度（帧首已按它置位 recordAllMaps）
+    if (this.recordForceFrames > 0) this.recordForceFrames--;
   }
 
   // ---------- 录制 / 投影（多视角平铺） ----------
@@ -1908,14 +2092,32 @@ export class WorldRenderer {
 
     this.renderer.setScissorTest(false);
     const previousBg = this.scene.background;
+    let bgSet = false;
+    let recorded = 0;
     for (const mapId of order) {
       const rec = this.ensureRecorder(mapId, texelOf(mapId));
       if (!rec) continue;
+      // 录制缓存：安静图沿用纹理跳过重录（本帧无活动、非新建/重建纹理）。
+      // 跳过的前提是「最后录制的纹理 = 最后活动帧的结束状态」——活跃源在
+      // animate 各动画循环逐帧标记，漏标由定期兜底重录兜底
+      const active = this.recordAllMaps || this.recordActiveMaps.has(mapId);
+      if (!active && !rec.fresh) {
+        const idle = (this.recordIdle.get(mapId) ?? 0) + 1;
+        if (idle < RECORD_REFRESH_FRAMES) {
+          this.recordIdle.set(mapId, idle);
+          continue;
+        }
+      }
+      this.recordIdle.set(mapId, 0);
+      rec.fresh = false;
       this.scene.background = rec.color;
+      bgSet = true;
       this.renderer.setRenderTarget(rec.target);
       this.renderer.render(this.scene, rec.camera);
+      recorded++;
     }
-    this.scene.background = previousBg;
+    this.lastRecordedCount = recorded;
+    if (bgSet) this.scene.background = previousBg;
     this.renderer.setRenderTarget(null);
   }
 
@@ -1942,8 +2144,18 @@ export class WorldRenderer {
       );
       const camera = new THREE.OrthographicCamera();
       camera.layers.set(layer);
-      rec = { target, camera, layer, cells, texel: wanted, color };
+      rec = { target, camera, layer, cells, texel: wanted, color, fresh: true };
       this.recorders.set(mapId, rec);
+      this.recorderEpoch++;
+      // 纹理重建后立即重绑引用本图的观测窗：animate 的观测窗同步在 recordMaps
+      // 之前运行，旧纹理已 dispose——不立刻换绑，本帧父图录制会采到失效纹理
+      // （观测窗花一帧，只在转场重排/尺寸变化触发重建时出现）
+      for (const parabox of this.paraboxRigs.values()) {
+        if (parabox.target !== mapId) continue;
+        parabox.rig.windowMat.map = target.texture;
+        parabox.rig.windowMat.needsUpdate = true;
+        parabox.rig.windowMesh.visible = true;
+      }
     }
     const half = (cells.h / 2) * view.scale;
     const aspect = cells.w / cells.h;
@@ -2012,6 +2224,7 @@ export class WorldRenderer {
     exit?: Vec2;
     duration: number;
   }): void {
+    this.invalidateRecordings();
     devWarn(this.diveAnims.length > 0, "并发登记多个钻箱变焦（契约：同一时刻至多一个）");
     this.diveAnims.push({ ...spec, t: 0 });
   }

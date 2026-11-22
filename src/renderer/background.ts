@@ -189,6 +189,11 @@ export class Background {
     return this.kind;
   }
 
+  /** 开发诊断（frame-probe）：当前星空亮度系数（uDim uniform）。 */
+  debugDim(): number {
+    return this.material.uniforms.uDim.value as number;
+  }
+
   /** 黑场淡化（平铺合成层用）：星星整体调暗以匹配全局黑场——必须走
    *  着色器 uniform（ShaderMaterial 的 material.opacity 不会被着色器
    *  消费，是空操作）；纯色/纯黑背景本身已是黑场目标色，无需变化。 */

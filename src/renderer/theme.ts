@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { DIRECTION_DELTAS, Direction, opposite } from "../core/direction";
 import type { Vec2 } from "../core/direction";
 
@@ -674,17 +675,24 @@ export function makeTerrain(tiles: string[], solid: string = "#W", tint?: number
   floor.rotation.x = -Math.PI / 2;
   floor.position.set(cols / 2 - 0.5, LAYER.floor, rows / 2 - 0.5);
   group.add(floor);
-  const wallGeo = new THREE.PlaneGeometry(1, 1);
   const wallMat = new THREE.MeshBasicMaterial({ color: tintedWall(tint) });
+  // 墙体合并为单个网格：墙从不移动/变化，每格一个 Mesh 会让每路渲染
+  // （直渲 + 各图录制）多出一倍 draw call；合并后整张图的地形只有 2 次
+  const wallGeos: THREE.BufferGeometry[] = [];
   tiles.forEach((row, y) => {
     for (let x = 0; x < row.length; x++) {
       if (!solid.includes(row[x])) continue;
-      const wall = new THREE.Mesh(wallGeo, wallMat);
-      wall.rotation.x = -Math.PI / 2;
-      wall.position.set(x, LAYER.wall, y);
-      group.add(wall);
+      const geo = new THREE.PlaneGeometry(1, 1);
+      geo.rotateX(-Math.PI / 2);
+      geo.translate(x, LAYER.wall, y);
+      wallGeos.push(geo);
     }
   });
+  if (wallGeos.length > 0) {
+    const merged = mergeGeometries(wallGeos);
+    for (const geo of wallGeos) geo.dispose();
+    if (merged) group.add(new THREE.Mesh(merged, wallMat));
+  }
   return group;
 }
 

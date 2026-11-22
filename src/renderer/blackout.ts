@@ -48,12 +48,18 @@ export class Blackout {
     this.onSettled = onSettled ?? null;
   }
 
-  /** 每帧：遮罩跟随视野并集，并按趋近曲线（约 0.5 秒）淡到位。 */
-  tick(dt: number, cover: Rect): void {
-    const center = rectCenter(cover);
+  /** 只重铺遮罩范围、不动淡度与回调：盖满回调（换岛）把镜头快照到新取景后，
+   *  当帧就要改盖新视野，否则新视野超出旧遮罩的边带会亮一帧。 */
+  cover(rect: Rect): void {
+    const center = rectCenter(rect);
     this.mesh.position.x = center.x;
     this.mesh.position.z = center.y;
-    this.mesh.scale.set(rectWidth(cover) + 2, rectHeight(cover) + 2, 1);
+    this.mesh.scale.set(rectWidth(rect) + 2, rectHeight(rect) + 2, 1);
+  }
+
+  /** 每帧：遮罩跟随视野并集，并按趋近曲线（约 0.5 秒）淡到位。 */
+  tick(dt: number, cover: Rect): void {
+    this.cover(cover);
 
     const ease = 1 - Math.exp(-6 * dt);
     this.opacity += (this.target - this.opacity) * ease;

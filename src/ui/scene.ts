@@ -104,6 +104,12 @@ export class SceneManager {
    *  拖拽窗口导致镜头长期不就位时，旧轮询会在下一场景里迟发 onReveal */
   private transitionSeq = 0;
   private readonly timeouts = new Set<number>();
+  /** 当前按住的键（见过 keydown 未见 keyup） */
+  private readonly heldKeys = new Set<string>();
+  /** 转场开始时仍按住的键：其自动重复在抵达新场景后不得触发动作——否则
+   *  长按 Escape（或 keyup 丢失后的重复风暴）会穿过多级场景一路触发
+   *  「返回」/「确认」，表现为无指令的页面连跳；松开重按（repeat=false）即恢复 */
+  private readonly staleKeys = new Set<string>();
 
   constructor(
     container: HTMLElement,
@@ -122,7 +128,23 @@ export class SceneManager {
       // 游戏接管一切 DOM 键盘操作（滚动/焦点跳转等默认行为一律拦截；
       // 浏览器级快捷键如刷新/开发者工具不受影响）
       event.preventDefault();
+      if (!event.repeat) {
+        // 重新按下：解除陈旧标记（陈旧键的重复被拦截，松开后第一次按下到达这里）
+        this.staleKeys.delete(event.key);
+        this.heldKeys.add(event.key);
+      } else if (this.staleKeys.has(event.key)) {
+        return;
+      }
       if (!this.transitioning) this.current?.onKey?.(event);
+    });
+    window.addEventListener("keyup", (event) => {
+      this.heldKeys.delete(event.key);
+      this.staleKeys.delete(event.key);
+    });
+    // 焦点丢失时 keyup 可能永远不到达：清空按住记录，避免把键永久误判为按住
+    window.addEventListener("blur", () => {
+      this.heldKeys.clear();
+      this.staleKeys.clear();
     });
     // DOM 逐帧跟随镜头投影；场景内文字随格子大小缩放。
     // 所有可见层都投影：转场中新层在镜头变焦就位前已显示，投影不能落下。
@@ -202,9 +224,16 @@ export class SceneManager {
   go(scene: Scene): void {
     if (this.transitioning || this.current === scene) return;
     if (!this.scenes.has(scene.name)) this.register(scene);
+    // 开发诊断钩子（dev/frame-probe.ts ?probe 注入）：记录导航来源调用栈
+    (window as unknown as { __navHook?: (from: string | null, to: string) => void }).__navHook?.(
+      this.current?.name ?? null,
+      scene.name,
+    );
     const from = this.current;
     this.transitioning = true;
     const seq = ++this.transitionSeq;
+    // 转场开始：当前按住的键全部标记陈旧——其自动重复不得在新场景触发动作
+    for (const key of this.heldKeys) this.staleKeys.add(key);
     // 转场期间冻结平铺布局：resize/framing 变化暂不重排，转场全程按冻结时
     // 的有效屏幕区衔接（solveTiling/collapseFrame/槽位求解同源）；转场结束
     // 解冻后一次性重排，槽位平滑滑动到新布局（阶段四）
