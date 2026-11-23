@@ -952,8 +952,9 @@ export function stateHash(state: GameState): string {
 /**
  * 每轮循环开始时推导关联状态：关门切开实体可能让别的信号源失效、
  * 进而关掉别的门，所以重复到不再变化。返回切开产生的帧。
+ * @internal 仅供 core 内部循环推进与测试使用
  */
-function settleClosedDoors(
+export function settleClosedDoors(
   state: GameState,
   momentums: Momentums,
 ): { state: GameState; frames: GameState[] } {

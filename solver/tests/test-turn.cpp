@@ -1,3 +1,4 @@
+#include "engine/signals.h"
 #include "engine/turn.h"
 #include "harness.h"
 #include "test-util.h"
@@ -274,4 +275,33 @@ TEST(turn_门切parabox连切目标图) {
     EXPECT_FALSE(world.visible(rules, slotOf(rules, "p")));
     EXPECT_FALSE(world.visible(rules, slotOf(rules, "B")));
     EXPECT_TRUE(world.visible(rules, slotOf(rules, "A")));
+}
+
+TEST(turn_关门无实体时不改状态) {
+    const RuleSet rules = parseRules(R"({
+        "maps": [{"id": "m", "tiles": ["WWWWWWW", "W.....W", "W.....W", "W.....W", "WWWWWWW"]}],
+        "objects": [
+            {"type": "player", "id": "A", "position": {"x": 1, "y": 2}},
+            {"type": "plate", "id": "p", "position": {"x": 1, "y": 1}},
+            {"type": "door", "id": "d", "position": {"x": 3, "y": 2}, "signals": ["p"]}
+        ],
+        "conditions": []
+    })");
+    World world = World::initial(rules);
+    const std::string before = debugStateHash(rules, world);
+    uint64_t open = 0;
+    EXPECT_FALSE(cutClosedDoors(rules, world, &open));
+    EXPECT_TRUE(((open >> slotOf(rules, "d")) & 1) == 0);
+    EXPECT_EQ(debugStateHash(rules, world), before);
+}
+
+TEST(turn_关门切开幂等) {
+    const RuleSet rules = RuleSet::fromLevel(
+        loadLevelFile(repoPath("solver/tests/levels/door-cut-parabox.json")));
+    World world = World::initial(rules);
+    uint64_t open = 0;
+    EXPECT_TRUE(cutClosedDoors(rules, world, &open));
+    const std::string settled = debugStateHash(rules, world);
+    EXPECT_FALSE(cutClosedDoors(rules, world, &open));
+    EXPECT_EQ(debugStateHash(rules, world), settled);
 }
