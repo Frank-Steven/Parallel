@@ -149,6 +149,14 @@ namespace parallel {
                     .count();
             return result;
         }
+        // 真循环是终态：未在进入循环的那一回合判胜，就不能再走
+        if (options.looped) {
+            result.seconds =
+                std::chrono::duration<double>(std::chrono::steady_clock::now() -
+                                              started)
+                    .count();
+            return result;
+        }
 
         nodes_.clear();
         std::fill(table_.begin(), table_.end(), 0);
@@ -190,6 +198,8 @@ namespace parallel {
                     if (turn.frames == 0)
                         continue;
                     const bool looped = hasRealCycle(turn);
+                    if (looped && !turn.loopSolved)
+                        continue;
                     const bool childSolved =
                         looped ? turn.loopSolved
                                : isSolved(rules_, next, false);
@@ -301,6 +311,8 @@ namespace parallel {
                     if (turn.frames == 0)
                         continue;
                     const bool looped = hasRealCycle(turn);
+                    if (looped && !turn.loopSolved)
+                        continue;
                     const bool childSolved =
                         looped ? turn.loopSolved
                                : isSolved(rules_, next, false);
@@ -415,6 +427,8 @@ namespace parallel {
                     if (turn.frames == 0)
                         continue;
                     const bool looped = hasRealCycle(turn);
+                    if (looped && !turn.loopSolved)
+                        continue;
                     const Key key = keyOf(next, looped);
                     const bool childSolved =
                         looped ? turn.loopSolved
@@ -485,6 +499,14 @@ namespace parallel {
                 result.length = 0;
                 result.solutions.push_back("");
             }
+            result.seconds =
+                std::chrono::duration<double>(std::chrono::steady_clock::now() -
+                                              started)
+                    .count();
+            return result;
+        }
+        // 真循环是终态：未在进入循环的那一回合判胜，就不能再走
+        if (options.looped) {
             result.seconds =
                 std::chrono::duration<double>(std::chrono::steady_clock::now() -
                                               started)
@@ -565,6 +587,8 @@ namespace parallel {
                     continue;
                 const bool looped = hasRealCycle(turn);
                 if (!looped && packKey(rules_, next) == parentRaw)
+                    continue;
+                if (looped && !turn.loopSolved)
                     continue;
                 const bool childSolved =
                     looped ? turn.loopSolved

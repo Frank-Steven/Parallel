@@ -230,3 +230,27 @@ TEST(session_循环内所有帧满足条件判胜可撤销) {
     EXPECT_FALSE(session.solved());
     EXPECT_FALSE(session.loopChecked());
 }
+
+TEST(session_真循环后拒绝移动) {
+    const RuleSet rules =
+        loadRepoRules("solver/tests/fixtures/loop-terminal.json");
+    GameSession session(rules);
+    for (char c : std::string("NNWWWWNNN"))
+        session.apply(directionFromCanonical(c));
+
+    const TurnResult loop = session.apply(Direction::East);
+    EXPECT_TRUE(hasRealCycle(loop));
+    EXPECT_FALSE(loop.loopSolved);
+    EXPECT_TRUE(session.loopChecked());
+    EXPECT_FALSE(session.solved());
+
+    const World before = session.world();
+    const TurnResult blocked = session.apply(Direction::North);
+    EXPECT_EQ(blocked.frames, 0);
+    EXPECT_EQ(debugStateHash(rules, session.world()),
+              debugStateHash(rules, before));
+
+    EXPECT_TRUE(session.undo());
+    EXPECT_FALSE(session.loopChecked());
+    EXPECT_EQ(session.steps(), 9);
+}

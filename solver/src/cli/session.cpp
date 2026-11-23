@@ -16,6 +16,9 @@ namespace parallel {
     }
 
     TurnResult GameSession::apply(Direction input, FrameObserver *observer) {
+        // 真循环是终态：进入循环后不再接受任何移动
+        if (loopChecked_)
+            return TurnResult{};
         const World before = world_;
         const bool beforeLooped = looped_;
         const bool beforeLoopChecked = loopChecked_;

@@ -1,0 +1,148 @@
+{
+  "maps": [
+    {
+      "id": "m",
+      "tiles": [
+        "WWWWWWWWWWWWW",
+        "W....W......W",
+        "W.W..W......W",
+        "W..W.W......W",
+        "WW.W.W..W...W",
+        "W..W.W......W",
+        "W....W......W",
+        "WW...W......W",
+        "WWWWWWWWWWWWW"
+      ]
+    }
+  ],
+  "objects": [
+    {
+      "type": "player",
+      "id": "A",
+      "position": {
+        "x": 2,
+        "y": 7
+      }
+    },
+    {
+      "type": "player",
+      "id": "B",
+      "position": {
+        "x": 11,
+        "y": 7
+      }
+    },
+    {
+      "type": "box",
+      "id": "C",
+      "position": {
+        "x": 2,
+        "y": 4
+      }
+    },
+    {
+      "type": "box",
+      "id": "O",
+      "position": {
+        "x": 8,
+        "y": 2
+      }
+    },
+    {
+      "type": "flag",
+      "id": "a",
+      "position": {
+        "x": 2,
+        "y": 4
+      }
+    },
+    {
+      "type": "flag",
+      "id": "b",
+      "position": {
+        "x": 7,
+        "y": 1
+      }
+    },
+    {
+      "type": "plate",
+      "id": "p",
+      "position": {
+        "x": 2,
+        "y": 3
+      }
+    },
+    {
+      "type": "lamp",
+      "id": "l1",
+      "position": {
+        "x": 1,
+        "y": 1
+      },
+      "signals": [
+        "p"
+      ]
+    },
+    {
+      "type": "conveyor",
+      "id": "c1",
+      "position": {
+        "x": 9,
+        "y": 2
+      },
+      "entrance": "west",
+      "exit": "east"
+    },
+    {
+      "type": "conveyor",
+      "id": "c2",
+      "position": {
+        "x": 10,
+        "y": 2
+      },
+      "entrance": "north",
+      "exit": "south"
+    },
+    {
+      "type": "conveyor",
+      "id": "c3",
+      "position": {
+        "x": 10,
+        "y": 3
+      },
+      "entrance": "east",
+      "exit": "west"
+    },
+    {
+      "type": "conveyor",
+      "id": "c4",
+      "position": {
+        "x": 9,
+        "y": 3
+      },
+      "entrance": "south",
+      "exit": "north"
+    }
+  ],
+  "conditions": [
+    {
+      "type": "match",
+      "player": "A",
+      "flag": "a"
+    },
+    {
+      "type": "match",
+      "player": "B",
+      "flag": "b"
+    },
+    {
+      "type": "lamps",
+      "on": [
+        "l1"
+      ]
+    },
+    {
+      "type": "loop"
+    }
+  ]
+}

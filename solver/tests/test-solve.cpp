@@ -469,3 +469,17 @@ TEST(solve_循环内所有帧满足条件可解) {
     EXPECT_EQ(all.length, 1);
     EXPECT_FALSE(all.solutions.empty());
 }
+
+TEST(solve_真循环回合后不再搜索) {
+    const RuleSet rules =
+        loadRepoRules("solver/tests/fixtures/loop-terminal.json");
+    for (int mode = 0; mode < 3; ++mode) {
+        Solver solver(rules);
+        SearchOptions options;
+        options.maxDepth = 30;
+        options.astar = mode != 0;
+        options.safeHeuristic = mode == 2;
+        const SearchResult result = solver.solve(options);
+        EXPECT_FALSE(result.solved);
+    }
+}

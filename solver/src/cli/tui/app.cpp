@@ -553,6 +553,15 @@ namespace parallel::tui {
                     tr(options.ascii, " 可撤销）", " to undo)");
                 return;
             }
+            if (session.loopChecked()) {
+                message =
+                    std::string(tr(options.ascii,
+                                   "已进入无限循环，不能继续移动（",
+                                   "in an infinite loop; movement disabled (")) +
+                    actions.undoLabel +
+                    tr(options.ascii, " 可撤销）", " to undo)");
+                return;
+            }
             view.hintLine.clear();
             focusPinned = false;
             std::vector<World> frames;
