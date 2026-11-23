@@ -561,7 +561,7 @@ namespace parallel::tui {
             const TurnResult turn =
                 animate ? session.apply(direction, &observer)
                         : session.apply(direction);
-            if (animate && turn.loopFrom >= 0 && !frames.empty()) {
+            if (animate && hasRealCycle(turn) && !frames.empty()) {
                 loopFrames.assign(
                     frames.begin() +
                         std::min<size_t>(static_cast<size_t>(turn.loopFrom),

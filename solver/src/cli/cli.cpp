@@ -111,8 +111,10 @@ namespace parallel {
                        "a file\n"
                     << "  --json              JSON output (with notation and "
                        "keys)\n"
-                    << "  --dump              print the initial board\n"
-                    << "  --dump-final        print the final board\n"
+                    << "  --dump              print the initial board "
+                       "(with --verify, print every state along the moves)\n"
+                    << "  --dump-final        print the final board "
+                       "(with --verify, the verified final state)\n"
                     << "  --hash              attach the debug hash to boards\n"
                     << "  --wide              5x3 wide cells; show facing and "
                        "portal faces\n"
@@ -123,7 +125,12 @@ namespace parallel {
                     << "\n"
                     << "Replay and verify:\n"
                     << "  --verify <moves>    replay and verify the given "
-                       "solution (single level)\n"
+                       "solution (single level;\n"
+                    << "                      loops print their frames)\n"
+                    << "                      with --dump: print every state "
+                       "along the moves\n"
+                    << "                      with --dump-final: print the "
+                       "final state\n"
                     << "  --replay            replay the solution step by step "
                        "(single level)\n"
                     << "  --step              wait for Enter at every replay "
@@ -165,8 +172,8 @@ namespace parallel {
                 << "                      解路径键位（默认 nsew，--play 默认 wasd；emacs 别名 npfb）\n"
                 << "  --out <file>        把单关解写入文件\n"
                 << "  --json              JSON 输出（含 notation 与 keys）\n"
-                << "  --dump              打印初始棋盘\n"
-                << "  --dump-final        打印最终棋盘\n"
+                << "  --dump              打印初始棋盘（配合 --verify 时打印全部移动状态）\n"
+                << "  --dump-final        打印最终棋盘（配合 --verify 时为校验终态）\n"
                 << "  --hash              棋盘附带调试哈希\n"
                 << "  --wide              5×3 宽格，显示方向与传送门面\n"
                 << "  --ascii             英文 + 纯 ASCII 输出（含帮助、错误、棋盘与游玩）\n"
@@ -174,7 +181,10 @@ namespace parallel {
                 << "                      ANSI 颜色（默认 auto）\n"
                 << "\n"
                 << "回放与校验：\n"
-                << "  --verify <moves>    按 --notation 回放并校验给定解（单关）\n"
+                << "  --verify <moves>    按 --notation 回放并校验给定解（单关；\n"
+                << "                      遇到循环会打印循环帧）\n"
+                << "                      配合 --dump 打印全部移动状态\n"
+                << "                      配合 --dump-final 打印最终状态\n"
                 << "  --replay            逐步回放求解结果（单关）\n"
                 << "  --step              回放时每一步等待回车\n"
                 << "\n"
@@ -598,6 +608,27 @@ namespace parallel {
             std::cout << "\n";
         }
 
+        void printLoopFrames(const RuleSet &rules,
+                             const std::vector<World> &frames,
+                             const std::string &stepHeader,
+                             const Options &options, int cycleLength) {
+            for (size_t i = 0; i < frames.size(); ++i) {
+                const bool last = i + 1 == frames.size();
+                RenderOptions render = renderOptions(
+                    options, useColor(options.color), last, -1);
+                render.conveyorDetails = false;
+                std::cout << stepHeader
+                          << tr(options.ascii, " 帧 ", " frame ") << i + 1
+                          << "/" << frames.size() << "\n"
+                          << renderWorld(rules, frames[i], render) << "\n";
+            }
+            std::cout << stepHeader
+                      << tr(options.ascii, "（进入无限循环：环长 ",
+                            " (entered an infinite loop: cycle ")
+                      << cycleLength << tr(options.ascii, "）", ")")
+                      << "\n";
+        }
+
         void printVictory(const GameSession &session, bool ascii) {
             std::cout << tr(ascii, "通关！步数 ", "solved in ")
                       << session.steps() << tr(ascii, "，撤销 ", " steps, ")
@@ -672,7 +703,11 @@ namespace parallel {
                 stepping = false;
 
             for (size_t i = 0; i < moves.size(); ++i) {
-                const TurnResult turn = session.apply(moves[i]);
+                std::vector<World> frames;
+                FrameObserver observer = [&frames](const World &frame) {
+                    frames.push_back(frame);
+                };
+                const TurnResult turn = session.apply(moves[i], &observer);
                 const std::string header =
                     std::string(tr(options.ascii, "第 ", "step ")) +
                     std::to_string(i + 1) + "/" +
@@ -686,7 +721,12 @@ namespace parallel {
                         << "\n";
                     continue;
                 }
-                printState(rules, session.world(), options, header);
+                if (hasRealCycle(turn)) {
+                    printLoopFrames(rules, frames, header, options,
+                                    turn.frames - turn.loopFrom);
+                } else {
+                    printState(rules, session.world(), options, header);
+                }
                 if (stepping && !waitEnter())
                     stepping = false;
             }
@@ -853,28 +893,43 @@ namespace parallel {
                     error);
             }
 
+            const bool replayStates =
+                options.replay || (options.dump && !options.json);
+
             std::string initialState;
             if (options.dump) {
                 initialState = renderToString(
                     rules, World::initial(rules), options, true);
-                if (!options.json && !options.replay)
-                    printState(rules, World::initial(rules), options,
-                               tr(options.ascii, "初始状态", "initial state"));
             }
-            if (options.replay)
+            if (replayStates)
                 replayMoves(rules, moves, options);
 
             GameSession session(rules);
             int noOps = 0;
-            for (Direction direction : moves) {
-                const TurnResult turn = session.apply(direction);
-                if (turn.frames == 0)
+            for (size_t i = 0; i < moves.size(); ++i) {
+                std::vector<World> frames;
+                FrameObserver observer = [&frames](const World &frame) {
+                    frames.push_back(frame);
+                };
+                const TurnResult turn =
+                    session.apply(moves[i], &observer);
+                if (turn.frames == 0) {
                     ++noOps;
+                } else if (!options.json && !replayStates &&
+                           hasRealCycle(turn)) {
+                    const std::string header =
+                        std::string(tr(options.ascii, "第 ", "step ")) +
+                        std::to_string(session.steps()) +
+                        tr(options.ascii, " 步: ", ": ") +
+                        encodeMove(moves[i], options.notation, options.ascii);
+                    printLoopFrames(rules, frames, header, options,
+                                    turn.frames - turn.loopFrom);
+                }
             }
             const bool solved = session.solved();
 
             std::string finalState;
-            if (options.dumpFinal) {
+            if (options.dumpFinal || (options.dump && options.json)) {
                 finalState =
                     renderToString(rules, session.world(), options, true);
             }
@@ -913,7 +968,7 @@ namespace parallel {
                               << tr(options.ascii, " 步无移动）", " no-op steps)");
                 std::cout << "\n";
             }
-            if (!options.json && !options.replay && options.dumpFinal) {
+            if (!options.json && !replayStates && options.dumpFinal) {
                 printState(rules, session.world(), options,
                            tr(options.ascii, "最终状态", "final state"));
             }
@@ -1624,6 +1679,10 @@ namespace parallel {
     } // namespace
 
     int runCli(int argc, char **argv) {
+        if (argc <= 1) {
+            printUsage(true);
+            return 0;
+        }
         const bool ascii = hasFlag(argc, argv, "--ascii");
         try {
             prepareTerminal();
