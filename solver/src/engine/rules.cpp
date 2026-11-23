@@ -514,7 +514,34 @@ namespace parallel {
             rules.conditions.push_back(std::move(condition));
         }
 
-        // 7. key 位宽布局
+        // 7. 状态快照的初始动态状态
+        rules.initialAlive =
+            rules.entityCount >= 64
+                ? ~uint64_t{0}
+                : ((uint64_t{1} << rules.entityCount) - 1);
+        for (const LevelObject &object : level.objects) {
+            if (object.type == ObjectType::Portal)
+                continue;
+            const auto slotIt = rules.slotById.find(object.id);
+            if (slotIt == rules.slotById.end())
+                fail("对象未建立实体槽位：" + object.id);
+            const uint64_t bit =
+                uint64_t{1} << static_cast<uint64_t>(slotIt->second);
+            if (object.cut)
+                rules.initialAlive &= ~bit;
+            if (object.type == ObjectType::Switch && object.active)
+                rules.initialLatch |= bit;
+        }
+        for (const std::string &mapId : level.cutMaps) {
+            const auto it = rules.mapIndexById.find(mapId);
+            if (it == rules.mapIndexById.end())
+                fail("cutMaps 引用了不存在的地图：" + mapId);
+            rules.initialCut |=
+                uint32_t{1} << static_cast<uint32_t>(it->second);
+        }
+        rules.initialLooped = level.looped;
+
+        // 8. key 位宽布局
         KeyLayout &layout = rules.layout;
         layout.cellBits = 1;
         while ((1 << layout.cellBits) < rules.totalCells)

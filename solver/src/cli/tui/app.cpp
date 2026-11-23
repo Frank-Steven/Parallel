@@ -437,7 +437,8 @@ namespace parallel::tui {
         const auto requestHint = [&]() {
             if (hintEnabled)
                 hint.request(session.world(),
-                             debugStateHash(rules, session.world()));
+                             debugStateHash(rules, session.world()),
+                             session.looped());
         };
 
         const auto undoOne = [&]() -> bool {
@@ -662,6 +663,7 @@ namespace parallel::tui {
             search.maxDepth = options.maxDepth;
             search.maxStates =
                 std::min<std::size_t>(options.maxStates, kHintStateBudget);
+            search.looped = session.looped();
             return solver.solveFrom(session.world(), search);
         };
 

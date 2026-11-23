@@ -3,7 +3,8 @@
 namespace parallel {
 
     GameSession::GameSession(const RuleSet &rules)
-        : rules_(rules), initial_(World::initial(rules)), world_(initial_) {}
+        : rules_(rules), initial_(World::initial(rules)), world_(initial_),
+          looped_(rules.initialLooped) {}
 
     bool GameSession::solved() const {
         return isSolved(rules_, world_, looped_);
@@ -32,7 +33,7 @@ namespace parallel {
 
     void GameSession::reset() {
         world_ = initial_;
-        looped_ = false;
+        looped_ = rules_.initialLooped;
         undoStack_.clear();
         undoCount_ = 0;
     }

@@ -44,6 +44,7 @@ add_library(parallel_core STATIC
     src/cli/notation.cpp
     src/cli/render.cpp
     src/cli/session.cpp
+    src/cli/state-json.cpp
     src/cli/terminal.cpp
     src/cli/tui/app.cpp
     src/cli/tui/frame.cpp
@@ -68,6 +69,7 @@ add_executable(parallel_solver_tests
     tests/test-notation.cpp
     tests/test-render.cpp
     tests/test-session.cpp
+    tests/test-state-json.cpp
     tests/test-tui-frame.cpp
     tests/test-tui-hint.cpp
     tests/test-tui-keys.cpp

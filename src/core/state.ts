@@ -74,23 +74,28 @@ export class GameState {
   readonly cutMaps: ReadonlySet<string>;
   /** 前端看到的所有实体：静态 + 动态，只读 */
   readonly entities: EntityCollection;
+  /** 本帧是否由真循环产生；用于 loop 条件与状态快照 */
+  readonly looped: boolean;
 
   /**
    * @param rules - 静态规则
    * @param dynamicEntities - 本帧的动态实体表
    * @param latchStates - 有历史依赖的锁存态
    * @param cutMaps - 本帧已被切掉的地图 id
+   * @param looped - 本帧是否由真循环产生
    */
   private constructor(
     rules: GameRules,
     dynamicEntities: Map<string, Entity>,
     latchStates: Map<string, boolean>,
     cutMaps: ReadonlySet<string>,
+    looped: boolean,
   ) {
     this.rules = rules;
     this.dynamicEntities = dynamicEntities;
     this.latchStates = latchStates;
     this.cutMaps = cutMaps;
+    this.looped = looped;
     this.latchedKeys = computeLatchedKeys(rules, dynamicEntities, cutMaps);
     this.entities = new MergedEntities(rules, dynamicEntities, cutMaps);
   }
@@ -109,10 +114,15 @@ export class GameState {
     const dynamicEntities = new Map<string, Entity>();
     const order: string[] = [];
 
+    const activeSwitches = new Set<string>();
     for (const object of level.objects) {
+      if (object.type !== "portal" && object.cut) continue;
       const entity = buildEntity(object, defaultMap);
       if (!entity) continue;
       order.push(entity.id);
+      if (object.type === "switch" && object.active) {
+        activeSwitches.add(entity.id);
+      }
       if (isStaticEntity(entity)) staticEntities.set(entity.id, entity);
       else dynamicEntities.set(entity.id, entity);
     }
@@ -128,11 +138,14 @@ export class GameState {
 
     const latchStates = new Map<string, boolean>();
     for (const entity of staticEntities.values()) {
-      if (isSwitch(entity)) latchStates.set(entity.id, false);
+      if (isSwitch(entity)) {
+        latchStates.set(entity.id, activeSwitches.has(entity.id));
+      }
     }
 
     const rules = GameRules.fromLevel(level, staticEntities, order, parabox);
-    return new GameState(rules, dynamicEntities, latchStates, new Set());
+    return new GameState(rules, dynamicEntities, latchStates,
+      new Set(level.cutMaps ?? []), level.looped ?? false);
   }
 
   /**
@@ -149,8 +162,9 @@ export class GameState {
     dynamicEntities: Map<string, Entity>,
     latchStates: Map<string, boolean> = new Map(),
     cutMaps: ReadonlySet<string> = new Set(),
+    looped = false,
   ): GameState {
-    return new GameState(rules, dynamicEntities, latchStates, cutMaps);
+    return new GameState(rules, dynamicEntities, latchStates, cutMaps, looped);
   }
 
   /**
@@ -216,7 +230,7 @@ export class GameState {
         );
       }
       case "loop":
-        return turn !== undefined && hasRealCycle(turn);
+        return turn !== undefined ? hasRealCycle(turn) : this.looped;
     }
     return false;
   }
@@ -284,6 +298,7 @@ export class GameState {
       this.dynamicEntities,
       latchStates,
       this.cutMaps,
+      this.looped,
     );
   }
 
@@ -297,6 +312,7 @@ export class GameState {
       this.dynamicEntities,
       this.latchStates,
       cutMaps,
+      this.looped,
     );
   }
 
@@ -319,6 +335,7 @@ export class GameState {
       dynamicEntities,
       this.latchStates,
       this.cutMaps,
+      this.looped,
     );
   }
 

@@ -13,12 +13,14 @@ namespace parallel::tui {
 
     HintService::~HintService() { stop(); }
 
-    void HintService::request(const World &world, std::string hash) {
+    void HintService::request(const World &world, std::string hash,
+                              bool looped) {
         {
             std::lock_guard lock(mutex_);
             ++requestId_;
             requestWorld_ = world;
             requestHash_ = std::move(hash);
+            requestLooped_ = looped;
             hasRequest_ = true;
             result_ = Snapshot{State::Thinking, 0, {}, requestHash_};
         }
@@ -47,6 +49,7 @@ namespace parallel::tui {
         while (true) {
             World world;
             std::string hash;
+            bool looped = false;
             uint64_t id = 0;
             {
                 std::unique_lock lock(mutex_);
@@ -57,6 +60,7 @@ namespace parallel::tui {
                     return;
                 world = requestWorld_;
                 hash = requestHash_;
+                looped = requestLooped_;
                 id = requestId_;
                 hasRequest_ = false;
             }
@@ -66,6 +70,7 @@ namespace parallel::tui {
             options.safeHeuristic = true;
             options.maxDepth = maxDepth_;
             options.maxStates = maxStates_;
+            options.looped = looped;
             const SearchResult solved = solver.solveFrom(world, options);
 
             std::lock_guard lock(mutex_);

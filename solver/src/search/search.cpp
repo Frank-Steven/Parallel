@@ -130,7 +130,9 @@ namespace parallel {
     }
 
     SearchResult Solver::solve(const SearchOptions &options) {
-        return solveFrom(World::initial(rules_), options);
+        SearchOptions effective = options;
+        effective.looped = rules_.initialLooped;
+        return solveFrom(World::initial(rules_), effective);
     }
 
     SearchResult Solver::solveFrom(const World &startWorld,
@@ -138,7 +140,7 @@ namespace parallel {
         const auto started = std::chrono::steady_clock::now();
         SearchResult result;
 
-        if (isSolved(rules_, startWorld)) {
+        if (isSolved(rules_, startWorld, options.looped)) {
             result.solved = true;
             result.seconds =
                 std::chrono::duration<double>(std::chrono::steady_clock::now() -
@@ -151,7 +153,7 @@ namespace parallel {
         std::fill(table_.begin(), table_.end(), 0);
         tableCount_ = 0;
 
-        nodes_.push_back(Node{keyOf(startWorld, false), 0, -1, 0});
+        nodes_.push_back(Node{keyOf(startWorld, options.looped), 0, -1, 0});
         insertKey(nodes_[0].key, 0);
 
         bool limited = false;
@@ -427,7 +429,9 @@ namespace parallel {
     }
 
     AllSolutionsResult Solver::solveAll(const SearchOptions &options) {
-        return solveAllFrom(World::initial(rules_), options);
+        SearchOptions effective = options;
+        effective.looped = rules_.initialLooped;
+        return solveAllFrom(World::initial(rules_), effective);
     }
 
     AllSolutionsResult Solver::solveAllFrom(const World &startWorld,
@@ -437,7 +441,7 @@ namespace parallel {
         const CollectMode mode = options.collectMode;
         const int collectDepth = options.collectDepth;
 
-        if (isSolved(rules_, startWorld)) {
+        if (isSolved(rules_, startWorld, options.looped)) {
             const bool emptySolution =
                 mode == CollectMode::Shortest ||
                 (mode == CollectMode::Exact && collectDepth == 0) ||
@@ -480,7 +484,7 @@ namespace parallel {
             1024, AllKeyHash{wordCount_});
         std::unordered_map<DepthKey, uint32_t, DepthKeyHash, DepthKeyEqual>
             depthIndex(1024, DepthKeyHash{wordCount_});
-        nodes.push_back(AllNode{keyOf(startWorld, false), 0, false, {}});
+        nodes.push_back(AllNode{keyOf(startWorld, options.looped), 0, false, {}});
         if (depthDedup) {
             depthIndex.emplace(DepthKey{nodes[0].key, 0}, 0);
         } else {

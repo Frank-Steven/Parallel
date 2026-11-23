@@ -41,7 +41,8 @@ namespace parallel::tui {
         HintService &operator=(const HintService &) = delete;
 
         /** 提交一次求解请求；未完成的旧请求会被新请求取代 */
-        void request(const World &world, std::string hash);
+        void request(const World &world, std::string hash,
+                     bool looped = false);
         /** 读取最近一次结果；`hash` 用于判断是否对应当前状态 */
         Snapshot snapshot() const;
         /** 等待 worker 退出；析构时自动调用 */
@@ -62,6 +63,7 @@ namespace parallel::tui {
         uint64_t requestId_ = 0;
         World requestWorld_;
         std::string requestHash_;
+        bool requestLooped_ = false;
         Snapshot result_;
     };
 

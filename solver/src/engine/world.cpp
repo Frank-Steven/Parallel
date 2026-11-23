@@ -48,9 +48,9 @@ namespace parallel {
             world.cell[slot] = def.home;
             world.orient[slot] = def.orientation.index;
         }
-        world.alive = rules.entityCount >= 64
-                          ? ~uint64_t{0}
-                          : ((uint64_t{1} << rules.entityCount) - 1);
+        world.alive = rules.initialAlive;
+        world.latch = rules.initialLatch;
+        world.cut = rules.initialCut;
         world.syncLatchedKeys(rules);
         return world;
     }

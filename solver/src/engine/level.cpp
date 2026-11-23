@@ -32,6 +32,12 @@ namespace parallel {
             return value.string;
         }
 
+        bool requireBool(const Json &value, const std::string &where) {
+            if (value.type != Json::Type::Bool)
+                fail(where + " 必须是布尔值");
+            return value.boolean;
+        }
+
         int requireInt(const Json &value, const std::string &where) {
             if (value.type != Json::Type::Number)
                 fail(where + " 必须是数字");
@@ -183,6 +189,8 @@ namespace parallel {
 
             // 传送门由两端的表面定位，自己不占格，所以没有 position / map 字段
             if (type == "portal") {
+                if (raw.find("cut") != nullptr)
+                    fail(where + " 是传送门，不能有 cut");
                 object.type = ObjectType::Portal;
                 object.a = parsePortalEnd(requireMember(raw, "a", where),
                                           where + ".a", defaultMap);
@@ -199,6 +207,9 @@ namespace parallel {
             object.x = position.x;
             object.y = position.y;
             object.orientation = parseOrientation(raw.find("orientation"), where);
+            if (const Json *cut = raw.find("cut")) {
+                object.cut = requireBool(*cut, where + ".cut");
+            }
 
             if (type == "player") {
                 object.type = ObjectType::Player;
@@ -222,6 +233,10 @@ namespace parallel {
                 object.type = ObjectType::Plate;
             } else if (type == "switch") {
                 object.type = ObjectType::Switch;
+                if (const Json *active = raw.find("active")) {
+                    object.active =
+                        requireBool(*active, where + ".active");
+                }
             } else if (type == "key") {
                 object.type = ObjectType::Key;
             } else if (type == "keyhole") {
@@ -387,6 +402,12 @@ namespace parallel {
             }
         }
 
+        for (const LevelObject &object : level.objects) {
+            if (object.cut && !isMovableType(object.type)) {
+                fail("对象 " + object.id + " 不是可移动实体，不能单独 cut");
+            }
+        }
+
         // 门格只允许空地、钥匙孔、flag 和可移动物体；静态机关不能与门重合。
         for (size_t i = 0; i < level.objects.size(); ++i) {
             const LevelObject &door = level.objects[i];
@@ -431,6 +452,24 @@ namespace parallel {
             placeableMaps.insert(oracleMapId(map.id, false));
             placeable.push_back(makeOracleMap(map.id, true));
             placeable.push_back(makeOracleMap(map.id, false));
+        }
+        if (const Json *looped = root.find("looped")) {
+            level.looped = requireBool(*looped, "looped");
+        }
+        if (const Json *cutMaps = root.find("cutMaps")) {
+            if (cutMaps->type != Json::Type::Array)
+                fail("cutMaps 必须是字符串数组");
+            std::unordered_set<std::string> seen;
+            for (size_t i = 0; i < cutMaps->array.size(); ++i) {
+                const std::string id = requireString(
+                    cutMaps->array[i],
+                    "cutMaps[" + std::to_string(i) + "]");
+                if (!seen.insert(id).second)
+                    fail("cutMaps 重复引用地图：" + id);
+                if (placeableMaps.find(id) == placeableMaps.end())
+                    fail("cutMaps 引用了不存在的地图：" + id);
+                level.cutMaps.push_back(id);
+            }
         }
         for (const LevelObject &object : level.objects) {
             if (object.type == ObjectType::Portal)
