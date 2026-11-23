@@ -12,3 +12,6 @@ gen/
 
 # Windows debug symbols
 *.pdb
+
+# htb 生成的图标
+icons/

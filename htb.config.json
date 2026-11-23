@@ -1,0 +1,24 @@
+{
+  "icons": {
+    "platforms": {
+      "desktop": {
+        "source": ["icon-desktop.png", "icons/parallel.png"]
+      },
+      "linux": {
+        "source": ["icon-linux.png", "icons/parallel.png"]
+      },
+      "android": {
+        "source": ["icons/android-res"]
+      },
+      "mac": {
+        "source": ["icons/parallel.icon", "icon-mac.png", "icons/parallel.png"]
+      },
+      "win": {
+        "source": ["icons/parallel.png", "icon-win.png"]
+      },
+      "ios": {
+        "source": ["icon-ios.png", "icons/parallel.png"]
+      }
+    }
+  }
+}
