@@ -1,0 +1,38 @@
+{
+  "maps": [
+    {
+      "id": "m",
+      "tiles": [
+        "WWWWWWWWWWW",
+        "WWWWWWWWWWW",
+        "WWWWWWWWWWW",
+        "WWWWW.WWWWW",
+        "WWWWW.W..WW",
+        "WWWW.....WW",
+        "WWWW..WW.WW",
+        "WWWWW.WW.WW",
+        "W.....WW..W",
+        "W.....W..WW",
+        "WWWWWWWWWWW"
+      ]
+    },
+    {
+      "id": "t",
+      "tiles": [".......", ".......", ".......", ".......", "WWWWWWW"]
+    }
+  ],
+  "objects": [
+    { "type": "player", "id": "A", "map": "m", "position": { "x": 5, "y": 8 } },
+    { "type": "player", "id": "B", "map": "m", "position": { "x": 2, "y": 9 } },
+    { "type": "parabox", "id": "p", "map": "m", "position": { "x": 5, "y": 7 }, "target": "t" },
+    { "type": "box", "id": "tb", "map": "t", "position": { "x": 2, "y": 2 } },
+    { "type": "flag", "id": "fa", "map": "m", "position": { "x": 5, "y": 3 } },
+    { "type": "flag", "id": "fB", "map": "m", "position": { "x": 7, "y": 4 } },
+    { "type": "flag", "id": "fb", "map": "m", "position": { "x": 7, "y": 9 } }
+  ],
+  "conditions": [
+    { "type": "match", "player": "A", "flag": "fa" },
+    { "type": "match", "player": "B", "flag": "fB" },
+    { "type": "match", "player": "tb", "flag": "fb" }
+  ]
+}

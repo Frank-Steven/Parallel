@@ -365,62 +365,9 @@ namespace parallel {
         }
 
         if (mode_ == Mode::Safe) {
-            // 3. 容器进入：一次输入可以连进多个容器，边代价取 0 才是下界。
-            //    转移链可能直接落在容器格上，所以 home 也作为 source。
-            for (const EntityDef &def : rules_.entities) {
-                if (!(def.isParabox || def.isClone) || def.targetMap < 0)
-                    continue;
-                std::vector<int> sources;
-                sources.push_back(rules_.cellId(def.home));
-                for (Direction direction : kDirections) {
-                    const Cell neighbor = stepCell(def.home, direction);
-                    if (!walkable(rules_, neighbor))
-                        continue;
-                    sources.push_back(rules_.cellId(neighbor));
-                }
-                std::vector<int> landings;
-                for (Direction side : kDirections) {
-                    const Cell landing = rules_.centerCell(def.targetMap, side);
-                    if (!walkable(rules_, landing))
-                        continue;
-                    landings.push_back(rules_.cellId(landing));
-                }
-                for (int source : sources) {
-                    for (int landing : landings)
-                        addEdge(reverseAdj, source, landing, 0);
-                }
-            }
-
-            // 4. 容器离开：目标图边界 → 父箱外侧
-            for (int map = 0; map < rules_.declaredMapCount; ++map) {
-                const int parent = rules_.parentOfMap(map);
-                if (parent < 0)
-                    continue;
-                const EntityDef &box =
-                    rules_.entities[static_cast<size_t>(parent)];
-                const MapInfo &info = rules_.maps[static_cast<size_t>(map)];
-                for (int y = 0; y < info.height; ++y) {
-                    for (int x = 0; x < info.width; ++x) {
-                        Cell boundary{static_cast<int16_t>(map),
-                                      static_cast<int16_t>(x),
-                                      static_cast<int16_t>(y)};
-                        if (!walkable(rules_, boundary))
-                            continue;
-                        for (Direction direction : kDirections) {
-                            if (!rules_.boundaryCell(boundary, direction))
-                                continue;
-                            const Direction outer = applyOrientation(
-                                inverseOrientation(box.orientation), direction);
-                            const Cell landing = stepCell(box.home, outer);
-                            if (!walkable(rules_, landing))
-                                continue;
-                            addEdge(reverseAdj, rules_.cellId(boundary),
-                                    rules_.cellId(landing), 0);
-                        }
-                    }
-                }
-            }
-
+            // 3/4. 容器进出不再建静态边：parabox 会被推走，用初始 home
+            //      生成的 0 代价边既可能高估也可能低估。跨容器距离在
+            //      estimate() 里按当前世界动态计算下界。
             // 5. 神谕：有容器时，从每张声明地图的任意格连到 spawn。
             //    一次神谕转移消耗一次输入，所以代价为 1。
             if (rules_.hasContainers) {
@@ -454,6 +401,59 @@ namespace parallel {
                                 }
                             }
                         }
+                    }
+                }
+            }
+        }
+
+        if (mode_ == Mode::Safe) {
+            // 每格到所在图最近可行走边界的距离。跨容器时，容器出口的
+            // 真实落点取决于父箱的当前位置，静态边不可采纳；estimate()
+            // 用本表 + 当前父箱位置计算动态下界。
+            boundaryDistances_.assign(static_cast<size_t>(totalCells), -1);
+            for (size_t mapIndex = 0; mapIndex < rules_.maps.size();
+                 ++mapIndex) {
+                const MapInfo &info = rules_.maps[mapIndex];
+                std::deque<int> queue;
+                for (int y = 0; y < info.height; ++y) {
+                    for (int x = 0; x < info.width; ++x) {
+                        const Cell cell{static_cast<int16_t>(mapIndex),
+                                        static_cast<int16_t>(x),
+                                        static_cast<int16_t>(y)};
+                        if (!walkable(rules_, cell))
+                            continue;
+                        bool boundary = false;
+                        for (Direction direction : kDirections) {
+                            if (rules_.boundaryCell(cell, direction)) {
+                                boundary = true;
+                                break;
+                            }
+                        }
+                        if (!boundary)
+                            continue;
+                        const int id = rules_.cellId(cell);
+                        if (id < 0)
+                            continue;
+                        boundaryDistances_[static_cast<size_t>(id)] = 0;
+                        queue.push_back(id);
+                    }
+                }
+                while (!queue.empty()) {
+                    const int current = queue.front();
+                    queue.pop_front();
+                    const int distance =
+                        boundaryDistances_[static_cast<size_t>(current)];
+                    const Cell cell = rules_.cellAt(current);
+                    for (Direction direction : kDirections) {
+                        const Cell neighbor = stepCell(cell, direction);
+                        if (neighbor.map != cell.map || !walkable(rules_, neighbor))
+                            continue;
+                        const int id = rules_.cellId(neighbor);
+                        if (id < 0 ||
+                            boundaryDistances_[static_cast<size_t>(id)] >= 0)
+                            continue;
+                        boundaryDistances_[static_cast<size_t>(id)] = distance + 1;
+                        queue.push_back(id);
                     }
                 }
             }
@@ -814,6 +814,64 @@ namespace parallel {
                     subjectId >= 0 && !distances_[index].empty()
                         ? distances_[index][static_cast<size_t>(subjectId)]
                         : -1;
+                if (mode_ == Mode::Safe && distance < 0) {
+                    // 跨容器：静态场不含容器边（parabox 会移动，初始
+                    // home 建的边不可采纳）。只有「主体在某层容器内、
+                    // 目标在其祖先图」时能给出安全下界：先走到当前图
+                    // 边界，出容器落在父箱旁边，再递归向上；每层出口
+                    // 少算 1 步（落点与父箱相邻）。
+                    const int flagMap =
+                        rules_
+                            .entities[static_cast<size_t>(
+                                condition.flagSlot)]
+                            .home.map;
+                    int map = subject.map;
+                    bool ancestor = false;
+                    for (int guard = 0; map >= 0 && guard < 16; ++guard) {
+                        if (map == flagMap) {
+                            ancestor = true;
+                            break;
+                        }
+                        map = rules_.parentOfMap(map);
+                    }
+                    if (ancestor) {
+                        int bound = 0;
+                        Cell current = subject;
+                        int currentMap = current.map;
+                        bool ok = true;
+                        while (currentMap != flagMap) {
+                            const int id = rules_.cellId(current);
+                            const int boundary =
+                                id >= 0 ? boundaryDistances_[static_cast<size_t>(id)]
+                                        : -1;
+                            if (boundary < 0) {
+                                ok = false;
+                                break;
+                            }
+                            bound += boundary + 1;
+                            const int parent = rules_.parentOfMap(currentMap);
+                            if (parent < 0) {
+                                ok = false;
+                                break;
+                            }
+                            current = world.cell[parent];
+                            bound -= 1;
+                            if (bound < 0)
+                                bound = 0;
+                            currentMap = current.map;
+                        }
+                        if (ok && currentMap == flagMap) {
+                            const int id = rules_.cellId(current);
+                            const int tail =
+                                id >= 0 && !distances_[index].empty()
+                                    ? distances_[index][static_cast<size_t>(id)]
+                                    : -1;
+                            distance = tail >= 0 ? bound + tail : 0;
+                        } else {
+                            distance = 0;
+                        }
+                    }
+                }
                 if (distance < 0 && mode_ == Mode::Fast &&
                     !mapDistances_.empty()) {
                     const int subjectMap = subject.map;
