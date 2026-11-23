@@ -31,10 +31,8 @@ namespace parallel {
         constexpr size_t kPaletteSize =
             sizeof(kSlotPalette) / sizeof(kSlotPalette[0]);
 
-        /** 压力板状态色：未压 / 已压 */
-        constexpr std::string_view kPlateUnpressed = "\x1b[90m";
-        constexpr std::string_view kPlatePressed = "\x1b[92m";
-        // 传送门颜色允许和 player/key 撞色；多对时循环 palette。
+        // 槽位配色允许多余装置撞色；多于 palette 时循环。
+        // 颜色表示身份，状态交给字形（L/l、D/d、_/= 等）。
 
         std::string portalLabel(int index) {
             if (index >= 1 && index <= 9)
@@ -181,11 +179,8 @@ namespace parallel {
                 return art;
             }
             if (def.isPlate) {
-                const std::string_view plateColor =
-                    glyph == '=' ? kPlatePressed : kPlateUnpressed;
                 solidBlock("+---+", "| " + std::string(1, glyph) + " |",
                            glyph == '=' ? "+===+" : "+___+");
-                art.rowColors = {plateColor, plateColor, plateColor};
                 return art;
             }
             if (def.isConveyor) {
@@ -338,11 +333,14 @@ namespace parallel {
                     ++nextGroup;
                 }
             }
-            // 每盏灯独立配色，亮灭状态与灯 id 都能在 TUI/CLI 中区分
+            // 每盏灯、每扇门、每块压力板、每个开关/箱子独立配色：
+            // 颜色区分身份，亮灭/开关/压住等状态由字形区分；传送带保持不上色
             for (int slot = 0; slot < rules.entityCount; ++slot) {
                 const EntityDef &def =
                     rules.entities[static_cast<size_t>(slot)];
-                if (def.isLamp && groups[static_cast<size_t>(slot)] < 0) {
+                if ((def.isLamp || def.isDoor || def.isPlate ||
+                     def.isSwitch || def.isBox) &&
+                    groups[static_cast<size_t>(slot)] < 0) {
                     groups[static_cast<size_t>(slot)] = nextGroup;
                     ++nextGroup;
                 }
@@ -687,18 +685,6 @@ namespace parallel {
             bool ascii) {
             std::vector<std::string> lines;
 
-            const auto colorForSlot = [&](int slot) -> std::string_view {
-                if (slot < 0)
-                    return {};
-                const EntityDef &def =
-                    rules.entities[static_cast<size_t>(slot)];
-                if (def.isPlate) {
-                    return movableAt(rules, world, world.cell[slot])
-                               ? kPlatePressed
-                               : kPlateUnpressed;
-                }
-                return slotColors[static_cast<size_t>(slot)];
-            };
             const auto entityName = [&](int slot) -> std::string {
                 if (slot < 0)
                     return "?";
@@ -706,7 +692,8 @@ namespace parallel {
                     rules.entities[static_cast<size_t>(slot)].id;
                 if (!color)
                     return id;
-                const std::string_view slotColor = colorForSlot(slot);
+                const std::string_view slotColor =
+                    slotColors[static_cast<size_t>(slot)];
                 if (slotColor.empty())
                     return id;
                 std::string out;
@@ -1050,14 +1037,6 @@ namespace parallel {
                             std::string_view color =
                                 slot >= 0 ? slotColors[static_cast<size_t>(slot)]
                                           : std::string_view{};
-                            if (slot >= 0 &&
-                                rules.entities[static_cast<size_t>(slot)]
-                                    .isPlate) {
-                                color = movableAt(rules, world,
-                                                  world.cell[slot])
-                                            ? kPlatePressed
-                                            : kPlateUnpressed;
-                            }
                             char glyph = cells[local];
                             if (glyph == '#') {
                                 if (global >= 0 &&
@@ -1134,6 +1113,12 @@ namespace parallel {
                         const bool pressed =
                             plateVisible &&
                             movableAt(rules, world, world.cell[slot]);
+                        // 压力板底面也用它自己的身份色，压住状态由 _ / = 与
+                        // 底框区分；与单独显示时的颜色保持一致
+                        const std::string_view plateColor =
+                            plateVisible
+                                ? slotColors[static_cast<size_t>(plateSlot)]
+                                : std::string_view{};
 
                         int conveyorSlot = -1;
                         if (global >= 0 &&
@@ -1171,13 +1156,12 @@ namespace parallel {
                                 art[local].rows[2] = "+___+";
                             }
                             if (!def.isPlate) {
-                                paintPlateSurface(art[local],
-                                                  kPlateUnpressed);
+                                paintPlateSurface(art[local], plateColor);
                             }
                         }
                         if (pressed && !flagOnConveyor) {
                             markPlatePressed(art[local]);
-                            paintPlateSurface(art[local], kPlatePressed);
+                            paintPlateSurface(art[local], plateColor);
                         }
 
                         int occupants[kMaxEntities];
@@ -1293,13 +1277,8 @@ namespace parallel {
                     rules, world, doors, lamps, dynamicGlyphs, slot,
                     options.ascii);
                 if (!line.empty()) {
-                    std::string_view color =
+                    const std::string_view color =
                         slotColors[static_cast<size_t>(slot)];
-                    if (def.isPlate) {
-                        color = movableAt(rules, world, world.cell[slot])
-                                    ? kPlatePressed
-                                    : kPlateUnpressed;
-                    }
                     if (options.color && !color.empty()) {
                         out += color;
                         out += line[0];

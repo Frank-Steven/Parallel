@@ -231,6 +231,34 @@ TEST(tui_详情保留颜色) {
     EXPECT_TRUE(has(joined, "player A"));
 }
 
+TEST(tui_详情含门与压力板身份色) {
+    const RuleSet rules = parseRules(R"({
+        "maps": [{"id": "m",
+                  "tiles": ["WWWWWWW", "W.....W", "W.....W", "W.....W",
+                            "WWWWWWW"]}],
+        "objects": [
+            {"type": "door", "id": "d1", "position": {"x": 2, "y": 1},
+             "signals": ["s"]},
+            {"type": "door", "id": "d2", "position": {"x": 3, "y": 1},
+             "signals": ["s"]},
+            {"type": "plate", "id": "p1", "position": {"x": 1, "y": 2}},
+            {"type": "plate", "id": "p2", "position": {"x": 2, "y": 2}},
+            {"type": "switch", "id": "s", "position": {"x": 3, "y": 2}}
+        ],
+        "conditions": []
+    })");
+    const World world = World::initial(rules);
+    const std::vector<std::string> lines =
+        detailLines(rules, world, false, false, true, true);
+    std::string joined;
+    for (const std::string &line : lines)
+        joined += line + "\n";
+    EXPECT_TRUE(has(joined, "\x1b[31mD\x1b[0m 门 d1"));
+    EXPECT_TRUE(has(joined, "\x1b[32mD\x1b[0m 门 d2"));
+    EXPECT_TRUE(has(joined, "\x1b[33m_\x1b[0m 压力板 p1"));
+    EXPECT_TRUE(has(joined, "\x1b[34m_\x1b[0m 压力板 p2"));
+}
+
 TEST(tui_灯条件逐盏拆分) {
     const RuleSet rules = parseRules(R"({
         "maps": [{"id": "m",

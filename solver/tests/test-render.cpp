@@ -618,7 +618,7 @@ TEST(render_宽格压力板单独与激活) {
     EXPECT_TRUE(has(pressedText, "+===+"));
 }
 
-TEST(render_压力板状态颜色) {
+TEST(render_压力板身份颜色) {
     const RuleSet alone = parseRules(R"({
         "maps": [{"id": "m", "tiles": ["WWWWW", "W...W", "WWWWW"]}],
         "objects": [
@@ -632,15 +632,33 @@ TEST(render_压力板状态颜色) {
     options.color = true;
     const std::string aloneText =
         renderWorld(alone, World::initial(alone), options);
-    EXPECT_TRUE(has(aloneText, "\x1b[90m| _ |"));
-    EXPECT_TRUE(has(aloneText, "\x1b[90m+___+"));
-    EXPECT_TRUE(has(aloneText, "\x1b[90m_\x1b[0m 压力板"));
+    EXPECT_TRUE(has(aloneText, "\x1b[31m| _ |"));
+    EXPECT_TRUE(has(aloneText, "\x1b[31m+___+"));
+    EXPECT_TRUE(has(aloneText, "\x1b[31m_\x1b[0m 压力板"));
 
     RenderOptions compact;
     compact.color = true;
     const std::string compactText =
         renderWorld(alone, World::initial(alone), compact);
-    EXPECT_TRUE(has(compactText, "\x1b[90m_"));
+    EXPECT_TRUE(has(compactText, "\x1b[31m_"));
+
+    // 同一关两块压力板各取一色；压住只改字形（_ -> =），不改身份色
+    const RuleSet twoPlates = parseRules(R"({
+        "maps": [{"id": "m",
+                  "tiles": ["WWWWW", "W...W", "W...W", "W...W", "WWWWW"]}],
+        "objects": [
+            {"type": "plate", "id": "p1", "position": {"x": 1, "y": 1}},
+            {"type": "plate", "id": "p2", "position": {"x": 2, "y": 1}},
+            {"type": "box", "id": "b", "position": {"x": 2, "y": 1}}
+        ],
+        "conditions": []
+    })");
+    const std::string twoText =
+        renderWorld(twoPlates, World::initial(twoPlates), options);
+    EXPECT_TRUE(has(twoText, "\x1b[31m| _ |"));
+    EXPECT_TRUE(has(twoText, "\x1b[31m+___+"));
+    EXPECT_TRUE(has(twoText, "\x1b[32m=\x1b[0m"));
+    EXPECT_TRUE(!has(twoText, "\x1b[32m+\x1b[0m"));
 
     const RuleSet pressed = parseRules(R"({
         "maps": [{"id": "m", "tiles": ["WWWWW", "W...W", "WWWWW"]}],
@@ -652,9 +670,9 @@ TEST(render_压力板状态颜色) {
     })");
     const std::string pressedText =
         renderWorld(pressed, World::initial(pressed), options);
-    EXPECT_TRUE(has(pressedText, "\x1b[92m=\x1b[0m"));
-    EXPECT_TRUE(!has(pressedText, "\x1b[92m+"));
-    EXPECT_TRUE(has(pressedText, "\x1b[92m=\x1b[0m 压力板"));
+    EXPECT_TRUE(has(pressedText, "\x1b[31m=\x1b[0m"));
+    EXPECT_TRUE(!has(pressedText, "\x1b[31m+"));
+    EXPECT_TRUE(has(pressedText, "\x1b[31m=\x1b[0m 压力板"));
 
     const RuleSet flag = parseRules(R"({
         "maps": [{"id": "m", "tiles": ["WWWWW", "W...W", "WWWWW"]}],
@@ -668,9 +686,9 @@ TEST(render_压力板状态颜色) {
     const std::string flagText =
         renderWorld(flag, World::initial(flag), options);
     EXPECT_TRUE(has(flagText, "\x1b[31m| x |"));
-    EXPECT_TRUE(has(flagText, "\x1b[90m_\x1b[0m"));
+    EXPECT_TRUE(has(flagText, "\x1b[32m_\x1b[0m"));
     EXPECT_TRUE(has(flagText, "\x1b[31m+\x1b[0m"));
-    EXPECT_TRUE(!has(flagText, "\x1b[90m+"));
+    EXPECT_TRUE(!has(flagText, "\x1b[32m+"));
 
     const RuleSet conveyor = parseRules(R"({
         "maps": [{"id": "m", "tiles": ["WWWWW", "W...W", "WWWWW"]}],
@@ -683,9 +701,121 @@ TEST(render_压力板状态颜色) {
     })");
     const std::string conveyorText =
         renderWorld(conveyor, World::initial(conveyor), options);
-    EXPECT_TRUE(has(conveyorText, "\x1b[90m_\x1b[0m"));
-    EXPECT_TRUE(!has(conveyorText, "\x1b[90mv"));
-    EXPECT_TRUE(!has(conveyorText, "\x1b[90m+"));
+    EXPECT_TRUE(has(conveyorText, "\x1b[31m_\x1b[0m"));
+    EXPECT_TRUE(!has(conveyorText, "\x1b[31mv"));
+    EXPECT_TRUE(!has(conveyorText, "\x1b[31m+"));
+}
+
+TEST(render_门与压力板独立配色) {
+    const RuleSet rules = parseRules(R"({
+        "maps": [{"id": "m",
+                  "tiles": ["WWWWWWW", "W.....W", "W.....W", "W.....W",
+                            "WWWWWWW"]}],
+        "objects": [
+            {"type": "door", "id": "d1", "position": {"x": 2, "y": 1},
+             "signals": ["s"]},
+            {"type": "door", "id": "d2", "position": {"x": 3, "y": 1},
+             "signals": ["s"]},
+            {"type": "plate", "id": "p1", "position": {"x": 1, "y": 2}},
+            {"type": "plate", "id": "p2", "position": {"x": 2, "y": 2}},
+            {"type": "switch", "id": "s", "position": {"x": 3, "y": 2}}
+        ],
+        "conditions": []
+    })");
+    const std::vector<std::string_view> colors = entityColors(rules);
+    const auto colorOf = [&](const std::string &id) {
+        return colors[static_cast<size_t>(slotOf(rules, id))];
+    };
+    EXPECT_FALSE(colorOf("d1").empty());
+    EXPECT_FALSE(colorOf("d2").empty());
+    EXPECT_NE(colorOf("d1"), colorOf("d2"));
+    EXPECT_FALSE(colorOf("p1").empty());
+    EXPECT_FALSE(colorOf("p2").empty());
+    EXPECT_NE(colorOf("p1"), colorOf("p2"));
+
+    RenderOptions options;
+    options.color = true;
+    options.legend = false;
+    const std::string board =
+        renderWorld(rules, World::initial(rules), options);
+    EXPECT_TRUE(has(board, "\x1b[31mD\x1b[0m"));
+    EXPECT_TRUE(has(board, "\x1b[32mD\x1b[0m"));
+    EXPECT_TRUE(has(board, "\x1b[33m_\x1b[0m"));
+    EXPECT_TRUE(has(board, "\x1b[34m_\x1b[0m"));
+
+    // 详情沿用它：实例行首字形带身份色（关联里的 id 见 render_关联信息着色）
+    options.legend = true;
+    const std::string details =
+        renderWorld(rules, World::initial(rules), options);
+    EXPECT_TRUE(has(details, "\x1b[31mD\x1b[0m 门 d1"));
+    EXPECT_TRUE(has(details, "\x1b[32mD\x1b[0m 门 d2"));
+    EXPECT_TRUE(has(details, "\x1b[33m_\x1b[0m 压力板 p1"));
+    EXPECT_TRUE(has(details, "\x1b[34m_\x1b[0m 压力板 p2"));
+}
+
+TEST(render_开关与箱子独立配色) {
+    const RuleSet rules = parseRules(R"({
+        "maps": [{"id": "m",
+                  "tiles": ["WWWWWWW", "W.....W", "W.....W", "W.....W",
+                            "W.....W", "W.....W", "WWWWWWW"]}],
+        "objects": [
+            {"type": "box", "id": "b1", "position": {"x": 1, "y": 1}},
+            {"type": "box", "id": "b2", "position": {"x": 2, "y": 1}},
+            {"type": "switch", "id": "s1", "position": {"x": 1, "y": 3}},
+            {"type": "switch", "id": "s2", "position": {"x": 2, "y": 3}},
+            {"type": "conveyor", "id": "c1", "position": {"x": 1, "y": 5},
+             "entrance": "north", "exit": "south"},
+            {"type": "conveyor", "id": "c2", "position": {"x": 2, "y": 5},
+             "entrance": "north", "exit": "south"}
+        ],
+        "conditions": []
+    })");
+    const std::vector<std::string_view> colors = entityColors(rules);
+    const auto colorOf = [&](const std::string &id) {
+        return colors[static_cast<size_t>(slotOf(rules, id))];
+    };
+    for (const char *id : {"b1", "b2", "s1", "s2"})
+        EXPECT_FALSE(colorOf(id).empty());
+    EXPECT_NE(colorOf("b1"), colorOf("b2"));
+    EXPECT_NE(colorOf("s1"), colorOf("s2"));
+    // 传送带保持不上色
+    EXPECT_TRUE(colorOf("c1").empty());
+    EXPECT_TRUE(colorOf("c2").empty());
+
+    RenderOptions compact;
+    compact.color = true;
+    compact.legend = false;
+    const std::string compactText =
+        renderWorld(rules, World::initial(rules), compact);
+    EXPECT_TRUE(has(compactText, "\x1b[31mO\x1b[0m"));
+    EXPECT_TRUE(has(compactText, "\x1b[32mO\x1b[0m"));
+    EXPECT_TRUE(has(compactText, "\x1b[33ms\x1b[0m"));
+    EXPECT_TRUE(has(compactText, "\x1b[34ms\x1b[0m"));
+    EXPECT_TRUE(has(compactText, "#vv...#"));
+
+    RenderOptions wide;
+    wide.color = true;
+    wide.legend = false;
+    wide.cellWidth = 5;
+    wide.cellHeight = 3;
+    const std::string wideText =
+        renderWorld(rules, World::initial(rules), wide);
+    EXPECT_TRUE(has(wideText, "\x1b[31m|///|\x1b[0m"));
+    EXPECT_TRUE(has(wideText, "\x1b[32m|///|\x1b[0m"));
+    EXPECT_TRUE(has(wideText, "\x1b[33m| s |\x1b[0m"));
+    EXPECT_TRUE(has(wideText, "\x1b[34m| s |\x1b[0m"));
+    EXPECT_TRUE(!has(wideText, "\x1b[35m| v |"));
+    EXPECT_TRUE(!has(wideText, "\x1b[36m| v |"));
+    EXPECT_TRUE(has(wideText, "| v || v |"));
+
+    // 详情/图例沿用同一套颜色；传送带行保持原样
+    RenderOptions details;
+    details.color = true;
+    const std::string detailsText =
+        renderWorld(rules, World::initial(rules), details);
+    EXPECT_TRUE(has(detailsText, "\x1b[31mO\x1b[0m 箱子 b1"));
+    EXPECT_TRUE(has(detailsText, "\x1b[33ms\x1b[0m 开关 s1"));
+    EXPECT_TRUE(has(detailsText, "\nv 传送带 c1"));
 }
 
 TEST(render_宽格重叠角标) {
@@ -773,7 +903,8 @@ TEST(render_关联信息着色) {
     const std::string text = renderInitial("levels/3-7.json", true);
     EXPECT_TRUE(has(text, "\x1b[33mk1\x1b[0m"));
     EXPECT_TRUE(has(text, "\x1b[33mh1\x1b[0m"));
-    EXPECT_TRUE(has(text, "\x1b[90mp1\x1b[0m"));
+    EXPECT_TRUE(has(text, "\x1b[34mp1\x1b[0m"));
+    EXPECT_TRUE(has(text, "\x1b[36md1\x1b[0m"));
     EXPECT_TRUE(has(text, "条件: \x1b[31mA\x1b[0m"));
     EXPECT_TRUE(has(text, "条件: \x1b[31mA\x1b[0m -> \x1b[31ma\x1b[0m"));
     EXPECT_TRUE(has(text, "\x1b[32mB\x1b[0m -> \x1b[32mb\x1b[0m"));
