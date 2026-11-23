@@ -35,6 +35,7 @@ namespace parallel {
 
             bool astar = false;
             bool astarSafe = false;
+            bool astarReopen = false;
             double weight = 1.0;
             bool json = false;
             bool bench = false;
@@ -87,8 +88,11 @@ namespace parallel {
                        "heuristic; may be non-optimal)\n"
                     << "  --astar-safe        A* safe mode (admissible lower "
                        "bounds; optimal)\n"
+                    << "  --astar-reopen      A* with the fast heuristic and a "
+                       "reopening closed set\n"
+                       "                      (weighted, may be non-optimal)\n"
                     << "  --weight W          A* heuristic weight (default 1.0, "
-                       "fast mode only)\n"
+                       "fast/reopen modes only)\n"
                     << "  --max-depth N       maximum steps (default 40)\n"
                     << "  --max-states N      maximum states (default 2000000)\n"
                     << "  A real loop is solved only if every frame inside it "
@@ -170,7 +174,8 @@ namespace parallel {
                 << "求解：\n"
                 << "  --astar             A* 快速模式（静态捷径启发式，可能非最短解）\n"
                 << "  --astar-safe        A* 保守模式（可采纳下界，解最短）\n"
-                << "  --weight W          A* 启发式权重（默认 1.0，仅快速模式）\n"
+                << "  --astar-reopen      A* 快速启发式 + 重开闭集（加权，可能非最短）\n"
+                << "  --weight W          A* 启发式权重（默认 1.0，快速/重开模式）\n"
                 << "  --max-depth N       最大步数（默认 40）\n"
                 << "  --max-states N      最大状态数（默认 2000000）\n"
                 << "  真循环内所有帧都满足全部通关条件才判胜（单帧顶住不算）\n"
@@ -236,6 +241,9 @@ namespace parallel {
                 } else if (arg == "--astar-safe") {
                     options.astar = true;
                     options.astarSafe = true;
+                } else if (arg == "--astar-reopen") {
+                    options.astar = true;
+                    options.astarReopen = true;
                 } else if (arg == "--weight" && i + 1 < argc) {
                     options.weight = std::stod(argv[++i]);
                 } else if (arg == "--json") {
@@ -852,6 +860,7 @@ namespace parallel {
             SearchOptions searchOptions;
             searchOptions.astar = options.astar;
             searchOptions.safeHeuristic = options.astarSafe;
+            searchOptions.reopen = options.astarReopen;
             searchOptions.weight = options.weight;
             searchOptions.maxDepth = options.maxDepth;
             searchOptions.maxStates = options.maxStates;
@@ -1083,6 +1092,7 @@ namespace parallel {
             SearchOptions searchOptions;
             searchOptions.astar = options.astar;
             searchOptions.safeHeuristic = options.astarSafe;
+            searchOptions.reopen = options.astarReopen;
             searchOptions.weight = options.weight;
             searchOptions.maxDepth = options.maxDepth;
             searchOptions.maxStates = options.maxStates;
@@ -1379,6 +1389,7 @@ namespace parallel {
             SearchOptions hintOptions;
             hintOptions.astar = true;
             hintOptions.safeHeuristic = !options.astar || options.astarSafe;
+            hintOptions.reopen = options.astarReopen;
             hintOptions.weight = options.weight;
             hintOptions.maxDepth = options.maxDepth;
             hintOptions.maxStates = options.maxStates;

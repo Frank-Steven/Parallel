@@ -25,9 +25,11 @@ namespace parallel {
     struct SearchOptions {
         /** A* 加速模式；Fast 启发式可能返回非最短解 */
         bool astar = false;
-        /** 保守启发式：可采纳下界；容器/神谕用 0/1 代价边建模 */
+        /** 保守启发式：可采纳下界；跨容器距离按当前父箱位置动态计算 */
         bool safeHeuristic = false;
-        /** f = g + weight * h；仅 Fast 模式生效 */
+        /** Fast 启发式也使用带重开的闭集（weighted A*，不保证最短） */
+        bool reopen = false;
+        /** f = g + weight * h；Fast/reopen 模式生效 */
         double weight = 1.0;
         /** 起始状态是否由真循环产生；用于 loop 条件的根节点判定 */
         bool looped = false;

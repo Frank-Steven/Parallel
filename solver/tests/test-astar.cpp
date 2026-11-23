@@ -20,11 +20,13 @@ namespace {
         double seconds = 0;
     };
 
-    Outcome run(const RuleSet &rules, bool astar, bool safe) {
+    Outcome run(const RuleSet &rules, bool astar, bool safe,
+                bool reopen = false) {
         Solver solver(rules);
         SearchOptions options;
         options.astar = astar;
         options.safeHeuristic = safe;
+        options.reopen = reopen;
         options.weight = 1.0;
         options.maxDepth = 40;
         options.maxStates = 2000000;
@@ -89,6 +91,17 @@ TEST(astar_基准关卡) {
                   << ": BFS " << bfs.length << "/" << bfs.expanded
                   << "  fast " << fast.length << "/" << fast.expanded
                   << "  safe " << safe.length << "/" << safe.expanded << "\n";
+    }
+}
+
+TEST(astar_重开模式) {
+    for (const std::string &file : astarLevelFiles()) {
+        const RuleSet rules = RuleSet::fromLevel(loadLevelFile(file));
+        const Outcome reopen = run(rules, true, false, true);
+        EXPECT_TRUE(reopen.solved);
+        std::cout << "  " << std::filesystem::path(file).filename().string()
+                  << ": reopen " << reopen.length << "/" << reopen.expanded
+                  << "\n";
     }
 }
 

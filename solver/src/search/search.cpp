@@ -229,8 +229,11 @@ namespace parallel {
                 if (solved || limited)
                     break;
             }
-        } else if (options.safeHeuristic) {
-            const Heuristic &hfun = heuristic(true);
+        } else if (options.safeHeuristic || options.reopen) {
+            const Heuristic &hfun = heuristic(options.safeHeuristic);
+            const double weight = options.safeHeuristic
+                                      ? 1.0
+                                      : std::max(1.0, options.weight);
             if (hfun.dead(startWorld)) {
                 result.seconds =
                     std::chrono::duration<double>(
@@ -261,7 +264,8 @@ namespace parallel {
                                 QueueCompare>
                 queue;
             const int rootH = hfun.estimate(startWorld);
-            queue.push(QueueEntry{static_cast<double>(rootH), rootH, 0, 0});
+            queue.push(QueueEntry{static_cast<double>(rootH) * weight, rootH,
+                                  0, 0});
 
             while (!queue.empty()) {
                 if (nodes_.size() >= options.maxStates) {
@@ -345,7 +349,7 @@ namespace parallel {
                         const int childH = hfun.estimate(next);
                         queue.push(QueueEntry{
                             static_cast<double>(newG) +
-                                static_cast<double>(childH),
+                                weight * static_cast<double>(childH),
                             childH, child, newG});
                     } else if (newG < nodes_[existing].depth) {
                         nodes_[existing].parent = index;
@@ -357,7 +361,7 @@ namespace parallel {
                         const int childH = hfun.estimate(next);
                         queue.push(QueueEntry{
                             static_cast<double>(newG) +
-                                static_cast<double>(childH),
+                                weight * static_cast<double>(childH),
                             childH, existing, newG});
                     }
                 }
