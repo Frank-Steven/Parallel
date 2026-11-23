@@ -1,8 +1,9 @@
 import { applyOrientation, DIRECTION_BY_NAME, sameCell } from "../../core/direction";
 import { Direction } from "../../core/direction";
 import type { Vec2 } from "../../core/direction";
+import { normalizeOrientation } from "../../core/level";
 import type { LevelData } from "../../core/level";
-import { GameState, normalizeOrientation } from "../../core/state";
+import { GameState } from "../../core/state";
 import { isConveyor } from "../../core/entity";
 import type { Entity } from "../../core/entity";
 import type { ViewportRequest } from "../../renderer/viewport-layout";

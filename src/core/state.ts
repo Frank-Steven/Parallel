@@ -15,9 +15,6 @@ import { openDoors as computeOpenDoors, litLamps } from "./signals";
 import { hasRealCycle, runTurn } from "./turn";
 import type { LevelData, WinCondition } from "./level";
 
-/** 兼容 UI 从 state 导入；新代码应从 `./level` 导入 */
-export { normalizeOrientation } from "./level";
-
 /**
  * 由钥匙与钥匙孔的位置推导锁存钥匙
  * @description 配对钥匙与钥匙孔在地图和格子上重合时，钥匙视为锁存；状态不单独存储。
