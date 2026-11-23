@@ -660,6 +660,16 @@ namespace parallel {
         return true;
     }
 
+    bool isSolvedExceptLoop(const RuleSet &rules, const World &world) {
+        for (const RuleSet::Condition &condition : rules.conditions) {
+            if (condition.kind == WinConditionType::Loop)
+                continue;
+            if (!evaluateCondition(rules, world, condition, false).met)
+                return false;
+        }
+        return true;
+    }
+
     ConditionStatus evaluateCondition(const RuleSet &rules, const World &world,
                                       const RuleSet::Condition &condition,
                                       bool looped) {

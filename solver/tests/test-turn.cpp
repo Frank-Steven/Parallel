@@ -305,3 +305,124 @@ TEST(turn_关门切开幂等) {
     EXPECT_FALSE(cutClosedDoors(rules, world, &open));
     EXPECT_EQ(debugStateHash(rules, world), settled);
 }
+
+TEST(turn_循环内部分帧满足条件不算) {
+    const RuleSet rules = loopPartialRules();
+    World world = World::initial(rules);
+    TurnScratch scratch;
+    scratch.trackLoopWin = true;
+    std::vector<World> frames;
+    FrameObserver observer = [&frames](const World &frame) {
+        frames.push_back(frame);
+    };
+
+    const TurnResult result =
+        runTurn(rules, world, Direction::West, scratch, &observer);
+
+    EXPECT_EQ(result.frames, 4);
+    EXPECT_EQ(result.loopFrom, 0);
+    EXPECT_TRUE(hasRealCycle(result));
+    EXPECT_FALSE(result.loopSolved);
+    EXPECT_EQ(frames.size(), size_t{4});
+    EXPECT_TRUE(isSolvedExceptLoop(rules, frames[0]) == false);
+    EXPECT_TRUE(isSolvedExceptLoop(rules, frames[1]));
+    EXPECT_TRUE(isSolvedExceptLoop(rules, frames[2]) == false);
+}
+
+TEST(turn_循环内所有帧满足条件判胜) {
+    const RuleSet rules = loopAllRules();
+    World world = World::initial(rules);
+    TurnScratch scratch;
+    scratch.trackLoopWin = true;
+    std::vector<World> frames;
+    FrameObserver observer = [&frames](const World &frame) {
+        frames.push_back(frame);
+    };
+
+    const TurnResult result =
+        runTurn(rules, world, Direction::West, scratch, &observer);
+
+    EXPECT_EQ(result.frames, 4);
+    EXPECT_EQ(result.loopFrom, 0);
+    EXPECT_TRUE(hasRealCycle(result));
+    EXPECT_TRUE(result.loopSolved);
+    EXPECT_EQ(frames.size(), size_t{4});
+    for (const World &frame : frames)
+        EXPECT_TRUE(isSolvedExceptLoop(rules, frame));
+}
+
+TEST(turn_循环前满足条件但环内不满足不算) {
+    const RuleSet rules = parseRules(R"({
+        "maps": [{"id": "m",
+                  "tiles": ["WWWWWWW", "W.....W", "W.....W", "W.....W",
+                            "W.....W", "W.....W", "WWWWWWW"]}],
+        "objects": [
+            {"type": "player", "id": "A", "position": {"x": 1, "y": 1}},
+            {"type": "box", "id": "O", "position": {"x": 1, "y": 3}},
+            {"type": "conveyor", "id": "c0", "position": {"x": 1, "y": 3},
+             "entrance": "west", "exit": "east"},
+            {"type": "conveyor", "id": "c1", "position": {"x": 2, "y": 3},
+             "entrance": "west", "exit": "east"},
+            {"type": "conveyor", "id": "c2", "position": {"x": 3, "y": 3},
+             "entrance": "north", "exit": "east"},
+            {"type": "conveyor", "id": "c3", "position": {"x": 4, "y": 3},
+             "entrance": "west", "exit": "north"},
+            {"type": "conveyor", "id": "c4", "position": {"x": 4, "y": 2},
+             "entrance": "north", "exit": "west"},
+            {"type": "conveyor", "id": "c5", "position": {"x": 3, "y": 2},
+             "entrance": "east", "exit": "south"},
+            {"type": "flag", "id": "f", "position": {"x": 2, "y": 3}}
+        ],
+        "conditions": [
+            {"type": "match", "player": "O", "flag": "f"},
+            {"type": "loop"}
+        ]
+    })");
+    World world = World::initial(rules);
+    TurnScratch scratch;
+    scratch.trackLoopWin = true;
+    std::vector<World> frames;
+    FrameObserver observer = [&frames](const World &frame) {
+        frames.push_back(frame);
+    };
+
+    const TurnResult result =
+        runTurn(rules, world, Direction::North, scratch, &observer);
+
+    EXPECT_EQ(result.frames, 5);
+    EXPECT_EQ(result.loopFrom, 1);
+    EXPECT_TRUE(hasRealCycle(result));
+    EXPECT_FALSE(result.loopSolved);
+    EXPECT_EQ(frames.size(), size_t{5});
+    EXPECT_TRUE(isSolvedExceptLoop(rules, frames[0]));
+    for (size_t i = 1; i < frames.size(); ++i)
+        EXPECT_FALSE(isSolvedExceptLoop(rules, frames[i]));
+}
+
+TEST(turn_单帧顶住不算循环胜利) {
+    const RuleSet rules = parseRules(R"({
+        "maps": [{"id": "m",
+                  "tiles": ["WWWWWWW", "W.....W", "W.....W", "W.....W",
+                            "W.....W", "W.....W", "WWWWWWW"]}],
+        "objects": [
+            {"type": "player", "id": "A", "position": {"x": 1, "y": 1}},
+            {"type": "box", "id": "O", "position": {"x": 1, "y": 3}},
+            {"type": "conveyor", "id": "ce", "position": {"x": 1, "y": 3},
+             "entrance": "west", "exit": "east"},
+            {"type": "conveyor", "id": "cw", "position": {"x": 2, "y": 3},
+             "entrance": "east", "exit": "west"},
+            {"type": "flag", "id": "f", "position": {"x": 1, "y": 3}}
+        ],
+        "conditions": [
+            {"type": "match", "player": "O", "flag": "f"},
+            {"type": "loop"}
+        ]
+    })");
+    World world = World::initial(rules);
+    TurnScratch scratch;
+    scratch.trackLoopWin = true;
+    const TurnResult result =
+        runTurn(rules, world, Direction::North, scratch);
+    EXPECT_FALSE(hasRealCycle(result));
+    EXPECT_FALSE(result.loopSolved);
+}

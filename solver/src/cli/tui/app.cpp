@@ -612,6 +612,13 @@ namespace parallel::tui {
                                std::to_string(turn.frames - turn.loopFrom) +
                                ")";
                 }
+                if (turn.loopSolved) {
+                    message += tr(options.ascii, "，循环内全部 ",
+                                  ", all ") +
+                               std::to_string(turn.frames - turn.loopFrom) +
+                               tr(options.ascii, " 帧满足条件",
+                                  " loop frames meet win conditions");
+                }
                 message += tr(options.ascii, "（", " (") +
                            actions.undoLabel +
                            tr(options.ascii, " 可撤销）", " to undo)");

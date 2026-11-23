@@ -91,6 +91,9 @@ namespace parallel {
                        "fast mode only)\n"
                     << "  --max-depth N       maximum steps (default 40)\n"
                     << "  --max-states N      maximum states (default 2000000)\n"
+                    << "  A real loop is solved only if every frame inside it "
+                       "meets all win conditions\n"
+                    << "  (single-frame self-loops do not count)\n"
                     << "  --repeat N          solve a single level N times; print "
                        "min/median/mean\n"
                     << "  --all-solution      enumerate every shortest solution "
@@ -170,6 +173,7 @@ namespace parallel {
                 << "  --weight W          A* 启发式权重（默认 1.0，仅快速模式）\n"
                 << "  --max-depth N       最大步数（默认 40）\n"
                 << "  --max-states N      最大状态数（默认 2000000）\n"
+                << "  真循环内所有帧都满足全部通关条件才判胜（单帧顶住不算）\n"
                 << "  --repeat N          单关重复求解 N 次，输出 min/median/mean\n"
                 << "  --all-solution      枚举全部最短解（仅 BFS）\n"
                 << "  --solution-at N     枚举恰好 N 步的全部解（仅 BFS）\n"
@@ -661,7 +665,8 @@ namespace parallel {
         void printLoopFrames(const RuleSet &rules,
                              const std::vector<World> &frames,
                              const std::string &stepHeader,
-                             const Options &options, int cycleLength) {
+                             const Options &options, int cycleLength,
+                             bool loopSolved) {
             for (size_t i = 0; i < frames.size(); ++i) {
                 const bool last = i + 1 == frames.size();
                 RenderOptions render = renderOptions(
@@ -677,6 +682,13 @@ namespace parallel {
                             " (entered an infinite loop: cycle ")
                       << cycleLength << tr(options.ascii, "）", ")")
                       << "\n";
+            if (loopSolved) {
+                std::cout << stepHeader
+                          << tr(options.ascii, "（循环内全部 ",
+                                " (all loop frames meet win conditions: ")
+                          << cycleLength
+                          << tr(options.ascii, " 帧满足条件）", ")") << "\n";
+            }
         }
 
         void printStateSnapshot(const LevelData &level, const RuleSet &rules,
@@ -687,8 +699,21 @@ namespace parallel {
         void printVictory(const GameSession &session, bool ascii) {
             std::cout << tr(ascii, "通关！步数 ", "solved in ")
                       << session.steps() << tr(ascii, "，撤销 ", " steps, ")
-                      << session.undoCount() << tr(ascii, " 次", " undos")
-                      << "\n";
+                      << session.undoCount() << tr(ascii, " 次", " undos");
+            if (session.loopSolved())
+                std::cout << tr(ascii, "（循环内全部 ", " (all ")
+                          << session.loopWinCount()
+                          << tr(ascii, " 帧满足条件）",
+                                " loop frames meet win conditions)");
+            std::cout << "\n";
+        }
+
+        World finalWorld(const RuleSet &rules,
+                         const std::vector<Direction> &moves) {
+            GameSession session(rules);
+            for (Direction direction : moves)
+                session.apply(direction);
+            return session.world();
         }
 
         std::string canonicalFromDirections(
@@ -738,14 +763,6 @@ namespace parallel {
             return result;
         }
 
-        World finalWorld(const RuleSet &rules,
-                         const std::vector<Direction> &moves) {
-            GameSession session(rules);
-            for (Direction direction : moves)
-                session.apply(direction);
-            return session.world();
-        }
-
         void replayMoves(const RuleSet &rules,
                          const std::vector<Direction> &moves,
                          const Options &options) {
@@ -778,7 +795,8 @@ namespace parallel {
                 }
                 if (hasRealCycle(turn)) {
                     printLoopFrames(rules, frames, header, options,
-                                    turn.frames - turn.loopFrom);
+                                    turn.frames - turn.loopFrom,
+                                    turn.loopSolved);
                 } else {
                     printState(rules, session.world(), options, header);
                 }
@@ -978,7 +996,8 @@ namespace parallel {
                         tr(options.ascii, " 步: ", ": ") +
                         encodeMove(moves[i], options.notation, options.ascii);
                     printLoopFrames(rules, frames, header, options,
-                                    turn.frames - turn.loopFrom);
+                                    turn.frames - turn.loopFrom,
+                                    turn.loopSolved);
                 }
             }
             const bool solved = session.solved();

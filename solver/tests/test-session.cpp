@@ -171,3 +171,62 @@ TEST(session_逐帧观察者) {
               debugStateHash(rules, session.world()));
     EXPECT_FALSE(debugStateHash(rules, frames.front()) == initial);
 }
+
+TEST(session_循环内部分帧满足条件不算) {
+    const RuleSet rules = loopPartialRules();
+    GameSession session(rules);
+    EXPECT_FALSE(session.solved());
+    EXPECT_FALSE(session.loopChecked());
+
+    const TurnResult turn = session.apply(Direction::West);
+    EXPECT_FALSE(turn.loopSolved);
+    EXPECT_TRUE(session.loopChecked());
+    EXPECT_FALSE(session.loopSolved());
+    EXPECT_EQ(session.loopWinCount(), 0);
+    EXPECT_FALSE(session.solved());
+
+    EXPECT_TRUE(session.undo());
+    EXPECT_FALSE(session.loopChecked());
+    EXPECT_FALSE(session.solved());
+}
+
+TEST(session_循环末帧满足但其他帧不满足不算) {
+    const RuleSet rules = loopFinalRules();
+    GameSession session(rules);
+    const TurnResult turn = session.apply(Direction::West);
+
+    EXPECT_FALSE(turn.loopSolved);
+    EXPECT_TRUE(session.loopChecked());
+    EXPECT_FALSE(session.loopSolved());
+    EXPECT_EQ(session.loopWinCount(), 0);
+    // 末帧本身是满足条件的；真循环的 veto 必须压过它
+    EXPECT_TRUE(isSolved(rules, session.world(), true));
+    EXPECT_FALSE(session.solved());
+
+    EXPECT_TRUE(session.undo());
+    EXPECT_FALSE(session.loopChecked());
+    EXPECT_FALSE(session.solved());
+}
+
+TEST(session_循环内所有帧满足条件判胜可撤销) {
+    const RuleSet rules = loopAllRules();
+    GameSession session(rules);
+    EXPECT_FALSE(session.solved());
+
+    const TurnResult turn = session.apply(Direction::West);
+    EXPECT_TRUE(turn.loopSolved);
+    EXPECT_TRUE(session.loopChecked());
+    EXPECT_TRUE(session.loopSolved());
+    EXPECT_EQ(session.loopWinCount(), 4);
+    EXPECT_TRUE(session.solved());
+
+    EXPECT_TRUE(session.undo());
+    EXPECT_FALSE(session.loopChecked());
+    EXPECT_FALSE(session.solved());
+
+    session.apply(Direction::West);
+    EXPECT_TRUE(session.solved());
+    session.reset();
+    EXPECT_FALSE(session.solved());
+    EXPECT_FALSE(session.loopChecked());
+}

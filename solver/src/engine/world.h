@@ -116,9 +116,10 @@ namespace parallel {
                                       const RuleSet::Condition &condition,
                                       bool looped = false);
 
-    /** 是否满足全部通关条件 */
     /** 是否满足全部通关条件；loop 条件需要本回合是否形成真循环 */
     bool isSolved(const RuleSet &rules, const World &world,
                   bool looped = false);
+    /** 是否满足除 loop 外的全部通关条件（循环帧胜利判定用） */
+    bool isSolvedExceptLoop(const RuleSet &rules, const World &world);
 
 } // namespace parallel

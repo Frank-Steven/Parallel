@@ -778,19 +778,35 @@ namespace parallel {
         TurnResult result;
         scratch.seenFrames.clear();
         scratch.hasLastFrame = false;
+        scratch.lastUnsolvedFrame = -1;
+
+        const auto detectLoopWin = [&]() {
+            if (!scratch.trackLoopWin)
+                return;
+            if (!hasRealCycle(result))
+                return;
+            // 循环内所有帧都必须满足非 loop 条件；lastUnsolvedFrame
+            // 在 loopFrom 之前才说明环内没有失败帧
+            if (scratch.lastUnsolvedFrame < result.loopFrom)
+                result.loopSolved = true;
+        };
 
         const auto pushFrame = [&]() {
             const Key key = packKey(rules, world);
             for (const auto &[previous, index] : scratch.seenFrames) {
                 if (previous == key) {
                     result.loopFrom = index;
+                    detectLoopWin();
                     return true;
                 }
             }
-            scratch.seenFrames.emplace_back(key, result.frames);
+            const int frameIndex = result.frames;
+            scratch.seenFrames.emplace_back(key, frameIndex);
             ++result.frames;
             scratch.lastFrame = world;
             scratch.hasLastFrame = true;
+            if (scratch.trackLoopWin && !isSolvedExceptLoop(rules, world))
+                scratch.lastUnsolvedFrame = frameIndex;
             if (observer != nullptr)
                 (*observer)(world);
             return false;

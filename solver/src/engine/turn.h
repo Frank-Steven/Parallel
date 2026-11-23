@@ -21,6 +21,8 @@ namespace parallel {
         int frames = 0;
         /** 出现循环时，环在帧序列里的起点；没有循环为 -1；单帧自环时为 frames - 1 */
         int loopFrom = -1;
+        /** 真循环内是否**所有**帧都满足全部胜利条件（loop 条件视为循环内为真） */
+        bool loopSolved = false;
     };
 
     /** 回合是否形成真循环（环长至少为 2；单帧自环表示装置顶住物体） */
@@ -76,6 +78,10 @@ namespace parallel {
         std::vector<std::pair<Key, int>> seenFrames;
         World lastFrame;
         bool hasLastFrame = false;
+        /** 是否逐帧检查非 loop 胜利条件；由搜索/会话打开 */
+        bool trackLoopWin = false;
+        /** 本回合最后一个不满足全部非 loop 条件的帧下标；没有为 -1 */
+        int lastUnsolvedFrame = -1;
         std::string chainKeyBuffer;
     };
 
