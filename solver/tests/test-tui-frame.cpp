@@ -277,3 +277,26 @@ TEST(tui_侧栏隐藏传送带实例) {
         details += line + "\n";
     EXPECT_TRUE(has(details, "conveyor C1"));
 }
+
+TEST(tui_帧宽格flag与传送带重合) {
+    const RuleSet rules = parseRules(R"({
+        "maps": [{"id": "m", "tiles": ["WWWWW", "W...W", "W...W", "W...W", "WWWWW"]}],
+        "objects": [
+            {"type": "player", "id": "A", "position": {"x": 1, "y": 1}},
+            {"type": "flag", "id": "f", "position": {"x": 2, "y": 1}},
+            {"type": "conveyor", "id": "c", "position": {"x": 2, "y": 1},
+             "entrance": "north", "exit": "south"}
+        ],
+        "conditions": [{"type": "match", "player": "A", "flag": "f"}]
+    })");
+    const World world = World::initial(rules);
+    ViewState state = asciiView();
+    state.levelName = "flag-conveyor";
+    state.wide = true;
+    const Frame frame = composeFrame(rules, world, state, 80, 30);
+    std::string text;
+    for (const std::string &line : frame.lines)
+        text += line + "\n";
+    EXPECT_TRUE(has(text, "+xv-+"));
+    EXPECT_FALSE(has(text, "+_v_+"));
+}
