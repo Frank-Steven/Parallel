@@ -27,6 +27,7 @@ import {
   exitOrientation,
   exitSide,
   oracleSpawn,
+  sameMapExit,
 } from "./parabox";
 import { cutClosedDoors } from "./signals";
 import type { GameState, MovementResult } from "./state";
@@ -468,14 +469,33 @@ function collectTransfers(
         : undefined;
 
     if (parent.mapId === entity.mapId) {
-      transfers.push({
-        entity,
-        kind: "infinity",
+      const exit = sameMapExit(
+        state.rules,
+        state.cutMaps,
         parent,
-        direction: plan.direction,
-        base: plan.type,
-        orientation,
-      });
+        plan.direction,
+      );
+      if (exit.kind === "infinity") {
+        transfers.push({
+          entity,
+          kind: "infinity",
+          parent,
+          direction: plan.direction,
+          base: plan.type,
+          orientation,
+        });
+      } else if (exit.kind === "landing") {
+        transfers.push({
+          entity,
+          kind: "exit",
+          landing: exit.landing,
+          landingDirection: exit.landingDirection,
+          parent,
+          direction: plan.direction,
+          base: plan.type,
+          orientation,
+        });
+      }
       continue;
     }
 
@@ -598,20 +618,35 @@ function resolveTransferChain(
             final.get(parent)?.type === "blocked"
           ) {
             if (parent.mapId === landing.mapId) {
-              // 父箱自己不能离开自己的空间；其余实体按自指包含进 infinity
+              // 父箱自己不能离开自己的空间；其余实体先算外侧落点
               if (parent.id === entity.id) return undefined;
-              return oraclePlan(
-                state,
-                final,
-                moved,
-                doors,
-                entity,
+              const exit = sameMapExit(
+                state.rules,
+                state.cutMaps,
+                parent,
                 landingDirection,
-                base,
-                orientation,
-                "infinity",
-                landing.mapId,
               );
+              if (exit.kind === "infinity") {
+                return oraclePlan(
+                  state,
+                  final,
+                  moved,
+                  doors,
+                  entity,
+                  landingDirection,
+                  base,
+                  orientation,
+                  "infinity",
+                  landing.mapId,
+                );
+              }
+              if (exit.kind === "blocked") return undefined;
+              orientation = exitOrientation(orientation, parent);
+              direction = landingDirection;
+              landing = exit.landing;
+              landingDirection = exit.landingDirection;
+              targetId = parent.id;
+              continue;
             }
             const nextLanding = exitLanding(
               state.rules,

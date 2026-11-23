@@ -191,7 +191,7 @@
 }
 ```
 
-`parabox` 的 `target` 必须是 `maps` 里已存在的地图（不能指向运行时 Oracle map）；每张地图至多有一个真 parabox 作为父箱。`clone` 的 `of` 必须指向 `parabox`，`target` 从父箱继承，不写在 JSON 里。父箱可以在自己的 target map 里（自指），这由运行时的位置关系推导；但父箱自身不能从这张地图的边界离开。
+`parabox` 的 `target` 必须是 `maps` 里已存在的地图（不能指向运行时 Oracle map）；每张地图至多有一个真 parabox 作为父箱。`clone` 的 `of` 必须指向 `parabox`，`target` 从父箱继承，不写在 JSON 里。父箱可以在自己的 target map 里（自指），这由运行时的位置关系推导；但父箱自身不能从这张地图的边界离开。其它实体从自指空间边界离开时，先算父箱外侧落点：落点是墙或无法落位则离开不成立，越界才是 infinity。
 
 运行时的 Oracle map 不写在 `maps` 里；对象的 `map` 可以按 `oracle:<源地图id>:<kind>` 引用它（解析时校验源地图存在），传送门端点的 `mapId` 也可以指向它（同样校验存在）。
 

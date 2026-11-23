@@ -426,3 +426,37 @@ TEST(turn_单帧顶住不算循环胜利) {
     EXPECT_FALSE(hasRealCycle(result));
     EXPECT_FALSE(result.loopSolved);
 }
+
+TEST(turn_自指父箱外侧是墙时留在原地) {
+    const RuleSet rules = parseRules(R"({
+        "maps": [{"id": "m", "tiles": ["WWWWW", "....W", ".W..W", "....W", "WWWWW"]}],
+        "objects": [
+            {"type": "parabox", "id": "p", "map": "m", "position": {"x": 2, "y": 2}, "target": "m"},
+            {"type": "player", "id": "A", "map": "m", "position": {"x": 0, "y": 3}}
+        ],
+        "conditions": []
+    })");
+    World world = World::initial(rules);
+    TurnScratch scratch;
+    runTurn(rules, world, Direction::West, scratch);
+    EXPECT_EQ(world.cell[slotOf(rules, "A")].map, int16_t{0});
+    EXPECT_EQ(world.cell[slotOf(rules, "A")].x, int16_t{0});
+    EXPECT_EQ(world.cell[slotOf(rules, "A")].y, int16_t{3});
+}
+
+TEST(turn_自指父箱外侧是空地时普通离开) {
+    const RuleSet rules = parseRules(R"({
+        "maps": [{"id": "m", "tiles": ["WWWWW", "....W", ".W..W", "....W", "WWWWW"]}],
+        "objects": [
+            {"type": "parabox", "id": "p", "map": "m", "position": {"x": 3, "y": 2}, "target": "m"},
+            {"type": "player", "id": "A", "map": "m", "position": {"x": 0, "y": 2}}
+        ],
+        "conditions": []
+    })");
+    World world = World::initial(rules);
+    TurnScratch scratch;
+    runTurn(rules, world, Direction::West, scratch);
+    EXPECT_EQ(world.cell[slotOf(rules, "A")].map, int16_t{0});
+    EXPECT_EQ(world.cell[slotOf(rules, "A")].x, int16_t{2});
+    EXPECT_EQ(world.cell[slotOf(rules, "A")].y, int16_t{2});
+}
