@@ -185,6 +185,12 @@ export class MainMenuPage extends Page {
       }
       case "exit":
         this.later(() => {
+          // Tauri 环境走原生退出；纯 web（浏览器）只能尝试关闭标签页
+          const tauriExit = window.__TAURI__?.app?.exit;
+          if (tauriExit) {
+            void tauriExit(0);
+            return;
+          }
           window.close();
           this.manager.toast("如果窗口未关闭，请直接关闭游戏窗口");
         }, 400);

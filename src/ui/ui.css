@@ -686,6 +686,13 @@
   font-size: calc(min(4.8vw, 10vh) * 0.32);
 }
 
+/* 竖屏 gameboy：HUD 让开顶部预留区（取景框 y = 8%，见 ui/gameboy.ts 的
+   GAMEBOY_FRAMING.portrait）——状态栏/摄像头挖孔在预留区内，HUD 顶到框缘 */
+.gameboy-portrait .level-hud {
+  top: calc(8vh + 4px);
+  transition: top 0.3s ease;
+}
+
 /* 小布局：收窄字号与字距，避免 HUD 文字溢出（提示条已随格子缩放，不在此列） */
 @media (max-width: 600px) {
   .level-hud {

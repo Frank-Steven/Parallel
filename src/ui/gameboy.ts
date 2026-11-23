@@ -21,9 +21,10 @@ const AUTO_PORTRAIT_MIN = 0.4;
 const AUTO_PORTRAIT_MAX = 0.75;
 
 /** 各布局的取景有效区（归一化到视口，y 自顶向下）；其余区域留给虚拟按键。
- *  横屏侧带加宽到 20%：兼作安全区，避开各机型的摄像头挖孔/刘海 */
+ *  竖屏顶部预留 8%：超过绝大多数手机的状态栏 + 摄像头挖孔高度；
+ *  横屏侧带 20%：兼作安全区，避开各机型的摄像头挖孔/刘海 */
 export const GAMEBOY_FRAMING: Record<GameboyLayout, FramingRect> = {
-  portrait: { x: 0.05, y: 0.04, w: 0.9, h: 0.5 },
+  portrait: { x: 0.05, y: 0.08, w: 0.9, h: 0.46 },
   landscape: { x: 0.2, y: 0.05, w: 0.6, h: 0.9 },
 };
 
@@ -49,6 +50,12 @@ export function setGameboySuspended(value: boolean): void {
   window.dispatchEvent(new CustomEvent(GAMEBOY_SUSPENDED));
 }
 
+/** 移动设备 UA 判定（Tauri Android/iOS webview 里 pointer:coarse 可能缺失，
+ *  UA 是更可靠的移动端信号） */
+function isMobileUA(): boolean {
+  return /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+}
+
 /** 虚拟按键当前是否生效（显式设置优先；auto 时移动设备 + 手机屏幕比例范围内启用）。 */
 export function virtualButtonsActive(settings: Settings): boolean {
   if (settings.virtualButtons !== "auto") return settings.virtualButtons;
@@ -56,7 +63,7 @@ export function virtualButtonsActive(settings: Settings): boolean {
   const a = aspect();
   // 横竖屏对称：取窄边/长边，横屏落在手机比例范围同样默认启用
   const narrow = Math.min(a, 1 / a);
-  return coarse && narrow >= AUTO_PORTRAIT_MIN && narrow <= AUTO_PORTRAIT_MAX;
+  return (coarse || isMobileUA()) && narrow >= AUTO_PORTRAIT_MIN && narrow <= AUTO_PORTRAIT_MAX;
 }
 
 /** 当前布局（未启用为 null）：竖屏 gameboy 式 / 横屏 switch 式。 */

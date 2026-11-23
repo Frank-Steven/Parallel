@@ -10,6 +10,7 @@
     "beforeBuildCommand": "node node_modules/vite/bin/vite.js build"
   },
   "app": {
+    "withGlobalTauri": true,
     "windows": [
       {
         "title": "Parallel",
