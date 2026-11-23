@@ -1,3 +1,4 @@
+#include "engine/signals.h"
 #include "engine/turn.h"
 #include "harness.h"
 #include "test-util.h"
@@ -274,4 +275,188 @@ TEST(turn_门切parabox连切目标图) {
     EXPECT_FALSE(world.visible(rules, slotOf(rules, "p")));
     EXPECT_FALSE(world.visible(rules, slotOf(rules, "B")));
     EXPECT_TRUE(world.visible(rules, slotOf(rules, "A")));
+}
+
+TEST(turn_关门无实体时不改状态) {
+    const RuleSet rules = parseRules(R"({
+        "maps": [{"id": "m", "tiles": ["WWWWWWW", "W.....W", "W.....W", "W.....W", "WWWWWWW"]}],
+        "objects": [
+            {"type": "player", "id": "A", "position": {"x": 1, "y": 2}},
+            {"type": "plate", "id": "p", "position": {"x": 1, "y": 1}},
+            {"type": "door", "id": "d", "position": {"x": 3, "y": 2}, "signals": ["p"]}
+        ],
+        "conditions": []
+    })");
+    World world = World::initial(rules);
+    const std::string before = debugStateHash(rules, world);
+    uint64_t open = 0;
+    EXPECT_FALSE(cutClosedDoors(rules, world, &open));
+    EXPECT_TRUE(((open >> slotOf(rules, "d")) & 1) == 0);
+    EXPECT_EQ(debugStateHash(rules, world), before);
+}
+
+TEST(turn_关门切开幂等) {
+    const RuleSet rules = RuleSet::fromLevel(
+        loadLevelFile(repoPath("solver/tests/levels/door-cut-parabox.json")));
+    World world = World::initial(rules);
+    uint64_t open = 0;
+    EXPECT_TRUE(cutClosedDoors(rules, world, &open));
+    const std::string settled = debugStateHash(rules, world);
+    EXPECT_FALSE(cutClosedDoors(rules, world, &open));
+    EXPECT_EQ(debugStateHash(rules, world), settled);
+}
+
+TEST(turn_循环内部分帧满足条件不算) {
+    const RuleSet rules = loopPartialRules();
+    World world = World::initial(rules);
+    TurnScratch scratch;
+    scratch.trackLoopWin = true;
+    std::vector<World> frames;
+    FrameObserver observer = [&frames](const World &frame) {
+        frames.push_back(frame);
+    };
+
+    const TurnResult result =
+        runTurn(rules, world, Direction::West, scratch, &observer);
+
+    EXPECT_EQ(result.frames, 4);
+    EXPECT_EQ(result.loopFrom, 0);
+    EXPECT_TRUE(hasRealCycle(result));
+    EXPECT_FALSE(result.loopSolved);
+    EXPECT_EQ(frames.size(), size_t{4});
+    EXPECT_TRUE(isSolvedExceptLoop(rules, frames[0]) == false);
+    EXPECT_TRUE(isSolvedExceptLoop(rules, frames[1]));
+    EXPECT_TRUE(isSolvedExceptLoop(rules, frames[2]) == false);
+}
+
+TEST(turn_循环内所有帧满足条件判胜) {
+    const RuleSet rules = loopAllRules();
+    World world = World::initial(rules);
+    TurnScratch scratch;
+    scratch.trackLoopWin = true;
+    std::vector<World> frames;
+    FrameObserver observer = [&frames](const World &frame) {
+        frames.push_back(frame);
+    };
+
+    const TurnResult result =
+        runTurn(rules, world, Direction::West, scratch, &observer);
+
+    EXPECT_EQ(result.frames, 4);
+    EXPECT_EQ(result.loopFrom, 0);
+    EXPECT_TRUE(hasRealCycle(result));
+    EXPECT_TRUE(result.loopSolved);
+    EXPECT_EQ(frames.size(), size_t{4});
+    for (const World &frame : frames)
+        EXPECT_TRUE(isSolvedExceptLoop(rules, frame));
+}
+
+TEST(turn_循环前满足条件但环内不满足不算) {
+    const RuleSet rules = parseRules(R"({
+        "maps": [{"id": "m",
+                  "tiles": ["WWWWWWW", "W.....W", "W.....W", "W.....W",
+                            "W.....W", "W.....W", "WWWWWWW"]}],
+        "objects": [
+            {"type": "player", "id": "A", "position": {"x": 1, "y": 1}},
+            {"type": "box", "id": "O", "position": {"x": 1, "y": 3}},
+            {"type": "conveyor", "id": "c0", "position": {"x": 1, "y": 3},
+             "entrance": "west", "exit": "east"},
+            {"type": "conveyor", "id": "c1", "position": {"x": 2, "y": 3},
+             "entrance": "west", "exit": "east"},
+            {"type": "conveyor", "id": "c2", "position": {"x": 3, "y": 3},
+             "entrance": "north", "exit": "east"},
+            {"type": "conveyor", "id": "c3", "position": {"x": 4, "y": 3},
+             "entrance": "west", "exit": "north"},
+            {"type": "conveyor", "id": "c4", "position": {"x": 4, "y": 2},
+             "entrance": "north", "exit": "west"},
+            {"type": "conveyor", "id": "c5", "position": {"x": 3, "y": 2},
+             "entrance": "east", "exit": "south"},
+            {"type": "flag", "id": "f", "position": {"x": 2, "y": 3}}
+        ],
+        "conditions": [
+            {"type": "match", "player": "O", "flag": "f"},
+            {"type": "loop"}
+        ]
+    })");
+    World world = World::initial(rules);
+    TurnScratch scratch;
+    scratch.trackLoopWin = true;
+    std::vector<World> frames;
+    FrameObserver observer = [&frames](const World &frame) {
+        frames.push_back(frame);
+    };
+
+    const TurnResult result =
+        runTurn(rules, world, Direction::North, scratch, &observer);
+
+    EXPECT_EQ(result.frames, 5);
+    EXPECT_EQ(result.loopFrom, 1);
+    EXPECT_TRUE(hasRealCycle(result));
+    EXPECT_FALSE(result.loopSolved);
+    EXPECT_EQ(frames.size(), size_t{5});
+    EXPECT_TRUE(isSolvedExceptLoop(rules, frames[0]));
+    for (size_t i = 1; i < frames.size(); ++i)
+        EXPECT_FALSE(isSolvedExceptLoop(rules, frames[i]));
+}
+
+TEST(turn_单帧顶住不算循环胜利) {
+    const RuleSet rules = parseRules(R"({
+        "maps": [{"id": "m",
+                  "tiles": ["WWWWWWW", "W.....W", "W.....W", "W.....W",
+                            "W.....W", "W.....W", "WWWWWWW"]}],
+        "objects": [
+            {"type": "player", "id": "A", "position": {"x": 1, "y": 1}},
+            {"type": "box", "id": "O", "position": {"x": 1, "y": 3}},
+            {"type": "conveyor", "id": "ce", "position": {"x": 1, "y": 3},
+             "entrance": "west", "exit": "east"},
+            {"type": "conveyor", "id": "cw", "position": {"x": 2, "y": 3},
+             "entrance": "east", "exit": "west"},
+            {"type": "flag", "id": "f", "position": {"x": 1, "y": 3}}
+        ],
+        "conditions": [
+            {"type": "match", "player": "O", "flag": "f"},
+            {"type": "loop"}
+        ]
+    })");
+    World world = World::initial(rules);
+    TurnScratch scratch;
+    scratch.trackLoopWin = true;
+    const TurnResult result =
+        runTurn(rules, world, Direction::North, scratch);
+    EXPECT_FALSE(hasRealCycle(result));
+    EXPECT_FALSE(result.loopSolved);
+}
+
+TEST(turn_自指父箱外侧是墙时留在原地) {
+    const RuleSet rules = parseRules(R"({
+        "maps": [{"id": "m", "tiles": ["WWWWW", "....W", ".W..W", "....W", "WWWWW"]}],
+        "objects": [
+            {"type": "parabox", "id": "p", "map": "m", "position": {"x": 2, "y": 2}, "target": "m"},
+            {"type": "player", "id": "A", "map": "m", "position": {"x": 0, "y": 3}}
+        ],
+        "conditions": []
+    })");
+    World world = World::initial(rules);
+    TurnScratch scratch;
+    runTurn(rules, world, Direction::West, scratch);
+    EXPECT_EQ(world.cell[slotOf(rules, "A")].map, int16_t{0});
+    EXPECT_EQ(world.cell[slotOf(rules, "A")].x, int16_t{0});
+    EXPECT_EQ(world.cell[slotOf(rules, "A")].y, int16_t{3});
+}
+
+TEST(turn_自指父箱外侧是空地时普通离开) {
+    const RuleSet rules = parseRules(R"({
+        "maps": [{"id": "m", "tiles": ["WWWWW", "....W", ".W..W", "....W", "WWWWW"]}],
+        "objects": [
+            {"type": "parabox", "id": "p", "map": "m", "position": {"x": 3, "y": 2}, "target": "m"},
+            {"type": "player", "id": "A", "map": "m", "position": {"x": 0, "y": 2}}
+        ],
+        "conditions": []
+    })");
+    World world = World::initial(rules);
+    TurnScratch scratch;
+    runTurn(rules, world, Direction::West, scratch);
+    EXPECT_EQ(world.cell[slotOf(rules, "A")].map, int16_t{0});
+    EXPECT_EQ(world.cell[slotOf(rules, "A")].x, int16_t{2});
+    EXPECT_EQ(world.cell[slotOf(rules, "A")].y, int16_t{2});
 }

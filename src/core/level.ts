@@ -76,6 +76,8 @@ export interface BaseObject {
   map?: string;
   /** 朝向/镜像。玩家输入变换与 parabox/克隆的进/出几何使用，其余类型保留但不使用。 */
   orientation?: OrientationSpec;
+  /** 状态快照：该可移动实体已被切掉；只在存档 JSON 中出现 */
+  cut?: boolean;
 }
 
 /**
@@ -132,7 +134,7 @@ export type LevelObject =
   | (BaseObject & Signalled & { type: "lamp" })
   | { type: "portal"; id: string; a: PortalEndSpec; b: PortalEndSpec }
   | (BaseObject & { type: "plate" })
-  | (BaseObject & { type: "switch" })
+  | (BaseObject & { type: "switch"; active?: boolean })
   | (BaseObject & { type: "keyhole"; key: string })
   | (BaseObject & { type: "key" })
   | (BaseObject & { type: "parabox"; target: string })
@@ -196,6 +198,10 @@ export interface LevelData {
   conditions: WinCondition[];
   /** `parseLevel` 归一化出的双向传送门对：地图已填好，表面唯一性已校验 */
   portalPairs: PortalPairData[];
+  /** 状态快照：已被切掉的地图 id（可包含 Oracle map） */
+  cutMaps?: string[];
+  /** 状态快照：当前状态是否由真循环产生 */
+  looped?: boolean;
 }
 
 export async function loadLevel(url: string): Promise<LevelData> {
@@ -212,6 +218,13 @@ function fail(message: string): never {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
+}
+
+function requireBoolean(value: unknown, where: string): boolean {
+  if (typeof value !== "boolean") {
+    fail(`${where} 必须是布尔值`);
+  }
+  return value;
 }
 
 function requireString(value: unknown, where: string): string {
@@ -317,6 +330,7 @@ function parseObject(raw: unknown, index: number): LevelObject {
 
   // 传送门由两端的表面定位，自己不占格，所以没有 position / map 字段
   if (type === "portal") {
+    if (raw.cut !== undefined) fail(`${where} 是传送门，不能有 cut`);
     return {
       type,
       id,
@@ -333,6 +347,8 @@ function parseObject(raw: unknown, index: number): LevelObject {
         ? undefined
         : requireString(raw.map, `${where}.map`),
     orientation: parseOrientation(raw.orientation, where),
+    cut:
+      raw.cut === undefined ? undefined : requireBoolean(raw.cut, `${where}.cut`),
   };
 
   switch (type) {
@@ -340,9 +356,17 @@ function parseObject(raw: unknown, index: number): LevelObject {
     case "box":
     case "flag":
     case "plate":
-    case "switch":
     case "key":
       return { ...base, type };
+    case "switch":
+      return {
+        ...base,
+        type,
+        active:
+          raw.active === undefined
+            ? undefined
+            : requireBoolean(raw.active, `${where}.active`),
+      };
     case "conveyor":
       return {
         ...base,
@@ -505,6 +529,11 @@ export function parseLevel(data: unknown): LevelData {
 
   // 门格只允许空地、钥匙孔、flag 和可移动物体；静态机关不能与门重合。
   const movableTypes = new Set(["player", "box", "key", "parabox", "clone"]);
+  for (const object of objects) {
+    if (object.type !== "portal" && object.cut && !movableTypes.has(object.type)) {
+      fail(`对象 ${object.id} 不是可移动实体，不能单独 cut`);
+    }
+  }
   for (const door of objects) {
     if (door.type !== "door") continue;
     const doorMap = door.map ?? maps[0].id;
@@ -543,6 +572,21 @@ export function parseLevel(data: unknown): LevelData {
       fail(`对象 ${object.id} 引用了不存在的地图：${object.map}`);
     }
   }
+
+  const cutMaps: string[] = [];
+  if (data.cutMaps !== undefined) {
+    if (!Array.isArray(data.cutMaps)) fail("cutMaps 必须是字符串数组");
+    const seenCut = new Set<string>();
+    data.cutMaps.forEach((value, index) => {
+      const id = requireString(value, `cutMaps[${index}]`);
+      if (seenCut.has(id)) fail(`cutMaps 重复引用地图：${id}`);
+      if (!placeableMaps.has(id)) fail(`cutMaps 引用了不存在的地图：${id}`);
+      seenCut.add(id);
+      cutMaps.push(id);
+    });
+  }
+  const looped =
+    data.looped === undefined ? false : requireBoolean(data.looped, "looped");
 
   const parentByMap = new Map<string, string>();
   for (const object of objects) {
@@ -674,5 +718,7 @@ export function parseLevel(data: unknown): LevelData {
     objects,
     conditions,
     portalPairs,
+    cutMaps,
+    looped,
   };
 }

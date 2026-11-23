@@ -187,6 +187,12 @@ namespace parallel {
         int totalCells = 0;
         int declaredMapCount = 0;
 
+        /** 状态快照的初始动态状态 */
+        uint64_t initialAlive = 0;
+        uint64_t initialLatch = 0;
+        uint32_t initialCut = 0;
+        bool initialLooped = false;
+
         /** 从关卡数据构建全部静态索引 */
         static RuleSet fromLevel(const LevelData &level);
 

@@ -29,6 +29,8 @@ namespace parallel {
         bool safeHeuristic = false;
         /** f = g + weight * h；仅 Fast 模式生效 */
         double weight = 1.0;
+        /** 起始状态是否由真循环产生；用于 loop 条件的根节点判定 */
+        bool looped = false;
         int maxDepth = 40;
         size_t maxStates = 2000000;
         /** 收集方式；solve() 忽略 */

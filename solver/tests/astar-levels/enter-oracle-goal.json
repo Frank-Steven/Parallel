@@ -2,17 +2,46 @@
   "maps": [
     {
       "id": "m",
-      "tiles": ["WWWWWWWWW", "W.......W", "W.......W", "W.......W",
-                "W........", "W.......W", "W.......W", "W.......W",
-                "WWWWWWWWW"]
+      "tiles": [
+        "WWWWWWWWW",
+        "W.......W",
+        "W.......W",
+        "W........",
+        "W........",
+        "W.......W",
+        "W.......W",
+        "W.......W",
+        "WWWWWWWWW"
+      ]
     }
   ],
   "objects": [
-    { "type": "player", "id": "A", "map": "m", "position": { "x": 1, "y": 4 } },
-    { "type": "parabox", "id": "p", "map": "m", "position": { "x": 6, "y": 3 },
-      "target": "m" }
+    {
+      "type": "player",
+      "id": "A",
+      "map": "m",
+      "position": {
+        "x": 1,
+        "y": 4
+      }
+    },
+    {
+      "type": "parabox",
+      "id": "p",
+      "map": "m",
+      "position": {
+        "x": 8,
+        "y": 3
+      },
+      "target": "m"
+    }
   ],
   "conditions": [
-    { "type": "enter-oracle", "player": "A", "source": "m", "kind": "infinity" }
+    {
+      "type": "enter-oracle",
+      "player": "A",
+      "source": "m",
+      "kind": "infinity"
+    }
   ]
 }

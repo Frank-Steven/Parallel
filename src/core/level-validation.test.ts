@@ -148,3 +148,46 @@ describe("门格内容校验", () => {
     ).toThrow();
   });
 });
+
+describe("状态快照字段校验", () => {
+  it("接受 active、cut、cutMaps 与 looped", () => {
+    expect(() =>
+      parseLevel({
+        maps: [MAP],
+        objects: [
+          { type: "switch", id: "s", position: { x: 3, y: 3 }, active: true },
+          { type: "box", id: "b", position: { x: 1, y: 1 }, cut: true },
+        ],
+        conditions: [],
+        cutMaps: ["oracle:m:epsilon"],
+        looped: true,
+      }),
+    ).not.toThrow();
+  });
+
+  it("拒绝静态实体 cut、未知 cutMaps 和非法 looped", () => {
+    expect(() =>
+      parseLevel({
+        maps: [MAP],
+        objects: [{ type: "flag", id: "f", position: { x: 1, y: 1 }, cut: true }],
+        conditions: [],
+      }),
+    ).toThrow();
+    expect(() =>
+      parseLevel({
+        maps: [MAP],
+        objects: [],
+        conditions: [],
+        cutMaps: ["nope"],
+      }),
+    ).toThrow();
+    expect(() =>
+      parseLevel({
+        maps: [MAP],
+        objects: [],
+        conditions: [],
+        looped: "yes",
+      }),
+    ).toThrow();
+  });
+});

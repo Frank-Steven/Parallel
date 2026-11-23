@@ -430,3 +430,56 @@ TEST(solve_枚举指定步数与小于步数) {
     for (const std::string &moves : under6.solutions)
         EXPECT_TRUE(moves.size() < 6);
 }
+
+TEST(solve_循环内非全部帧满足条件不算) {
+    const auto expectUnsolved = [](const RuleSet &rules) {
+        for (int mode = 0; mode < 3; ++mode) {
+            Solver solver(rules);
+            SearchOptions options;
+            options.maxDepth = 10;
+            options.astar = mode != 0;
+            options.safeHeuristic = mode == 2;
+            const SearchResult result = solver.solve(options);
+            EXPECT_FALSE(result.solved);
+        }
+    };
+    expectUnsolved(loopPartialRules());
+    expectUnsolved(loopFinalRules());
+}
+
+TEST(solve_循环内所有帧满足条件可解) {
+    const RuleSet rules = loopAllRules();
+    for (int mode = 0; mode < 3; ++mode) {
+        Solver solver(rules);
+        SearchOptions options;
+        options.maxDepth = 10;
+        options.astar = mode != 0;
+        options.safeHeuristic = mode == 2;
+        const SearchResult result = solver.solve(options);
+        EXPECT_TRUE(result.solved);
+        EXPECT_EQ(result.length, 1);
+        EXPECT_EQ(result.moves, std::string("W"));
+    }
+
+    Solver solver(rules);
+    SearchOptions options;
+    options.maxDepth = 10;
+    const AllSolutionsResult all = solver.solveAll(options);
+    EXPECT_TRUE(all.solved);
+    EXPECT_EQ(all.length, 1);
+    EXPECT_FALSE(all.solutions.empty());
+}
+
+TEST(solve_真循环回合后不再搜索) {
+    const RuleSet rules =
+        loadRepoRules("solver/tests/fixtures/loop-terminal.json");
+    for (int mode = 0; mode < 3; ++mode) {
+        Solver solver(rules);
+        SearchOptions options;
+        options.maxDepth = 30;
+        options.astar = mode != 0;
+        options.safeHeuristic = mode == 2;
+        const SearchResult result = solver.solve(options);
+        EXPECT_FALSE(result.solved);
+    }
+}

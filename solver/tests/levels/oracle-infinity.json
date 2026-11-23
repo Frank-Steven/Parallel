@@ -1,10 +1,36 @@
 {
   "maps": [
-    { "id": "m", "tiles": [".....", ".....", ".....", ".....", "....."] }
+    {
+      "id": "m",
+      "tiles": [
+        ".....",
+        ".....",
+        ".....",
+        ".....",
+        "....."
+      ]
+    }
   ],
   "objects": [
-    { "type": "parabox", "id": "p", "map": "m", "position": { "x": 2, "y": 2 }, "target": "m" },
-    { "type": "player", "id": "A", "map": "m", "position": { "x": 4, "y": 2 } }
+    {
+      "type": "parabox",
+      "id": "p",
+      "map": "m",
+      "position": {
+        "x": 2,
+        "y": 4
+      },
+      "target": "m"
+    },
+    {
+      "type": "player",
+      "id": "A",
+      "map": "m",
+      "position": {
+        "x": 4,
+        "y": 4
+      }
+    }
   ],
   "conditions": []
 }

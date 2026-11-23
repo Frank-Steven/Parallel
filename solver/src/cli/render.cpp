@@ -1153,15 +1153,19 @@ namespace parallel {
                             const EntityDef &conveyor =
                                 rules.entities[static_cast<size_t>(
                                     conveyorSlot)];
+                            // flag + conveyor：底行保留传送带的出口箭头，
+                            // 在左起第二格标出 flag，而不是压力板的底面
                             art[local] = entityArt(
                                 rules, world, conveyorSlot,
                                 conveyorGlyph(conveyor.exit),
-                                slotColors[static_cast<size_t>(slot)]);
-                            underscoreBottom(art[local]);
+                                slotColors[static_cast<size_t>(conveyorSlot)]);
+                            art[local].rows[2][1] = glyph;
+                            art[local].charColors[2][1] =
+                                slotColors[static_cast<size_t>(slot)];
                         }
 
-                        if (plateVisible && !pressed) {
-                            if (def.isConveyor || flagOnConveyor) {
+                        if (plateVisible && !pressed && !flagOnConveyor) {
+                            if (def.isConveyor) {
                                 underscoreBottom(art[local]);
                             } else {
                                 art[local].rows[2] = "+___+";
@@ -1171,7 +1175,7 @@ namespace parallel {
                                                   kPlateUnpressed);
                             }
                         }
-                        if (pressed) {
+                        if (pressed && !flagOnConveyor) {
                             markPlatePressed(art[local]);
                             paintPlateSurface(art[local], kPlatePressed);
                         }

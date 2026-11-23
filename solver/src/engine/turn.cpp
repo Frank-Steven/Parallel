@@ -12,6 +12,17 @@ namespace parallel {
 
     namespace {
 
+        /** 格是否在地图边界内（不含墙判断） */
+        bool insideMap(const RuleSet &rules, const Cell &cell) {
+            if (cell.map < 0 ||
+                cell.map >= static_cast<int>(rules.maps.size())) {
+                return false;
+            }
+            const MapInfo &map = rules.maps[static_cast<size_t>(cell.map)];
+            return cell.x >= 0 && cell.y >= 0 && cell.x < map.width &&
+                   cell.y < map.height;
+        }
+
         MovePlan blockedPlan(const Cell &cell) {
             MovePlan plan;
             plan.cell = cell;
@@ -417,12 +428,28 @@ namespace parallel {
                             isParaboxLike(rules, world, parent) &&
                             scratch.final[parent].type == MoveType::Blocked) {
                             if (world.cell[parent].map == landing.map) {
-                                // 父箱自己不能离开自己的空间；其余实体按自指包含进 infinity
+                                // 父箱自己不能离开自己的空间；其余实体先算外侧落点
                                 if (parent == entity)
                                     return false;
-                                return oraclePlan(rules, world, scratch, entity,
-                                                  landingDirection, base, orientation,
-                                                  false, landing.map, doors, out);
+                                const Direction outer = exitSide(
+                                    rules, world, parent, landingDirection);
+                                const Cell next =
+                                    stepCell(world.cell[parent], outer);
+                                if (!insideMap(rules, next)) {
+                                    return oraclePlan(
+                                        rules, world, scratch, entity,
+                                        landingDirection, base, orientation,
+                                        false, landing.map, doors, out);
+                                }
+                                if (rules.blocked(next))
+                                    return false;
+                                orientation = exitOrientation(
+                                    orientation, rules, parent);
+                                direction = landingDirection;
+                                landing = next;
+                                landingDirection = outer;
+                                targetSlot = parent;
+                                continue;
                             }
                             Cell nextLanding;
                             if (!exitLanding(rules, world, parent, landingDirection,
@@ -575,7 +602,20 @@ namespace parallel {
                 }
 
                 if (world.cell[parent].map == position.map) {
-                    transfer.kind = Transfer::Kind::Infinity;
+                    const Direction outer =
+                        exitSide(rules, world, parent, direction);
+                    const Cell landing = stepCell(world.cell[parent], outer);
+                    if (!insideMap(rules, landing)) {
+                        transfer.kind = Transfer::Kind::Infinity;
+                    } else if (rules.blocked(landing)) {
+                        --scratch.transferCount;
+                    } else {
+                        transfer.kind = Transfer::Kind::Exit;
+                        transfer.hasLanding = true;
+                        transfer.landing = landing;
+                        transfer.hasLandingDirection = true;
+                        transfer.landingDirection = outer;
+                    }
                     continue;
                 }
 
@@ -778,19 +818,35 @@ namespace parallel {
         TurnResult result;
         scratch.seenFrames.clear();
         scratch.hasLastFrame = false;
+        scratch.lastUnsolvedFrame = -1;
+
+        const auto detectLoopWin = [&]() {
+            if (!scratch.trackLoopWin)
+                return;
+            if (!hasRealCycle(result))
+                return;
+            // 循环内所有帧都必须满足非 loop 条件；lastUnsolvedFrame
+            // 在 loopFrom 之前才说明环内没有失败帧
+            if (scratch.lastUnsolvedFrame < result.loopFrom)
+                result.loopSolved = true;
+        };
 
         const auto pushFrame = [&]() {
             const Key key = packKey(rules, world);
             for (const auto &[previous, index] : scratch.seenFrames) {
                 if (previous == key) {
                     result.loopFrom = index;
+                    detectLoopWin();
                     return true;
                 }
             }
-            scratch.seenFrames.emplace_back(key, result.frames);
+            const int frameIndex = result.frames;
+            scratch.seenFrames.emplace_back(key, frameIndex);
             ++result.frames;
             scratch.lastFrame = world;
             scratch.hasLastFrame = true;
+            if (scratch.trackLoopWin && !isSolvedExceptLoop(rules, world))
+                scratch.lastUnsolvedFrame = frameIndex;
             if (observer != nullptr)
                 (*observer)(world);
             return false;

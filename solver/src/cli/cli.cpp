@@ -3,6 +3,7 @@
 #include "cli/notation.h"
 #include "cli/render.h"
 #include "cli/session.h"
+#include "cli/state-json.h"
 #include "cli/terminal.h"
 #include "cli/text.h"
 #include "cli/tui/app.h"
@@ -44,6 +45,7 @@ namespace parallel {
             bool replay = false;
             bool dump = false;
             bool dumpFinal = false;
+            bool state = false;
             bool step = false;
             bool hash = false;
             bool wide = false;
@@ -63,11 +65,15 @@ namespace parallel {
             ColorMode color = ColorMode::Auto;
         };
 
-        void printUsage(bool ascii) {
+        void printUsage(bool ascii, const char *program) {
+            const std::string programName =
+                program != nullptr && *program != '\0' ? program
+                                                       : "parallel_solver";
             if (ascii) {
                 std::cout
                     << "Usage:\n"
-                    << "  parallel_solver <level file or directory>... [options]\n"
+                    << "  " << programName
+                    << " <level file or directory>... [options]\n"
                     << "\n"
                     << "Paths:\n"
                     << "  Directories are scanned recursively for *.json "
@@ -85,6 +91,9 @@ namespace parallel {
                        "fast mode only)\n"
                     << "  --max-depth N       maximum steps (default 40)\n"
                     << "  --max-states N      maximum states (default 2000000)\n"
+                    << "  A real loop is solved only if every frame inside it "
+                       "meets all win conditions\n"
+                    << "  (single-frame self-loops do not count)\n"
                     << "  --repeat N          solve a single level N times; print "
                        "min/median/mean\n"
                     << "  --all-solution      enumerate every shortest solution "
@@ -111,8 +120,14 @@ namespace parallel {
                        "a file\n"
                     << "  --json              JSON output (with notation and "
                        "keys)\n"
-                    << "  --dump              print the initial board\n"
-                    << "  --dump-final        print the final board\n"
+                    << "  --dump              print the initial board "
+                       "(with --verify, print every state along the moves)\n"
+                    << "  --dump-final        print the final board "
+                       "(with --verify, the verified final state)\n"
+                    << "  --state             with --dump/--dump-final, print a "
+                       "level JSON snapshot\n"
+                    << "                      (--dump: initial state; "
+                       "--dump-final: final state)\n"
                     << "  --hash              attach the debug hash to boards\n"
                     << "  --wide              5x3 wide cells; show facing and "
                        "portal faces\n"
@@ -123,7 +138,14 @@ namespace parallel {
                     << "\n"
                     << "Replay and verify:\n"
                     << "  --verify <moves>    replay and verify the given "
-                       "solution (single level)\n"
+                       "solution (single level;\n"
+                    << "                      loops print their frames)\n"
+                    << "                      with --dump: print every state "
+                       "along the moves\n"
+                    << "                      with --dump-final: print the "
+                       "final state\n"
+                    << "                      add --state: output the final "
+                       "state as level JSON\n"
                     << "  --replay            replay the solution step by step "
                        "(single level)\n"
                     << "  --step              wait for Enter at every replay "
@@ -139,7 +161,7 @@ namespace parallel {
             }
             std::cout
                 << "用法：\n"
-                << "  parallel_solver <关卡文件或目录>... [选项]\n"
+                << "  " << programName << " <关卡文件或目录>... [选项]\n"
                 << "\n"
                 << "路径：\n"
                 << "  目录会递归收集 *.json（忽略 index.json）；可以传多个文件或目录\n"
@@ -151,6 +173,7 @@ namespace parallel {
                 << "  --weight W          A* 启发式权重（默认 1.0，仅快速模式）\n"
                 << "  --max-depth N       最大步数（默认 40）\n"
                 << "  --max-states N      最大状态数（默认 2000000）\n"
+                << "  真循环内所有帧都满足全部通关条件才判胜（单帧顶住不算）\n"
                 << "  --repeat N          单关重复求解 N 次，输出 min/median/mean\n"
                 << "  --all-solution      枚举全部最短解（仅 BFS）\n"
                 << "  --solution-at N     枚举恰好 N 步的全部解（仅 BFS）\n"
@@ -165,8 +188,10 @@ namespace parallel {
                 << "                      解路径键位（默认 nsew，--play 默认 wasd；emacs 别名 npfb）\n"
                 << "  --out <file>        把单关解写入文件\n"
                 << "  --json              JSON 输出（含 notation 与 keys）\n"
-                << "  --dump              打印初始棋盘\n"
-                << "  --dump-final        打印最终棋盘\n"
+                << "  --dump              打印初始棋盘（配合 --verify 时打印全部移动状态）\n"
+                << "  --dump-final        打印最终棋盘（配合 --verify 时为校验终态）\n"
+                << "  --state             配合 --dump/--dump-final 输出关卡 JSON 快照\n"
+                << "                      （--dump 初始态，--dump-final 最终态）\n"
                 << "  --hash              棋盘附带调试哈希\n"
                 << "  --wide              5×3 宽格，显示方向与传送门面\n"
                 << "  --ascii             英文 + 纯 ASCII 输出（含帮助、错误、棋盘与游玩）\n"
@@ -174,7 +199,11 @@ namespace parallel {
                 << "                      ANSI 颜色（默认 auto）\n"
                 << "\n"
                 << "回放与校验：\n"
-                << "  --verify <moves>    按 --notation 回放并校验给定解（单关）\n"
+                << "  --verify <moves>    按 --notation 回放并校验给定解（单关；\n"
+                << "                      遇到循环会打印循环帧）\n"
+                << "                      配合 --dump 打印全部移动状态\n"
+                << "                      配合 --dump-final 打印最终状态\n"
+                << "                      再加 --state 输出最终态关卡 JSON\n"
                 << "  --replay            逐步回放求解结果（单关）\n"
                 << "  --step              回放时每一步等待回车\n"
                 << "\n"
@@ -198,7 +227,7 @@ namespace parallel {
             for (int i = 1; i < argc; ++i) {
                 const std::string arg = argv[i];
                 if (arg == "--help" || arg == "-h") {
-                    printUsage(ascii);
+                    printUsage(ascii, argv[0]);
                     std::exit(0);
                 } else if (arg == "--ascii") {
                     options.ascii = true;
@@ -225,6 +254,8 @@ namespace parallel {
                     options.dump = true;
                 } else if (arg == "--dump-final") {
                     options.dumpFinal = true;
+                } else if (arg == "--state") {
+                    options.state = true;
                 } else if (arg == "--step") {
                     options.step = true;
                 } else if (arg == "--hash") {
@@ -339,6 +370,10 @@ namespace parallel {
                 }
             }
             if (options.tui) {
+                if (options.state)
+                    throw std::runtime_error(
+                        tr(ascii, "--tui 不能与 --state 组合",
+                           "--tui cannot be combined with --state"));
                 if (options.json || options.bench)
                     throw std::runtime_error(
                         tr(ascii, "--tui 不能与 --json/--bench 组合",
@@ -429,6 +464,35 @@ namespace parallel {
                 throw std::runtime_error(
                     tr(ascii, "--max-solutions 只能与解收集模式一起使用",
                        "--max-solutions only applies to collection modes"));
+            }
+            if (options.state) {
+                const int dumpCount =
+                    (options.dump ? 1 : 0) + (options.dumpFinal ? 1 : 0);
+                if (dumpCount != 1) {
+                    throw std::runtime_error(
+                        tr(ascii,
+                           "--state 必须且只能与 --dump 或 --dump-final 之一组合",
+                           "--state requires exactly one of --dump or "
+                           "--dump-final"));
+                }
+                if (options.json || options.bench || options.play ||
+                    options.tui || options.replay || options.step ||
+                    options.repeat > 1 || !options.outPath.empty() ||
+                    options.hash || options.emitHash || collectEnabled) {
+                    throw std::runtime_error(
+                        tr(ascii,
+                           "--state 不能与 json/bench/play/tui/replay/step/"
+                           "repeat/out/hash/emit-hash/收集模式组合",
+                           "--state cannot be combined with json/bench/play/"
+                           "tui/replay/step/repeat/out/hash/emit-hash/"
+                           "collection modes"));
+                }
+                if (!options.verifyMoves.empty() && !options.dumpFinal) {
+                    throw std::runtime_error(
+                        tr(ascii,
+                           "--verify 搭配 --state 时只能使用 --dump-final",
+                           "--verify with --state requires --dump-final"));
+                }
             }
             return options;
         }
@@ -598,11 +662,58 @@ namespace parallel {
             std::cout << "\n";
         }
 
+        void printLoopFrames(const RuleSet &rules,
+                             const std::vector<World> &frames,
+                             const std::string &stepHeader,
+                             const Options &options, int cycleLength,
+                             bool loopSolved) {
+            for (size_t i = 0; i < frames.size(); ++i) {
+                const bool last = i + 1 == frames.size();
+                RenderOptions render = renderOptions(
+                    options, useColor(options.color), last, -1);
+                render.conveyorDetails = false;
+                std::cout << stepHeader
+                          << tr(options.ascii, " 帧 ", " frame ") << i + 1
+                          << "/" << frames.size() << "\n"
+                          << renderWorld(rules, frames[i], render) << "\n";
+            }
+            std::cout << stepHeader
+                      << tr(options.ascii, "（进入无限循环：环长 ",
+                            " (entered an infinite loop: cycle ")
+                      << cycleLength << tr(options.ascii, "）", ")")
+                      << "\n";
+            if (loopSolved) {
+                std::cout << stepHeader
+                          << tr(options.ascii, "（循环内全部 ",
+                                " (all loop frames meet win conditions: ")
+                          << cycleLength
+                          << tr(options.ascii, " 帧满足条件）", ")") << "\n";
+            }
+        }
+
+        void printStateSnapshot(const LevelData &level, const RuleSet &rules,
+                                const World &world, bool looped) {
+            std::cout << levelStateJson(level, rules, world, looped).text;
+        }
+
         void printVictory(const GameSession &session, bool ascii) {
             std::cout << tr(ascii, "通关！步数 ", "solved in ")
                       << session.steps() << tr(ascii, "，撤销 ", " steps, ")
-                      << session.undoCount() << tr(ascii, " 次", " undos")
-                      << "\n";
+                      << session.undoCount() << tr(ascii, " 次", " undos");
+            if (session.loopSolved())
+                std::cout << tr(ascii, "（循环内全部 ", " (all ")
+                          << session.loopWinCount()
+                          << tr(ascii, " 帧满足条件）",
+                                " loop frames meet win conditions)");
+            std::cout << "\n";
+        }
+
+        World finalWorld(const RuleSet &rules,
+                         const std::vector<Direction> &moves) {
+            GameSession session(rules);
+            for (Direction direction : moves)
+                session.apply(direction);
+            return session.world();
         }
 
         std::string canonicalFromDirections(
@@ -652,14 +763,6 @@ namespace parallel {
             return result;
         }
 
-        World finalWorld(const RuleSet &rules,
-                         const std::vector<Direction> &moves) {
-            GameSession session(rules);
-            for (Direction direction : moves)
-                session.apply(direction);
-            return session.world();
-        }
-
         void replayMoves(const RuleSet &rules,
                          const std::vector<Direction> &moves,
                          const Options &options) {
@@ -672,7 +775,11 @@ namespace parallel {
                 stepping = false;
 
             for (size_t i = 0; i < moves.size(); ++i) {
-                const TurnResult turn = session.apply(moves[i]);
+                std::vector<World> frames;
+                FrameObserver observer = [&frames](const World &frame) {
+                    frames.push_back(frame);
+                };
+                const TurnResult turn = session.apply(moves[i], &observer);
                 const std::string header =
                     std::string(tr(options.ascii, "第 ", "step ")) +
                     std::to_string(i + 1) + "/" +
@@ -686,7 +793,13 @@ namespace parallel {
                         << "\n";
                     continue;
                 }
-                printState(rules, session.world(), options, header);
+                if (hasRealCycle(turn)) {
+                    printLoopFrames(rules, frames, header, options,
+                                    turn.frames - turn.loopFrom,
+                                    turn.loopSolved);
+                } else {
+                    printState(rules, session.world(), options, header);
+                }
                 if (stepping && !waitEnter())
                     stepping = false;
             }
@@ -853,28 +966,49 @@ namespace parallel {
                     error);
             }
 
+            const bool replayStates =
+                options.replay || (options.dump && !options.json);
+
             std::string initialState;
             if (options.dump) {
                 initialState = renderToString(
                     rules, World::initial(rules), options, true);
-                if (!options.json && !options.replay)
-                    printState(rules, World::initial(rules), options,
-                               tr(options.ascii, "初始状态", "initial state"));
             }
-            if (options.replay)
+            if (replayStates)
                 replayMoves(rules, moves, options);
 
             GameSession session(rules);
             int noOps = 0;
-            for (Direction direction : moves) {
-                const TurnResult turn = session.apply(direction);
-                if (turn.frames == 0)
+            for (size_t i = 0; i < moves.size(); ++i) {
+                std::vector<World> frames;
+                FrameObserver observer = [&frames](const World &frame) {
+                    frames.push_back(frame);
+                };
+                const TurnResult turn =
+                    session.apply(moves[i], &observer);
+                if (turn.frames == 0) {
                     ++noOps;
+                } else if (!options.json && !replayStates &&
+                           !options.state && hasRealCycle(turn)) {
+                    const std::string header =
+                        std::string(tr(options.ascii, "第 ", "step ")) +
+                        std::to_string(session.steps()) +
+                        tr(options.ascii, " 步: ", ": ") +
+                        encodeMove(moves[i], options.notation, options.ascii);
+                    printLoopFrames(rules, frames, header, options,
+                                    turn.frames - turn.loopFrom,
+                                    turn.loopSolved);
+                }
             }
             const bool solved = session.solved();
+            if (options.state) {
+                printStateSnapshot(level, rules, session.world(),
+                                   session.looped());
+                return solved ? 0 : 2;
+            }
 
             std::string finalState;
-            if (options.dumpFinal) {
+            if (options.dumpFinal || (options.dump && options.json)) {
                 finalState =
                     renderToString(rules, session.world(), options, true);
             }
@@ -913,7 +1047,7 @@ namespace parallel {
                               << tr(options.ascii, " 步无移动）", " no-op steps)");
                 std::cout << "\n";
             }
-            if (!options.json && !options.replay && options.dumpFinal) {
+            if (!options.json && !replayStates && options.dumpFinal) {
                 printState(rules, session.world(), options,
                            tr(options.ascii, "最终状态", "final state"));
             }
@@ -932,8 +1066,13 @@ namespace parallel {
             if (options.emitHash)
                 run.hash = solver.initialStateHash();
 
+            const World initial = World::initial(rules);
+            if (options.state && options.dump) {
+                printStateSnapshot(level, rules, initial,
+                                   rules.initialLooped);
+                return 0;
+            }
             if (options.dump) {
-                const World initial = World::initial(rules);
                 run.initialState = renderToString(rules, initial, options,
                                                   true);
                 if (!options.json)
@@ -969,6 +1108,21 @@ namespace parallel {
 
             const std::vector<Direction> moves =
                 canonicalMoves(run.result.moves);
+            if (options.state) {
+                if (!run.result.solved) {
+                    std::cerr
+                        << tr(options.ascii, "未找到解，无法导出状态",
+                              "no solution to export as state")
+                        << "\n";
+                    return 2;
+                }
+                GameSession finalSession(rules);
+                for (Direction direction : moves)
+                    finalSession.apply(direction);
+                printStateSnapshot(level, rules, finalSession.world(),
+                                   finalSession.looped());
+                return 0;
+            }
             if (options.dumpFinal) {
                 run.finalState = renderToString(
                     rules, finalWorld(rules, moves), options, true);
@@ -1235,6 +1389,7 @@ namespace parallel {
             const auto invalidate = [&]() { hasAnalysis = false; };
             const auto analyze = [&]() -> const SearchResult & {
                 if (!hasAnalysis) {
+                    hintOptions.looped = session.looped();
                     analysis = solver.solveFrom(session.world(), hintOptions);
                     hasAnalysis = true;
                 }
@@ -1624,12 +1779,19 @@ namespace parallel {
     } // namespace
 
     int runCli(int argc, char **argv) {
+        if (argc <= 1) {
+            printUsage(true, argv[0]);
+            return 0;
+        }
         const bool ascii = hasFlag(argc, argv, "--ascii");
         try {
             prepareTerminal();
             const Options options = parseArgs(argc, argv, ascii);
             const std::vector<std::string> files =
                 collectLevelFiles(options.paths, options.ascii);
+
+            if (options.state)
+                requireSingleFile(files, "--state", "--state", options.ascii);
 
             if (options.allSolutions || options.solutionAt >= 0 ||
                 options.solutionUnder >= 0) {

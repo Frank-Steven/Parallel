@@ -593,6 +593,54 @@ describe("转移链与 Oracle", () => {
     expect(player.position).toEqual({ x: 1, y: 2 });
   });
 
+  it("自指父箱：外侧落点是墙时留在原地", () => {
+    const state = GameState.fromLevel(
+      parseLevel({
+        maps: [{ id: "m", tiles: USER_MAP }],
+        objects: [
+          {
+            type: "parabox",
+            id: "p",
+            map: "m",
+            position: { x: 2, y: 2 },
+            target: "m",
+          },
+          { type: "player", id: "A", map: "m", position: { x: 0, y: 3 } },
+        ],
+        conditions: [],
+      }),
+    );
+
+    const next = state.applyMovement(Direction.West).states.at(-1) ?? state;
+    const player = next.entities.get("A")!;
+    expect(player.mapId).toBe("m");
+    expect(player.position).toEqual({ x: 0, y: 3 });
+  });
+
+  it("自指父箱：外侧落点是空地时普通离开", () => {
+    const state = GameState.fromLevel(
+      parseLevel({
+        maps: [{ id: "m", tiles: USER_MAP }],
+        objects: [
+          {
+            type: "parabox",
+            id: "p",
+            map: "m",
+            position: { x: 3, y: 2 },
+            target: "m",
+          },
+          { type: "player", id: "A", map: "m", position: { x: 0, y: 2 } },
+        ],
+        conditions: [],
+      }),
+    );
+
+    const next = state.applyMovement(Direction.West).states.at(-1) ?? state;
+    const player = next.entities.get("A")!;
+    expect(player.mapId).toBe("m");
+    expect(player.position).toEqual({ x: 2, y: 2 });
+  });
+
   it("自指父箱不能被推出自己的空间", () => {
     const state = GameState.fromLevel(
       parseLevel({

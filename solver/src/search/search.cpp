@@ -61,6 +61,7 @@ namespace parallel {
                      (rules.hasLoopCondition ? 1 : 0)) {
         table_.assign(1u << 16, 0);
         mask_ = table_.size() - 1;
+        scratch_.trackLoopWin = true;
     }
 
     Key Solver::keyOf(const World &world, bool looped) const {
@@ -130,7 +131,9 @@ namespace parallel {
     }
 
     SearchResult Solver::solve(const SearchOptions &options) {
-        return solveFrom(World::initial(rules_), options);
+        SearchOptions effective = options;
+        effective.looped = rules_.initialLooped;
+        return solveFrom(World::initial(rules_), effective);
     }
 
     SearchResult Solver::solveFrom(const World &startWorld,
@@ -138,8 +141,16 @@ namespace parallel {
         const auto started = std::chrono::steady_clock::now();
         SearchResult result;
 
-        if (isSolved(rules_, startWorld)) {
+        if (isSolved(rules_, startWorld, options.looped)) {
             result.solved = true;
+            result.seconds =
+                std::chrono::duration<double>(std::chrono::steady_clock::now() -
+                                              started)
+                    .count();
+            return result;
+        }
+        // 真循环是终态：未在进入循环的那一回合判胜，就不能再走
+        if (options.looped) {
             result.seconds =
                 std::chrono::duration<double>(std::chrono::steady_clock::now() -
                                               started)
@@ -151,7 +162,7 @@ namespace parallel {
         std::fill(table_.begin(), table_.end(), 0);
         tableCount_ = 0;
 
-        nodes_.push_back(Node{keyOf(startWorld, false), 0, -1, 0});
+        nodes_.push_back(Node{keyOf(startWorld, options.looped), 0, -1, 0});
         insertKey(nodes_[0].key, 0);
 
         bool limited = false;
@@ -187,7 +198,25 @@ namespace parallel {
                     if (turn.frames == 0)
                         continue;
                     const bool looped = hasRealCycle(turn);
+                    if (looped && !turn.loopSolved)
+                        continue;
+                    const bool childSolved =
+                        looped ? turn.loopSolved
+                               : isSolved(rules_, next, false);
                     const Key key = keyOf(next, looped);
+                    if (childSolved) {
+                        const uint32_t child =
+                            static_cast<uint32_t>(nodes_.size());
+                        nodes_.push_back(Node{key, index,
+                                              static_cast<int8_t>(direction),
+                                              static_cast<uint16_t>(depth +
+                                                                    1)});
+                        result.solved = true;
+                        result.moves = reconstruct(child);
+                        result.length = static_cast<int>(result.moves.size());
+                        solved = true;
+                        break;
+                    }
                     if (lookup(key) != std::numeric_limits<uint32_t>::max()) {
                         continue;
                     }
@@ -196,14 +225,6 @@ namespace parallel {
                                           static_cast<int8_t>(direction),
                                           static_cast<uint16_t>(depth + 1)});
                     insertKey(key, child);
-
-                    if (isSolved(rules_, next, looped)) {
-                        result.solved = true;
-                        result.moves = reconstruct(child);
-                        result.length = static_cast<int>(result.moves.size());
-                        solved = true;
-                        break;
-                    }
                 }
                 if (solved || limited)
                     break;
@@ -265,7 +286,7 @@ namespace parallel {
                     nodes_[index]
                             .key.words[static_cast<size_t>(
                                 rules_.layout.wordCount)] != 0;
-                if (isSolved(rules_, base, nodeLooped)) {
+                if (!nodeLooped && isSolved(rules_, base, false)) {
                     result.solved = true;
                     result.moves = reconstruct(index);
                     result.length = static_cast<int>(result.moves.size());
@@ -289,10 +310,28 @@ namespace parallel {
                         runTurn(rules_, next, direction, scratch_);
                     if (turn.frames == 0)
                         continue;
+                    const bool looped = hasRealCycle(turn);
+                    if (looped && !turn.loopSolved)
+                        continue;
+                    const bool childSolved =
+                        looped ? turn.loopSolved
+                               : isSolved(rules_, next, false);
+                    const Key key = keyOf(next, looped);
+                    const uint16_t newG = static_cast<uint16_t>(depth + 1);
+                    if (childSolved) {
+                        const uint32_t child =
+                            static_cast<uint32_t>(nodes_.size());
+                        nodes_.push_back(Node{key, index,
+                                              static_cast<int8_t>(direction),
+                                              newG});
+                        result.solved = true;
+                        result.moves = reconstruct(child);
+                        result.length = static_cast<int>(result.moves.size());
+                        solved = true;
+                        break;
+                    }
                     if (hfun.dead(next))
                         continue;
-                    const Key key = keyOf(next, hasRealCycle(turn));
-                    const uint16_t newG = static_cast<uint16_t>(depth + 1);
                     const uint32_t existing =
                         lookup(key);
                     if (existing == std::numeric_limits<uint32_t>::max()) {
@@ -387,10 +426,28 @@ namespace parallel {
                         runTurn(rules_, next, direction, scratch_);
                     if (turn.frames == 0)
                         continue;
+                    const bool looped = hasRealCycle(turn);
+                    if (looped && !turn.loopSolved)
+                        continue;
+                    const Key key = keyOf(next, looped);
+                    const bool childSolved =
+                        looped ? turn.loopSolved
+                               : isSolved(rules_, next, false);
+                    if (childSolved) {
+                        const uint32_t child =
+                            static_cast<uint32_t>(nodes_.size());
+                        nodes_.push_back(Node{key, index,
+                                              static_cast<int8_t>(direction),
+                                              static_cast<uint16_t>(depth +
+                                                                    1)});
+                        result.solved = true;
+                        result.moves = reconstruct(child);
+                        result.length = static_cast<int>(result.moves.size());
+                        solved = true;
+                        break;
+                    }
                     if (hfun.dead(next))
                         continue;
-                    const bool looped = hasRealCycle(turn);
-                    const Key key = keyOf(next, looped);
                     if (lookup(key) != std::numeric_limits<uint32_t>::max()) {
                         continue;
                     }
@@ -400,13 +457,6 @@ namespace parallel {
                                           static_cast<uint16_t>(depth + 1)});
                     insertKey(key, child);
 
-                    if (isSolved(rules_, next, looped)) {
-                        result.solved = true;
-                        result.moves = reconstruct(child);
-                        result.length = static_cast<int>(result.moves.size());
-                        solved = true;
-                        break;
-                    }
                     const int childH = hfun.estimate(next);
                     const double f = static_cast<double>(depth) + 1.0 +
                                      weight * static_cast<double>(childH);
@@ -427,7 +477,9 @@ namespace parallel {
     }
 
     AllSolutionsResult Solver::solveAll(const SearchOptions &options) {
-        return solveAllFrom(World::initial(rules_), options);
+        SearchOptions effective = options;
+        effective.looped = rules_.initialLooped;
+        return solveAllFrom(World::initial(rules_), effective);
     }
 
     AllSolutionsResult Solver::solveAllFrom(const World &startWorld,
@@ -437,7 +489,7 @@ namespace parallel {
         const CollectMode mode = options.collectMode;
         const int collectDepth = options.collectDepth;
 
-        if (isSolved(rules_, startWorld)) {
+        if (isSolved(rules_, startWorld, options.looped)) {
             const bool emptySolution =
                 mode == CollectMode::Shortest ||
                 (mode == CollectMode::Exact && collectDepth == 0) ||
@@ -447,6 +499,14 @@ namespace parallel {
                 result.length = 0;
                 result.solutions.push_back("");
             }
+            result.seconds =
+                std::chrono::duration<double>(std::chrono::steady_clock::now() -
+                                              started)
+                    .count();
+            return result;
+        }
+        // 真循环是终态：未在进入循环的那一回合判胜，就不能再走
+        if (options.looped) {
             result.seconds =
                 std::chrono::duration<double>(std::chrono::steady_clock::now() -
                                               started)
@@ -480,7 +540,7 @@ namespace parallel {
             1024, AllKeyHash{wordCount_});
         std::unordered_map<DepthKey, uint32_t, DepthKeyHash, DepthKeyEqual>
             depthIndex(1024, DepthKeyHash{wordCount_});
-        nodes.push_back(AllNode{keyOf(startWorld, false), 0, false, {}});
+        nodes.push_back(AllNode{keyOf(startWorld, options.looped), 0, false, {}});
         if (depthDedup) {
             depthIndex.emplace(DepthKey{nodes[0].key, 0}, 0);
         } else {
@@ -528,9 +588,37 @@ namespace parallel {
                 const bool looped = hasRealCycle(turn);
                 if (!looped && packKey(rules_, next) == parentRaw)
                     continue;
+                if (looped && !turn.loopSolved)
+                    continue;
+                const bool childSolved =
+                    looped ? turn.loopSolved
+                           : isSolved(rules_, next, false);
                 const Key key = keyOf(next, looped);
                 const uint16_t childDepth =
                     static_cast<uint16_t>(depth + 1);
+                if (childSolved) {
+                    if (nodes.size() >= options.maxStates) {
+                        limited = true;
+                        break;
+                    }
+                    const uint32_t child =
+                        static_cast<uint32_t>(nodes.size());
+                    nodes.push_back(AllNode{key, childDepth, true, {}});
+                    nodes[child].parents.emplace_back(
+                        head, static_cast<int8_t>(direction));
+                    if (mode == CollectMode::Shortest) {
+                        if (goalDepth < 0)
+                            goalDepth = childDepth;
+                        if (childDepth == goalDepth)
+                            addGoal(child);
+                    } else if (mode == CollectMode::Exact) {
+                        if (childDepth == collectDepth)
+                            addGoal(child);
+                    } else if (childDepth < collectDepth) {
+                        addGoal(child);
+                    }
+                    continue;
+                }
                 uint32_t child = 0;
                 if (depthDedup) {
                     const DepthKey childKey{key, childDepth};
@@ -564,20 +652,6 @@ namespace parallel {
                 }
                 nodes[child].parents.emplace_back(
                     head, static_cast<int8_t>(direction));
-                if (isSolved(rules_, next, looped)) {
-                    nodes[child].goal = true;
-                    if (mode == CollectMode::Shortest) {
-                        if (goalDepth < 0)
-                            goalDepth = childDepth;
-                        if (childDepth == goalDepth)
-                            addGoal(child);
-                    } else if (mode == CollectMode::Exact) {
-                        if (childDepth == collectDepth)
-                            addGoal(child);
-                    } else if (childDepth < collectDepth) {
-                        addGoal(child);
-                    }
-                }
             }
             if (limited)
                 break;

@@ -560,7 +560,8 @@ TEST(render_宽格目标传送带) {
         renderWorld(rules, World::initial(rules), options);
     EXPECT_TRUE(has(text, "+-v-+"));
     EXPECT_TRUE(has(text, "| v |"));
-    EXPECT_TRUE(has(text, "+_v_+"));
+    EXPECT_TRUE(has(text, "+xv-+"));
+    EXPECT_TRUE(!has(text, "+_v_+"));
 }
 
 TEST(render_宽格压力板静态重合) {

@@ -39,6 +39,8 @@
 | `maps`       | 数组 | 必填且非空；每项是一张地图           |
 | `objects`    | 数组 | 必填；每项是一个关卡对象             |
 | `conditions` | 数组 | 必填；可为空数组；每项是一条通关条件 |
+| `cutMaps`    | 数组 | 可选；状态快照中已被切掉的地图 id，可包含 Oracle map |
+| `looped`     | 布尔 | 可选；状态快照是否由真循环产生       |
 
 `LevelData.portalPairs` 是 `parseLevel` 从 `portal` 归一化出的运行时字段（地图已填好、表面唯一性已校验），不写在 JSON 里。
 
@@ -88,6 +90,7 @@
 | `position`    | 对象   | `{ "x": number, "y": number }`；除 `portal` 外必填                      |
 | `map`         | 字符串 | 可选；对象所在的地图 id，缺省为 `maps[0].id`。也可以引用运行时 Oracle 地图 `oracle:<源地图id>:<epsilon\|infinity>`，把物体直接配置进神谕空间。`portal` 没有这个字段 |
 | `orientation` | 对象   | 可选；`{ "rotation": number, "mirrored": boolean }`，缺省不旋转不镜像   |
+| `cut`         | 布尔   | 可选；状态快照中该可移动实体已被切掉；静态装置不能单独 cut |
 
 `position` 的坐标是数字，当前不校验整数。只有 `player`、`box`、`key`、`parabox`、`clone` 的初始位置会检查是否在地图内、是否在墙上；其它静态装置的初始位置不做这项检查。
 
@@ -105,7 +108,7 @@
 | `lamp`       | `signals`、`signalMode` | 与门相同，亮灭由信号推导                              |
 | `portal`     | `a`、`b`                | 一对双向传送门；不占格，没有顶层 `position`/`map`     |
 | `plate`      | 无                      | 压力板；被角色或物体压住时输出激活信号                |
-| `switch`     | 无                      | 开关；激活态是运行时的锁存状态，不写在数据里          |
+| `switch`     | `active`                | 开关；`active` 可选，用于状态快照恢复锁存态，缺省关闭 |
 | `keyhole`    | `key`                   | 配对钥匙的 id；一把钥匙最多被一个钥匙孔引用           |
 | `key`        | 无                      | 可推动的钥匙；推入配对钥匙孔后锁存                    |
 | `parabox`    | `target`                | 目标地图 id；每张地图至多有一个真 parabox 作为父箱    |
@@ -188,9 +191,29 @@
 }
 ```
 
-`parabox` 的 `target` 必须是 `maps` 里已存在的地图（不能指向运行时 Oracle map）；每张地图至多有一个真 parabox 作为父箱。`clone` 的 `of` 必须指向 `parabox`，`target` 从父箱继承，不写在 JSON 里。父箱可以在自己的 target map 里（自指），这由运行时的位置关系推导；但父箱自身不能从这张地图的边界离开。
+`parabox` 的 `target` 必须是 `maps` 里已存在的地图（不能指向运行时 Oracle map）；每张地图至多有一个真 parabox 作为父箱。`clone` 的 `of` 必须指向 `parabox`，`target` 从父箱继承，不写在 JSON 里。父箱可以在自己的 target map 里（自指），这由运行时的位置关系推导；但父箱自身不能从这张地图的边界离开。其它实体从自指空间边界离开时，先算父箱外侧落点：落点是墙或无法落位则离开不成立，越界才是 infinity。
 
 运行时的 Oracle map 不写在 `maps` 里；对象的 `map` 可以按 `oracle:<源地图id>:<kind>` 引用它（解析时校验源地图存在），传送门端点的 `mapId` 也可以指向它（同样校验存在）。
+
+## 状态快照字段
+
+以下字段只用于求解器导出的状态快照（`--state`），普通关卡可以省略：
+
+```jsonc
+{
+  "maps": [/* 原地图 */],
+  "objects": [/* 输出时的位置/朝向/锁存/cut */],
+  "conditions": [/* 原通关条件 */],
+  "cutMaps": ["m", "oracle:m:epsilon"],
+  "looped": true
+}
+```
+
+- `cutMaps`：已切掉的地图 id；可引用声明地图或运行时 Oracle map。地图上的对象仍保留在 `objects` 里，但运行时不可见。
+- `objects[].cut`：状态快照中被切掉的可移动实体（角色/箱子/钥匙/parabox/clone）；保留 id 和位置，便于 `entity-cut` 等条件继续校验。
+- `switch.active`：开关的锁存态。
+- `looped`：当前状态由真循环产生；加载后 `loop` 条件在没有新回合上下文时视为已满足。
+- 快照仍保留原地图、静态装置与 `conditions`，因此导出的 JSON 可以直接作为关卡文件打开。
 
 ## 通关条件
 

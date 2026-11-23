@@ -437,7 +437,8 @@ namespace parallel::tui {
         const auto requestHint = [&]() {
             if (hintEnabled)
                 hint.request(session.world(),
-                             debugStateHash(rules, session.world()));
+                             debugStateHash(rules, session.world()),
+                             session.looped());
         };
 
         const auto undoOne = [&]() -> bool {
@@ -552,6 +553,15 @@ namespace parallel::tui {
                     tr(options.ascii, " 可撤销）", " to undo)");
                 return;
             }
+            if (session.loopChecked()) {
+                message =
+                    std::string(tr(options.ascii,
+                                   "已进入无限循环，不能继续移动（",
+                                   "in an infinite loop; movement disabled (")) +
+                    actions.undoLabel +
+                    tr(options.ascii, " 可撤销）", " to undo)");
+                return;
+            }
             view.hintLine.clear();
             focusPinned = false;
             std::vector<World> frames;
@@ -561,7 +571,7 @@ namespace parallel::tui {
             const TurnResult turn =
                 animate ? session.apply(direction, &observer)
                         : session.apply(direction);
-            if (animate && turn.loopFrom >= 0 && !frames.empty()) {
+            if (animate && hasRealCycle(turn) && !frames.empty()) {
                 loopFrames.assign(
                     frames.begin() +
                         std::min<size_t>(static_cast<size_t>(turn.loopFrom),
@@ -610,6 +620,13 @@ namespace parallel::tui {
                                   " (loop, cycle ") +
                                std::to_string(turn.frames - turn.loopFrom) +
                                ")";
+                }
+                if (turn.loopSolved) {
+                    message += tr(options.ascii, "，循环内全部 ",
+                                  ", all ") +
+                               std::to_string(turn.frames - turn.loopFrom) +
+                               tr(options.ascii, " 帧满足条件",
+                                  " loop frames meet win conditions");
                 }
                 message += tr(options.ascii, "（", " (") +
                            actions.undoLabel +
@@ -662,6 +679,7 @@ namespace parallel::tui {
             search.maxDepth = options.maxDepth;
             search.maxStates =
                 std::min<std::size_t>(options.maxStates, kHintStateBudget);
+            search.looped = session.looped();
             return solver.solveFrom(session.world(), search);
         };
 

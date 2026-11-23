@@ -22,6 +22,7 @@ namespace parallel {
      * 一帧的可变状态
      * @description 实体位置/朝向、锁存开关、被切地图与派生锁存钥匙；
      * 固定容量使其可平凡复制。静态实体的位置保持不变。
+     * 新增字段时先判断本源/派生，并同步 packKey、unpackKey 与 tests/test-key.cpp。
      */
     struct World {
         Cell cell[kMaxEntities];
@@ -115,9 +116,10 @@ namespace parallel {
                                       const RuleSet::Condition &condition,
                                       bool looped = false);
 
-    /** 是否满足全部通关条件 */
     /** 是否满足全部通关条件；loop 条件需要本回合是否形成真循环 */
     bool isSolved(const RuleSet &rules, const World &world,
                   bool looped = false);
+    /** 是否满足除 loop 外的全部通关条件（循环帧胜利判定用） */
+    bool isSolvedExceptLoop(const RuleSet &rules, const World &world);
 
 } // namespace parallel

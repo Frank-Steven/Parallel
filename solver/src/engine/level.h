@@ -60,6 +60,11 @@ namespace parallel {
         std::vector<std::string> signals;
         bool signalAll = false;
 
+        /** 状态快照中标记该实体已被切掉（仅可移动实体） */
+        bool cut = false;
+        /** 状态快照中开关的锁存态 */
+        bool active = false;
+
         std::string key;
         std::string target;
         std::string of;
@@ -113,6 +118,10 @@ namespace parallel {
         std::vector<LevelObject> objects;
         std::vector<WinCondition> conditions;
         std::vector<PortalPairData> portalPairs;
+        /** 状态快照：已被切掉的地图 id（可包含运行时 Oracle map） */
+        std::vector<std::string> cutMaps;
+        /** 状态快照：当前状态是否由真循环产生 */
+        bool looped = false;
     };
 
     /** 运行时 Oracle map 的 id */

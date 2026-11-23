@@ -1583,3 +1583,24 @@ describe("stateHash", () => {
     expect(stateHash(withGhost)).toBe(stateHash(withoutGhost));
   });
 });
+
+describe("状态快照字段", () => {
+  it("恢复开关锁存、切图、实体 cut 与 looped", () => {
+    const level = parseLevel({
+      maps: [{ id: "m", tiles: ["WWWWW", "W...W", "WWWWW"] }],
+      objects: [
+        { type: "player", id: "A", position: { x: 1, y: 1 } },
+        { type: "switch", id: "s", position: { x: 2, y: 1 }, active: true },
+        { type: "box", id: "b", position: { x: 3, y: 1 }, cut: true },
+      ],
+      conditions: [{ type: "loop" }],
+      cutMaps: ["oracle:m:epsilon"],
+      looped: true,
+    });
+    const state = GameState.fromLevel(level);
+    expect(state.switchActive("s")).toBe(true);
+    expect(state.entities.get("b")).toBeUndefined();
+    expect(state.isMapCut("oracle:m:epsilon")).toBe(true);
+    expect(state.isSolved()).toBe(true);
+  });
+});

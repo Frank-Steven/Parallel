@@ -921,6 +921,7 @@ describe("Oracle spawn", () => {
   interface InfinityCase {
     name: string;
     direction: Direction;
+    parent: Vec2;
     player: Vec2;
     spawn: Vec2;
   }
@@ -929,25 +930,29 @@ describe("Oracle spawn", () => {
     {
       name: "东",
       direction: Direction.East,
-      player: { x: 4, y: 2 },
+      parent: { x: 4, y: 2 },
+      player: { x: 4, y: 3 },
       spawn: { x: 3, y: 2 },
     },
     {
       name: "西",
       direction: Direction.West,
-      player: { x: 0, y: 2 },
+      parent: { x: 0, y: 2 },
+      player: { x: 0, y: 3 },
       spawn: { x: 1, y: 2 },
     },
     {
       name: "北",
       direction: Direction.North,
-      player: { x: 2, y: 0 },
+      parent: { x: 2, y: 0 },
+      player: { x: 3, y: 0 },
       spawn: { x: 2, y: 1 },
     },
     {
       name: "南",
       direction: Direction.South,
-      player: { x: 2, y: 4 },
+      parent: { x: 2, y: 4 },
+      player: { x: 3, y: 4 },
       spawn: { x: 2, y: 3 },
     },
   ];
@@ -961,7 +966,7 @@ describe("Oracle spawn", () => {
             type: "parabox",
             id: "p",
             map: "m",
-            position: { x: 2, y: 2 },
+            position: test.parent,
             target: "m",
           },
           {
@@ -1034,23 +1039,25 @@ describe("Oracle spawn 占格", () => {
           type: "parabox",
           id: "p",
           map: "m",
-          position: { x: 2, y: 2 },
+          position: { x: 0, y: 2 },
           target: "m",
         },
-        { type: "player", id: "A", map: "m", position: { x: 1, y: 2 } },
-        { type: "box", id: "B", map: "m", position: { x: 0, y: 2 } },
+        { type: "player", id: "A", map: "m", position: { x: 0, y: 3 } },
+        {
+          type: "box",
+          id: "B",
+          map: "oracle:m:infinity",
+          position: { x: 1, y: 2 },
+        },
       ],
     );
     const oracleId = state.rules.oracleOf("m", "infinity")!;
 
-    const first = step(state, Direction.West);
-    expect(first.entities.get("B")?.mapId).toBe(oracleId);
-    expect(positionOf(first, "B")).toEqual({ x: 1, y: 2 });
-
-    const second = step(first, Direction.West);
-    expect(second.entities.get("A")?.mapId).toBe(oracleId);
-    expect(positionOf(second, "A")).toEqual({ x: 1, y: 2 });
-    expect(positionOf(second, "B")).toEqual({ x: 0, y: 2 });
+    const next = step(state, Direction.West);
+    expect(next.entities.get("A")?.mapId).toBe(oracleId);
+    expect(positionOf(next, "A")).toEqual({ x: 1, y: 2 });
+    expect(next.entities.get("B")?.mapId).toBe(oracleId);
+    expect(positionOf(next, "B")).toEqual({ x: 0, y: 2 });
   });
 
   it("epsilon 反侧边 spawn 有箱子：向内侧推走", () => {

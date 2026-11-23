@@ -72,6 +72,41 @@ export function exitSide(box: Entity, outwardDirection: Direction): Direction {
   );
 }
 
+/** 自指父箱的边界离开结果 */
+export type SameMapExit =
+  | { kind: "blocked" }
+  | { kind: "infinity" }
+  | { kind: "landing"; landing: Cell; landingDirection: Direction };
+
+/**
+ * 计算自指父箱的边界离开结果
+ * @description 先算父箱外侧落点：越界才是无限退出；墙或缺失地图则离开不成立；
+ * 空地的落点交给转移链按普通落点继续处理。
+ */
+export function sameMapExit(
+  rules: GameRules,
+  cutMaps: ReadonlySet<string>,
+  box: Entity,
+  outwardDirection: Direction,
+): SameMapExit {
+  if (cutMaps.has(box.mapId)) return { kind: "blocked" };
+  const map = rules.maps.get(box.mapId);
+  if (!map) return { kind: "blocked" };
+  const landingDirection = exitSide(box, outwardDirection);
+  const position = step(box.position, landingDirection);
+  if (
+    position.x < 0 ||
+    position.y < 0 ||
+    position.x >= map.width ||
+    position.y >= map.height
+  ) {
+    return { kind: "infinity" };
+  }
+  const landing: Cell = { mapId: box.mapId, position };
+  if (isBlockedByTerrain(rules.maps, landing)) return { kind: "blocked" };
+  return { kind: "landing", landing, landingDirection };
+}
+
 /**
  * 计算从容器内部 `outwardDirection` 离开后的落点
  * @param rules - 静态规则
