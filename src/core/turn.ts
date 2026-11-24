@@ -690,10 +690,57 @@ function resolveTransferChain(
       };
     }
 
+    const blocked = final.get(occupant)?.type === "blocked";
+    const container = isParaboxLike(state, occupant);
+
+    // 落点上的 clone 优先推走；推不动时才进入它。这样从父箱入口
+    // 落到自己的 clone 上，会先把 clone 顶开，而不是直接连锁进
+    // epsilon。父箱本身仍按原规则进入，自指环依赖这一点。
     if (
-      isParaboxLike(state, occupant) &&
-      final.get(occupant)?.type === "blocked"
+      blocked &&
+      canMove(state, occupant) &&
+      (occupant.type === "clone" || !container)
     ) {
+      const pushCell: Cell = {
+        mapId: landing.mapId,
+        position: step(occupant.position, moveDirection),
+      };
+      if (
+        !transferEntities.has(occupant) &&
+        !blocksTerrain(state, pushCell) &&
+        stationaryOccupants(
+          state,
+          final,
+          moved,
+          pushCell,
+          entity,
+          doors,
+        ).length === 0
+      ) {
+        return {
+          plan: {
+            cell: landing,
+            type: base,
+            direction: moveDirection,
+            via: "parabox",
+            orientation,
+          },
+          pushed: [
+            [
+              occupant,
+              {
+                cell: pushCell,
+                type: "pushed",
+                direction: moveDirection,
+              },
+            ],
+          ],
+        };
+      }
+      if (!container) return undefined;
+    }
+
+    if (container && blocked) {
       orientation = enterOrientation(orientation, occupant);
       const nextLanding = entryLanding(
         state.rules,
@@ -707,49 +754,6 @@ function resolveTransferChain(
       action = "enter";
       targetId = occupant.id;
       continue;
-    }
-
-    if (
-      final.get(occupant)?.type === "blocked" &&
-      canMove(state, occupant)
-    ) {
-      if (transferEntities.has(occupant)) return undefined;
-      const pushCell: Cell = {
-        mapId: landing.mapId,
-        position: step(occupant.position, moveDirection),
-      };
-      if (blocksTerrain(state, pushCell)) return undefined;
-      if (
-        stationaryOccupants(
-          state,
-          final,
-          moved,
-          pushCell,
-          entity,
-          doors,
-        ).length > 0
-      ) {
-        return undefined;
-      }
-      return {
-        plan: {
-          cell: landing,
-          type: base,
-          direction: moveDirection,
-          via: "parabox",
-          orientation,
-        },
-        pushed: [
-          [
-            occupant,
-            {
-              cell: pushCell,
-              type: "pushed",
-              direction: moveDirection,
-            },
-          ],
-        ],
-      };
     }
 
     return undefined;

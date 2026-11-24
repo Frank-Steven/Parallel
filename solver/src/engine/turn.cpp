@@ -481,8 +481,39 @@ namespace parallel {
                 }
 
                 const int occupant = occupants[0];
-                if (isParaboxLike(rules, world, occupant) &&
-                    scratch.final[occupant].type == MoveType::Blocked) {
+                const bool blocked =
+                    scratch.final[occupant].type == MoveType::Blocked;
+                const bool container =
+                    isParaboxLike(rules, world, occupant);
+
+                // 落点上的 clone 优先推走；推不动时才进入它，避免从
+                // 父箱入口落到自己的 clone 上时直接连锁进 epsilon。
+                // 父箱本身仍按原规则进入，自指环依赖这一点。
+                const EntityDef &occupantDef =
+                    rules.entities[static_cast<size_t>(occupant)];
+                if (blocked && canMove(rules, world, occupant) &&
+                    (occupantDef.isClone || !container)) {
+                    const Cell pushCell =
+                        stepCell(world.cell[occupant], moveDirection);
+                    if (((transferEntities >> occupant) & 1) == 0 &&
+                        !blocksTerrain(rules, world, pushCell) &&
+                        stationaryOccupants(rules, world, scratch, pushCell,
+                                            entity, doors, occupants) == 0) {
+                        out.plan = MovePlan{landing, base,
+                                            static_cast<int8_t>(moveDirection),
+                                            true, orientation.index, true};
+                        out.pushedEntity = occupant;
+                        out.pushedPlan =
+                            MovePlan{pushCell, MoveType::Pushed,
+                                     static_cast<int8_t>(moveDirection), false,
+                                     0, false};
+                        return true;
+                    }
+                    if (!container)
+                        return false;
+                }
+
+                if (container && blocked) {
                     orientation = enterOrientation(orientation, rules, occupant);
                     Cell nextLanding;
                     if (!entryLanding(rules, world, occupant, moveDirection,
@@ -494,27 +525,6 @@ namespace parallel {
                     entering = true;
                     targetSlot = occupant;
                     continue;
-                }
-
-                if (scratch.final[occupant].type == MoveType::Blocked &&
-                    canMove(rules, world, occupant)) {
-                    if (((transferEntities >> occupant) & 1) != 0)
-                        return false;
-                    const Cell pushCell = stepCell(world.cell[occupant], moveDirection);
-                    if (blocksTerrain(rules, world, pushCell))
-                        return false;
-                    if (stationaryOccupants(rules, world, scratch, pushCell, entity,
-                                            doors, occupants) > 0) {
-                        return false;
-                    }
-                    out.plan = MovePlan{landing, base,
-                                        static_cast<int8_t>(moveDirection), true,
-                                        orientation.index, true};
-                    out.pushedEntity = occupant;
-                    out.pushedPlan = MovePlan{pushCell, MoveType::Pushed,
-                                              static_cast<int8_t>(moveDirection), false,
-                                              0, false};
-                    return true;
                 }
 
                 return false;

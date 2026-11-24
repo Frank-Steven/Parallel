@@ -992,7 +992,7 @@ describe("混合链", () => {
   it("exit 前缀 + enter 环：按重复键判 epsilon", () => {
     const state = load(
       [
-        { id: "m", tiles: OPEN5 },
+        { id: "m", tiles: [".....", ".....", ".W...", ".....", "....."] },
         { id: "t", tiles: OPEN5 },
       ],
       [
@@ -1560,5 +1560,62 @@ describe("自指父箱的推与进", () => {
     expect(positionOf(next, "A")).toEqual({ x: 1, y: 1 });
     expect(positionOf(next, "p1")).toEqual({ x: 2, y: 1 });
     expect(positionOf(next, "b")).toEqual({ x: 3, y: 1 });
+  });
+});
+
+describe("入口落点上的可推实体", () => {
+  const ROOM = [
+    "WWWWWWW",
+    "W.....W",
+    "W..W..W",
+    "W..1..W",
+    "W..A..W",
+    "W.....W",
+    "WWWWWWW",
+  ];
+
+  const make = (target: string[]) =>
+    load(
+      [
+        { id: "m", tiles: ROOM },
+        { id: "t", tiles: target },
+      ],
+      [
+        { type: "player", id: "A", map: "m", position: { x: 3, y: 4 } },
+        {
+          type: "parabox",
+          id: "1",
+          map: "m",
+          position: { x: 3, y: 3 },
+          target: "t",
+        },
+        {
+          type: "clone",
+          id: "c",
+          of: "1",
+          map: "t",
+          position: { x: 2, y: 4 },
+        },
+      ],
+    );
+
+  it("推得动时先推开 clone，不进入 epsilon", () => {
+    const next = step(make(OPEN5), Direction.North);
+
+    expect(next.entities.get("A")?.mapId).toBe("t");
+    expect(positionOf(next, "A")).toEqual({ x: 2, y: 4 });
+    expect(positionOf(next, "c")).toEqual({ x: 2, y: 3 });
+    expect(next.entities.get("A")?.mapId).not.toBe(
+      next.rules.oracleOf("t", "epsilon"),
+    );
+  });
+
+  it("推不动时进入 clone，落到 epsilon", () => {
+    const blocked = [".....", ".....", ".....", "..W..", "....."];
+    const next = step(make(blocked), Direction.North);
+
+    expect(next.entities.get("A")?.mapId).toBe(
+      next.rules.oracleOf("t", "epsilon"),
+    );
   });
 });
