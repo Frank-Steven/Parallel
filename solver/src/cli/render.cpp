@@ -31,6 +31,9 @@ namespace parallel {
         constexpr size_t kPaletteSize =
             sizeof(kSlotPalette) / sizeof(kSlotPalette[0]);
 
+        /** 无目标的箱子统一用中性灰，不占归属色（与 GUI 的 BOX_COLOR 对应） */
+        constexpr std::string_view kNeutralColor = "\x1b[90m";
+
         // 槽位配色允许多余装置撞色；多于 palette 时循环。
         // 颜色表示身份，状态交给字形（L/l、D/d、_/= 等）。
 
@@ -282,73 +285,118 @@ namespace parallel {
             }
         }
 
-        /** 按 player/flag、key/keyhole、parabox/clone 配对分配颜色 */
+        /** 按归属分组分配颜色：玩家与箱子共用一套归属色，实体与其目标同色；
+         *  没有目标的箱子统一用中性色，不占配色槽。 */
         std::vector<std::string_view> assignSlotColors(const RuleSet &rules) {
-            std::vector<std::string_view> colors(
-                static_cast<size_t>(rules.entityCount));
-            std::vector<int> groups(static_cast<size_t>(rules.entityCount), -1);
-            int nextGroup = 0;
-            const auto link = [&](int a, int b) {
-                if (a < 0 || b < 0)
-                    return;
-                if (groups[static_cast<size_t>(a)] >= 0 &&
-                    groups[static_cast<size_t>(b)] >= 0) {
+            const int count = rules.entityCount;
+            std::vector<std::string_view> colors(static_cast<size_t>(count));
+            std::vector<int> parent(static_cast<size_t>(count));
+            // 参与 match 的主体在开局就有目标（flag），需要归属色；
+            // 其余箱子没有目标，统一中性色
+            std::vector<bool> matched(static_cast<size_t>(count), false);
+            for (int slot = 0; slot < count; ++slot) {
+                parent[static_cast<size_t>(slot)] = slot;
+            }
+
+            const auto find = [&](int slot) {
+                while (parent[static_cast<size_t>(slot)] != slot) {
+                    const int next =
+                        parent[static_cast<size_t>(slot)];
+                    parent[static_cast<size_t>(slot)] =
+                        parent[static_cast<size_t>(next)];
+                    slot = next;
+                }
+                return slot;
+            };
+            // 以较小槽位为根：同一归属分组的根稳定，配对关系不随条件顺序变化
+            const auto unite = [&](int a, int b) {
+                if (a < 0 || b < 0) {
                     return;
                 }
-                if (groups[static_cast<size_t>(a)] >= 0) {
-                    groups[static_cast<size_t>(b)] =
-                        groups[static_cast<size_t>(a)];
-                } else if (groups[static_cast<size_t>(b)] >= 0) {
-                    groups[static_cast<size_t>(a)] =
-                        groups[static_cast<size_t>(b)];
+                const int rootA = find(a);
+                const int rootB = find(b);
+                if (rootA == rootB) {
+                    return;
+                }
+                if (rootA < rootB) {
+                    parent[static_cast<size_t>(rootB)] = rootA;
                 } else {
-                    groups[static_cast<size_t>(a)] = nextGroup;
-                    groups[static_cast<size_t>(b)] = nextGroup;
-                    ++nextGroup;
+                    parent[static_cast<size_t>(rootA)] = rootB;
                 }
             };
 
             for (const RuleSet::Condition &condition : rules.conditions) {
-                if (condition.kind == WinConditionType::Match)
-                    link(condition.subjectSlot, condition.flagSlot);
+                if (condition.kind != WinConditionType::Match)
+                    continue;
+                unite(condition.subjectSlot, condition.flagSlot);
+                if (condition.subjectSlot >= 0) {
+                    matched[static_cast<size_t>(condition.subjectSlot)] =
+                        true;
+                }
             }
             for (int keyholeSlot : rules.keyholeSlots) {
                 const EntityDef &keyhole =
                     rules.entities[static_cast<size_t>(keyholeSlot)];
-                link(keyhole.keySlot, keyholeSlot);
+                unite(keyhole.keySlot, keyholeSlot);
             }
-            for (int slot = 0; slot < rules.entityCount; ++slot) {
+            for (int slot = 0; slot < count; ++slot) {
                 const EntityDef &def =
                     rules.entities[static_cast<size_t>(slot)];
                 if (def.isClone)
-                    link(slot, def.parentSlot);
+                    unite(slot, def.parentSlot);
             }
-            // 没有克隆的 parabox 也要有颜色，地图标题的 parent 才能着色一致
-            for (int slot = 0; slot < rules.entityCount; ++slot) {
-                const EntityDef &def =
-                    rules.entities[static_cast<size_t>(slot)];
-                if (def.isParabox &&
-                    groups[static_cast<size_t>(slot)] < 0) {
-                    groups[static_cast<size_t>(slot)] = nextGroup;
+
+            // 颜色顺序：玩家 → 有目标的箱子 → parabox/克隆 → 钥匙/钥匙孔、
+            // 灯/门/压力板/开关等装置。玩家、箱子和 parabox 共用同一归属池。
+            std::vector<int> groupOf(static_cast<size_t>(count), -1);
+            int nextGroup = 0;
+            const auto assignGroup = [&](int slot) {
+                if (slot < 0)
+                    return;
+                const int root = find(slot);
+                if (groupOf[static_cast<size_t>(root)] < 0) {
+                    groupOf[static_cast<size_t>(root)] = nextGroup;
                     ++nextGroup;
                 }
-            }
-            // 每盏灯、每扇门、每块压力板、每个开关/箱子独立配色：
-            // 颜色区分身份，亮灭/开关/压住等状态由字形区分；传送带保持不上色
-            for (int slot = 0; slot < rules.entityCount; ++slot) {
+            };
+            for (int slot : rules.playerSlots)
+                assignGroup(slot);
+            for (int slot = 0; slot < count; ++slot) {
                 const EntityDef &def =
                     rules.entities[static_cast<size_t>(slot)];
-                if ((def.isLamp || def.isDoor || def.isPlate ||
-                     def.isSwitch || def.isBox) &&
-                    groups[static_cast<size_t>(slot)] < 0) {
-                    groups[static_cast<size_t>(slot)] = nextGroup;
-                    ++nextGroup;
+                if (def.isBox && matched[static_cast<size_t>(slot)])
+                    assignGroup(slot);
+            }
+            // parabox 也要有归属色：它的目标地图按父箱着色；克隆随父箱
+            for (int slot = 0; slot < count; ++slot) {
+                const EntityDef &def =
+                    rules.entities[static_cast<size_t>(slot)];
+                if (def.isParabox || def.isClone)
+                    assignGroup(slot);
+            }
+            // 每盏灯、每扇门、每块压力板、每个开关独立配色：
+            // 颜色区分身份，亮灭/开关/压住等状态由字形区分；传送带保持不上色
+            for (int slot = 0; slot < count; ++slot) {
+                const EntityDef &def =
+                    rules.entities[static_cast<size_t>(slot)];
+                if (def.isPlayer || def.isBox || def.isParabox || def.isClone)
+                    continue;
+                if (def.isKeyhole || def.isKey || def.isLamp || def.isDoor ||
+                    def.isPlate || def.isSwitch) {
+                    assignGroup(slot);
                 }
             }
 
             constexpr size_t paletteSize = kPaletteSize;
-            for (int slot = 0; slot < rules.entityCount; ++slot) {
-                const int group = groups[static_cast<size_t>(slot)];
+            for (int slot = 0; slot < count; ++slot) {
+                const EntityDef &def =
+                    rules.entities[static_cast<size_t>(slot)];
+                if (def.isBox && !matched[static_cast<size_t>(slot)]) {
+                    colors[static_cast<size_t>(slot)] = kNeutralColor;
+                    continue;
+                }
+                const int group =
+                    groupOf[static_cast<size_t>(find(slot))];
                 if (group >= 0) {
                     colors[static_cast<size_t>(slot)] =
                         kSlotPalette[static_cast<size_t>(group) % paletteSize];

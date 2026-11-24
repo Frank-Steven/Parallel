@@ -121,6 +121,122 @@ TEST(render_配对颜色) {
     EXPECT_TRUE(has(text, "\x1b[34mh\x1b[0m 钥匙孔 h2"));
 }
 
+TEST(render_玩家与箱子共用归属色) {
+    const RuleSet rules = parseRules(R"({
+        "maps": [{"id": "m",
+                  "tiles": ["WWWWWWWWW", "W.......W", "WWWWWWWWW"]}],
+        "objects": [
+            {"type": "player", "id": "A", "position": {"x": 1, "y": 1}},
+            {"type": "player", "id": "B", "position": {"x": 2, "y": 1}},
+            {"type": "box", "id": "O1", "position": {"x": 3, "y": 1}},
+            {"type": "box", "id": "O2", "position": {"x": 4, "y": 1}},
+            {"type": "flag", "id": "a", "position": {"x": 6, "y": 1}},
+            {"type": "flag", "id": "b", "position": {"x": 7, "y": 1}}
+        ],
+        "conditions": [
+            {"type": "match", "player": "O1", "flag": "a"},
+            {"type": "match", "player": "B", "flag": "b"}
+        ]
+    })");
+    const std::vector<std::string_view> colors = entityColors(rules);
+    const auto colorOf = [&](const std::string &id) {
+        return colors[static_cast<size_t>(slotOf(rules, id))];
+    };
+    // 玩家先取色（含没有目标的玩家），有目标的箱子接在后面；
+    // 实体与它的目标同色，无目标的箱子统一中性色。
+    EXPECT_EQ(colorOf("A"), std::string_view("\x1b[31m"));
+    EXPECT_EQ(colorOf("B"), std::string_view("\x1b[32m"));
+    EXPECT_EQ(colorOf("b"), colorOf("B"));
+    EXPECT_EQ(colorOf("O1"), std::string_view("\x1b[33m"));
+    EXPECT_EQ(colorOf("a"), colorOf("O1"));
+    EXPECT_EQ(colorOf("O2"), std::string_view("\x1b[90m"));
+
+    RenderOptions compact;
+    compact.color = true;
+    compact.legend = false;
+    const std::string compactText =
+        renderWorld(rules, World::initial(rules), compact);
+    EXPECT_TRUE(has(compactText, "\x1b[31mA\x1b[0m"));
+    EXPECT_TRUE(has(compactText, "\x1b[32mB\x1b[0m"));
+    EXPECT_TRUE(has(compactText, "\x1b[33mO\x1b[0m"));
+    EXPECT_TRUE(has(compactText, "\x1b[90mO\x1b[0m"));
+    EXPECT_TRUE(has(compactText, "\x1b[33mx\x1b[0m"));
+
+    RenderOptions wide;
+    wide.color = true;
+    wide.legend = false;
+    wide.cellWidth = 5;
+    wide.cellHeight = 3;
+    const std::string wideText =
+        renderWorld(rules, World::initial(rules), wide);
+    EXPECT_TRUE(has(wideText, "\x1b[33m|///|\x1b[0m"));
+    EXPECT_TRUE(has(wideText, "\x1b[90m|///|\x1b[0m"));
+    EXPECT_TRUE(has(wideText, "\x1b[33m| x |\x1b[0m"));
+}
+
+TEST(render_parabox与玩家箱子同池) {
+    const RuleSet rules = parseRules(R"({
+        "maps": [
+            {"id": "m", "tiles": ["WWWWWWW", "W.....W", "WWWWWWW"]},
+            {"id": "t", "tiles": ["WWWWW", "W...W", "WWWWW"]}
+        ],
+        "objects": [
+            {"type": "player", "id": "A", "map": "m",
+             "position": {"x": 1, "y": 1}},
+            {"type": "box", "id": "O1", "map": "m",
+             "position": {"x": 2, "y": 1}},
+            {"type": "parabox", "id": "p", "map": "m",
+             "position": {"x": 3, "y": 1}, "target": "t"},
+            {"type": "flag", "id": "a", "map": "m",
+             "position": {"x": 5, "y": 1}},
+            {"type": "flag", "id": "f", "map": "t",
+             "position": {"x": 2, "y": 1}}
+        ],
+        "conditions": [
+            {"type": "match", "player": "O1", "flag": "a"},
+            {"type": "match", "player": "p", "flag": "f"}
+        ]
+    })");
+    const std::vector<std::string_view> colors = entityColors(rules);
+    const auto colorOf = [&](const std::string &id) {
+        return colors[static_cast<size_t>(slotOf(rules, id))];
+    };
+    // parabox 接在玩家与有目标的箱子之后，同样从归属色池取色；
+    // parabox 也可以是 match 的主体，它的目标与它同色。
+    EXPECT_EQ(colorOf("A"), std::string_view("\x1b[31m"));
+    EXPECT_EQ(colorOf("O1"), std::string_view("\x1b[32m"));
+    EXPECT_EQ(colorOf("a"), colorOf("O1"));
+    EXPECT_EQ(colorOf("p"), std::string_view("\x1b[33m"));
+    EXPECT_EQ(colorOf("f"), colorOf("p"));
+}
+
+TEST(render_parabox目标图墙体同色) {
+    const std::string text =
+        renderInitial("solver/tests/levels/door-cut-parabox.json", true, false);
+    // 目标图 t 的父箱是 p，墙体与 parabox 同色
+    EXPECT_TRUE(has(text, "parent:\x1b[32mp\x1b[0m"));
+    EXPECT_TRUE(has(text, "\x1b[32m#\x1b[0m"));
+    // 无 parabox 父箱的源图 m：墙保持不着色
+    const size_t source = text.find("[map m");
+    const size_t target = text.find("[map t");
+    EXPECT_TRUE(source != std::string::npos && target != std::string::npos);
+    const std::string sourceText = text.substr(source, target - source);
+    EXPECT_TRUE(sourceText.find("#####") != std::string::npos);
+    EXPECT_FALSE(has(sourceText, "\x1b[32m#\x1b[0m"));
+
+    // 宽格同样：目标图整行墙用父箱色
+    const RuleSet rules = RuleSet::fromLevel(
+        loadLevelFile(repoPath("solver/tests/levels/door-cut-parabox.json")));
+    RenderOptions options;
+    options.cellWidth = 5;
+    options.cellHeight = 3;
+    options.color = true;
+    options.legend = false;
+    const std::string wideText =
+        renderWorld(rules, World::initial(rules), options);
+    EXPECT_TRUE(has(wideText, "\x1b[32m#####\x1b[0m"));
+}
+
 TEST(render_关联信息) {
     const std::string text = renderInitial("levels/3-7.json");
     EXPECT_TRUE(has(text, "关联:"));
@@ -172,7 +288,11 @@ TEST(render_宽格条件主体箱子颜色) {
     options.color = true;
     const std::string text =
         renderWorld(rules, World::initial(rules), options);
-    EXPECT_TRUE(has(text, "\x1b[31m|///|\x1b[0m"));
+    // 玩家先占 31/32，箱子与它的目标共用第三个归属色
+    EXPECT_TRUE(has(text, "\x1b[31m|[A]|\x1b[0m"));
+    EXPECT_TRUE(has(text, "\x1b[32m|[B]|\x1b[0m"));
+    EXPECT_TRUE(has(text, "\x1b[33m|///|\x1b[0m"));
+    EXPECT_TRUE(has(text, "\x1b[33m| x |\x1b[0m"));
 }
 
 TEST(render_宽格压力板) {
@@ -341,8 +461,8 @@ TEST(render_父箱视图上色) {
     options.legend = false;
     const std::string text =
         renderWorld(rules, World::initial(rules), options);
-    EXPECT_TRUE(has(text, "parent:\x1b[31mp\x1b[0m \x1b[31m[1]\x1b[0m"));
-    EXPECT_TRUE(has(text, "\x1b[31m#\x1b[0m"));
+    EXPECT_TRUE(has(text, "parent:\x1b[32mp\x1b[0m \x1b[32m[1]\x1b[0m"));
+    EXPECT_TRUE(has(text, "\x1b[32m#\x1b[0m"));
 }
 
 TEST(render_宽格父箱墙与Oracle标识) {
@@ -372,10 +492,10 @@ TEST(render_宽格父箱墙与Oracle标识) {
     options.legend = false;
     const std::string text =
         renderWorld(rules, World::initial(rules), options);
-    EXPECT_TRUE(has(text, "\x1b[31m#eps#\x1b[0m"));
-    EXPECT_TRUE(has(text, "\x1b[31m#[1]#\x1b[0m"));
-    EXPECT_TRUE(has(text, "\x1b[31m#inf#\x1b[0m"));
-    EXPECT_TRUE(has(text, "\x1b[31m#####\x1b[0m"));
+    EXPECT_TRUE(has(text, "\x1b[32m#eps#\x1b[0m"));
+    EXPECT_TRUE(has(text, "\x1b[32m#[1]#\x1b[0m"));
+    EXPECT_TRUE(has(text, "\x1b[32m#inf#\x1b[0m"));
+    EXPECT_TRUE(has(text, "\x1b[32m#####\x1b[0m"));
 }
 
 TEST(render_宽格开门与压力板) {
@@ -753,7 +873,7 @@ TEST(render_门与压力板独立配色) {
     EXPECT_TRUE(has(details, "\x1b[34m_\x1b[0m 压力板 p2"));
 }
 
-TEST(render_开关与箱子独立配色) {
+TEST(render_无目标箱子同色与装置独立配色) {
     const RuleSet rules = parseRules(R"({
         "maps": [{"id": "m",
                   "tiles": ["WWWWWWW", "W.....W", "W.....W", "W.....W",
@@ -776,7 +896,9 @@ TEST(render_开关与箱子独立配色) {
     };
     for (const char *id : {"b1", "b2", "s1", "s2"})
         EXPECT_FALSE(colorOf(id).empty());
-    EXPECT_NE(colorOf("b1"), colorOf("b2"));
+    // 没有目标的箱子共用中性色，不占归属色
+    EXPECT_EQ(colorOf("b1"), colorOf("b2"));
+    EXPECT_EQ(colorOf("b1"), std::string_view("\x1b[90m"));
     EXPECT_NE(colorOf("s1"), colorOf("s2"));
     // 传送带保持不上色
     EXPECT_TRUE(colorOf("c1").empty());
@@ -787,10 +909,9 @@ TEST(render_开关与箱子独立配色) {
     compact.legend = false;
     const std::string compactText =
         renderWorld(rules, World::initial(rules), compact);
-    EXPECT_TRUE(has(compactText, "\x1b[31mO\x1b[0m"));
-    EXPECT_TRUE(has(compactText, "\x1b[32mO\x1b[0m"));
-    EXPECT_TRUE(has(compactText, "\x1b[33ms\x1b[0m"));
-    EXPECT_TRUE(has(compactText, "\x1b[34ms\x1b[0m"));
+    EXPECT_TRUE(has(compactText, "\x1b[90mO\x1b[0m"));
+    EXPECT_TRUE(has(compactText, "\x1b[31ms\x1b[0m"));
+    EXPECT_TRUE(has(compactText, "\x1b[32ms\x1b[0m"));
     EXPECT_TRUE(has(compactText, "#vv...#"));
 
     RenderOptions wide;
@@ -800,10 +921,9 @@ TEST(render_开关与箱子独立配色) {
     wide.cellHeight = 3;
     const std::string wideText =
         renderWorld(rules, World::initial(rules), wide);
-    EXPECT_TRUE(has(wideText, "\x1b[31m|///|\x1b[0m"));
-    EXPECT_TRUE(has(wideText, "\x1b[32m|///|\x1b[0m"));
-    EXPECT_TRUE(has(wideText, "\x1b[33m| s |\x1b[0m"));
-    EXPECT_TRUE(has(wideText, "\x1b[34m| s |\x1b[0m"));
+    EXPECT_TRUE(has(wideText, "\x1b[90m|///|\x1b[0m"));
+    EXPECT_TRUE(has(wideText, "\x1b[31m| s |\x1b[0m"));
+    EXPECT_TRUE(has(wideText, "\x1b[32m| s |\x1b[0m"));
     EXPECT_TRUE(!has(wideText, "\x1b[35m| v |"));
     EXPECT_TRUE(!has(wideText, "\x1b[36m| v |"));
     EXPECT_TRUE(has(wideText, "| v || v |"));
@@ -813,8 +933,8 @@ TEST(render_开关与箱子独立配色) {
     details.color = true;
     const std::string detailsText =
         renderWorld(rules, World::initial(rules), details);
-    EXPECT_TRUE(has(detailsText, "\x1b[31mO\x1b[0m 箱子 b1"));
-    EXPECT_TRUE(has(detailsText, "\x1b[33ms\x1b[0m 开关 s1"));
+    EXPECT_TRUE(has(detailsText, "\x1b[90mO\x1b[0m 箱子 b1"));
+    EXPECT_TRUE(has(detailsText, "\x1b[31ms\x1b[0m 开关 s1"));
     EXPECT_TRUE(has(detailsText, "\nv 传送带 c1"));
 }
 
