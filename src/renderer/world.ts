@@ -23,7 +23,6 @@ import {
   CONVEYOR_CORNER_PATH,
   EYE_COLOR,
   FLAG_COLOR,
-  KEYHOLE_HOLE,
   KNOB_OFF,
   LAYER,
   PARABOX_WINDOW,
@@ -41,7 +40,7 @@ import {
   makeParabox,
   makePlate,
   makePortalFace,
-  makeSignalLink,
+  makeSourceLamp,
   makeSwitch,
   roundedRectGeometry,
   tintedFloor,
@@ -49,7 +48,7 @@ import {
   BLADE_OFF_Z,
   BLADE_ON_Z,
 } from "./theme";
-import type { ConveyorArc, DoorRig, KeyholeRig, KeyShape, LampRig, ParaboxRig, PlateMats, SignalLinkRig, SwitchMats } from "./theme";
+import type { ConveyorArc, DoorRig, KeyholeRig, KeyShape, LampRig, ParaboxRig, PlateMats, SignalStripRig, SourceLampRig, SwitchMats } from "./theme";
 
 // 运动手感（Q 弹，见 docs/vision.md 角色造型）
 const TWEEN_SPEED = 20; // 位移趋近速度，越大越利落
@@ -229,16 +228,22 @@ export class WorldRenderer {
   private portalMarks: Vec2[] = [];
   /** parabox/克隆：观测窗贴目标地图的录制纹理（每帧维护 windowMat.map） */
   private readonly paraboxRigs = new Map<string, { rig: ParaboxRig; target: string }>();
-  /** 各视框下的信号连线组（源→消费装置的地面虚点，随场景重建） */
-  private readonly signalLinkGroups = new Map<string, THREE.Group>();
-  /** 信号连线的激活动画（activeT 趋近 active ? 1 : 0；行波在渲染循环推进） */
-  private signalLinks: {
-    rig: SignalLinkRig;
-    source: string;
-    activeT: number;
-    active: boolean;
-    mapId: string | undefined;
-  }[] = [];
+  /** 信号源角落小灯（源 id → 灯；亮起/黯淡由 updateDevices 的 sourcesActive 驱动） */
+  private readonly sourceLamps = new Map<
+    string,
+    { rig: SourceLampRig; activeT: number; active: boolean; mapId: string | undefined }
+  >();
+  /** 消费装置的条状指示器（门/灯 id → 灯带；逐段/逐条亮暗由 sourcesActive 驱动） */
+  private readonly signalStrips = new Map<
+    string,
+    {
+      rig: SignalStripRig;
+      signals: string[];
+      targets: boolean[];
+      ts: number[];
+      mapId: string | undefined;
+    }
+  >();
   /** 录制/投影：每张需要呈现的图一个录制器（离屏纹理 + 精确取景整图的相机） */
   private readonly recorders = new Map<string, MapRecorder>();
   /** 录制缓存：本帧有视觉活动的图（animate 中 markMapActive 逐源收集）；
@@ -376,6 +381,8 @@ export class WorldRenderer {
     // 双 GPU 设备（集显/独显）上请求高性能 GPU：本作的负载（多路离屏录制 +
     // 高分屏 MSAA）值得独占GPU调度，浏览器仍可按策略忽略
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
+    // 门体/门缝指示器滑入墙体的部分用裁剪面隐藏（见 theme.makeDoor）
+    this.renderer.localClippingEnabled = true;
     const cap = Math.min(window.devicePixelRatio, PIXEL_RATIO_CAP);
     this.pixelRatioIndex = PIXEL_RATIO_STEPS.findIndex((r) => r <= cap);
     if (this.pixelRatioIndex < 0) this.pixelRatioIndex = PIXEL_RATIO_STEPS.length - 1;
@@ -500,8 +507,8 @@ export class WorldRenderer {
     this.conveyorBelts = [];
     this.portalGroups.clear();
     this.portalMarks = [];
-    this.signalLinkGroups.clear();
-    this.signalLinks = [];
+    this.sourceLamps.clear();
+    this.signalStrips.clear();
     this.deviceGroups.clear();
     this.doorRigs.clear();
     this.plateRigs.clear();
@@ -1314,20 +1321,6 @@ export class WorldRenderer {
     this.transferAnims.delete(id);
   }
 
-  /** 重建信号绑定连线：每个信号源到其消费装置的一串地面虚点（常态暗淡，
-   *  源激活时点亮成行波流向装置；激活态由 updateDevices 的 sourcesActive 驱动）。 */
-  setSignalLinks(links: { from: Vec2; to: Vec2; source: string; mapId?: string }[]): void {
-    this.invalidateRecordings();
-    for (const group of this.signalLinkGroups.values()) disposeGroup(group);
-    this.signalLinkGroups.clear();
-    this.signalLinks = [];
-    for (const link of links) {
-      const rig = makeSignalLink(link.from, link.to);
-      this.deviceGroup(this.signalLinkGroups, link.mapId).add(rig.group);
-      this.signalLinks.push({ rig, source: link.source, activeT: 0, active: false, mapId: link.mapId });
-    }
-  }
-
   /** 重建目标点圆环：按绑定角色的颜色分段，未绑定的目标为中性色。
    *  position 为图内坐标，按 mapId 挂到对应视框下。 */
   setFlags(flags: { id: string; position: Vec2; colors: number[]; mapId?: string }[]): void {
@@ -1364,9 +1357,10 @@ export class WorldRenderer {
     }
   }
 
-  /** 重建 parabox/克隆实体：边框 + 观测窗，观测窗贴目标地图的实时录制纹理
-   *  （windowMat.map 每帧由渲染循环维护，窗内动画随录制实时呈现）。
-   *  与箱子共用实体表（sync 驱动位移、removeBoxesExcept 清理）。 */
+  /** 重建 parabox/克隆实体：箱面即观测窗（与普通箱子等大、无边框），观测窗贴
+   *  目标地图的实时录制纹理（windowMat.map 每帧由渲染循环维护，窗内动画随录制
+   *  实时呈现）；克隆整体发白以示区分。与箱子共用实体表（sync 驱动位移、
+   *  removeBoxesExcept 清理）。 */
   setParaboxes(
     boxes: { id: string; position: Vec2; target: string; clone?: boolean; mapId?: string }[],
   ): void {
@@ -1384,13 +1378,28 @@ export class WorldRenderer {
   }
 
   /** 重建静态机关层（门/压力板/开关/灯/钥匙孔；位置不变、状态由 updateDevices 驱动）。
-   *  门/灯带信号模式：或（any）任一源即开、与（all）全部源齐备才开，样式有区分（见 theme）。 */
+   *  信号系统（docs/vision.md）：信号源（压力板/开关/钥匙孔）带 signalColor 时在格内
+   *  右上角放一粒身份色小灯（亮起/黯淡指示输出状态）；门/灯带 signals 时在身上放
+   *  条状指示器（门缝/灯底；且 = 分段串联、或 = 全长度细带并联，逐段/逐条随源亮暗）。 */
   setDevices(spec: {
-    doors?: { id: string; position: Vec2; rotation?: number; mode?: "any" | "all"; mapId?: string }[];
-    plates?: { id: string; position: Vec2; mapId?: string }[];
-    switches?: { id: string; position: Vec2; mapId?: string }[];
-    lamps?: { id: string; position: Vec2; mode?: "any" | "all"; mapId?: string }[];
-    keyholes?: { id: string; position: Vec2; shape: KeyShape; color: number; mapId?: string }[];
+    doors?: {
+      id: string;
+      position: Vec2;
+      rotation?: number;
+      mode?: "any" | "all";
+      signals?: { id: string; color: number }[];
+      mapId?: string;
+    }[];
+    plates?: { id: string; position: Vec2; signalColor?: number; mapId?: string }[];
+    switches?: { id: string; position: Vec2; signalColor?: number; mapId?: string }[];
+    lamps?: {
+      id: string;
+      position: Vec2;
+      mode?: "any" | "all";
+      signals?: { id: string; color: number }[];
+      mapId?: string;
+    }[];
+    keyholes?: { id: string; position: Vec2; shape: KeyShape; color: number; signalColor?: number; mapId?: string }[];
   }): void {
     this.invalidateRecordings();
     for (const group of this.deviceGroups.values()) disposeGroup(group);
@@ -1400,29 +1409,61 @@ export class WorldRenderer {
     this.switchRigs.clear();
     this.lampRigs.clear();
     this.keyholeRigs.clear();
+    this.sourceLamps.clear();
+    this.signalStrips.clear();
+    const addSourceLamp = (id: string, position: Vec2, color: number | undefined, mapId?: string): void => {
+      if (color === undefined) return;
+      const rig = makeSourceLamp(color);
+      // 格内右上角：物体占格时箱子居中压不到角落
+      rig.group.position.set(position.x + 0.4, 0, position.y - 0.4);
+      this.deviceGroup(this.deviceGroups, mapId).add(rig.group);
+      this.sourceLamps.set(id, { rig, activeT: 0, active: false, mapId });
+    };
     for (const door of spec.doors ?? []) {
-      const rig = makeDoor(door.rotation ?? 0, door.mode ?? "any");
+      const signals = door.signals ?? [];
+      const rig = makeDoor(door.rotation ?? 0, door.mode ?? "any", signals.map((s) => s.color));
       rig.group.position.set(door.position.x, 0, door.position.y);
       this.deviceGroup(this.deviceGroups, door.mapId).add(rig.group);
       this.doorRigs.set(door.id, { rig, openT: 0, open: false, mapId: door.mapId });
+      if (rig.strip) {
+        this.signalStrips.set(door.id, {
+          rig: rig.strip,
+          signals: signals.map((s) => s.id),
+          targets: signals.map(() => false),
+          ts: signals.map(() => 0),
+          mapId: door.mapId,
+        });
+      }
     }
     for (const plate of spec.plates ?? []) {
       const made = makePlate();
       made.group.position.set(plate.position.x, 0, plate.position.y);
       this.deviceGroup(this.deviceGroups, plate.mapId).add(made.group);
       this.plateRigs.set(plate.id, { mats: made, activeT: 0, active: false, mapId: plate.mapId });
+      addSourceLamp(plate.id, plate.position, plate.signalColor, plate.mapId);
     }
     for (const sw of spec.switches ?? []) {
       const rig = makeSwitch(false);
       rig.group.position.set(sw.position.x, 0, sw.position.y);
       this.deviceGroup(this.deviceGroups, sw.mapId).add(rig.group);
       this.switchRigs.set(sw.id, { rig, on: false });
+      addSourceLamp(sw.id, sw.position, sw.signalColor, sw.mapId);
     }
     for (const lamp of spec.lamps ?? []) {
-      const rig = makeLamp(lamp.mode ?? "any");
+      const signals = lamp.signals ?? [];
+      const rig = makeLamp(lamp.mode ?? "any", signals.map((s) => s.color));
       rig.group.position.set(lamp.position.x, 0, lamp.position.y);
       this.deviceGroup(this.deviceGroups, lamp.mapId).add(rig.group);
       this.lampRigs.set(lamp.id, { rig, litT: 0, lit: false, mapId: lamp.mapId });
+      if (rig.strip) {
+        this.signalStrips.set(lamp.id, {
+          rig: rig.strip,
+          signals: signals.map((s) => s.id),
+          targets: signals.map(() => false),
+          ts: signals.map(() => 0),
+          mapId: lamp.mapId,
+        });
+      }
     }
     for (const keyhole of spec.keyholes ?? []) {
       const rig = makeKeyhole(keyhole.shape, keyhole.color);
@@ -1435,6 +1476,7 @@ export class WorldRenderer {
         active: false,
         mapId: keyhole.mapId,
       });
+      addSourceLamp(keyhole.id, keyhole.position, keyhole.signalColor, keyhole.mapId);
     }
   }
 
@@ -1446,7 +1488,7 @@ export class WorldRenderer {
       switchesActive?: ReadonlySet<string>;
       lampsLit?: ReadonlySet<string>;
       keyholesActive?: ReadonlySet<string>;
-      /** 当前激活的信号源 id（信号连线的点亮/行波） */
+      /** 当前激活的信号源 id（信号源小灯与条状指示器的亮暗） */
       sourcesActive?: ReadonlySet<string>;
     },
     snap = false,
@@ -1477,9 +1519,16 @@ export class WorldRenderer {
       keyhole.active = state.keyholesActive?.has(id) ?? keyhole.active;
       if (snap) keyhole.activeT = keyhole.active ? 1 : 0;
     }
-    for (const link of this.signalLinks) {
-      link.active = state.sourcesActive?.has(link.source) ?? link.active;
-      if (snap) link.activeT = link.active ? 1 : 0;
+    for (const [id, lamp] of this.sourceLamps) {
+      lamp.active = state.sourcesActive?.has(id) ?? lamp.active;
+      if (snap) lamp.activeT = lamp.active ? 1 : 0;
+    }
+    for (const strip of this.signalStrips.values()) {
+      strip.signals.forEach((source, i) => {
+        const active = state.sourcesActive?.has(source);
+        if (active !== undefined) strip.targets[i] = active;
+      });
+      if (snap) strip.ts = strip.targets.map((t) => (t ? 1 : 0));
     }
   }
 
@@ -1942,13 +1991,24 @@ export class WorldRenderer {
     };
     for (const door of this.doorRigs.values()) {
       door.openT = deviceSettle(door.openT, door.open ? 1 : 0, door.mapId);
+      // 门闸滑入墙体收回（不淡入淡出）：纯色平面按格界收拢缩放呈现，与裁剪视觉
+      // 等价——滑出格界（x=±0.5）的部分即「进入墙体的部分」，不显示
+      const slide = door.openT * 0.49;
+      const w = Math.max((0.49 - slide) / 0.48, 0.0001);
       const [left, right] = door.rig.halves;
-      left.position.x = -0.25 - door.openT * 0.38;
-      right.position.x = 0.25 + door.openT * 0.38;
-      const opacity = 1 - door.openT * 0.85;
-      door.rig.mats[0].opacity = opacity;
-      door.rig.mats[1].opacity = opacity;
-      door.rig.seamMat.opacity = 1 - door.openT;
+      left.scale.x = w;
+      left.position.x = -0.255 - slide / 2;
+      right.scale.x = w;
+      right.position.x = 0.255 + slide / 2;
+      // 条状指示器：保持显示，跟随一侧（右）门闸的内缘移动；滑入墙体的部分
+      // 用世界空间裁剪面隐藏（随门组世界矩阵逐帧换算——平铺布局移动时跟随）
+      if (door.rig.strip) {
+        door.rig.strip.group.position.x = 0.01 + slide;
+        door.rig.group.updateWorldMatrix(true, false);
+        for (let i = 0; i < 2; i++) {
+          door.rig.clipWorld![i].copy(door.rig.clipLocal![i]).applyMatrix4(door.rig.group.matrixWorld);
+        }
+      }
     }
     for (const plate of this.plateRigs.values()) {
       plate.activeT = deviceSettle(plate.activeT, plate.active ? 1 : 0, plate.mapId);
@@ -1961,20 +2021,22 @@ export class WorldRenderer {
     }
     for (const keyhole of this.keyholeRigs.values()) {
       keyhole.activeT = deviceSettle(keyhole.activeT, keyhole.active ? 1 : 0, keyhole.mapId);
-      keyhole.rig.fillMat.color.copy(KEYHOLE_HOLE).lerp(keyhole.color, keyhole.activeT);
-      keyhole.rig.glowMat.opacity = keyhole.activeT * 0.35;
+      keyhole.rig.fillMat.color.copy(keyhole.rig.dim).lerp(keyhole.color, keyhole.activeT);
     }
-    // 信号连线：常态暗淡；源激活时点亮，行波沿连线流向消费装置——行波在
-    // activeT > 0 期间持续滚动，所在图保持录制活跃
-    for (const link of this.signalLinks) {
-      link.activeT = deviceSettle(link.activeT, link.active ? 1 : 0, link.mapId);
-      if (link.activeT > DEVICE_ARRIVE_EPS) this.markMapActive(link.mapId);
-      for (const dot of link.rig.dots) {
-        const frac = dot.userData.frac as number;
-        const wave = Math.max(0, Math.sin((frac - now * 0.6) * Math.PI * 2)) ** 2;
-        (dot.material as THREE.MeshBasicMaterial).opacity =
-          0.1 + link.activeT * (0.15 + 0.55 * wave);
-      }
+    // 信号源角落小灯：亮起 = 信号输出激活（颜色即源的身份色）
+    for (const lamp of this.sourceLamps.values()) {
+      lamp.activeT = deviceSettle(lamp.activeT, lamp.active ? 1 : 0, lamp.mapId);
+      lamp.rig.lampMat.color.copy(lamp.rig.dim).lerp(lamp.rig.color, lamp.activeT);
+      lamp.rig.glowMat.opacity = lamp.activeT * 0.45;
+    }
+    // 条状指示器：逐段（且=串联）/逐条（或=并联）随对应信号源亮暗；
+    // 保持显示（门的指示器跟随门闸移动，滑入墙体部分由裁剪面隐藏，见门循环）
+    for (const strip of this.signalStrips.values()) {
+      strip.rig.bars.forEach((mat, i) => {
+        strip.ts[i] = deviceSettle(strip.ts[i] ?? 0, strip.targets[i] ? 1 : 0, strip.mapId);
+        mat.color.copy(strip.rig.dims[i]).lerp(strip.rig.colors[i], strip.ts[i]);
+        mat.opacity = 0.45 + 0.55 * strip.ts[i];
+      });
     }
 
     // 切割动画：碎块分离加速淡出，烟雾四散

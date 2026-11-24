@@ -12,7 +12,7 @@ import { boundsOfTiles, solidCellsOfTiles } from "../tiles";
 import type { Rect } from "../../renderer/geometry";
 import { insetRect } from "../../renderer/geometry";
 import type { TerrainSpec } from "../../renderer/map-view";
-import { KEY_COLORS, KEY_SHAPES, MAP_TINTS, makeTerrain, PLAYER_COLORS, PORTAL_COLORS } from "../../renderer/theme";
+import { KEY_COLORS, KEY_SHAPES, MAP_TINTS, SIGNAL_COLORS, makeTerrain, PLAYER_COLORS, PORTAL_COLORS } from "../../renderer/theme";
 import type { KeyShape } from "../../renderer/theme";
 import type { CharacterSpec } from "../character";
 import { Page, kbd } from "../page";
@@ -46,6 +46,11 @@ const FRAME_MS = 140;
 const DIVE_MS = 400;
 /** 神谕空间变焦时长（毫秒）：无穷放大/缩小要读出加速感，稍长 */
 const ORACLE_DIVE_MS = 650;
+
+/** 动作队列容量：播放中至多为用户保留 2 个操作（队列满则新输入不入队） */
+const QUEUE_MAX = 2;
+/** 动作在队列中滞留的时限（毫秒）：超时出队丢弃 */
+const QUEUE_TTL = 1000;
 
 /** 钻箱变焦种类：normal=普通进出；magnify=进无穷小（原地图加速放大直到看不清）；
  *  shrink=进无穷大（原地图加速缩小缩没）（docs/multiview-parabox.md 7.8） */
@@ -94,6 +99,9 @@ export class LevelPage extends Page {
   private undos = 0;
   /** 通关结算后点击画面的去向：清单中的下一关（连跳），null = 返回选关 */
   private clearedNext: string | null = null;
+  /** 动作队列：播放中到达的输入（移动/撤销/重置）入队等待，至多 2 个；
+   *  滞留 1s 的动作出队丢弃（入队与出队时惰性清理） */
+  private queue: { at: number; run: () => void }[] = [];
   private readonly tiles: string[];
   private readonly hud: HTMLElement;
   /** 通关条件图标容器（onSwapIn 时按当前配色重建） */
@@ -329,6 +337,21 @@ export class LevelPage extends Page {
           clone: e.type === "clone",
         })),
     );
+    // 信号源配色：被门/灯引用的信号源按关卡声明顺序各取一个唯一颜色（身份标识，
+    // 角落小灯与消费装置条状指示器共用此色，docs/vision.md）
+    const referencedSignals = new Set(
+      entities
+        .filter((e) => e.type === "door" || e.type === "lamp")
+        .flatMap((e) => e.signals),
+    );
+    const signalColors = new Map<string, number>();
+    for (const object of this.level.objects) {
+      if (referencedSignals.has(object.id)) {
+        signalColors.set(object.id, SIGNAL_COLORS[signalColors.size % SIGNAL_COLORS.length]);
+      }
+    }
+    const signalSpec = (signals: string[]) =>
+      signals.map((id) => ({ id, color: signalColors.get(id) ?? SIGNAL_COLORS[0] }));
     stage.world.setDevices({
       doors: entities
         .filter((e) => e.type === "door")
@@ -337,20 +360,22 @@ export class LevelPage extends Page {
           position: e.position,
           rotation: e.orientation.rotation,
           mode: e.type === "door" ? e.signalMode : undefined,
+          signals: e.type === "door" ? signalSpec(e.signals) : [],
           mapId: e.mapId,
         })),
       plates: entities
         .filter((e) => e.type === "plate")
-        .map((e) => ({ id: e.id, position: e.position, mapId: e.mapId })),
+        .map((e) => ({ id: e.id, position: e.position, signalColor: signalColors.get(e.id), mapId: e.mapId })),
       switches: entities
         .filter((e) => e.type === "switch")
-        .map((e) => ({ id: e.id, position: e.position, mapId: e.mapId })),
+        .map((e) => ({ id: e.id, position: e.position, signalColor: signalColors.get(e.id), mapId: e.mapId })),
       lamps: entities
         .filter((e) => e.type === "lamp")
         .map((e) => ({
           id: e.id,
           position: e.position,
           mode: e.type === "lamp" ? e.signalMode : undefined,
+          signals: e.type === "lamp" ? signalSpec(e.signals) : [],
           mapId: e.mapId,
         })),
       keyholes: entities
@@ -361,23 +386,10 @@ export class LevelPage extends Page {
           mapId: e.mapId,
           shape: keyStyles.get(e.key)!.shape,
           color: keyStyles.get(e.key)!.color,
+          signalColor: signalColors.get(e.id),
         })),
     });
     stage.world.setPortals(this.portalSpec());
-    // 信号绑定连线：每个门/灯的每个信号源到装置的一串地面虚点
-    stage.world.setSignalLinks(
-      entities
-        .filter((e) => e.type === "door" || e.type === "lamp")
-        .flatMap((e) =>
-          e.signals.flatMap((source) => {
-            const from = entities.find((s) => s.id === source);
-            // 跨图的信号连线不画（虚点串只在同图内有意义）
-            return from && from.mapId === e.mapId
-              ? [{ from: from.position, to: e.position, source, mapId: e.mapId }]
-              : [];
-          }),
-        ),
-    );
     // 实体分派 layer（多视角平铺在 onReveal 开张——走位结束之后：走位全程
     // 直渲，角色在黑场上走位可见；开张时槽直接落在最终布局，地图亮出时已
     // 就位；观测窗内容全程实时录制，与地图同时亮出目标图，
@@ -727,6 +739,37 @@ export class LevelPage extends Page {
     this.stage.world.setViewportRequests(requests);
   }
 
+  /**
+   * 动作队列：当前动作（中间状态播放/钻箱变焦）未结束时，操作入队等待
+   * （至多 QUEUE_MAX 个，满了不入队）；播放结束由 flushQueue 依次出队执行。
+   * 滞留 QUEUE_TTL 的动作出队丢弃（入队时也惰性清理过期动作，空出位置）。
+   */
+  private enqueueOrRun(run: () => void): void {
+    if (!this.playing) {
+      run();
+      return;
+    }
+    const now = performance.now();
+    this.queue = this.queue.filter((entry) => now - entry.at < QUEUE_TTL);
+    if (this.queue.length >= QUEUE_MAX) return;
+    this.queue.push({ at: now, run });
+  }
+
+  /** 播放结束的收尾点调用：依次出队执行滞留期内的动作；执行起新播放
+   *  （或已通关）即停，剩余动作留待下次收尾（通关后队列整体作废）。 */
+  private flushQueue(): void {
+    if (this.state.isSolved()) {
+      this.queue = [];
+      return;
+    }
+    const now = performance.now();
+    while (!this.playing && this.queue.length > 0) {
+      const entry = this.queue.shift()!;
+      if (now - entry.at >= QUEUE_TTL) continue; // 滞留超时，出队丢弃
+      entry.run();
+    }
+  }
+
   /** 钻箱变焦结束：进入的槽换到目标图（同一槽换图），恢复输入。 */
   private endDive(): void {
     if (!this.dive) return;
@@ -734,6 +777,7 @@ export class LevelPage extends Page {
     this.updateTiling(this.state);
     // 动量循环播放链可能仍在进行：锁只释放到它结束
     this.playing = this.chaining;
+    this.flushQueue();
   }
 
   /** 通关条件图标：绑定实体的小图形（角色=带眼睛的圆角方块、箱子=方块）→ 同色目标圆环。 */
@@ -822,12 +866,12 @@ export class LevelPage extends Page {
     const is = (action: KeyAction): boolean => key === keymap[action].toLowerCase();
     if (is("undo")) {
       event.preventDefault();
-      this.undo();
+      this.enqueueOrRun(() => this.undo());
       return;
     }
     if (is("reset")) {
       event.preventDefault();
-      this.reset();
+      this.enqueueOrRun(() => this.reset());
       return;
     }
     if (is("back")) {
@@ -845,7 +889,7 @@ export class LevelPage extends Page {
     }
     if (direction === undefined) return;
     event.preventDefault();
-    this.move(direction);
+    this.enqueueOrRun(() => this.move(direction!));
   }
 
   private move(direction: Direction): void {
@@ -889,6 +933,8 @@ export class LevelPage extends Page {
           this.chaining = false;
           this.playing = this.dive !== null;
           this.finishMove(previous, direction, looped);
+          // 播放结束：执行队列中滞留期内到达的动作
+          this.flushQueue();
         }
       }, FRAME_MS * (index + 1));
     });

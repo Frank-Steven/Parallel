@@ -1,7 +1,6 @@
 import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { DIRECTION_DELTAS, Direction, opposite } from "../core/direction";
-import type { Vec2 } from "../core/direction";
 
 /**
  * 主题：整套显示的配色与网格造型（地形/块/踏板/铡刀开关/角色）。
@@ -455,8 +454,26 @@ export const KEY_SHAPES: KeyShape[] = ["circle", "triangle", "square", "star", "
 /** 钥匙配色：与角色/箱子用色错开的点缀色，按声明顺序取 */
 export const KEY_COLORS = [0xff5d8f, 0x4cc9f0, 0xc77dff, 0x80ed99, 0xff9f1c];
 
-/** 配对形状的几何体（size 为外接圆半径；星形/菱形等以中心为原点）。 */
-export function keyShapeGeometry(shape: KeyShape, size: number): THREE.ShapeGeometry {
+/** 信号源配色：每个被引用的信号源一个唯一颜色（身份标识），按关卡声明顺序取 */
+export const SIGNAL_COLORS = [0xff6b6b, 0x4ecdc4, 0xffe066, 0xb388eb, 0x6bcb77, 0xff9f1c, 0x56cfe1, 0xf15bb5];
+
+/** 钥匙体尺寸（格）：等面积归一化后的等效圆半径（见 keyShapeScale） */
+const KEY_SIZE = 0.22;
+/** 钥匙孔描边的径向宽度（格） */
+const KEY_STROKE = 0.05;
+
+/** 各形状的手动微调系数（乘在归一化系数上）：归一化按「模糊光斑重合」
+ *  对齐后仍有个别形状观感偏大/偏小（尖角显大、钝形显小）时，按观感在这里调 */
+export const KEY_SHAPE_TUNE: Record<KeyShape, number> = {
+  circle: 1,
+  triangle: 1,
+  square: 1,
+  star: 1,
+  diamond: 1,
+};
+
+/** 配对形状的路径（size 为外接圆半径；星形/菱形等以中心为原点）。 */
+function keyShapePath(shape: KeyShape, size: number): THREE.Shape {
   const path = new THREE.Shape();
   switch (shape) {
     case "circle":
@@ -498,7 +515,65 @@ export function keyShapeGeometry(shape: KeyShape, size: number): THREE.ShapeGeom
       path.closePath();
       break;
   }
-  return new THREE.ShapeGeometry(path);
+  return path;
+}
+
+/** 形状的等视觉大小归一化缩放系数（含手动微调）：把形状高斯模糊会得到一个
+ *  近圆形光斑，光斑的位置即形心（各形状形心均过中心，天然重合）、展宽 ∝
+ *  回转半径 ρ = √(∫r²dA/A)。按等回转半径归一化（ρ 对齐到单位圆）后，所有
+ *  钥匙的模糊光斑彼此重合，视觉大小因此平衡（等面积归一化实测仍显大小不一——
+ *  尖角形状的延展感远大于其面积占比）。钥匙与钥匙孔共用同一系数——
+ *  钥匙孔的填充与钥匙同形同大，刚好嵌入钥匙体。 */
+export function keyShapeScale(shape: KeyShape): number {
+  let scale = keyShapeScales.get(shape);
+  if (scale === undefined) {
+    // 单位圆的回转半径：R/√2（R=1）
+    scale = (Math.SQRT1_2 / keyShapeGyration(shape)) * (KEY_SHAPE_TUNE[shape] ?? 1);
+    keyShapeScales.set(shape, scale);
+  }
+  return scale;
+}
+const keyShapeScales = new Map<KeyShape, number>();
+
+/** 形状的回转半径（外接半径 1 时）：对多边形网格数值积分 ∫r²dA/A 后开方。 */
+function keyShapeGyration(shape: KeyShape): number {
+  const points = keyShapePath(shape, 1).getPoints(48);
+  const N = 120;
+  const R = 1.6; // 覆盖所有形状在 size=1 下的最大延展（方角 0.8√2）
+  const step = (2 * R) / N;
+  let area = 0;
+  let moment = 0;
+  for (let i = 0; i < N; i++) {
+    for (let j = 0; j < N; j++) {
+      const x = -R + (i + 0.5) * step;
+      const y = -R + (j + 0.5) * step;
+      if (!pointInPolygon(x, y, points)) continue;
+      area += step * step;
+      moment += (x * x + y * y) * step * step;
+    }
+  }
+  return Math.sqrt(moment / Math.max(area, 1e-9));
+}
+
+/** 点在多边形内（偶奇规则；点取自网格中心，不压边） */
+function pointInPolygon(x: number, y: number, points: THREE.Vector2[]): boolean {
+  let inside = false;
+  for (let i = 0, j = points.length - 1; i < points.length; j = i++) {
+    const a = points[i];
+    const b = points[j];
+    if (a.y > y !== b.y > y && x < ((b.x - a.x) * (y - a.y)) / (b.y - a.y) + a.x) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
+
+/** 配对形状的几何体（size 为等效圆半径——经等面积归一化，见 keyShapeScale）。 */
+export function keyShapeGeometry(shape: KeyShape, size: number): THREE.ShapeGeometry {
+  const geometry = new THREE.ShapeGeometry(keyShapePath(shape, size));
+  const scale = keyShapeScale(shape);
+  geometry.scale(scale, scale, 1);
+  return geometry;
 }
 
 function flatMesh(
@@ -519,74 +594,169 @@ function flatMesh(
   return mesh;
 }
 
-/** 钥匙：一个小物件——深色小底座上嵌着同形的本色图形（配对标识），无辉光。 */
+/** 钥匙：本色的小图形（形状即配对标识），最基础的图形，无底座无特效。
+ *  大小经等面积归一化（keyShapeGeometry），各形状的模糊光斑亮度一致、位置重合。 */
 export function makeKeyMesh(shape: KeyShape, color: number): THREE.Group {
   const group = new THREE.Group();
-  const base = flatMesh(roundedRectGeometry(0.42, 0.42, 0.09), BLOCK_BORDER.clone(), LAYER.device - 0.004);
-  const top = flatMesh(
-    roundedRectGeometry(0.34, 0.34, 0.07),
-    BLOCK_BG.clone().lerp(new THREE.Color(0xffffff), 0.06),
-    LAYER.device - 0.002,
-  );
-  const body = flatMesh(keyShapeGeometry(shape, 0.17), color, LAYER.device + 0.002);
-  group.add(base, top, body);
+  group.add(flatMesh(keyShapeGeometry(shape, KEY_SIZE), color, LAYER.device));
   return group;
 }
 
-/** 钥匙孔洞口的近黑色（激活时由此向钥匙本色插值） */
-export const KEYHOLE_HOLE = new THREE.Color(FLOOR_COLOR).lerp(new THREE.Color(0x000000), 0.8);
-
-/** 钥匙孔：地上的一个小洞——格内的深色坑，坑底是同形的更深的洞口（暗淡轮廓可读形状）；
- *  配对钥匙推入后洞口填实为本色并发出同色辉光，此后保持常亮标示锁存。 */
+/** 钥匙孔：本色描边 + 深色填充的同形图形（形状即配对标识），无特效。
+ *  填充与钥匙同形同大（同一归一化系数，刚好嵌入钥匙体），描边略暗于钥匙；
+ *  配对钥匙推入后填充填实为本色（不发光），此后保持本色标示锁存。 */
 export interface KeyholeRig {
   group: THREE.Group;
-  /** 凹槽描边（外圈形状，暗淡） */
-  grooveMat: THREE.MeshBasicMaterial;
-  /** 洞口层（默认近黑=深洞；激活时变为钥匙本色） */
+  /** 填充层（默认深色=空洞；激活时变为钥匙本色） */
   fillMat: THREE.MeshBasicMaterial;
-  /** 辉光层（激活时淡入） */
-  glowMat: THREE.MeshBasicMaterial;
+  /** 未激活时的深色（填充由它向钥匙本色插值） */
+  dim: THREE.Color;
 }
 
 export function makeKeyhole(shape: KeyShape, color: number): KeyholeRig {
-  const pit = flatMesh(
-    roundedRectGeometry(0.5, 0.5, 0.12),
-    new THREE.Color(FLOOR_COLOR).lerp(new THREE.Color(0x000000), 0.5),
-    LAYER.body,
+  const dim = new THREE.Color(FLOOR_COLOR).lerp(new THREE.Color(0x000000), 0.6);
+  const fill = flatMesh(keyShapeGeometry(shape, KEY_SIZE), dim.clone(), LAYER.body + 0.002);
+  // 描边：径向外扩 KEY_STROKE 的同形环（外边界减填充边界的环带），略暗于钥匙
+  const outlinePath = keyShapePath(shape, KEY_SIZE + KEY_STROKE);
+  outlinePath.holes.push(keyShapePath(shape, KEY_SIZE));
+  const outlineGeo = new THREE.ShapeGeometry(outlinePath);
+  const scale = keyShapeScale(shape);
+  outlineGeo.scale(scale, scale, 1);
+  const outline = flatMesh(
+    outlineGeo,
+    new THREE.Color(color).lerp(new THREE.Color(0x000000), 0.3),
+    LAYER.body + 0.004,
   );
-  const dim = new THREE.Color(color).lerp(BLOCK_BG, 0.72);
-  const groove = flatMesh(keyShapeGeometry(shape, 0.3), dim, LAYER.body + 0.002);
-  const hole = flatMesh(keyShapeGeometry(shape, 0.22), KEYHOLE_HOLE.clone(), LAYER.body + 0.004);
-  const glow = flatMesh(keyShapeGeometry(shape, 0.38), color, LAYER.body - 0.002, 0);
   const group = new THREE.Group();
-  group.add(glow, pit, groove, hole);
+  group.add(fill, outline);
   return {
     group,
-    grooveMat: groove.material as THREE.MeshBasicMaterial,
-    fillMat: hole.material as THREE.MeshBasicMaterial,
-    glowMat: glow.material as THREE.MeshBasicMaterial,
+    fillMat: fill.material as THREE.MeshBasicMaterial,
+    dim,
   };
 }
 
-/** 门：两片门闸，关闭时合拢封住格子（与墙无别），打开时向两侧收回淡出。
+/** 信号源的角落小灯：源格右上角（物体占格时箱子居中压不住角落）的一粒小方灯，
+ *  颜色即源的身份色，亮起/黯淡指示信号输出状态（亮暗动画在 world 渲染循环）。 */
+export interface SourceLampRig {
+  group: THREE.Group;
+  lampMat: THREE.MeshBasicMaterial;
+  glowMat: THREE.MeshBasicMaterial;
+  /** 身份色（亮起）与黯淡色（未激活） */
+  color: THREE.Color;
+  dim: THREE.Color;
+}
+
+export function makeSourceLamp(color: number): SourceLampRig {
+  const c = new THREE.Color(color);
+  const dim = c.clone().lerp(BLOCK_BG, 0.75);
+  const lamp = flatMesh(roundedRectGeometry(0.15, 0.15, 0.04), dim, LAYER.device + 0.002);
+  const glowMat = new THREE.MeshBasicMaterial({
+    color: c.clone(),
+    transparent: true,
+    opacity: 0,
+    side: THREE.DoubleSide,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const glow = new THREE.Mesh(new THREE.CircleGeometry(0.15, 16), glowMat);
+  glow.rotation.x = -Math.PI / 2;
+  glow.position.y = LAYER.device + 0.001;
+  const group = new THREE.Group();
+  group.add(glow, lamp);
+  return { group, lampMat: lamp.material as THREE.MeshBasicMaterial, glowMat, color: c, dim };
+}
+
+/** 条状指示器的长度（格）：沿门缝/灯底排布 */
+export const STRIP_LENGTH = 0.7;
+
+/** 信号消费装置的条状指示器（位于门缝/灯底）：
+ *  且（all）= 分段的条状灯带「串联」——沿带长一段一个颜色，各自亮起/黯淡；
+ *  或（any）= 多条全长度细灯带「并联」——沿带宽逐条堆叠，各自亮起/黯淡。
+ *  每段/每条对应一个信号源（与 colors 同序），亮暗动画在 world 渲染循环。
+ *  沿局部 x 轴排布（长度方向），调用方按装置朝向旋转/平移。 */
+export interface SignalStripRig {
+  group: THREE.Group;
+  /** 各段/各条的材质（与信号源同序） */
+  bars: THREE.MeshBasicMaterial[];
+  /** 各段/各条的身份色与黯淡色（与信号源同序） */
+  colors: THREE.Color[];
+  dims: THREE.Color[];
+}
+
+export function makeSignalStrip(colors: number[], mode: "any" | "all"): SignalStripRig {
+  const group = new THREE.Group();
+  const bars: THREE.MeshBasicMaterial[] = [];
+  const cols = colors.map((c) => new THREE.Color(c));
+  const dims = cols.map((c) => c.clone().lerp(BLOCK_BG, 0.72));
+  const n = Math.max(colors.length, 1);
+  if (mode === "all") {
+    // 串联：分段灯带，一段一色
+    const seg = STRIP_LENGTH / n;
+    for (let i = 0; i < n; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: dims[i].clone(),
+        transparent: true,
+        opacity: 0.55,
+        side: THREE.DoubleSide,
+      });
+      const bar = new THREE.Mesh(new THREE.PlaneGeometry(Math.max(seg - 0.05, 0.03), 0.07), mat);
+      bar.rotation.x = -Math.PI / 2;
+      bar.position.set(-STRIP_LENGTH / 2 + seg * (i + 0.5), LAYER.device + 0.004, 0);
+      group.add(bar);
+      bars.push(mat);
+    }
+  } else {
+    // 并联：多条全长度细灯带，逐条堆叠
+    const pitch = Math.min(0.06, 0.24 / Math.max(n - 1, 1));
+    for (let i = 0; i < n; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: dims[i].clone(),
+        transparent: true,
+        opacity: 0.55,
+        side: THREE.DoubleSide,
+      });
+      const bar = new THREE.Mesh(
+        new THREE.PlaneGeometry(STRIP_LENGTH, Math.min(0.04, pitch * 0.7)),
+        mat,
+      );
+      bar.rotation.x = -Math.PI / 2;
+      bar.position.set(0, LAYER.device + 0.004, (i - (n - 1) / 2) * pitch);
+      group.add(bar);
+      bars.push(mat);
+    }
+  }
+  return { group, bars, colors: cols, dims };
+}
+
+/** 门：两片门闸，关闭时合拢封住格子（与墙无别），打开时向两侧滑入墙体收回。
  *  沿门体方向剖开——rotation 为偶数时门闸沿 x 对开，奇数时整组旋转 90°。
- *  信号模式从中缝读出：或门（任一源即开）一道通长亮缝，与门（全部源齐备才开）是断续的三段点。 */
+ *  门闸是纯色平面：滑入墙体（超出格界 x=±0.5）的部分由渲染循环按格界收拢
+ *  缩放呈现（纯色平面缩放与裁剪视觉等价），不做淡入淡出。
+ *  绑定信号的门在中缝放条状指示器（见 makeSignalStrip）：且 = 分段串联、
+ *  或 = 全长度细带并联，逐段/逐条随对应信号源亮暗；开门时指示器保持显示、
+ *  跟随一侧门闸移动，滑入墙体的部分被裁剪面（clipWorld，渲染循环按门组
+ *  世界矩阵逐帧换算）隐藏；未绑定信号的门（常开）留一道中性细缝作识别。 */
 export interface DoorRig {
   group: THREE.Group;
   halves: [THREE.Mesh, THREE.Mesh];
   mats: [THREE.MeshBasicMaterial, THREE.MeshBasicMaterial];
-  /** 中缝（或门通长亮缝 / 与门三段点共用同一材质，打开时随门闸淡出） */
-  seamMat: THREE.MeshBasicMaterial;
+  /** 未绑定信号的门的中性中缝（有信号指示器时为 null） */
+  seamMat: THREE.MeshBasicMaterial | null;
+  /** 条状指示器（绑定信号时存在，位于门缝，跟随一侧门闸移动） */
+  strip: SignalStripRig | null;
+  /** 指示器的格界裁剪面：局部空间（x=±0.5）与世界空间（渲染循环逐帧换算） */
+  clipLocal: [THREE.Plane, THREE.Plane] | null;
+  clipWorld: [THREE.Plane, THREE.Plane] | null;
 }
 
-export function makeDoor(rotation: number, mode: "any" | "all" = "any"): DoorRig {
+export function makeDoor(rotation: number, mode: "any" | "all" = "any", signalColors: number[] = []): DoorRig {
   const halfGeometry = new THREE.PlaneGeometry(0.48, 0.94);
   const halves: THREE.Mesh[] = [];
   const mats: THREE.MeshBasicMaterial[] = [];
   for (const side of [-1, 1]) {
     const mat = new THREE.MeshBasicMaterial({
       color: new THREE.Color(WALL_COLOR).lerp(new THREE.Color(FLOOR_COLOR), 0.15),
-      transparent: true,
       side: THREE.DoubleSide,
     });
     const half = new THREE.Mesh(halfGeometry, mat);
@@ -595,53 +765,62 @@ export function makeDoor(rotation: number, mode: "any" | "all" = "any"): DoorRig
     halves.push(half);
     mats.push(mat);
   }
-  // 中缝：门是「装置」而非墙的识别点，样式区分或/与
-  const seamMat = new THREE.MeshBasicMaterial({
-    color: RING_DIM.clone(),
-    transparent: true,
-    side: THREE.DoubleSide,
-  });
-  const seams: THREE.Mesh[] = [];
-  if (mode === "all") {
-    for (const offset of [-0.24, 0, 0.24]) {
-      const dot = new THREE.Mesh(new THREE.PlaneGeometry(0.1, 0.14), seamMat);
-      dot.rotation.x = -Math.PI / 2;
-      dot.position.set(0, LAYER.device + 0.002, offset);
-      seams.push(dot);
-    }
+  const group = new THREE.Group();
+  group.add(halves[0], halves[1]);
+  let seamMat: THREE.MeshBasicMaterial | null = null;
+  let strip: SignalStripRig | null = null;
+  let clipLocal: [THREE.Plane, THREE.Plane] | null = null;
+  let clipWorld: [THREE.Plane, THREE.Plane] | null = null;
+  if (signalColors.length > 0) {
+    strip = makeSignalStrip(signalColors, mode);
+    // 指示器沿带长排布在门缝上（门缝沿局部 z 轴）
+    strip.group.rotation.y = Math.PI / 2;
+    group.add(strip.group);
+    // 格界裁剪：指示器跟随门闸滑入墙体的部分不显示（法线朝格内）
+    clipLocal = [
+      new THREE.Plane(new THREE.Vector3(1, 0, 0), 0.5),
+      new THREE.Plane(new THREE.Vector3(-1, 0, 0), 0.5),
+    ];
+    clipWorld = [clipLocal[0].clone(), clipLocal[1].clone()];
+    for (const mat of strip.bars) mat.clippingPlanes = clipWorld;
   } else {
+    seamMat = new THREE.MeshBasicMaterial({
+      color: RING_DIM.clone(),
+      transparent: true,
+      side: THREE.DoubleSide,
+    });
     const slit = new THREE.Mesh(new THREE.PlaneGeometry(0.05, 0.7), seamMat);
     slit.rotation.x = -Math.PI / 2;
     slit.position.set(0, LAYER.device + 0.002, 0);
-    seams.push(slit);
+    group.add(slit);
   }
-  const group = new THREE.Group();
-  group.add(halves[0], halves[1], ...seams);
   if (rotation % 2 === 1) group.rotation.y = Math.PI / 2;
   return {
     group,
     halves: [halves[0], halves[1]],
     mats: [mats[0], mats[1]],
     seamMat,
+    strip,
+    clipLocal,
+    clipWorld,
   };
 }
 
 /** 灯：底座 + 发光芯 + 辉光；亮灭主要靠光表达（见 docs/vision.md）。
- *  灯芯形状区分信号模式：或灯圆芯、与灯方芯。 */
+ *  绑定信号的灯在底部放条状指示器（见 makeSignalStrip）：且 = 分段串联、
+ *  或 = 全长度细带并联，逐段/逐条随对应信号源亮暗。 */
 export interface LampRig {
   group: THREE.Group;
   coreMat: THREE.MeshBasicMaterial;
   glowMat: THREE.MeshBasicMaterial;
+  /** 条状指示器（绑定信号时存在，位于灯底） */
+  strip: SignalStripRig | null;
 }
 
-export function makeLamp(mode: "any" | "all" = "any"): LampRig {
+export function makeLamp(mode: "any" | "all" = "any", signalColors: number[] = []): LampRig {
   const base = flatMesh(roundedRectGeometry(0.86, 0.86, 0.14), BLOCK_BORDER.clone(), LAYER.border);
   const body = flatMesh(roundedRectGeometry(0.7, 0.7, 0.1), BLOCK_BG.clone(), LAYER.body);
-  const core = flatMesh(
-    mode === "all" ? roundedRectGeometry(0.24, 0.24, 0.05) : new THREE.CircleGeometry(0.16, 20),
-    KNOB_OFF.clone(),
-    LAYER.device,
-  );
+  const core = flatMesh(new THREE.CircleGeometry(0.16, 20), KNOB_OFF.clone(), LAYER.device);
   const glowMat = new THREE.MeshBasicMaterial({
     color: ACCENT.clone(),
     transparent: true,
@@ -655,7 +834,13 @@ export function makeLamp(mode: "any" | "all" = "any"): LampRig {
   glow.position.y = LAYER.device - 0.002;
   const group = new THREE.Group();
   group.add(glow, base, body, core);
-  return { group, coreMat: core.material as THREE.MeshBasicMaterial, glowMat };
+  let strip: SignalStripRig | null = null;
+  if (signalColors.length > 0) {
+    strip = makeSignalStrip(signalColors, mode);
+    strip.group.position.z = 0.31;
+    group.add(strip.group);
+  }
+  return { group, coreMat: core.material as THREE.MeshBasicMaterial, glowMat, strip };
 }
 
 /**
@@ -726,8 +911,9 @@ export function makePortalFace(color: number): { group: THREE.Group; glowMat: TH
   return { group, glowMat };
 }
 
-/** 观测窗尺寸（格）：parabox 箱格内微缩绘制目标地图的正方形窗口边长 */
-export const PARABOX_WINDOW = 0.62;
+/** 观测窗尺寸（格）：parabox 箱面即屏幕（与普通箱子等大、无边框），
+ *  箱面内微缩绘制目标地图的正方形窗口边长 */
+export const PARABOX_WINDOW = 0.66;
 
 /** 神谕空间（运行时 Oracle map）的地面水印：巨大的 ∞/ε（无穷大/无穷小），
  *  墙色低透明度，像刻在地板上（docs/multiview-parabox.md 7.8）。 */
@@ -752,12 +938,12 @@ export function makeOracleMark(glyph: string, color: THREE.Color, cells: { w: nu
 }
 
 /**
- * parabox：装着一张图的箱子——边框 + 观测窗。观测窗是一面贴着目标地图
- * 实时录制纹理的屏幕（WorldRenderer 每帧维护 windowMat.map）：窗内是目标图
- * 的完整画面——实体、机关开合、传送带滚动等动画一律实时呈现；长方形地图
- * 按轴向拉伸落进正方形窗（显示区域 ≠ 观测区域，见
- * docs/multiview-parabox.md §7.6/7.7）。克隆与父箱内容相同（共享 target），
- * 边框更亮以示区分。
+ * parabox：装着一张图的箱子——与普通箱子等大，无边框，箱面即观测窗。
+ * 观测窗是一面贴着目标地图实时录制纹理的屏幕（WorldRenderer 每帧维护
+ * windowMat.map）：窗内是目标图的完整画面——实体、机关开合、传送带滚动等
+ * 动画一律实时呈现；长方形地图按轴向拉伸落进正方形窗（显示区域 ≠ 观测区域，
+ * 见 docs/multiview-parabox.md §7.6/7.7）。克隆与父箱是同一个箱子（共享
+ * target），整体发白以示区分（无边框后由箱体整体表达）。
  */
 export interface ParaboxRig {
   group: THREE.Group;
@@ -767,44 +953,30 @@ export interface ParaboxRig {
   windowMesh: THREE.Mesh;
 }
 
-export function makeParabox(clone: boolean): ParaboxRig {
-  // 克隆体用更亮的边框表示（与父箱内容相同，只是「另一个」）
-  const frameColor = clone ? BLOCK_BORDER.clone().lerp(new THREE.Color(0xffffff), 0.4) : BLOCK_BORDER.clone();
-  const frame = flatMesh(roundedRectGeometry(0.86, 0.86, 0.12), frameColor, LAYER.device);
+export function makeParabox(clone = false): ParaboxRig {
+  const backingColor = new THREE.Color(FLOOR_COLOR).lerp(new THREE.Color(0x000000), 0.45);
   const backing = flatMesh(
     new THREE.PlaneGeometry(0.7, 0.7),
-    new THREE.Color(FLOOR_COLOR).lerp(new THREE.Color(0x000000), 0.45),
-    LAYER.device + 0.002,
+    clone ? backingColor.lerp(new THREE.Color(0xffffff), 0.35) : backingColor,
+    LAYER.device,
   );
   const windowMat = new THREE.MeshBasicMaterial();
   const windowMesh = new THREE.Mesh(new THREE.PlaneGeometry(PARABOX_WINDOW, PARABOX_WINDOW), windowMat);
   windowMesh.rotation.x = -Math.PI / 2;
-  windowMesh.position.y = LAYER.device + 0.004;
+  windowMesh.position.y = LAYER.device + 0.002;
   windowMesh.visible = false; // 贴上录制纹理后才显示
   const group = new THREE.Group();
-  group.add(frame, backing, windowMesh);
+  group.add(backing, windowMesh);
+  if (clone) {
+    // 整体发白：窗面盖一层低透明白色（录制纹理之上），背板已提亮
+    const veil = flatMesh(
+      new THREE.PlaneGeometry(PARABOX_WINDOW, PARABOX_WINDOW),
+      new THREE.Color(0xffffff),
+      LAYER.device + 0.004,
+      0.25,
+    );
+    group.add(veil);
+  }
   return { group, windowMat, windowMesh };
 }
 
-/** 信号绑定：从信号源到消费装置的一串地面虚点（dot.userData.frac = 在线上的位置 0→1）。
- *  常态暗淡可读「谁连着谁」；源激活时点亮成行波流向消费端（动画在 world.ts 渲染循环）。 */
-export interface SignalLinkRig {
-  group: THREE.Group;
-  dots: THREE.Mesh[];
-}
-
-export function makeSignalLink(from: Vec2, to: Vec2): SignalLinkRig {
-  const length = Math.hypot(to.x - from.x, to.y - from.y);
-  const count = Math.max(2, Math.round(length * 3));
-  const dots: THREE.Mesh[] = [];
-  for (let i = 0; i <= count; i++) {
-    const frac = i / count;
-    const dot = flatMesh(new THREE.PlaneGeometry(0.07, 0.07), ACCENT.clone(), LAYER.border, 0.1);
-    dot.position.set(from.x + (to.x - from.x) * frac, LAYER.border, from.y + (to.y - from.y) * frac);
-    dot.userData.frac = frac;
-    dots.push(dot);
-  }
-  const group = new THREE.Group();
-  group.add(...dots);
-  return { group, dots };
-}
