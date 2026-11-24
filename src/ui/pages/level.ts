@@ -142,11 +142,11 @@ function cycleIcon(): string {
   );
 }
 
-/** 灯（中性）：描边圆角方块 + 芯点 */
-function lampIcon(): string {
+/** 灯（身份色 = 第一个信号源的配色，与游戏内条状指示器同源）：描边圆角方块 + 芯点 */
+function lampIcon(color: string): string {
   return icon(
-    `<rect x="5" y="5" width="14" height="14" rx="3" stroke="${ICON_DIM}" stroke-width="2.5" fill="none"/>` +
-    `<circle cx="12" cy="12" r="2.5" fill="${ICON_DIM}"/>`,
+    `<rect x="5" y="5" width="14" height="14" rx="3" stroke="${color}" stroke-width="2.5" fill="none"/>` +
+    `<circle cx="12" cy="12" r="2.5" fill="${color}"/>`,
   );
 }
 
@@ -189,6 +189,9 @@ export class LevelPage extends Page {
   } | null = null;
   /** 地图配色：按分配顺序从 MAP_TINTS 取色（低饱和，逐图可辨；parabox 观测窗与目标图同色） */
   private tints = new Map<string, number>();
+  /** 信号源配色：被门/灯引用的信号源按声明顺序取唯一颜色（机关小灯/条状指示器
+   *  与 HUD 灯图标的身份色共用，见 onSwapIn 与 renderConds） */
+  private signalColors = new Map<string, number>();
   /** 本次尝试的统计：成功移动的步数与撤销次数（重置清零），通关时展示 */
   private steps = 0;
   private undos = 0;
@@ -459,7 +462,8 @@ export class LevelPage extends Page {
         .filter((e) => e.type === "door" || e.type === "lamp")
         .flatMap((e) => e.signals),
     );
-    const signalColors = new Map<string, number>();
+    const signalColors = this.signalColors;
+    signalColors.clear();
     for (const object of this.level.objects) {
       if (referencedSignals.has(object.id)) {
         signalColors.set(object.id, SIGNAL_COLORS[signalColors.size % SIGNAL_COLORS.length]);
@@ -936,15 +940,22 @@ export class LevelPage extends Page {
             condition,
           });
           break;
-        case "lamps":
-          // on/off 拆成每灯一组：中性灯 → 目标态（亮 / 灭）
-          for (const _id of condition.on) {
-            groups.push({ left: lampIcon(), right: lampStateIcon(true), condition });
+        case "lamps": {
+          // on/off 拆成每灯一组：带信号身份色的灯 → 目标态（亮 / 灭）。
+          // 一关多灯时按灯的第一个信号源配色区分（与游戏内条状指示器同源）
+          const lampColor = (id: string): string => {
+            const lamp = this.level.objects.find((o) => o.id === id && o.type === "lamp");
+            const signal = lamp?.type === "lamp" ? lamp.signals[0] : undefined;
+            return signal ? hex(this.signalColors.get(signal) ?? SIGNAL_COLORS[0]) : ICON_DIM;
+          };
+          for (const id of condition.on) {
+            groups.push({ left: lampIcon(lampColor(id)), right: lampStateIcon(true), condition });
           }
-          for (const _id of condition.off) {
-            groups.push({ left: lampIcon(), right: lampStateIcon(false), condition });
+          for (const id of condition.off) {
+            groups.push({ left: lampIcon(lampColor(id)), right: lampStateIcon(false), condition });
           }
           break;
+        }
         case "map-cut":
           groups.push({
             left: icon(mapShape(mapColor(condition.map))),
