@@ -18,7 +18,7 @@ namespace parallel::tui {
     /**
      * 后台提示服务
      * @description
-     * 单 worker 线程跑 safe A*；未命中时排队，超时或新请求会中断在跑的搜索。
+     * 单 worker 线程跑 fast A*；未命中时排队，超时或新请求会中断在跑的搜索。
      * 终态快照（Solved / Unsolvable / Limited）按「状态 hash + 循环标记」缓存，
      * 容量 64、LRU 淘汰；Thinking 不缓存。UI 只轮询 `snapshot()`，永远不阻塞。
      */

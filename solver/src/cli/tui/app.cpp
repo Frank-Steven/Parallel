@@ -28,13 +28,18 @@ namespace parallel::tui {
 
     namespace {
 
-        constexpr std::size_t kHintStateBudget = 200000;
+        // 交互提示的固定预算：5s 硬超时；fast A* 300k，safe A* 1M。
+        constexpr int kPromptMaxDepth = 60;
+        constexpr std::size_t kHintFastStateBudget = 300000;
+        constexpr std::size_t kCheckStateBudget = 1000000;
+        constexpr double kPromptTimeoutSeconds = 5.0;
 
         enum class Overlay {
             None,
             Details,
             Help,
             Log,
+            Conditions,
         };
 
         std::string trimText(const std::string &value) {
@@ -125,6 +130,7 @@ namespace parallel::tui {
             char hint = 'h';
             char wide = 'v';
             char details = 'm';
+            char conditions = 'o';
             char history = 'g';
             char anim = 'c';
             char quit = 'q';
@@ -161,6 +167,8 @@ namespace parallel::tui {
                     line += "  ";
                 line += text;
             };
+            add(tr(ascii, ": 命令", ": commands"));
+            add(tr(ascii, "? 帮助", "? help"));
             add(tr(ascii, "Tab:切图", "Tab:map"));
             add(actions.undoLabel + tr(ascii, ":撤销", ":undo"));
             add(tr(ascii, "Ctrl-R:重做", "Ctrl-R:redo"));
@@ -168,6 +176,8 @@ namespace parallel::tui {
             add(std::string(1, actions.hint) + tr(ascii, ":提示", ":hint"));
             add(std::string(1, actions.details) +
                 tr(ascii, ":详情", ":detail"));
+            add(std::string(1, actions.conditions) +
+                tr(ascii, ":条件", ":goals"));
             add(std::string(1, actions.wide) + tr(ascii, ":宽格", ":wide"));
             add(actions.quitLabel + tr(ascii, ":退出", ":quit"));
             return line;
@@ -197,6 +207,7 @@ namespace parallel::tui {
                     std::string(1, keys.hint) + " hint");
                 lines.push_back(
                     std::string(1, keys.details) + " details   " +
+                    std::string(1, keys.conditions) + " goals   " +
                     std::string(1, keys.wide) + " wide   " +
                     std::string(1, keys.history) + " history   " +
                     std::string(1, keys.anim) + " animation   " +
@@ -208,7 +219,7 @@ namespace parallel::tui {
                 lines.push_back("");
                 lines.push_back("Commands:");
                 lines.push_back(
-                    "  :map [wide|compact] [id]   :detail   :help");
+                    "  :map [wide|compact] [id]   :detail   :conditions   :help");
                 lines.push_back(
                     "  :check   :next [n|all]   :u [n]   :r   :q");
             } else {
@@ -228,6 +239,7 @@ namespace parallel::tui {
                     std::string(1, keys.hint) + " 提示");
                 lines.push_back(
                     std::string(1, keys.details) + " 详情   " +
+                    std::string(1, keys.conditions) + " 条件   " +
                     std::string(1, keys.wide) + " 宽格   " +
                     std::string(1, keys.history) + " 历史   " +
                     std::string(1, keys.anim) + " 动画   " +
@@ -237,7 +249,7 @@ namespace parallel::tui {
                 lines.push_back("");
                 lines.push_back("命令：");
                 lines.push_back(
-                    "  :map [wide|compact] [id]   :detail   :help");
+                    "  :map [wide|compact] [id]   :detail   :conditions   :help");
                 lines.push_back(
                     "  :check   :next [n|all]   :u [n]   :r   :q");
             }
@@ -312,10 +324,8 @@ namespace parallel::tui {
             return 1;
         }
 
-        HintService hint(rules, options.maxDepth,
-                         std::min<std::size_t>(options.maxStates,
-                                               kHintStateBudget),
-                         options.timeoutSeconds);
+        HintService hint(rules, kPromptMaxDepth, kHintFastStateBudget,
+                         kPromptTimeoutSeconds);
 
         ViewState view;
         view.ascii = options.ascii;
@@ -353,6 +363,9 @@ namespace parallel::tui {
         std::string command;
         std::string message;
         Overlay overlay = Overlay::None;
+        const auto toggleOverlay = [&](Overlay target) {
+            overlay = overlay == target ? Overlay::None : target;
+        };
 
         const auto redraw = [&]() {
             const Size terminal = screen.size();
@@ -385,11 +398,16 @@ namespace parallel::tui {
             view.showDetails = overlay == Overlay::Details;
             view.showHelp = overlay == Overlay::Help;
             view.showLog = overlay == Overlay::Log;
+            view.showConditions = overlay == Overlay::Conditions;
             view.overlayLines.clear();
             if (overlay == Overlay::Details) {
                 view.overlayLines =
                     detailLines(rules, session.world(), options.ascii,
-                                session.looped(), options.color, true);
+                                session.looped(), options.color, true, false);
+            } else if (overlay == Overlay::Conditions) {
+                view.overlayLines =
+                    victoryLines(rules, session.world(), options.ascii,
+                                 session.looped(), options.color);
             } else if (overlay == Overlay::Help) {
                 view.overlayLines =
                     helpLines(options.ascii, options.notation, actions);
@@ -684,10 +702,21 @@ namespace parallel::tui {
             SearchOptions search;
             search.astar = true;
             search.safeHeuristic = true;
-            search.maxDepth = options.maxDepth;
-            search.maxStates =
-                std::min<std::size_t>(options.maxStates, kHintStateBudget);
-            search.timeoutSeconds = options.timeoutSeconds;
+            search.maxDepth = kPromptMaxDepth;
+            search.maxStates = kCheckStateBudget;
+            search.timeoutSeconds = kPromptTimeoutSeconds;
+            search.looped = session.looped();
+            return solver.solveFrom(session.world(), search);
+        };
+
+        // :next 只需要一条能走通的解，不要求最短；用 fast A* 换响应速度。
+        const auto analyzeNext = [&]() {
+            SearchOptions search;
+            search.astar = true;
+            search.safeHeuristic = false;
+            search.maxDepth = kPromptMaxDepth;
+            search.maxStates = kHintFastStateBudget;
+            search.timeoutSeconds = kPromptTimeoutSeconds;
             search.looped = session.looped();
             return solver.solveFrom(session.world(), search);
         };
@@ -751,11 +780,15 @@ namespace parallel::tui {
                 return;
             }
             if (name == "detail") {
-                overlay = Overlay::Details;
+                toggleOverlay(Overlay::Details);
+                return;
+            }
+            if (name == "conditions" || name == "goals") {
+                toggleOverlay(Overlay::Conditions);
                 return;
             }
             if (name == "help") {
-                overlay = Overlay::Help;
+                toggleOverlay(Overlay::Help);
                 return;
             }
             if (name == "check") {
@@ -784,7 +817,7 @@ namespace parallel::tui {
                         }
                     }
                 }
-                const SearchResult result = analyze();
+                const SearchResult result = analyzeNext();
                 if (!result.solved) {
                     view.hintLine = pathHint(result, options.ascii);
                     return;
@@ -1063,7 +1096,17 @@ namespace parallel::tui {
                         --logScroll;
                 } else if (key->kind == KeyKind::Char &&
                            (key->ch == 'g' || key->ch == 'G')) {
+                    toggleOverlay(Overlay::Log);
                     logScroll = 0;
+                } else if (key->kind == KeyKind::Char &&
+                           (key->ch == 'm' || key->ch == 'M')) {
+                    overlay = Overlay::Details;
+                } else if (key->kind == KeyKind::Char &&
+                           key->ch == '?') {
+                    overlay = Overlay::Help;
+                } else if (key->kind == KeyKind::Char &&
+                           (key->ch == 'o' || key->ch == 'O')) {
+                    overlay = Overlay::Conditions;
                 }
                 redraw();
                 continue;
@@ -1196,7 +1239,7 @@ namespace parallel::tui {
                     promptActive = true;
                     command.clear();
                 } else if (ch == '?') {
-                    overlay = Overlay::Help;
+                    toggleOverlay(Overlay::Help);
                 } else if (ch >= '1' && ch <= '9') {
                     const size_t index =
                         static_cast<size_t>(ch - '1');
@@ -1222,8 +1265,10 @@ namespace parallel::tui {
                                              "nothing to undo");
                             }
                         } else if (lower == actions.history) {
-                            overlay = Overlay::Log;
+                            toggleOverlay(Overlay::Log);
                             logScroll = 0;
+                        } else if (lower == actions.conditions) {
+                            toggleOverlay(Overlay::Conditions);
                         } else if (lower == actions.reset) {
                             confirmReset = true;
                             message = tr(
@@ -1247,7 +1292,7 @@ namespace parallel::tui {
                         } else if (lower == actions.wide) {
                             view.wide = !view.wide;
                         } else if (lower == actions.details) {
-                            overlay = Overlay::Details;
+                            toggleOverlay(Overlay::Details);
                         } else if (lower == actions.quit) {
                             running = false;
                         }

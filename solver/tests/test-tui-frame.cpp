@@ -195,6 +195,52 @@ TEST(tui_条件进度与详情文本) {
     EXPECT_TRUE(has(joined, "relations:"));
 }
 
+TEST(tui_详情浮层不带图例) {
+    const RuleSet rules = loadRepoRules("levels/5-5.json");
+    const World world = World::initial(rules);
+    const std::vector<std::string> withoutLegend =
+        detailLines(rules, world, true, false, false, true, false);
+    std::string joined;
+    for (const std::string &line : withoutLegend)
+        joined += line + "\n";
+    EXPECT_FALSE(has(joined, "legend:"));
+    EXPECT_TRUE(has(joined, "player A"));
+    EXPECT_TRUE(has(joined, "conditions"));
+    EXPECT_TRUE(has(joined, "[ ] B -> fb"));
+
+    const std::vector<std::string> withLegend =
+        detailLines(rules, world, true, false, false, true);
+    std::string joinedWithLegend;
+    for (const std::string &line : withLegend)
+        joinedWithLegend += line + "\n";
+    EXPECT_TRUE(has(joinedWithLegend, "legend:"));
+}
+
+TEST(tui_胜利条件浮层) {
+    const RuleSet rules = loadRepoRules("levels/5-5.json");
+    const World world = World::initial(rules);
+    const std::vector<std::string> lines =
+        victoryLines(rules, world, true, false, false);
+    std::string joined;
+    for (const std::string &line : lines)
+        joined += line + "\n";
+    EXPECT_TRUE(has(joined, "victory conditions (all)"));
+    EXPECT_TRUE(has(joined, "[ ] A -> fa"));
+    EXPECT_TRUE(has(joined, "[ ] B -> fb"));
+
+    ViewState state = asciiView();
+    state.showConditions = true;
+    state.overlayLines = lines;
+    const Frame frame = composeFrame(rules, world, state, 100, 30);
+    expectFrameShape(frame, 100, 30);
+    std::string text;
+    for (const std::string &line : frame.lines)
+        text += line + "\n";
+    EXPECT_TRUE(has(text, "+ conditions"));
+    EXPECT_TRUE(has(text, "A -> fa"));
+    EXPECT_TRUE(pureAscii(text));
+}
+
 TEST(tui_顶栏显示地图与通关) {
     const RuleSet rules = loadRepoRules("levels/5-5.json");
     const World world = World::initial(rules);

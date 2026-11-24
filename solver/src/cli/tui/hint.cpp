@@ -116,7 +116,8 @@ namespace parallel::tui {
 
             SearchOptions options;
             options.astar = true;
-            options.safeHeuristic = true;
+            // hint 只需要一条能走通的解，不要求最短；用 fast A* 换响应速度。
+            options.safeHeuristic = false;
             options.maxDepth = maxDepth_;
             options.maxStates = maxStates_;
             options.looped = looped;

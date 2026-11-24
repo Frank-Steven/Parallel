@@ -233,12 +233,14 @@ namespace parallel::tui {
     std::vector<std::string> detailLines(const RuleSet &rules,
                                          const World &world, bool ascii,
                                          bool looped, bool color,
-                                         bool conveyorDetails) {
+                                         bool conveyorDetails,
+                                         bool legendKey) {
         RenderOptions options;
         options.color = color;
         options.ascii = ascii;
         options.showMap = false;
         options.legend = true;
+        options.legendKey = legendKey;
         options.conveyorDetails = conveyorDetails;
         std::vector<std::string> lines =
             splitLines(renderWorld(rules, world, options));
@@ -252,6 +254,24 @@ namespace parallel::tui {
                 lines.insert(lines.end(), conditionText.begin(),
                              conditionText.end());
             }
+        }
+        return lines;
+    }
+
+    std::vector<std::string> victoryLines(const RuleSet &rules,
+                                          const World &world, bool ascii,
+                                          bool looped, bool color) {
+        std::vector<std::string> lines;
+        lines.push_back(
+            tr(ascii, "胜利条件（全部满足）", "victory conditions (all)"));
+        if (rules.conditions.empty()) {
+            lines.push_back(tr(ascii, "（无）", "(none)"));
+            return lines;
+        }
+        for (const RuleSet::Condition &condition : rules.conditions) {
+            const std::vector<std::string> text =
+                conditionLines(rules, world, condition, ascii, looped, color);
+            lines.insert(lines.end(), text.begin(), text.end());
         }
         return lines;
     }
@@ -714,8 +734,8 @@ namespace parallel::tui {
         if (cols < kMinCols || rows < kMinRows)
             return tooSmallFrame(state, cols, rows);
 
-        const bool overlay =
-            state.showDetails || state.showHelp || state.showLog;
+        const bool overlay = state.showDetails || state.showHelp ||
+                             state.showLog || state.showConditions;
         const bool withSidebar = !overlay && cols >= kSidebarMinCols;
         const int sidebarWidth =
             withSidebar ? std::clamp(cols / 3, 26, kSidebarMaxWidth) : 0;
@@ -738,6 +758,8 @@ namespace parallel::tui {
             const std::string title =
                 state.showDetails
                     ? tr(state.ascii, "详情", "details")
+                : state.showConditions
+                    ? tr(state.ascii, "条件", "conditions")
                 : state.showLog ? tr(state.ascii, "历史", "history")
                                 : tr(state.ascii, "帮助", "help");
             body = renderOverlay(title, state.overlayLines, cols, bodyHeight);

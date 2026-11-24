@@ -1303,13 +1303,15 @@ namespace parallel {
         }
 
         if (options.legend) {
-            out += tr(options.ascii,
-                      "图例: # 墙  @ 传送门(墙)  . 空地  O 箱子  k 钥匙  x 目标  "
-                      "^>v< 传送带  ~ 传送带(重叠)  D/d 门  _/= 压力板  "
-                      "s/S 开关  h/H 钥匙孔  l/L 灯\n",
-                      "legend: # wall  @ portal(wall)  . floor  O box  k key  "
-                      "x target  ^>v< conveyor  ~ conveyor(overlap)  D/d door  "
-                      "_/= plate  s/S switch  h/H keyhole  l/L lamp\n");
+            if (options.legendKey) {
+                out += tr(options.ascii,
+                          "图例: # 墙  @ 传送门(墙)  . 空地  O 箱子  k 钥匙  x 目标  "
+                          "^>v< 传送带  ~ 传送带(重叠)  D/d 门  _/= 压力板  "
+                          "s/S 开关  h/H 钥匙孔  l/L 灯\n",
+                          "legend: # wall  @ portal(wall)  . floor  O box  k key  "
+                          "x target  ^>v< conveyor  ~ conveyor(overlap)  D/d door  "
+                          "_/= plate  s/S switch  h/H keyhole  l/L lamp\n");
+            }
             for (int slot = 0; slot < rules.entityCount; ++slot) {
                 if (!world.visible(rules, slot))
                     continue;

@@ -1745,14 +1745,27 @@ namespace parallel {
             hintOptions.safeHeuristic = !options.astar || options.astarSafe;
             hintOptions.reopen = options.astarReopen;
             hintOptions.weight = options.weight;
-            hintOptions.maxDepth = options.maxDepth;
-            hintOptions.maxStates = options.maxStates;
-            hintOptions.timeoutSeconds = options.timeoutSeconds;
+            // 交互提示不跟随批量求解的预算：5s 硬超时，避免玩家一直等。
+            hintOptions.maxDepth = 60;
+            hintOptions.maxStates = 1000000;
+            hintOptions.timeoutSeconds = 5.0;
+
+            // :next 只需要一条能走通的解，不要求最短；用 fast A* 换响应速度。
+            SearchOptions nextOptions = hintOptions;
+            nextOptions.safeHeuristic = false;
+            nextOptions.reopen = false;
+            nextOptions.weight = 1.0;
+            nextOptions.maxStates = 300000;
 
             SearchResult analysis;
             bool hasAnalysis = false;
+            SearchResult nextAnalysis;
+            bool hasNextAnalysis = false;
             bool loopLocked = false;
-            const auto invalidate = [&]() { hasAnalysis = false; };
+            const auto invalidate = [&]() {
+                hasAnalysis = false;
+                hasNextAnalysis = false;
+            };
             const auto analyze = [&]() -> const SearchResult & {
                 if (!hasAnalysis) {
                     hintOptions.looped = session.looped();
@@ -1760,6 +1773,15 @@ namespace parallel {
                     hasAnalysis = true;
                 }
                 return analysis;
+            };
+            const auto analyzeNext = [&]() -> const SearchResult & {
+                if (!hasNextAnalysis) {
+                    nextOptions.looped = session.looped();
+                    nextAnalysis =
+                        solver.solveFrom(session.world(), nextOptions);
+                    hasNextAnalysis = true;
+                }
+                return nextAnalysis;
             };
             const auto printAnalysis = [ascii = options.ascii](
                                            const SearchResult &result) {
@@ -1879,7 +1901,7 @@ namespace parallel {
                                       "next move\n");
                             continue;
                         }
-                        const SearchResult &result = analyze();
+                        const SearchResult &result = analyzeNext();
                         if (!result.solved) {
                             printAnalysis(result);
                             continue;

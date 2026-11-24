@@ -13,6 +13,8 @@ namespace parallel {
         /** 是否输出英文纯 ASCII 文案 */
         bool ascii = false;
         bool legend = true;
+        /** 是否输出图例顶部的符号说明行；仅在 legend 开启时生效 */
+        bool legendKey = true;
         bool hash = false;
         /** 是否输出地图本体 */
         bool showMap = true;

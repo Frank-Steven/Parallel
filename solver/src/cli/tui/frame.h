@@ -31,7 +31,13 @@ namespace parallel::tui {
     std::vector<std::string> detailLines(const RuleSet &rules,
                                          const World &world, bool ascii,
                                          bool looped, bool color,
-                                         bool conveyorDetails);
+                                         bool conveyorDetails,
+                                         bool legendKey = true);
+
+    /** 单独的胜利条件浮层正文（不含标题） */
+    std::vector<std::string> victoryLines(const RuleSet &rules,
+                                          const World &world, bool ascii,
+                                          bool looped, bool color);
 
     /** 一帧要显示的界面状态；由 app 填充，frame 只负责排版 */
     struct ViewState {
@@ -64,6 +70,7 @@ namespace parallel::tui {
         bool showDetails = false;
         bool showHelp = false;
         bool showLog = false;
+        bool showConditions = false;
         /** 浮层正文；由 app 提供（已本地化） */
         std::vector<std::string> overlayLines;
     };
