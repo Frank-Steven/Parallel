@@ -625,12 +625,20 @@ namespace parallel {
         std::string entityLegendLine(const RuleSet &rules, const World &world,
                                      uint64_t doors, uint64_t lamps,
                                      const std::vector<char> &dynamicGlyphs,
-                                     int slot, bool ascii) {
+                                     int slot, bool ascii,
+                                     std::string_view color = {}) {
             const EntityDef &def = rules.entities[static_cast<size_t>(slot)];
             const Cell &cell = world.cell[slot];
             std::string line;
-            line += glyphForSlot(rules, world, doors, lamps, dynamicGlyphs,
-                                 slot);
+            if (!color.empty()) {
+                line += color;
+                line += glyphForSlot(rules, world, doors, lamps,
+                                     dynamicGlyphs, slot);
+                line += "\x1b[0m";
+            } else {
+                line += glyphForSlot(rules, world, doors, lamps,
+                                     dynamicGlyphs, slot);
+            }
             line += ' ';
             if (def.isPlayer)
                 line += tr(ascii, "玩家 ", "player ");
@@ -658,7 +666,13 @@ namespace parallel {
                 line += tr(ascii, "传送带 ", "conveyor ");
             else
                 return {};
-            line += def.id;
+            if (!color.empty()) {
+                line += color;
+                line += def.id;
+                line += "\x1b[0m";
+            } else {
+                line += def.id;
+            }
             if (cell.map >= 0 && cell.map < static_cast<int>(rules.maps.size())) {
                 line += " @ " + rules.maps[static_cast<size_t>(cell.map)].id +
                         "(" + std::to_string(cell.x) + "," +
@@ -1323,20 +1337,15 @@ namespace parallel {
                     world.cell[slot].map != options.mapFilter) {
                     continue;
                 }
+                const std::string_view color =
+                    options.color
+                        ? slotColors[static_cast<size_t>(slot)]
+                        : std::string_view{};
                 const std::string line = entityLegendLine(
                     rules, world, doors, lamps, dynamicGlyphs, slot,
-                    options.ascii);
+                    options.ascii, color);
                 if (!line.empty()) {
-                    const std::string_view color =
-                        slotColors[static_cast<size_t>(slot)];
-                    if (options.color && !color.empty()) {
-                        out += color;
-                        out += line[0];
-                        out += "\x1b[0m";
-                        out += line.substr(1);
-                    } else {
-                        out += line;
-                    }
+                    out += line;
                     out += '\n';
                 }
             }

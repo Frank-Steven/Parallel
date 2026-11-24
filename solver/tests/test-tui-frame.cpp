@@ -274,7 +274,7 @@ TEST(tui_详情保留颜色) {
     for (const std::string &line : lines)
         joined += line + "\n";
     EXPECT_TRUE(joined.find("\x1b[") != std::string::npos);
-    EXPECT_TRUE(has(joined, "player A"));
+    EXPECT_TRUE(has(joined, "player \x1b["));
 }
 
 TEST(tui_详情含门与压力板身份色) {
@@ -299,10 +299,10 @@ TEST(tui_详情含门与压力板身份色) {
     std::string joined;
     for (const std::string &line : lines)
         joined += line + "\n";
-    EXPECT_TRUE(has(joined, "\x1b[31mD\x1b[0m 门 d1"));
-    EXPECT_TRUE(has(joined, "\x1b[32mD\x1b[0m 门 d2"));
-    EXPECT_TRUE(has(joined, "\x1b[33m_\x1b[0m 压力板 p1"));
-    EXPECT_TRUE(has(joined, "\x1b[34m_\x1b[0m 压力板 p2"));
+    EXPECT_TRUE(has(joined, "\x1b[31mD\x1b[0m 门 \x1b[31md1\x1b[0m"));
+    EXPECT_TRUE(has(joined, "\x1b[32mD\x1b[0m 门 \x1b[32md2\x1b[0m"));
+    EXPECT_TRUE(has(joined, "\x1b[33m_\x1b[0m 压力板 \x1b[33mp1\x1b[0m"));
+    EXPECT_TRUE(has(joined, "\x1b[34m_\x1b[0m 压力板 \x1b[34mp2\x1b[0m"));
 }
 
 TEST(tui_灯条件逐盏拆分) {

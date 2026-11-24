@@ -1121,6 +1121,7 @@ namespace parallel {
             std::string hash;
             std::string initialState;
             std::string finalState;
+            std::string finalStateColored;
             bool via = false;
             int viaFirstLength = 0;
             int viaSecondLength = 0;
@@ -1161,8 +1162,15 @@ namespace parallel {
             if (options.dumpFinal) {
                 const std::vector<Direction> moves =
                     canonicalMoves(run.result.moves);
-                run.finalState = renderToString(
-                    rules, finalWorld(rules, moves), options, true);
+                const World final = finalWorld(rules, moves);
+                run.finalState = renderToString(rules, final, options, true);
+                if (!options.json) {
+                    RenderOptions render = renderOptions(
+                        options, useColor(options.color), true);
+                    render.conveyorDetails = false;
+                    run.finalStateColored =
+                        renderWorld(rules, final, render);
+                }
             }
             return run;
         }
@@ -1268,7 +1276,9 @@ namespace parallel {
             if (options.dumpFinal && !options.replay &&
                 !run.finalState.empty()) {
                 std::cout << tr(options.ascii, "最终状态", "final state") << "\n"
-                          << run.finalState;
+                          << (run.finalStateColored.empty()
+                                  ? run.finalState
+                                  : run.finalStateColored);
             }
         }
 
@@ -1433,8 +1443,15 @@ namespace parallel {
                 return 0;
             }
             if (options.dumpFinal) {
-                run.finalState = renderToString(
-                    rules, finalWorld(rules, moves), options, true);
+                const World final = finalWorld(rules, moves);
+                run.finalState = renderToString(rules, final, options, true);
+                if (!options.json) {
+                    RenderOptions render = renderOptions(
+                        options, useColor(options.color), true);
+                    render.conveyorDetails = false;
+                    run.finalStateColored =
+                        renderWorld(rules, final, render);
+                }
             }
 
             if (options.json) {

@@ -111,14 +111,14 @@ TEST(render_灯实例ID) {
 
 TEST(render_配对颜色) {
     const std::string text = renderInitial("levels/3-6.json", true);
-    EXPECT_TRUE(has(text, "\x1b[31mA\x1b[0m 玩家 A"));
-    EXPECT_TRUE(has(text, "\x1b[31mx\x1b[0m 目标 a"));
-    EXPECT_TRUE(has(text, "\x1b[32mB\x1b[0m 玩家 B"));
-    EXPECT_TRUE(has(text, "\x1b[32mx\x1b[0m 目标 b"));
-    EXPECT_TRUE(has(text, "\x1b[33mk\x1b[0m 钥匙 k1"));
-    EXPECT_TRUE(has(text, "\x1b[33mh\x1b[0m 钥匙孔 h1"));
-    EXPECT_TRUE(has(text, "\x1b[34mk\x1b[0m 钥匙 k2"));
-    EXPECT_TRUE(has(text, "\x1b[34mh\x1b[0m 钥匙孔 h2"));
+    EXPECT_TRUE(has(text, "\x1b[31mA\x1b[0m 玩家 \x1b[31mA\x1b[0m"));
+    EXPECT_TRUE(has(text, "\x1b[31mx\x1b[0m 目标 \x1b[31ma\x1b[0m"));
+    EXPECT_TRUE(has(text, "\x1b[32mB\x1b[0m 玩家 \x1b[32mB\x1b[0m"));
+    EXPECT_TRUE(has(text, "\x1b[32mx\x1b[0m 目标 \x1b[32mb\x1b[0m"));
+    EXPECT_TRUE(has(text, "\x1b[33mk\x1b[0m 钥匙 \x1b[33mk1\x1b[0m"));
+    EXPECT_TRUE(has(text, "\x1b[33mh\x1b[0m 钥匙孔 \x1b[33mh1\x1b[0m"));
+    EXPECT_TRUE(has(text, "\x1b[34mk\x1b[0m 钥匙 \x1b[34mk2\x1b[0m"));
+    EXPECT_TRUE(has(text, "\x1b[34mh\x1b[0m 钥匙孔 \x1b[34mh2\x1b[0m"));
 }
 
 TEST(render_玩家与箱子共用归属色) {
@@ -867,10 +867,10 @@ TEST(render_门与压力板独立配色) {
     options.legend = true;
     const std::string details =
         renderWorld(rules, World::initial(rules), options);
-    EXPECT_TRUE(has(details, "\x1b[31mD\x1b[0m 门 d1"));
-    EXPECT_TRUE(has(details, "\x1b[32mD\x1b[0m 门 d2"));
-    EXPECT_TRUE(has(details, "\x1b[33m_\x1b[0m 压力板 p1"));
-    EXPECT_TRUE(has(details, "\x1b[34m_\x1b[0m 压力板 p2"));
+    EXPECT_TRUE(has(details, "\x1b[31mD\x1b[0m 门 \x1b[31md1\x1b[0m"));
+    EXPECT_TRUE(has(details, "\x1b[32mD\x1b[0m 门 \x1b[32md2\x1b[0m"));
+    EXPECT_TRUE(has(details, "\x1b[33m_\x1b[0m 压力板 \x1b[33mp1\x1b[0m"));
+    EXPECT_TRUE(has(details, "\x1b[34m_\x1b[0m 压力板 \x1b[34mp2\x1b[0m"));
 }
 
 TEST(render_无目标箱子同色与装置独立配色) {
@@ -933,8 +933,8 @@ TEST(render_无目标箱子同色与装置独立配色) {
     details.color = true;
     const std::string detailsText =
         renderWorld(rules, World::initial(rules), details);
-    EXPECT_TRUE(has(detailsText, "\x1b[90mO\x1b[0m 箱子 b1"));
-    EXPECT_TRUE(has(detailsText, "\x1b[31ms\x1b[0m 开关 s1"));
+    EXPECT_TRUE(has(detailsText, "\x1b[90mO\x1b[0m 箱子 \x1b[90mb1\x1b[0m"));
+    EXPECT_TRUE(has(detailsText, "\x1b[31ms\x1b[0m 开关 \x1b[31ms1\x1b[0m"));
     EXPECT_TRUE(has(detailsText, "\nv 传送带 c1"));
 }
 
