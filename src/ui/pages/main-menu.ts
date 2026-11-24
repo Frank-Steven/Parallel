@@ -5,7 +5,7 @@ import { MAIN_MAP_ID } from "../../renderer/map-view";
 import type { TerrainSpec } from "../../renderer/map-view";
 import { makeTerrain } from "../../renderer/theme";
 import type { CharacterSpec } from "../character";
-import { Page, kbd } from "../page";
+import { Page, kbd, NAV_DELAY_MS } from "../page";
 import type { SceneManager } from "../scene";
 import type { Stage } from "../stage";
 import { activeSaveLabel, keyName, latestSave, loadSettings, setActiveSlot } from "../store";
@@ -154,21 +154,21 @@ export class MainMenuPage extends Page {
   private activate(action: MenuAction): void {
     switch (action) {
       case "settings":
-        this.later(() => this.manager.goTo("settings"), 150);
+        this.later(() => this.manager.goTo("settings"), NAV_DELAY_MS);
         break;
       case "load":
         // 存档页总是可用：空槽位可以直接开始新游戏
-        this.later(() => this.manager.goTo("saves"), 150);
+        this.later(() => this.manager.goTo("saves"), NAV_DELAY_MS);
         break;
       case "levels":
-        this.later(() => this.manager.goTo("levels"), 150);
+        this.later(() => this.manager.goTo("levels"), NAV_DELAY_MS);
         break;
       case "new":
         // 新游戏路由到存档页选择槽位（选槽模式：选完直接进第一关）
         this.later(() => {
           this.manager.sceneNamed<SavesPage>("saves")?.beginNewGamePick();
           this.manager.goTo("saves");
-        }, 150);
+        }, NAV_DELAY_MS);
         break;
       case "continue": {
         // 进最近更新的存档；无存档时挤压照常，生效时提示
@@ -177,7 +177,7 @@ export class MainMenuPage extends Page {
           this.later(() => {
             setActiveSlot(latest.index);
             void this.manager.startLevel(latest.slot.current);
-          }, 150);
+          }, NAV_DELAY_MS);
         } else {
           this.manager.toast("暂无存档");
         }

@@ -51,6 +51,10 @@ export const DESIGN_CELL = 96;
 /** 按键提示的文字缩放规格（.menu-hint；显示字号 = 基准 × 全局 UI 比例尺，见 ui/scale.ts） */
 const HINT_FONT = { cap: 19, base: 38 };
 
+/** 控件生效（挤压完成、块闪烁）后到导航/进关卡的停留（毫秒）：
+ *  让「生效」被看清再离开，各页面统一节奏 */
+export const NAV_DELAY_MS = 320;
+
 /** 键位指示的小方块（HUD、菜单提示里框住键名）。 */
 export function kbd(label: string): HTMLElement {
   const el = document.createElement("kbd");

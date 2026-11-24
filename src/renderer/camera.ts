@@ -37,8 +37,8 @@ export interface CameraMotion {
 }
 
 export const DEFAULT_MOTION: CameraMotion = { focusSpeed: 3.5, maxPanSpeed: 18, maxZoomSpeed: 14 };
-/** 转场时镜头缓慢运动 */
-export const TRAVEL_MOTION: CameraMotion = { focusSpeed: 2.4, maxPanSpeed: 10, maxZoomSpeed: 8 };
+/** 转场时镜头缓慢运动（平静节奏：趋近与限速都比日常更缓） */
+export const TRAVEL_MOTION: CameraMotion = { focusSpeed: 2.0, maxPanSpeed: 8, maxZoomSpeed: 6 };
 /** 最小追踪范围（格）：目标矩形不足 3×3 时放大到 3×3，避免变焦过猛、画面过大 */
 const MIN_TRACK = 3;
 

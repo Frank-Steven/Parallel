@@ -7,7 +7,7 @@ import { MAIN_MAP_ID } from "../../renderer/map-view";
 import type { TerrainSpec } from "../../renderer/map-view";
 import { makeTerrain } from "../../renderer/theme";
 import type { CharacterSpec } from "../character";
-import { Page, kbd } from "../page";
+import { Page, kbd, NAV_DELAY_MS } from "../page";
 import type { KbItem } from "../page";
 import type { SceneManager } from "../scene";
 import type { Stage } from "../stage";
@@ -575,7 +575,8 @@ export class SettingsPage extends Page {
 
   private clickSidebar(page: SubPage | "back"): void {
     if (page === "back") {
-      this.manager.goTo("menu");
+      // 与各页面一致：生效后停留片刻再离开（见 page.NAV_DELAY_MS）
+      this.later(() => this.manager.goTo("menu"), NAV_DELAY_MS);
     } else if (page !== this.subPage) {
       this.changeSubPage(page);
     }

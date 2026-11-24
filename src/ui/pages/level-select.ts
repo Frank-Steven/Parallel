@@ -5,7 +5,7 @@ import { MAIN_MAP_ID } from "../../renderer/map-view";
 import type { TerrainSpec } from "../../renderer/map-view";
 import { makeTerrain } from "../../renderer/theme";
 import type { CharacterSpec } from "../character";
-import { Page, kbd } from "../page";
+import { Page, kbd, NAV_DELAY_MS } from "../page";
 import type { SceneManager } from "../scene";
 import type { Stage } from "../stage";
 import { levelIndex, levelName, levelUrl, allLevelUrls } from "../levels";
@@ -107,7 +107,7 @@ export class LevelSelectPage extends Page {
       text: "返回",
       group: this.buttonGroup,
       // 原路返回：关卡进度是主菜单的二级菜单
-      action: () => this.later(() => this.manager.goTo("menu"), 150),
+      action: () => this.later(() => this.manager.goTo("menu"), NAV_DELAY_MS),
     });
 
     // 内容区：关卡网格（槽位数固定，随章节换内容；空槽显示「敬请期待」）
@@ -202,7 +202,7 @@ export class LevelSelectPage extends Page {
       this.manager.toast("先通关前面的关卡");
       return;
     }
-    this.later(() => void this.manager.startLevel(url), 150);
+    this.later(() => void this.manager.startLevel(url), NAV_DELAY_MS);
   }
 
   /** 章节标题与关卡网格文字随章节/进度刷新（每次亮起与换章时调用）。 */

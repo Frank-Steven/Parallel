@@ -85,11 +85,11 @@ function primaryTarget(scene: Scene): TrackTarget {
   return scene.cameraTargets?.()[0] ?? scene.cameraTarget();
 }
 
-/** 转场时角色的脚步加快比例（走位不宜拖沓） */
-const TRAVEL_SPEED_SCALE = 0.55;
+/** 转场时角色的脚步比例（0.8：略放缓，走位平静从容、不拖沓） */
+const TRAVEL_SPEED_SCALE = 0.8;
 
 /** 有新角色进场时，到位后停留片刻亮相（揭示后、恢复交互前） */
-const ENTRANCE_REVEAL_MS = 700;
+const ENTRANCE_REVEAL_MS = 900;
 
 /** 开平铺等「镜头就位到等效取景框」的宽限：持续拖拽窗口时镜头可能长期
  *  不就位，超时直接开（衔接误差被拖拽本身掩盖，且布局冻结保证槽位与世界

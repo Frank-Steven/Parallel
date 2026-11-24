@@ -5,7 +5,7 @@ import { MAIN_MAP_ID } from "../../renderer/map-view";
 import type { TerrainSpec } from "../../renderer/map-view";
 import { makeTerrain } from "../../renderer/theme";
 import type { CharacterSpec } from "../character";
-import { Page, kbd } from "../page";
+import { Page, kbd, NAV_DELAY_MS } from "../page";
 import type { SceneManager } from "../scene";
 import type { Stage } from "../stage";
 import { SAVE_SLOT_COUNT, activeSlot, keyName, loadSaves, loadSettings, recordLevelStarted, setActiveSlot, startNewGame } from "../store";
@@ -89,7 +89,7 @@ export class SavesPage extends Page {
       rect: BACK_RECT,
       text: "返回",
       group: this.buttonGroup,
-      action: () => this.later(() => this.manager.goTo("menu"), 150),
+      action: () => this.later(() => this.manager.goTo("menu"), NAV_DELAY_MS),
     });
 
     this.addHint(() => {
@@ -174,7 +174,7 @@ export class SavesPage extends Page {
     if (this.pickingNewGame) {
       this.pickingNewGame = false;
       startNewGame(index, firstLevelUrl());
-      this.later(() => void this.manager.startLevel(firstLevelUrl()), 150);
+      this.later(() => void this.manager.startLevel(firstLevelUrl()), NAV_DELAY_MS);
       return;
     }
     const slot = loadSaves()[index];

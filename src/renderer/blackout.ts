@@ -57,11 +57,11 @@ export class Blackout {
     this.mesh.scale.set(rectWidth(rect) + 2, rectHeight(rect) + 2, 1);
   }
 
-  /** 每帧：遮罩跟随视野并集，并按趋近曲线（约 0.5 秒）淡到位。 */
+  /** 每帧：遮罩跟随视野并集，并按趋近曲线（约 1 秒）淡到位。 */
   tick(dt: number, cover: Rect): void {
     this.cover(cover);
 
-    const ease = 1 - Math.exp(-6 * dt);
+    const ease = 1 - Math.exp(-4.2 * dt);
     this.opacity += (this.target - this.opacity) * ease;
     if (Math.abs(this.opacity - this.target) < 0.005) {
       this.opacity = this.target;
