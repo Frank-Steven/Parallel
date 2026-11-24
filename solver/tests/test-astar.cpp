@@ -154,6 +154,178 @@ TEST(astar_全部关卡) {
     }
 }
 
+TEST(astar_推箱距离为下界) {
+    const RuleSet rules = parseRules(R"({
+        "maps": [{"id": "m", "tiles": [
+            "WWWWWWW",
+            "W.....W",
+            "W..W..W",
+            "WWOa..W",
+            "W.....W",
+            "W.....W",
+            "WWWWWWW"
+        ]}],
+        "objects": [
+            {"type": "player", "id": "A", "position": {"x": 4, "y": 5}},
+            {"type": "box", "id": "O", "position": {"x": 2, "y": 3}},
+            {"type": "flag", "id": "a", "position": {"x": 3, "y": 3}}
+        ],
+        "conditions": [{"type": "match", "player": "O", "flag": "a"}]
+    })");
+    const World initial = World::initial(rules);
+    const Heuristic safe(rules, Heuristic::Mode::Safe);
+    const Outcome bfs = run(rules, false, false);
+    EXPECT_TRUE(bfs.solved);
+    EXPECT_TRUE(safe.estimate(initial) <= bfs.length);
+    // 静态距离只有 1，箱子必须绕路推 3 次
+    EXPECT_EQ(safe.estimate(initial), 3);
+
+    // 中途状态同样可采纳
+    World world = initial;
+    TurnScratch scratch;
+    runTurn(rules, world, Direction::North, scratch);
+    SearchOptions options;
+    const SearchResult remaining = Solver(rules).solveFrom(world, options);
+    EXPECT_TRUE(remaining.solved);
+    EXPECT_TRUE(safe.estimate(world) <= remaining.length);
+    std::cout << "  推箱 h " << safe.estimate(initial) << " <= BFS "
+              << bfs.length << "，中途 h " << safe.estimate(world)
+              << " <= " << remaining.length << "\n";
+}
+
+TEST(astar_箱子死锁剪枝) {
+    const RuleSet rules = parseRules(R"({
+        "maps": [{"id": "m", "tiles": [
+            "WWWWWWW",
+            "W.....W",
+            "W.O...W",
+            "W.A...W",
+            "W.....W",
+            "W.....W",
+            "WWWWWWW"
+        ]}],
+        "objects": [
+            {"type": "player", "id": "A", "position": {"x": 3, "y": 3}},
+            {"type": "box", "id": "O", "position": {"x": 2, "y": 2}},
+            {"type": "flag", "id": "f", "position": {"x": 5, "y": 1}}
+        ],
+        "conditions": [{"type": "match", "player": "O", "flag": "f"}]
+    })");
+    const World initial = World::initial(rules);
+    EXPECT_FALSE(Heuristic(rules, Heuristic::Mode::Safe).dead(initial));
+    const Outcome bfs = run(rules, false, false);
+    EXPECT_TRUE(bfs.solved);
+    EXPECT_TRUE(Heuristic(rules, Heuristic::Mode::Safe).estimate(initial) <=
+                bfs.length);
+
+    // 先把箱子推北再推西：箱子卡进角落，目标再也推不到
+    World world = initial;
+    TurnScratch scratch;
+    runTurn(rules, world, Direction::West, scratch);
+    runTurn(rules, world, Direction::North, scratch);
+    EXPECT_FALSE(Heuristic(rules, Heuristic::Mode::Safe).dead(world));
+    runTurn(rules, world, Direction::East, scratch);
+    runTurn(rules, world, Direction::North, scratch);
+    runTurn(rules, world, Direction::West, scratch);
+    EXPECT_TRUE(Heuristic(rules, Heuristic::Mode::Safe).dead(world));
+    EXPECT_TRUE(Heuristic(rules, Heuristic::Mode::Fast).dead(world));
+    EXPECT_EQ(Heuristic(rules, Heuristic::Mode::Safe).estimate(world), 0);
+    const SearchResult stuck = Solver(rules).solveFrom(world);
+    EXPECT_FALSE(stuck.solved);
+
+    // 初始就在角落、只能被墙挡住的箱子也直接判死
+    const RuleSet corner = parseRules(R"({
+        "maps": [{"id": "m", "tiles": [
+            "WWWWW",
+            "WO..W",
+            "W.A.W",
+            "W..fW",
+            "WWWWW"
+        ]}],
+        "objects": [
+            {"type": "player", "id": "A", "position": {"x": 2, "y": 2}},
+            {"type": "box", "id": "O", "position": {"x": 1, "y": 1}},
+            {"type": "flag", "id": "f", "position": {"x": 3, "y": 3}}
+        ],
+        "conditions": [{"type": "match", "player": "O", "flag": "f"}]
+    })");
+    const World cornerWorld = World::initial(corner);
+    EXPECT_TRUE(Heuristic(corner, Heuristic::Mode::Safe).dead(cornerWorld));
+    EXPECT_TRUE(Heuristic(corner, Heuristic::Mode::Fast).dead(cornerWorld));
+    EXPECT_FALSE(run(corner, false, false).solved);
+}
+
+TEST(astar_箱子传送带与传送门不误杀) {
+    {
+        // 箱子四周都是墙，只能靠传送带免费送到目标
+        const RuleSet rules = parseRules(R"({
+            "maps": [{"id": "m", "tiles": [
+                "WWWWWWW",
+                "WWW...W",
+                "WWWWW.W",
+                "W.....W",
+                "WWWWWWW"
+            ]}],
+            "objects": [
+                {"type": "player", "id": "A", "position": {"x": 4, "y": 3}},
+                {"type": "box", "id": "O", "position": {"x": 3, "y": 1}},
+                {"type": "conveyor", "id": "c1", "position": {"x": 3, "y": 1},
+                 "entrance": "west", "exit": "east"},
+                {"type": "conveyor", "id": "c2", "position": {"x": 4, "y": 1},
+                 "entrance": "west", "exit": "east"},
+                {"type": "conveyor", "id": "c3", "position": {"x": 5, "y": 1},
+                 "entrance": "west", "exit": "east"},
+                {"type": "flag", "id": "f", "position": {"x": 5, "y": 1}}
+            ],
+            "conditions": [{"type": "match", "player": "O", "flag": "f"}]
+        })");
+        const World initial = World::initial(rules);
+        EXPECT_FALSE(Heuristic(rules, Heuristic::Mode::Safe).dead(initial));
+        EXPECT_FALSE(Heuristic(rules, Heuristic::Mode::Fast).dead(initial));
+        const Outcome bfs = run(rules, false, false);
+        const Outcome safe = run(rules, true, true);
+        EXPECT_TRUE(bfs.solved);
+        EXPECT_EQ(bfs.length, 1);
+        EXPECT_TRUE(safe.solved);
+        EXPECT_EQ(safe.length, bfs.length);
+        EXPECT_TRUE(Heuristic(rules, Heuristic::Mode::Safe).estimate(initial) <=
+                    bfs.length);
+    }
+    {
+        // 箱子必须推进传送门才能到目标
+        const RuleSet rules = parseRules(R"({
+            "maps": [{"id": "m", "tiles": [
+                "WWWWWWWWW",
+                "W...W...W",
+                "W.O.W.f.W",
+                "W...W...W",
+                "W.A.....W",
+                "W.......W",
+                "WWWWWWWWW"
+            ]}],
+            "objects": [
+                {"type": "player", "id": "A", "position": {"x": 2, "y": 4}},
+                {"type": "box", "id": "O", "position": {"x": 2, "y": 2}},
+                {"type": "portal", "id": "p1",
+                 "a": {"position": {"x": 4, "y": 2}, "direction": "west"},
+                 "b": {"position": {"x": 4, "y": 2}, "direction": "east"}},
+                {"type": "flag", "id": "f", "position": {"x": 5, "y": 2}}
+            ],
+            "conditions": [{"type": "match", "player": "O", "flag": "f"}]
+        })");
+        const World initial = World::initial(rules);
+        EXPECT_FALSE(Heuristic(rules, Heuristic::Mode::Safe).dead(initial));
+        EXPECT_FALSE(Heuristic(rules, Heuristic::Mode::Fast).dead(initial));
+        const Outcome bfs = run(rules, false, false);
+        const Outcome safe = run(rules, true, true);
+        EXPECT_TRUE(bfs.solved);
+        EXPECT_TRUE(safe.solved);
+        EXPECT_EQ(safe.length, bfs.length);
+        EXPECT_TRUE(Heuristic(rules, Heuristic::Mode::Safe).estimate(initial) <=
+                    bfs.length);
+    }
+}
+
 TEST(astar_不可能条件剪枝) {
     {
         const RuleSet rules = parseRules(R"({

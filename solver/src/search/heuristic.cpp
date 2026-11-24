@@ -707,6 +707,225 @@ namespace parallel {
             if (needField)
                 distances_[index] = buildField(roots);
         }
+
+        // 9. 箱子 match：反向拉箱距离场与可达性场
+        pushDistances_.assign(rules_.conditions.size(), {});
+        boxReachable_.assign(rules_.conditions.size(), {});
+        std::vector<size_t> boxConditions;
+        for (size_t index = 0; index < rules_.conditions.size(); ++index) {
+            const RuleSet::Condition &condition = rules_.conditions[index];
+            if (condition.kind != WinConditionType::Match)
+                continue;
+            const EntityDef &subject =
+                rules_.entities[static_cast<size_t>(condition.subjectSlot)];
+            if (subject.isBox)
+                boxConditions.push_back(index);
+        }
+        if (!boxConditions.empty()) {
+            // 传送门在反向图里的前驱：箱子从 from 推进表面后落到 to
+            std::vector<std::vector<int>> portalSources(
+                static_cast<size_t>(totalCells));
+            for (const PortalLink &link : rules_.portalLinks) {
+                if (link.fromMap < 0 || link.toMap < 0)
+                    continue;
+                Cell from{static_cast<int16_t>(link.fromMap),
+                          static_cast<int16_t>(link.fromX),
+                          static_cast<int16_t>(link.fromY)};
+                from = stepCell(from, link.fromNormal);
+                Cell to{static_cast<int16_t>(link.toMap),
+                        static_cast<int16_t>(link.toX),
+                        static_cast<int16_t>(link.toY)};
+                to = stepCell(to, link.toNormal);
+                if (!walkable(rules_, from) || !walkable(rules_, to))
+                    continue;
+                const int fromId = rules_.cellId(from);
+                const int toId = rules_.cellId(to);
+                if (fromId < 0 || toId < 0)
+                    continue;
+                portalSources[static_cast<size_t>(toId)].push_back(fromId);
+            }
+
+            // 传送带免费携带：从任一传送带格出发，沿出口方向走完整条链，
+            // 链上后续格都能在 1 步内到达；穿传送门后若落点仍是传送带则继续
+            std::vector<std::vector<int>> conveyorSources(
+                static_cast<size_t>(totalCells));
+            if (rules_.hasConveyors && !rules_.hasContainers) {
+                const auto collectChain = [&](int startId,
+                                              std::vector<int> &out) {
+                    const int slot =
+                        rules_.conveyorAtCell[static_cast<size_t>(startId)];
+                    if (slot < 0)
+                        return;
+                    Cell current = rules_.cellAt(startId);
+                    Direction direction =
+                        rules_.entities[static_cast<size_t>(slot)].exit;
+                    std::vector<int> visited{startId};
+                    for (int guard = 0; guard < totalCells; ++guard) {
+                        const Cell target = stepCell(current, direction);
+                        const int link = rules_.portalExit(target, direction);
+                        if (link >= 0) {
+                            const PortalLink &portal =
+                                rules_.portalLinks[static_cast<size_t>(link)];
+                            Cell landing{static_cast<int16_t>(portal.toMap),
+                                         static_cast<int16_t>(portal.toX),
+                                         static_cast<int16_t>(portal.toY)};
+                            landing = stepCell(landing, portal.toNormal);
+                            if (!walkable(rules_, landing))
+                                return;
+                            const int landingId = rules_.cellId(landing);
+                            if (landingId < 0)
+                                return;
+                            out.push_back(landingId);
+                            const int next =
+                                rules_.conveyorAtCell[static_cast<size_t>(
+                                    landingId)];
+                            if (next < 0)
+                                return;
+                            if (std::find(visited.begin(), visited.end(),
+                                          landingId) != visited.end()) {
+                                return;
+                            }
+                            visited.push_back(landingId);
+                            current = landing;
+                            direction = rules_
+                                            .entities[static_cast<size_t>(next)]
+                                            .exit;
+                            continue;
+                        }
+                        if (!walkable(rules_, target))
+                            return;
+                        const int targetId = rules_.cellId(target);
+                        if (targetId < 0)
+                            return;
+                        out.push_back(targetId);
+                        const int next =
+                            rules_.conveyorAtCell[static_cast<size_t>(
+                                targetId)];
+                        if (next < 0)
+                            return;
+                        if (std::find(visited.begin(), visited.end(),
+                                      targetId) != visited.end()) {
+                            return;
+                        }
+                        visited.push_back(targetId);
+                        current = target;
+                        direction =
+                            rules_.entities[static_cast<size_t>(next)].exit;
+                    }
+                };
+                for (int slot : rules_.conveyorSlots) {
+                    const int startId =
+                        rules_.cellId(rules_.entities[static_cast<size_t>(slot)]
+                                          .home);
+                    if (startId < 0)
+                        continue;
+                    std::vector<int> reached;
+                    collectChain(startId, reached);
+                    for (int cell : reached)
+                        conveyorSources[static_cast<size_t>(cell)].push_back(
+                            startId);
+                }
+            }
+
+            const auto buildReversePush = [&](int flagId, bool withPortals) {
+                std::vector<int> distance(static_cast<size_t>(totalCells), -1);
+                std::deque<int> queue;
+                distance[static_cast<size_t>(flagId)] = 0;
+                queue.push_back(flagId);
+                while (!queue.empty()) {
+                    const int current = queue.front();
+                    queue.pop_front();
+                    const Cell cell = rules_.cellAt(current);
+                    if (!walkable(rules_, cell))
+                        continue;
+                    const int candidate =
+                        distance[static_cast<size_t>(current)] + 1;
+                    for (Direction direction : kDirections) {
+                        const Direction back = opposite(direction);
+                        const Cell box = stepCell(cell, back);
+                        const Cell pusher = stepCell(box, back);
+                        if (!walkable(rules_, box) ||
+                            !walkable(rules_, pusher)) {
+                            continue;
+                        }
+                        const int boxId = rules_.cellId(box);
+                        if (boxId < 0 ||
+                            distance[static_cast<size_t>(boxId)] >= 0) {
+                            continue;
+                        }
+                        distance[static_cast<size_t>(boxId)] = candidate;
+                        queue.push_back(boxId);
+                    }
+                    if (!withPortals)
+                        continue;
+                    for (int from : portalSources[static_cast<size_t>(
+                             current)]) {
+                        if (distance[static_cast<size_t>(from)] >= 0)
+                            continue;
+                        distance[static_cast<size_t>(from)] = candidate;
+                        queue.push_back(from);
+                    }
+                }
+                return distance;
+            };
+
+            const auto buildReverseReach = [&](int flagId) {
+                std::vector<uint8_t> reachable(static_cast<size_t>(totalCells),
+                                               0);
+                std::deque<int> queue;
+                reachable[static_cast<size_t>(flagId)] = 1;
+                queue.push_back(flagId);
+                while (!queue.empty()) {
+                    const int current = queue.front();
+                    queue.pop_front();
+                    const Cell cell = rules_.cellAt(current);
+                    if (!walkable(rules_, cell))
+                        continue;
+                    const auto add = [&](int previous) {
+                        if (previous < 0 || previous >= totalCells)
+                            return;
+                        if (reachable[static_cast<size_t>(previous)] != 0)
+                            return;
+                        reachable[static_cast<size_t>(previous)] = 1;
+                        queue.push_back(previous);
+                    };
+                    for (Direction direction : kDirections) {
+                        const Direction back = opposite(direction);
+                        const Cell box = stepCell(cell, back);
+                        const Cell pusher = stepCell(box, back);
+                        if (!walkable(rules_, box) ||
+                            !walkable(rules_, pusher)) {
+                            continue;
+                        }
+                        add(rules_.cellId(box));
+                    }
+                    for (int from :
+                         portalSources[static_cast<size_t>(current)]) {
+                        add(from);
+                    }
+                    for (int from :
+                         conveyorSources[static_cast<size_t>(current)]) {
+                        add(from);
+                    }
+                }
+                return reachable;
+            };
+
+            for (size_t index : boxConditions) {
+                const RuleSet::Condition &condition = rules_.conditions[index];
+                const int flagId = rules_.cellId(
+                    rules_.entities[static_cast<size_t>(condition.flagSlot)]
+                        .home);
+                if (flagId < 0)
+                    continue;
+                // 传送带会把箱子免费带走，Safe 不单独用推箱距离；
+                // 无传送带时传送门按静态图的 1 步边计入推箱距离
+                pushDistances_[index] =
+                    buildReversePush(flagId, !rules_.hasConveyors);
+                if (!rules_.hasContainers)
+                    boxReachable_[index] = buildReverseReach(flagId);
+            }
+        }
     }
 
     int Heuristic::nearestMoverDistance(const std::vector<int> &field,
@@ -743,6 +962,16 @@ namespace parallel {
                     return true;
                 if (!world.visible(rules_, condition.flagSlot))
                     return true;
+                if (!boxReachable_[index].empty()) {
+                    // 箱子无论怎么推、被传送带/传送门带到哪里都到不了目标
+                    const int subjectId = rules_.cellId(
+                        world.cell[condition.subjectSlot]);
+                    if (subjectId < 0 ||
+                        boxReachable_[index][static_cast<size_t>(subjectId)] ==
+                            0) {
+                        return true;
+                    }
+                }
                 break;
             case WinConditionType::EnterOracle:
                 if (!world.visible(rules_, condition.subjectSlot))
@@ -870,6 +1099,35 @@ namespace parallel {
                         } else {
                             distance = 0;
                         }
+                    }
+                }
+                if (mode_ == Mode::Safe && subjectId >= 0 &&
+                    !pushDistances_[index].empty()) {
+                    const int push =
+                        pushDistances_[index][static_cast<size_t>(subjectId)];
+                    if (push >= 0) {
+                        if (rules_.hasContainers || rules_.hasConveyors) {
+                            // 容器会带走箱子、传送带会免费移动箱子，推箱距离
+                            // 可能高估；与现有静态距离取 min 保可采纳
+                            if (distance >= 0 && push < distance)
+                                distance = push;
+                        } else {
+                            // 无容器/传送带时箱子每输入最多动一格，推箱距离
+                            // 与静态距离都是可采纳下界，取较大者收紧
+                            distance = distance >= 0
+                                           ? std::max(distance, push)
+                                           : push;
+                        }
+                    }
+                }
+                if (mode_ == Mode::Fast && subjectId >= 0 &&
+                    !pushDistances_[index].empty()) {
+                    const int push =
+                        pushDistances_[index][static_cast<size_t>(subjectId)];
+                    if (push >= 0) {
+                        distance = distance >= 0
+                                       ? std::max(distance, push)
+                                       : push;
                     }
                 }
                 if (distance < 0 && mode_ == Mode::Fast &&

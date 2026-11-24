@@ -14,7 +14,9 @@ namespace parallel {
      * 传送带/传送门为根做多根 0-1 BFS。Fast 模式把传送带整链、传送门、parabox
      * 进出与神谕都算成 1 步捷径并用 sum 合并；Safe 模式用 max 合并，容器不进静态图
      * （parabox 会移动），跨容器距离在 estimate() 里按当前父箱位置动态计算下界，
-     * 保证可采纳。
+     * 保证可采纳。箱子 match 额外建反向拉箱推箱距离场：Safe 在没有容器和传送带时
+     * 取推箱距离与静态距离的较大者，有免费移动箱子时取较小者保可采纳；没有容器的
+     * 关卡还用含传送带/传送门的反向可达场剪掉永远推不到目标的箱子状态。
      */
     class Heuristic {
     public:
@@ -36,6 +38,17 @@ namespace parallel {
         Mode mode_;
         /** 每个条件一张「格 → 条件相关格」距离表；-1 表示不可达 */
         std::vector<std::vector<int>> distances_;
+        /**
+         * 箱子 match 条件：反向拉箱推箱距离场
+         * @description 箱子在 p 时，反向从 p-d 拉来、推手在 p-2d；四方向、同图。
+         * 传送门按静态图的 1 步边计入；传送带不建模，交给静态距离取 min。
+         */
+        std::vector<std::vector<int>> pushDistances_;
+        /**
+         * 箱子 match 条件：反向可达场（含传送带/传送门的免费移动）
+         * @description 不可达时该条件永远无法满足；只在没有容器的关卡启用。
+         */
+        std::vector<std::vector<uint8_t>> boxReachable_;
         /** Safe 模式：每格到所在图最近边界的距离；容器动态下界用 */
         std::vector<int> boundaryDistances_;
         /** lamps 条件：每盏灯一张「格 → 该灯来源」距离表 */
