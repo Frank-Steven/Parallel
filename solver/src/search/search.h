@@ -106,8 +106,10 @@ namespace parallel {
         std::vector<Node> nodes_;
         /** 保守 A* 的 closed 标记（按节点下标） */
         std::vector<uint8_t> closed_;
-        /** 开放寻址表：存节点下标 + 1，0 表示空 */
-        std::vector<uint32_t> table_;
+        /** 开放寻址表：高 32 位为 hash 高位 tag，低 32 位为节点下标 + 1；0 表示空 */
+        std::vector<uint64_t> table_;
+        /** 大搜索一次性扩容的目标容量；0 表示不再扩容 */
+        size_t tableTarget_ = 0;
         size_t tableCount_ = 0;
         size_t mask_ = 0;
         int wordCount_ = 1;

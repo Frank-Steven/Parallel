@@ -483,3 +483,107 @@ TEST(solve_真循环回合后不再搜索) {
         EXPECT_FALSE(result.solved);
     }
 }
+
+TEST(solve_maxStates边界与重复求解) {
+    const RuleSet rules = loadRepoRules("levels/1-1.json");
+    Solver solver(rules);
+    SearchOptions options;
+    options.maxDepth = 40;
+    options.maxStates = 2000000;
+    const SearchResult reference = solver.solve(options);
+    EXPECT_TRUE(reference.solved);
+    EXPECT_EQ(reference.length, 6);
+    EXPECT_TRUE(reference.visited > 1);
+
+    // maxStates 为 0/1 时只有根节点入表，仍标记 limited
+    for (const size_t maxStates : {size_t{0}, size_t{1}}) {
+        options.maxStates = maxStates;
+        const SearchResult result = solver.solve(options);
+        EXPECT_FALSE(result.solved);
+        EXPECT_TRUE(result.limited);
+        EXPECT_EQ(result.visited, size_t{1});
+
+        for (int mode = 0; mode < 2; ++mode) {
+            options.astar = true;
+            options.safeHeuristic = mode == 1;
+            const SearchResult astar = solver.solve(options);
+            EXPECT_FALSE(astar.solved);
+            EXPECT_TRUE(astar.limited);
+            EXPECT_EQ(astar.visited, size_t{1});
+        }
+        options.astar = false;
+        options.safeHeuristic = false;
+    }
+
+    // maxStates=2 时根节点展开一回合后达到上限
+    options.maxStates = 2;
+    const SearchResult two = solver.solve(options);
+    EXPECT_FALSE(two.solved);
+    EXPECT_TRUE(two.limited);
+    EXPECT_EQ(two.visited, size_t{2});
+
+    // 同一个 Solver 反复求解：哈希表与节点必须完全复位
+    options.maxStates = 2000000;
+    for (int iteration = 0; iteration < 3; ++iteration) {
+        const SearchResult again = solver.solve(options);
+        EXPECT_TRUE(again.solved);
+        EXPECT_EQ(again.length, reference.length);
+        EXPECT_EQ(again.moves, reference.moves);
+        EXPECT_EQ(again.expanded, reference.expanded);
+        EXPECT_EQ(again.visited, reference.visited);
+    }
+
+    // 大预算缩回小预算再恢复，表容量两个方向都要能重建
+    options.maxStates = 0;
+    const SearchResult shrunk = solver.solve(options);
+    EXPECT_FALSE(shrunk.solved);
+    EXPECT_TRUE(shrunk.limited);
+    options.maxStates = 2000000;
+    const SearchResult restored = solver.solve(options);
+    EXPECT_TRUE(restored.solved);
+    EXPECT_EQ(restored.moves, reference.moves);
+    EXPECT_EQ(restored.visited, reference.visited);
+
+    // A* 的三种模式共用同一张表，重复求解结果应与新 Solver 一致
+    for (int mode = 0; mode < 3; ++mode) {
+        SearchOptions astarOptions;
+        astarOptions.maxDepth = 40;
+        astarOptions.maxStates = 2000000;
+        astarOptions.astar = true;
+        astarOptions.safeHeuristic = mode == 1;
+        astarOptions.reopen = mode == 2;
+        Solver fresh(rules);
+        const SearchResult expected = fresh.solve(astarOptions);
+        EXPECT_TRUE(expected.solved);
+        Solver reused(rules);
+        for (int iteration = 0; iteration < 2; ++iteration) {
+            const SearchResult again = reused.solve(astarOptions);
+            EXPECT_TRUE(again.solved);
+            EXPECT_EQ(again.length, expected.length);
+            EXPECT_EQ(again.moves, expected.moves);
+            EXPECT_EQ(again.expanded, expected.expanded);
+            EXPECT_EQ(again.visited, expected.visited);
+        }
+    }
+}
+
+TEST(solve_大搜索重复求解) {
+    const RuleSet rules = loadRepoRules("levels/3-6.json");
+    Solver solver(rules);
+    SearchOptions options;
+    options.maxDepth = 40;
+    options.maxStates = 2000000;
+    const SearchResult first = solver.solve(options);
+    EXPECT_TRUE(first.solved);
+    // 超过一次性扩表阈值，覆盖扩表后复用同一 Solver 的路径
+    EXPECT_TRUE(first.visited > 65536);
+
+    for (int iteration = 0; iteration < 2; ++iteration) {
+        const SearchResult again = solver.solve(options);
+        EXPECT_TRUE(again.solved);
+        EXPECT_EQ(again.length, first.length);
+        EXPECT_EQ(again.moves, first.moves);
+        EXPECT_EQ(again.expanded, first.expanded);
+        EXPECT_EQ(again.visited, first.visited);
+    }
+}

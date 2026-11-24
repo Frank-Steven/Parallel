@@ -67,13 +67,40 @@ namespace parallel {
             }
             return false;
         }
+
+        /** 预分配表容量：2 的幂，保证 maxStates 个条目下装载率不超过 0.7 */
+        size_t tableCapacityFor(size_t maxStates) {
+            constexpr size_t kMax = std::numeric_limits<size_t>::max();
+            const size_t states = std::max<size_t>(maxStates, 1);
+            // ceil(states * 10 / 7)，先判断乘法是否溢出
+            const size_t needed =
+                states > kMax / 10 ? kMax : (states * 10 + 6) / 7;
+            size_t capacity = 2;
+            while (capacity < needed) {
+                if (capacity > kMax / 2)
+                    return capacity;
+                capacity <<= 1;
+            }
+            return capacity;
+        }
+
+        /**
+         * 起始预分配上限
+         * @description 小关卡不为 maxStates 的整表清零买单；超出后按需翻倍
+         */
+        constexpr size_t kTablePreallocCap = 1u << 12;
+        constexpr size_t kNodeReserveCap = 1u << 12;
+        /** 节点数超过该阈值才一次性扩到按 maxStates 估算的容量 */
+        constexpr size_t kTableJumpNodes = 1u << 16;
+        /** 一次性扩容的容量上限，避免超大 maxStates 直接申请整表 */
+        constexpr size_t kTableJumpCap = 1u << 24;
     } // namespace
 
     Solver::Solver(const RuleSet &rules)
         : rules_(rules),
           wordCount_(rules.layout.wordCount +
                      (rules.hasLoopCondition ? 1 : 0)) {
-        table_.assign(1u << 16, 0);
+        table_.assign(tableCapacityFor(0), 0);
         mask_ = table_.size() - 1;
         scratch_.trackLoopWin = true;
     }
@@ -88,29 +115,44 @@ namespace parallel {
     }
 
     uint32_t Solver::lookup(const Key &key) const {
-        size_t index = static_cast<size_t>(hashOf(key)) & mask_;
+        const uint64_t hash = hashOf(key);
+        const uint32_t tag = static_cast<uint32_t>(hash >> 32);
+        size_t index = static_cast<size_t>(hash) & mask_;
         while (true) {
-            const uint32_t entry = table_[index];
+            const uint64_t entry = table_[index];
             if (entry == 0)
                 return std::numeric_limits<uint32_t>::max();
-            const Node &node = nodes_[entry - 1];
-            const bool equal =
-                wordCount_ == 1 ? node.key.words[0] == key.words[0]
-                                : keyEquals(node.key, key, wordCount_);
-            if (equal)
-                return entry - 1;
+            if (static_cast<uint32_t>(entry >> 32) == tag) {
+                const uint32_t nodeIndex =
+                    static_cast<uint32_t>(entry) - 1;
+                const Node &node = nodes_[nodeIndex];
+                const bool equal =
+                    wordCount_ == 1 ? node.key.words[0] == key.words[0]
+                                    : keyEquals(node.key, key, wordCount_);
+                if (equal)
+                    return nodeIndex;
+            }
             index = (index + 1) & mask_;
         }
     }
 
     void Solver::insertKey(const Key &key, uint32_t nodeIndex) {
+        if (table_.size() < tableTarget_ &&
+            nodes_.size() >= kTableJumpNodes) {
+            rehash(tableTarget_);
+        }
         if ((tableCount_ + 1) * 10 >= table_.size() * 7) {
             rehash(table_.size() * 2);
         }
-        size_t index = static_cast<size_t>(hashOf(key)) & mask_;
+        const uint64_t hash = hashOf(key);
+        const uint64_t tagBits =
+            static_cast<uint64_t>(static_cast<uint32_t>(hash >> 32)) << 32;
+        const uint64_t entry =
+            tagBits | (static_cast<uint64_t>(nodeIndex) + 1);
+        size_t index = static_cast<size_t>(hash) & mask_;
         while (table_[index] != 0)
             index = (index + 1) & mask_;
-        table_[index] = nodeIndex + 1;
+        table_[index] = entry;
         ++tableCount_;
     }
 
@@ -179,7 +221,21 @@ namespace parallel {
         }
 
         nodes_.clear();
-        std::fill(table_.begin(), table_.end(), 0);
+        // 只做小规模预分配，超出后按需增长；避免小关卡为整表清零买单
+        nodes_.reserve(
+            std::min(std::max<size_t>(options.maxStates, 1), kNodeReserveCap));
+        const size_t desiredCapacity = tableCapacityFor(options.maxStates);
+        const size_t tableCapacity =
+            std::min(desiredCapacity, kTablePreallocCap);
+        if (table_.size() < tableCapacity) {
+            table_.assign(tableCapacity, 0);
+        } else {
+            std::fill(table_.begin(), table_.end(), 0);
+        }
+        mask_ = table_.size() - 1;
+        tableTarget_ = std::min(desiredCapacity, kTableJumpCap);
+        if (tableTarget_ < table_.size())
+            tableTarget_ = table_.size();
         tableCount_ = 0;
 
         nodes_.push_back(Node{keyOf(root, options.looped), 0, -1, 0});
