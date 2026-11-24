@@ -246,6 +246,9 @@ namespace parallel::tui {
 
         std::string pathHint(const SearchResult &result, bool ascii) {
             if (!result.solved) {
+                if (result.timedOut)
+                    return tr(ascii, "搜索超时，未能在时限内判定",
+                              "search timed out before deciding");
                 if (result.limited)
                     return tr(ascii,
                               "搜索上限内未找到解（max-depth/max-states）",
@@ -281,14 +284,18 @@ namespace parallel::tui {
             search.weight = options.weight;
             search.maxDepth = options.maxDepth;
             search.maxStates = options.maxStates;
+            search.timeoutSeconds = options.timeoutSeconds;
             const SearchResult result = solver.solve(search);
             if (!result.solved) {
-                std::cerr
-                    << (result.limited
-                            ? tr(options.ascii, "搜索上限内未找到解",
-                                 "no solution within limits")
-                            : tr(options.ascii, "无解", "unsolvable"))
-                    << "\n";
+                if (result.timedOut)
+                    std::cerr << tr(options.ascii, "搜索超时",
+                                    "search timed out");
+                else if (result.limited)
+                    std::cerr << tr(options.ascii, "搜索上限内未找到解",
+                                    "no solution within limits");
+                else
+                    std::cerr << tr(options.ascii, "无解", "unsolvable");
+                std::cerr << "\n";
                 return 2;
             }
             replayMoves = directionsFromCanonical(result.moves);
@@ -307,7 +314,8 @@ namespace parallel::tui {
 
         HintService hint(rules, options.maxDepth,
                          std::min<std::size_t>(options.maxStates,
-                                               kHintStateBudget));
+                                               kHintStateBudget),
+                         options.timeoutSeconds);
 
         ViewState view;
         view.ascii = options.ascii;
@@ -679,6 +687,7 @@ namespace parallel::tui {
             search.maxDepth = options.maxDepth;
             search.maxStates =
                 std::min<std::size_t>(options.maxStates, kHintStateBudget);
+            search.timeoutSeconds = options.timeoutSeconds;
             search.looped = session.looped();
             return solver.solveFrom(session.world(), search);
         };

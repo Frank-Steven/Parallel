@@ -51,3 +51,35 @@ TEST(tui_后台提示取最新请求) {
     EXPECT_EQ(snapshot.hash, std::string("latest"));
     hint.stop();
 }
+
+TEST(tui_后台提示命中缓存) {
+    const RuleSet rules = loadRepoRules("levels/5-5.json");
+    const World world = World::initial(rules);
+    const std::string hash = debugStateHash(rules, world);
+    HintService hint(rules, 40, 200000);
+    hint.request(world, hash);
+    const HintService::Snapshot first = waitForResult(hint);
+    EXPECT_TRUE(first.state == HintService::State::Solved);
+    EXPECT_FALSE(first.moves.empty());
+
+    hint.request(world, hash);
+    const HintService::Snapshot cached = hint.snapshot();
+    EXPECT_TRUE(cached.state == HintService::State::Solved);
+    EXPECT_EQ(cached.length, first.length);
+    EXPECT_EQ(cached.moves, first.moves);
+    EXPECT_EQ(cached.hash, hash);
+    hint.stop();
+}
+
+TEST(tui_后台提示超时映射为受限) {
+    const RuleSet rules = loadRepoRules("levels/1-1.json");
+    const World world = World::initial(rules);
+    const std::string hash = debugStateHash(rules, world);
+    HintService hint(rules, 40, 200000, 1e-12);
+    hint.request(world, hash);
+
+    const HintService::Snapshot snapshot = waitForResult(hint);
+    EXPECT_TRUE(snapshot.state == HintService::State::Limited);
+    EXPECT_EQ(snapshot.hash, hash);
+    hint.stop();
+}

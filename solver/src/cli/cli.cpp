@@ -13,11 +13,15 @@
 #include "search/search.h"
 
 #include <algorithm>
+#include <cctype>
+#include <charconv>
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -61,6 +65,8 @@ namespace parallel {
             int solutionUnder = -1;
             size_t maxSolutions = 1000;
             bool maxSolutionsExplicit = false;
+            /** 单次求解的墙钟超时（秒）；0 表示不限制 */
+            double timeoutSeconds = 0.0;
 
             Notation notation = Notation::Nsew;
             bool notationExplicit = false;
@@ -76,6 +82,10 @@ namespace parallel {
                     << "Usage:\n"
                     << "  " << programName
                     << " <level file or directory>... [options]\n"
+                    << "\n"
+                    << "Options accept both --name value and --name=value; "
+                       "arguments after --\n"
+                    << "are treated as paths\n"
                     << "\n"
                     << "Paths:\n"
                     << "  Directories are scanned recursively for *.json "
@@ -102,6 +112,8 @@ namespace parallel {
                        "each stage obeys --max-depth)\n"
                     << "  --max-depth N       maximum steps (default 40)\n"
                     << "  --max-states N      maximum states (default 2000000)\n"
+                    << "  --timeout S         wall-clock timeout per solve in "
+                       "seconds (default 0 = unlimited)\n"
                     << "  A real loop is solved only if every frame inside it "
                        "meets all win conditions\n"
                     << "  (single-frame self-loops do not count)\n"
@@ -174,6 +186,8 @@ namespace parallel {
                 << "用法：\n"
                 << "  " << programName << " <关卡文件或目录>... [选项]\n"
                 << "\n"
+                << "选项可写作 --name value 或 --name=value；-- 之后的参数全部当作路径\n"
+                << "\n"
                 << "路径：\n"
                 << "  目录会递归收集 *.json（忽略 index.json）；可以传多个文件或目录\n"
                 << "  多个文件时 --json 输出数组，--bench 输出总计\n"
@@ -189,6 +203,7 @@ namespace parallel {
                 << "                      --max-depth 限制）\n"
                 << "  --max-depth N       最大步数（默认 40）\n"
                 << "  --max-states N      最大状态数（默认 2000000）\n"
+                << "  --timeout S         单次求解的墙钟超时秒数（默认 0 表示不限制）\n"
                 << "  真循环内所有帧都满足全部通关条件才判胜（单帧顶住不算）\n"
                 << "  --repeat N          单关重复求解 N 次，输出 min/median/mean\n"
                 << "  --all-solution      枚举全部最短解（仅 BFS）\n"
@@ -231,70 +246,219 @@ namespace parallel {
 
         bool hasFlag(int argc, char **argv, const char *flag) {
             for (int i = 1; i < argc; ++i) {
+                if (std::string_view(argv[i]) == "--")
+                    return false;
                 if (std::string_view(argv[i]) == flag)
                     return true;
             }
             return false;
         }
 
+        /** 下一个参数是否看起来仍是选项；用于区分缺值与负数值 */
+        bool looksLikeOption(const std::string &value) {
+            if (value.size() < 2 || value[0] != '-')
+                return false;
+            return !(std::isdigit(static_cast<unsigned char>(value[1])) ||
+                     value[1] == '.');
+        }
+
+        /** 整数范围文案；上界为 long long 最大值时只写下界 */
+        std::string rangeText(long long minValue, long long maxValue) {
+            if (maxValue == std::numeric_limits<long long>::max())
+                return ">= " + std::to_string(minValue);
+            return std::to_string(minValue) + ".." + std::to_string(maxValue);
+        }
+
+        /**
+         * 严格解析十进制整数
+         * @param name - 选项名，用于错误文案
+         * @param text - 参数原文
+         * @param minValue - 允许的最小值（含）
+         * @param maxValue - 允许的最大值（含）
+         * @throws std::runtime_error 非完整整数或超出范围
+         */
+        long long parseOptionInteger(const std::string &name,
+                                     const std::string &text,
+                                     long long minValue, long long maxValue,
+                                     bool ascii) {
+            long long value = 0;
+            const char *end = text.data() + text.size();
+            const std::from_chars_result parsed =
+                std::from_chars(text.data(), end, value);
+            if (text.empty() || parsed.ec != std::errc{} || parsed.ptr != end) {
+                throw std::runtime_error(
+                    name +
+                    tr(ascii, " 必须是整数：", " must be an integer: ") + text);
+            }
+            if (value < minValue || value > maxValue) {
+                throw std::runtime_error(
+                    name + tr(ascii, " 超出允许范围：", " is out of range: ") +
+                    text + tr(ascii, "（要求 ", " (expected ") +
+                    rangeText(minValue, maxValue) + tr(ascii, "）", ")"));
+            }
+            return value;
+        }
+
+        /** 下界文案；避免 1 被打印成 1.000000 */
+        std::string boundText(double value) {
+            std::ostringstream stream;
+            stream << value;
+            return stream.str();
+        }
+
+        /**
+         * 严格解析有限 double
+         * @param name - 选项名，用于错误文案
+         * @param text - 参数原文
+         * @param minimum - 下界
+         * @param exclusive - 下界是否不可取等号
+         * @throws std::runtime_error 非完整数值、非有限值或不满足下界
+         */
+        double parseOptionDouble(const std::string &name,
+                                 const std::string &text, double minimum,
+                                 bool exclusive, bool ascii) {
+            char *end = nullptr;
+            const double value = std::strtod(text.c_str(), &end);
+            if (text.empty() || end != text.c_str() + text.size() ||
+                !std::isfinite(value)) {
+                throw std::runtime_error(
+                    name + tr(ascii, " 必须是有限数值：", " must be a finite number: ") +
+                    text);
+            }
+            if (exclusive ? value <= minimum : value < minimum) {
+                throw std::runtime_error(
+                    name +
+                    (exclusive ? tr(ascii, " 必须大于 ", " must be greater than ")
+                               : tr(ascii, " 必须不小于 ", " must be at least ")) +
+                    boundText(minimum) + tr(ascii, "：", ": ") + text);
+            }
+            return value;
+        }
+
         Options parseArgs(int argc, char **argv, bool ascii) {
             Options options;
             options.ascii = ascii;
+            bool pathsOnly = false;
             for (int i = 1; i < argc; ++i) {
                 const std::string arg = argv[i];
+                if (pathsOnly) {
+                    options.paths.push_back(arg);
+                    continue;
+                }
+                if (arg == "--") {
+                    pathsOnly = true;
+                    continue;
+                }
                 if (arg == "--help" || arg == "-h") {
                     printUsage(ascii, argv[0]);
                     std::exit(0);
-                } else if (arg == "--ascii") {
+                }
+
+                const bool longOption = arg.rfind("--", 0) == 0;
+                const size_t equals =
+                    longOption ? arg.find('=') : std::string::npos;
+                const bool hasInlineValue = equals != std::string::npos;
+                const std::string name = hasInlineValue
+                                             ? arg.substr(0, equals)
+                                             : arg;
+
+                const auto noValue = [&]() {
+                    if (hasInlineValue) {
+                        throw std::runtime_error(
+                            name +
+                            tr(ascii, " 不接受值：", " does not take a value: ") +
+                            arg);
+                    }
+                };
+                const auto takeValue = [&]() -> std::string {
+                    if (hasInlineValue) {
+                        const std::string value = arg.substr(equals + 1);
+                        if (value.empty())
+                            throw std::runtime_error(
+                                name + tr(ascii, " 缺少值",
+                                          " requires a value"));
+                        return value;
+                    }
+                    if (i + 1 >= argc || looksLikeOption(argv[i + 1]))
+                        throw std::runtime_error(
+                            name + tr(ascii, " 缺少值", " requires a value"));
+                    return argv[++i];
+                };
+                const auto takeInteger =
+                    [&](long long minValue, long long maxValue) {
+                        return parseOptionInteger(name, takeValue(), minValue,
+                                                  maxValue, ascii);
+                    };
+
+                if (name == "--ascii") {
+                    noValue();
                     options.ascii = true;
-                } else if (arg == "--astar") {
+                } else if (name == "--astar") {
+                    noValue();
                     options.astar = true;
-                } else if (arg == "--astar-safe") {
+                } else if (name == "--astar-safe") {
+                    noValue();
                     options.astar = true;
                     options.astarSafe = true;
-                } else if (arg == "--astar-reopen") {
+                } else if (name == "--astar-reopen") {
+                    noValue();
                     options.astar = true;
                     options.astarReopen = true;
-                } else if (arg == "--weight" && i + 1 < argc) {
-                    options.weight = std::stod(argv[++i]);
-                } else if (arg == "--via") {
-                    if (i + 1 >= argc)
-                        throw std::runtime_error(
-                            tr(ascii, "--via 缺少文件名",
-                               "--via requires a file"));
-                    options.viaPath = argv[++i];
-                } else if (arg == "--json") {
+                } else if (name == "--weight") {
+                    options.weight = parseOptionDouble(
+                        name, takeValue(), 1.0, false, ascii);
+                } else if (name == "--timeout") {
+                    options.timeoutSeconds = parseOptionDouble(
+                        name, takeValue(), 0.0, false, ascii);
+                } else if (name == "--via") {
+                    options.viaPath = takeValue();
+                } else if (name == "--json") {
+                    noValue();
                     options.json = true;
-                } else if (arg == "--bench") {
+                } else if (name == "--bench") {
+                    noValue();
                     options.bench = true;
-                } else if (arg == "--emit-hash") {
+                } else if (name == "--emit-hash") {
+                    noValue();
                     options.emitHash = true;
-                } else if (arg == "--play") {
+                } else if (name == "--play") {
+                    noValue();
                     options.play = true;
-                } else if (arg == "--tui") {
+                } else if (name == "--tui") {
+                    noValue();
                     options.tui = true;
-                } else if (arg == "--replay") {
+                } else if (name == "--replay") {
+                    noValue();
                     options.replay = true;
-                } else if (arg == "--dump") {
+                } else if (name == "--dump") {
+                    noValue();
                     options.dump = true;
-                } else if (arg == "--dump-final") {
+                } else if (name == "--dump-final") {
+                    noValue();
                     options.dumpFinal = true;
-                } else if (arg == "--state") {
+                } else if (name == "--state") {
+                    noValue();
                     options.state = true;
-                } else if (arg == "--step") {
+                } else if (name == "--step") {
+                    noValue();
                     options.step = true;
-                } else if (arg == "--hash") {
+                } else if (name == "--hash") {
+                    noValue();
                     options.hash = true;
-                } else if (arg == "--wide") {
+                } else if (name == "--wide") {
+                    noValue();
                     options.wide = true;
-                } else if (arg == "--max-depth" && i + 1 < argc) {
-                    options.maxDepth = std::stoi(argv[++i]);
-                } else if (arg == "--max-states" && i + 1 < argc) {
-                    options.maxStates =
-                        static_cast<size_t>(std::stoull(argv[++i]));
-                } else if (arg == "--repeat" && i + 1 < argc) {
-                    options.repeat = std::stoi(argv[++i]);
-                } else if (arg == "--all-solution") {
+                } else if (name == "--max-depth") {
+                    options.maxDepth =
+                        static_cast<int>(takeInteger(0, 65535));
+                } else if (name == "--max-states") {
+                    options.maxStates = static_cast<size_t>(
+                        takeInteger(1, std::numeric_limits<long long>::max()));
+                } else if (name == "--repeat") {
+                    options.repeat = static_cast<int>(takeInteger(
+                        1, std::numeric_limits<int>::max()));
+                } else if (name == "--all-solution") {
+                    noValue();
                     if (options.allSolutions || options.solutionAt >= 0 ||
                         options.solutionUnder >= 0) {
                         throw std::runtime_error(
@@ -302,58 +466,50 @@ namespace parallel {
                                "only one collection mode may be specified"));
                     }
                     options.allSolutions = true;
-                } else if (arg == "--solution-at" && i + 1 < argc) {
+                } else if (name == "--solution-at") {
                     if (options.allSolutions || options.solutionAt >= 0 ||
                         options.solutionUnder >= 0) {
                         throw std::runtime_error(
                             tr(ascii, "只能指定一种解收集模式",
                                "only one collection mode may be specified"));
                     }
-                    const int value = std::stoi(argv[++i]);
-                    if (value < 0 || value > 65535)
-                        throw std::runtime_error(
-                            tr(ascii, "--solution-at 必须在 0 到 65535 之间",
-                               "--solution-at must be between 0 and 65535"));
-                    options.solutionAt = value;
-                } else if (arg == "--solution-under" && i + 1 < argc) {
+                    options.solutionAt =
+                        static_cast<int>(takeInteger(0, 65535));
+                } else if (name == "--solution-under") {
                     if (options.allSolutions || options.solutionAt >= 0 ||
                         options.solutionUnder >= 0) {
                         throw std::runtime_error(
                             tr(ascii, "只能指定一种解收集模式",
                                "only one collection mode may be specified"));
                     }
-                    const int value = std::stoi(argv[++i]);
-                    if (value < 1 || value > 65535)
-                        throw std::runtime_error(
-                            tr(ascii, "--solution-under 必须在 1 到 65535 之间",
-                               "--solution-under must be between 1 and 65535"));
-                    options.solutionUnder = value;
-                } else if (arg == "--max-solutions" && i + 1 < argc) {
-                    options.maxSolutions =
-                        static_cast<size_t>(std::stoull(argv[++i]));
+                    options.solutionUnder =
+                        static_cast<int>(takeInteger(1, 65535));
+                } else if (name == "--max-solutions") {
+                    options.maxSolutions = static_cast<size_t>(
+                        takeInteger(0, std::numeric_limits<long long>::max()));
                     options.maxSolutionsExplicit = true;
-                } else if (arg == "--out" && i + 1 < argc) {
-                    options.outPath = argv[++i];
-                } else if (arg == "--verify" && i + 1 < argc) {
-                    options.verifyMoves = argv[++i];
-                } else if (arg == "--notation" && i + 1 < argc) {
-                    const std::string name = argv[++i];
-                    if (!parseNotation(name, options.notation)) {
+                } else if (name == "--out") {
+                    options.outPath = takeValue();
+                } else if (name == "--verify") {
+                    options.verifyMoves = takeValue();
+                } else if (name == "--notation") {
+                    const std::string notationName = takeValue();
+                    if (!parseNotation(notationName, options.notation)) {
                         throw std::runtime_error(
                             std::string(tr(ascii, "未知键位：",
                                            "unknown notation: ")) +
-                            name);
+                            notationName);
                     }
                     options.notationExplicit = true;
-                } else if (arg == "--color" && i + 1 < argc) {
-                    const std::string name = argv[++i];
-                    if (!parseColorMode(name, options.color)) {
+                } else if (name == "--color") {
+                    const std::string colorName = takeValue();
+                    if (!parseColorMode(colorName, options.color)) {
                         throw std::runtime_error(
                             std::string(tr(ascii, "未知颜色模式：",
                                            "unknown color mode: ")) +
-                            name);
+                            colorName);
                     }
-                } else if (arg == "--all") {
+                } else if (name == "--all") {
                     throw std::runtime_error(
                         tr(ascii, "--all 已移除；直接传文件或目录路径即可",
                            "--all was removed; pass file or directory paths "
@@ -870,6 +1026,7 @@ namespace parallel {
             searchOptions.weight = options.weight;
             searchOptions.maxDepth = options.maxDepth;
             searchOptions.maxStates = options.maxStates;
+            searchOptions.timeoutSeconds = options.timeoutSeconds;
             return searchOptions;
         }
 
@@ -937,6 +1094,8 @@ namespace parallel {
             SearchResult combined;
             combined.solved = first.solved && second.solved;
             combined.limited = first.limited || second.limited;
+            combined.timedOut = first.timedOut || second.timedOut;
+            combined.cancelled = first.cancelled || second.cancelled;
             combined.moves = first.moves + second.moves;
             combined.length = static_cast<int>(combined.moves.size());
             combined.expanded = first.expanded + second.expanded;
@@ -1019,6 +1178,10 @@ namespace parallel {
                       << (run.result.solved ? "true" : "false");
             std::cout << ",\"limited\":"
                       << (run.result.limited ? "true" : "false");
+            std::cout << ",\"timedOut\":"
+                      << (run.result.timedOut ? "true" : "false");
+            std::cout << ",\"cancelled\":"
+                      << (run.result.cancelled ? "true" : "false");
             std::cout << ",\"length\":" << run.result.length;
             std::cout << ",\"moves\":";
             printJsonString(run.result.moves);
@@ -1074,6 +1237,12 @@ namespace parallel {
             if (run.result.solved) {
                 std::cout << run.result.length
                           << tr(options.ascii, " 步 ", " steps ") << keys;
+            } else if (run.result.timedOut) {
+                std::cout << tr(options.ascii, "未找到解（超时）",
+                                "no solution (timed out)");
+            } else if (run.result.cancelled) {
+                std::cout << tr(options.ascii, "未找到解（已取消）",
+                                "no solution (cancelled)");
             } else if (run.result.limited) {
                 std::cout << tr(options.ascii, "未找到解（达到搜索上限）",
                                 "no solution within limits");
@@ -1329,34 +1498,57 @@ namespace parallel {
             if (options.json)
                 std::cout << "[";
             size_t solvedCount = 0;
+            size_t failedCount = 0;
             size_t totalExpanded = 0;
             size_t totalVisited = 0;
             double totalSeconds = 0;
             for (size_t i = 0; i < files.size(); ++i) {
                 if (options.json && i > 0)
                     std::cout << ",";
-                const LevelRun run = solveLevel(files[i], options);
-                if (run.result.solved)
-                    ++solvedCount;
-                totalExpanded += run.result.expanded;
-                totalVisited += run.result.visited;
-                totalSeconds += run.result.seconds;
-                if (options.json)
-                    printJsonResult(run, options);
-                else
-                    printTextResult(run, options);
+                try {
+                    const LevelRun run = solveLevel(files[i], options);
+                    if (run.result.solved)
+                        ++solvedCount;
+                    totalExpanded += run.result.expanded;
+                    totalVisited += run.result.visited;
+                    totalSeconds += run.result.seconds;
+                    if (options.json)
+                        printJsonResult(run, options);
+                    else
+                        printTextResult(run, options);
+                } catch (const std::exception &error) {
+                    ++failedCount;
+                    const std::string name =
+                        std::filesystem::path(files[i]).filename().string();
+                    if (options.json) {
+                        std::cout << "{\"level\":";
+                        printJsonString(name);
+                        std::cout << ",\"error\":";
+                        printJsonString(error.what());
+                        std::cout << ",\"solved\":false}";
+                    } else {
+                        std::cerr << name
+                                  << tr(options.ascii, "：", ": ")
+                                  << error.what() << "\n";
+                    }
+                }
             }
             if (options.json)
                 std::cout << "]\n";
             if (options.bench && !options.json) {
                 std::cout << tr(options.ascii, "总计：", "total: ")
                           << solvedCount << "/" << files.size()
-                          << tr(options.ascii, " 关有解，expanded ",
-                                " levels solved, expanded ")
+                          << tr(options.ascii, " 关有解", " levels solved");
+                if (failedCount > 0)
+                    std::cout << tr(options.ascii, "，", ", ") << failedCount
+                              << tr(options.ascii, " 关失败", " failed");
+                std::cout << tr(options.ascii, "，expanded ", ", expanded ")
                           << totalExpanded << ", visited " << totalVisited
                           << tr(options.ascii, "，", ", ") << std::fixed
                           << std::setprecision(3) << totalSeconds << "s\n";
             }
+            if (failedCount > 0)
+                return 1;
             return solvedCount == files.size() ? 0 : 2;
         }
 
@@ -1405,6 +1597,7 @@ namespace parallel {
             search.maxSolutions = options.maxSolutions;
             search.collectMode = mode;
             search.collectDepth = depth;
+            search.timeoutSeconds = options.timeoutSeconds;
             const AllSolutionsResult result = solver.solveAll(search);
             const std::string name =
                 std::filesystem::path(path).filename().string();
@@ -1424,6 +1617,10 @@ namespace parallel {
                           << (result.solved ? "true" : "false");
                 std::cout << ",\"limited\":"
                           << (result.limited ? "true" : "false");
+                std::cout << ",\"timedOut\":"
+                          << (result.timedOut ? "true" : "false");
+                std::cout << ",\"cancelled\":"
+                          << (result.cancelled ? "true" : "false");
                 if (result.solved) {
                     if (mode != CollectMode::Under)
                         std::cout << ",\"length\":" << result.length;
@@ -1456,7 +1653,17 @@ namespace parallel {
             }
 
             if (!result.solved) {
-                if (result.limited) {
+                if (result.timedOut) {
+                    std::cout << name
+                              << tr(options.ascii, ": 未找到解（超时）",
+                                    ": no solution (timed out)")
+                              << "\n";
+                } else if (result.cancelled) {
+                    std::cout << name
+                              << tr(options.ascii, ": 未找到解（已取消）",
+                                    ": no solution (cancelled)")
+                              << "\n";
+                } else if (result.limited) {
                     std::cout << name
                               << tr(options.ascii, ": 在搜索上限内未找到解",
                                     ": no solution within limits")
@@ -1540,6 +1747,7 @@ namespace parallel {
             hintOptions.weight = options.weight;
             hintOptions.maxDepth = options.maxDepth;
             hintOptions.maxStates = options.maxStates;
+            hintOptions.timeoutSeconds = options.timeoutSeconds;
 
             SearchResult analysis;
             bool hasAnalysis = false;
@@ -1560,6 +1768,16 @@ namespace parallel {
                                     "current state is solvable; at least ")
                               << result.length
                               << tr(ascii, " 步", " steps remain") << "\n";
+                } else if (result.timedOut) {
+                    std::cout << tr(ascii,
+                                    "搜索超时（--timeout），未找到解",
+                                    "search timed out (--timeout); no "
+                                    "solution found")
+                              << "\n";
+                } else if (result.cancelled) {
+                    std::cout << tr(ascii, "搜索已取消，未找到解",
+                                    "search cancelled; no solution found")
+                              << "\n";
                 } else if (result.limited) {
                     std::cout << tr(ascii,
                                     "当前状态在搜索上限内未找到解"
@@ -1990,6 +2208,7 @@ namespace parallel {
                 app.wide = options.wide;
                 app.maxDepth = options.maxDepth;
                 app.maxStates = options.maxStates;
+                app.timeoutSeconds = options.timeoutSeconds;
                 app.replay = options.replay;
                 app.step = options.step;
                 app.astar = options.astar;

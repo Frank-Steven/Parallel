@@ -155,17 +155,8 @@ namespace parallel::tui {
             default:
                 break;
             }
-            const wchar_t character = record.uChar.UnicodeChar;
-            if (character == 3) {
-                event = KeyEvent{KeyKind::Ctrl, 'c'};
-                return true;
-            }
-            if (character >= 32 && character <= 126) {
-                event = KeyEvent{KeyKind::Char,
-                                 static_cast<char>(character)};
-                return true;
-            }
-            return false;
+            return decodeCharCode(
+                static_cast<unsigned>(record.uChar.UnicodeChar), event);
         }
 
 #endif

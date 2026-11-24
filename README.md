@@ -11,6 +11,7 @@
 - [音效](docs/audio.md)
 - [架构与开发计划](docs/architecture.md)
 - [关卡 JSON 格式](docs/level-format.md)
+- [求解器命令行](docs/solver.md)
 
 ## 开发
 

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <functional>
 #include <limits>
@@ -94,6 +95,59 @@ namespace parallel {
         constexpr size_t kTableJumpNodes = 1u << 16;
         /** 一次性扩容的容量上限，避免超大 maxStates 直接申请整表 */
         constexpr size_t kTableJumpCap = 1u << 24;
+
+        /**
+         * 墙钟超时与外部取消的检查点
+         * @description
+         * 搜索主循环每展开一个节点调用一次 check()；未设置超时且 cancel 为空时
+         * 只多一次分支判断，行为与未加超时时一致。
+         */
+        struct AbortGuard {
+            /** 外部取消标志；为空表示不检查 */
+            const std::atomic<bool> *cancel = nullptr;
+            /** 搜索起点；hasDeadline 为 false 时无效 */
+            std::chrono::steady_clock::time_point started{};
+            /** 超时秒数；只保存 double，避免超大值转换成整数时长时溢出 */
+            double timeoutSeconds = 0.0;
+            /** 是否设置了有限的墙钟超时；非有限值按不限制处理 */
+            bool hasDeadline = false;
+            bool timedOut = false;
+            bool cancelled = false;
+
+            AbortGuard(const SearchOptions &options,
+                       std::chrono::steady_clock::time_point start)
+                : started(start) {
+                cancel = options.cancel;
+                if (options.timeoutSeconds > 0.0 &&
+                    std::isfinite(options.timeoutSeconds)) {
+                    hasDeadline = true;
+                    timeoutSeconds = options.timeoutSeconds;
+                }
+            }
+
+            /**
+             * 检查一次超时与取消
+             * @returns 需要中断搜索时为 true，并置位 timedOut / cancelled
+             */
+            bool check() {
+                if (cancel != nullptr &&
+                    cancel->load(std::memory_order_relaxed)) {
+                    cancelled = true;
+                    return true;
+                }
+                if (hasDeadline) {
+                    const double elapsed =
+                        std::chrono::duration<double>(
+                            std::chrono::steady_clock::now() - started)
+                            .count();
+                    if (elapsed >= timeoutSeconds) {
+                        timedOut = true;
+                        return true;
+                    }
+                }
+                return false;
+            }
+        };
     } // namespace
 
     Solver::Solver(const RuleSet &rules)
@@ -196,6 +250,7 @@ namespace parallel {
                                    const SearchOptions &options) {
         const auto started = std::chrono::steady_clock::now();
         SearchResult result;
+        AbortGuard abort(options, started);
 
         const bool symmetry =
             options.boxSymmetry && rules_.boxSymmetrySlots.size() >= 2;
@@ -249,6 +304,8 @@ namespace parallel {
         const bool useAstar = options.astar;
         if (!useAstar) {
             for (uint32_t index = 0; index < nodes_.size(); ++index) {
+                if (abort.check())
+                    break;
                 if (nodes_.size() >= options.maxStates) {
                     limited = true;
                     break;
@@ -346,6 +403,8 @@ namespace parallel {
                                   0, 0});
 
             while (!queue.empty()) {
+                if (abort.check())
+                    break;
                 if (nodes_.size() >= options.maxStates) {
                     limited = true;
                     break;
@@ -484,6 +543,8 @@ namespace parallel {
                                   0});
 
             while (!queue.empty()) {
+                if (abort.check())
+                    break;
                 if (nodes_.size() >= options.maxStates) {
                     limited = true;
                     break;
@@ -553,6 +614,8 @@ namespace parallel {
             }
         }
 
+        result.timedOut = abort.timedOut;
+        result.cancelled = abort.cancelled;
         result.limited = limited && !solved;
         result.visited = nodes_.size();
         result.seconds =
@@ -572,6 +635,7 @@ namespace parallel {
                                             const SearchOptions &options) {
         const auto started = std::chrono::steady_clock::now();
         AllSolutionsResult result;
+        AbortGuard abort(options, started);
         // 箱子对称规范化会合并等价状态，改变精确解计数；
         // solveAll 始终按原始 key 枚举，SearchOptions::boxSymmetry 在此无效
         const CollectMode mode = options.collectMode;
@@ -647,6 +711,8 @@ namespace parallel {
                                          Direction::East, Direction::West};
         World base;
         for (; head < nodes.size(); ++head) {
+            if (abort.check())
+                break;
             const uint16_t depth = nodes[head].depth;
             if (mode == CollectMode::Shortest) {
                 if (goalDepth >= 0 && depth >= goalDepth)
@@ -747,6 +813,16 @@ namespace parallel {
 
         result.limited = limited;
         result.visited = nodes.size();
+        result.timedOut = abort.timedOut;
+        result.cancelled = abort.cancelled;
+        if (abort.timedOut || abort.cancelled) {
+            // 枚举被中断，已收集的 goals 不完整，不作为解输出
+            result.seconds =
+                std::chrono::duration<double>(std::chrono::steady_clock::now() -
+                                              started)
+                    .count();
+            return result;
+        }
         if (goals.empty()) {
             result.seconds =
                 std::chrono::duration<double>(std::chrono::steady_clock::now() -

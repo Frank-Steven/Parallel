@@ -16,6 +16,8 @@ namespace parallel::tui {
         bool wide = false;
         int maxDepth = 40;
         std::size_t maxStates = 2000000;
+        /** 单次搜索墙钟超时（秒，<= 0 表示不限制） */
+        double timeoutSeconds = 0.0;
         /** --replay：进入 TUI 后自动播放解；--step：每步等待 Enter/空格 */
         bool replay = false;
         bool step = false;

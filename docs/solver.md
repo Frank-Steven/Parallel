@@ -1,0 +1,301 @@
+# 求解器命令行
+
+`parallel_solver` 是 `solver/` 构建出的命令行求解器：读取关卡 JSON，求解、批量求解、校验走法或直接游玩。默认 BFS 求最短解；A* 模式用启发式加速，其中 `--astar-safe` 仍保证最短。全屏界面单独见 [solver TUI](tui.md)。
+
+产物路径为 `solver/build/parallel_solver`。
+
+## 构建
+
+```bash
+cmake -S solver -B solver/build -DCMAKE_BUILD_TYPE=Release
+cmake --build solver/build --parallel
+ctest --test-dir solver/build --output-on-failure
+```
+
+- 未指定 `CMAKE_BUILD_TYPE` 时默认 Release。
+- `-DSOLVER_LTO=ON`：Release 下开启过程间优化；默认关闭。
+- `-DSOLVER_NATIVE=ON`：按本机 CPU 生成指令（Apple Silicon 用 `-mcpu=native`，其余用 `-march=native`）；默认关闭，产物不可跨机分发。
+- `ctest` 运行 `parallel_solver_tests`。golden trace 对拍需要先按 [架构与开发计划](architecture.md) 生成 `solver/tests/traces/`，缺失时对拍用例自动跳过。
+
+## 基本用法
+
+```bash
+# 单关
+./solver/build/parallel_solver levels/1-1.json
+
+# 整个目录（递归收集 *.json）
+./solver/build/parallel_solver levels
+
+# 多个文件或目录
+./solver/build/parallel_solver levels/1-1.json levels/2-1.json levels/3-1.json
+```
+
+- 参数是关卡文件或目录，可以混传多个。目录递归收集 `*.json`，目录内按路径排序；重复路径只求解一次，保留首次出现的顺序。
+- 目录扫描忽略 `index.json`。直接把 `levels/index.json` 当文件传入不会跳过，会按关卡解析并报错。
+- 单文件时 `--json` 输出一个结果对象，多文件时输出数组；文本输出逐行列出每个文件。
+- 单关专用选项（`--play`、`--tui`、`--verify`、`--out`、`--repeat > 1`、`--via`、`--state`、解收集模式）与多个文件或目录组合会报参数错误。
+
+## 参数语法
+
+- 布尔开关只写选项本身，例如 `--json`、`--astar-safe`。
+- 带值参数支持两种写法：`--max-depth 40` 与 `--max-depth=40`。
+- `--` 之后的参数全部当作路径，即使以 `-` 开头。
+- 数值参数严格校验：必须是完整数字，`12abc`、空值、越界值都报参数错误，不做截断。`--weight` 接受小数，计数型参数（`--max-depth`、`--max-states`、`--repeat`、`--solution-at`、`--solution-under`、`--max-solutions`）接受整数。
+- `--help` / `-h` 打印帮助并退出 0；不带任何参数时打印英文帮助并退出 0。
+- `--ascii` 把 CLI 自身的帮助、错误、结果与棋盘文案切成英文纯 ASCII；关卡加载/解析层抛出的错误文本目前固定为中文。
+
+## 求解模式
+
+| 选项 | 行为 |
+| --- | --- |
+| 默认 | BFS，最短解 |
+| `--astar` | A* 快速模式，静态捷径启发式；可能非最短 |
+| `--astar-safe` | A* 保守模式，可采纳下界；解最短，并强制 `--weight 1.0` |
+| `--astar-reopen` | 快速启发式 + 重开闭集（加权 A*）；可能非最短 |
+| `--weight W` | 启发式权重，`f = g + W·h`；默认 1.0，必须 ≥ 1.0；只对快速/重开模式生效 |
+| `--max-depth N` | 步数上限，默认 40 |
+| `--max-states N` | 状态数上限，默认 2000000 |
+| `--via <文件>` | 两段求解，仅单关 |
+| `--repeat N` | 单关重复求解 N 次，输出 min/median/mean |
+| `--timeout <秒>` | 搜索墙钟上限，默认 0 表示不限 |
+
+达到 `--max-depth` 或 `--max-states` 仍未找到解时，结果标记 `limited`，退出码 2。`--astar` 与 `--astar-reopen` 可能给出非最短解；需要最短解时用默认 BFS 或 `--astar-safe`。
+
+### 两段求解
+
+`--via <文件>` 先解子目标，再从子目标状态解完整关卡：
+
+- `<文件>` 可以是完整关卡 JSON，也可以是 `{"conditions": [...]}`。maps/objects 取自主关卡，只替换 `conditions`。
+- 第一段在替换后的规则下求到子目标，第二段把第一段走法回放到主规则，从新状态继续求解。
+- 两段各自受 `--max-depth` 限制，合并后的路径可能超过该值。
+- 拼接结果会用完整规则再校验一次；不通过视为错误。
+- 仅支持单个关卡文件，不能与 `--play`、`--tui`、`--state`、`--verify`、解收集模式、`--repeat > 1` 组合。
+- JSON 输出多一个 `via` 对象：`{"firstLength":3,"secondLength":5}`；文本输出追加 `[via 3+5]`。
+
+### 超时与中断
+
+- `--timeout <秒>` 只约束搜索本身，不含关卡加载、棋盘渲染与结果输出；默认 0 表示不设上限，显式传 0 同样表示不限。
+- 到达上限时立即停止搜索，结果按未解输出：`solved` 为 false，`timedOut` 为 true，退出码 2。正常完成的搜索不受影响。
+- `cancelled` 由外部取消标志置位（TUI 的提示 worker 退出时使用）。CLI 不安装信号处理器，Ctrl-C 按系统默认方式终止进程。
+- 批量求解时每个文件独立计时。
+
+## 解收集
+
+三个模式枚举全部解，只支持 BFS 与单个关卡文件：
+
+| 选项 | 内容 |
+| --- | --- |
+| `--all-solution` | 全部最短解 |
+| `--solution-at N` | 恰好 N 步的全部解；N 取 0–65535 |
+| `--solution-under N` | 小于 N 步的全部解；N 取 1–65535 |
+| `--max-solutions N` | 最多输出 N 条解；默认 1000，0 表示不限制 |
+
+约束：
+
+- 三种模式互斥，只能指定一个。
+- 不能与 `--astar`、`--astar-safe`、`--astar-reopen` 组合。
+- 不能与 `--play`、`--tui`、`--replay`、`--verify`、`--dump`、`--dump-final`、`--step`、`--bench`、`--repeat > 1`、`--out` 组合。
+- `--max-solutions` 只能与解收集模式一起使用。
+- 收集过程保持精确计数，不按可互换箱子做对称去重。
+
+输出达到 `--max-solutions` 时标记 `truncated`；因 `--max-states`（或 `--all-solution` 的 `--max-depth`）提前结束时标记 `limited`，结果可能不完整。文本输出先给一行汇总，再逐行列出解；`--solution-under` 会给每条解加步数前缀，空路径显示为 `（空路径）`。
+
+## 输出
+
+### 键位与格式
+
+| 选项 | 行为 |
+| --- | --- |
+| `--notation <nsew\|vim\|emacs\|arrows\|wasd\|lrud>` | 解路径与输入的键位；默认 `nsew`，`--play`/`--tui` 默认 `wasd`，`npfb` 是 `emacs` 别名 |
+| `--wide` | 5×3 宽格，显示方向与传送门面 |
+| `--ascii` | 英文 + 纯 ASCII 的帮助、错误、棋盘与游玩文案（CLI 自身文案） |
+| `--color <auto\|always\|never>` | ANSI 颜色；默认 `auto`，只在 stdout 是 TTY 时着色 |
+
+### 文本
+
+单关结果形如：
+
+```text
+1-1.json: 6 步 ESSEEE
+```
+
+- 未解时显示 `无解`；达到搜索上限时显示 `未找到解（达到搜索上限）`；超时或中断另有标注。
+- `--bench` 在文本输出中追加 `[expanded N, visited N, X.XXXs]`；多文件时再打印一行总计。与 `--json` 组合时总计不输出，统计已包含在各对象的字段里。
+- `--repeat N` 追加 `repeat N: min …, median …, mean …`。
+- `--via` 追加 `[via 第一段+第二段]`。
+- `--emit-hash` 在结果前打印 `hash: …`。
+
+### `--json`
+
+单文件输出一个对象，多文件输出数组。字段：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `level` | 字符串 | 关卡文件名，不含目录 |
+| `solved` | 布尔 | 是否找到解 |
+| `limited` | 布尔 | 是否达到 `--max-depth` 或 `--max-states` |
+| `timedOut` | 布尔 | 是否因 `--timeout` 提前结束 |
+| `cancelled` | 布尔 | 是否被中断 |
+| `length` | 整数 | 步数；未解为 0 |
+| `moves` | 字符串 | 规范方向串（`NSEW`） |
+| `notation` | 字符串 | 当前键位名 |
+| `keys` | 字符串 | 按 `--notation` 编码的解 |
+| `expanded` | 整数 | 展开节点数 |
+| `visited` | 整数 | 访问状态数 |
+| `seconds` | 小数 | 搜索耗时，6 位小数；`--repeat` 时为中位数 |
+| `via` | 对象 | 仅 `--via`：`firstLength` / `secondLength` |
+| `safe` | 布尔 | 仅 A*：是否 safe 模式 |
+| `weight` | 小数 | 仅 A*：启发式权重，3 位小数 |
+| `repeat` | 整数 | 仅 `--repeat N`（N > 1） |
+| `minSeconds` / `medianSeconds` / `meanSeconds` | 小数 | 仅 `--repeat N` |
+| `hash` | 字符串 | 仅 `--emit-hash`：初始状态调试哈希 |
+| `state` | 字符串 | 仅 `--dump`：初始棋盘 |
+| `finalState` | 字符串 | 仅 `--dump-final`：最终棋盘 |
+
+`timedOut` 与 `cancelled` 正常完成时为 false。
+
+### 批量 JSON
+
+```json
+[{"level":"1-1.json","solved":true,"limited":false,"timedOut":false,"cancelled":false,"length":6,"moves":"ESSEEE","notation":"nsew","keys":"ESSEEE","expanded":11,"visited":13,"seconds":0.000020},{"level":"1-2.json","solved":true,"limited":false,"timedOut":false,"cancelled":false,"length":14,"moves":"SEEEEEENWWWWWW","notation":"nsew","keys":"SEEEEEENWWWWWW","expanded":748,"visited":855,"seconds":0.000790}]
+```
+
+单个文件读取或解析失败时，该位置输出错误对象，其余文件继续求解：
+
+```json
+{"level":"bad.json","error":"<消息>","solved":false}
+```
+
+- 数组始终闭合，失败元素也占一个位置。
+- 任何文件失败时退出码为 1。
+- CLI 自身的错误文案跟随 `--ascii`；关卡加载/解析错误来自通用解析层，目前固定为中文。
+
+### 解收集 JSON
+
+```json
+{"level":"1-1.json","mode":"shortest","solved":true,"limited":false,"timedOut":false,"cancelled":false,"length":6,"truncated":false,"notation":"nsew","solutions":["ESSEEE"]}
+```
+
+| 字段 | 说明 |
+| --- | --- |
+| `mode` | `shortest` / `exact` / `under` |
+| `depth` | 仅 `exact` / `under`：设定的步数 |
+| `length` | 仅 `shortest` / `exact`：解的长度 |
+| `timedOut` / `cancelled` | 是否因超时或外部取消提前结束 |
+| `truncated` | 是否达到 `--max-solutions` |
+| `solutions` | 解字符串数组，按 `--notation` 编码 |
+| `lengths` | 仅 `under`：与 `solutions` 对应的步数数组 |
+
+未解时不输出 `solutions`。解收集模式下的 `--timeout` 同样生效；超时或取消时 `solved` 为 false，且不输出不完整的结果。
+
+## 退出码
+
+| 码 | 含义 |
+| --- | --- |
+| 0 | 所有待求解关卡都有解；`--verify` 通过；`--play` 正常退出；`--help`、无参数、`--state --dump` |
+| 1 | 参数错误、路径或 IO 错误、关卡解析失败；批量中任一文件失败 |
+| 2 | 存在未解关卡、达到 `--max-depth`/`--max-states`、超时或中断；`--verify` 未通过；`--replay`/`--state` 无解 |
+
+批量中同时出现失败文件与未解关卡时退出码为 1，失败优先。
+
+## 游玩
+
+```bash
+./solver/build/parallel_solver levels/5-5.json --play
+./solver/build/parallel_solver levels/5-5.json --tui
+./solver/build/parallel_solver levels/1-1.json --replay
+./solver/build/parallel_solver levels/1-1.json --replay --step
+```
+
+### `--play`
+
+行式游玩，只支持单关。默认键位为 `wasd`；一行可以输入多步，例如 `ddss`。通关后移动锁定，仍可用撤销键继续操作；进入真循环同样锁定。
+
+| 命令 | 作用 |
+| --- | --- |
+| `:check` | 当前状态是否还能通关（同步搜索） |
+| `:next [n\|all]` | 接下来 n 步或完整剩余路径 |
+| `:map [wide\|compact] [id]` | 只看指定地图 |
+| `:detail` | 只看图例与实例信息 |
+| `:u [n]` | 撤销 n 步 |
+| `:r` | 重置 |
+| `:q` | 退出 |
+| `:help` | 帮助 |
+
+`:q` 或 stdin 结束即退出，`--play` 的退出码总是 0，不区分是否通关。
+
+### `--tui`
+
+全屏交互界面，只支持单关。可与 `--replay`、`--step`、`--wide`、`--ascii`、`--color`、`--notation`、`--max-depth`、`--max-states`、`--astar`、`--astar-safe`、`--weight` 组合；与 `--json`、`--bench`、`--verify`、`--out`、`--dump`、`--dump-final`、`--state`、`--repeat > 1` 互斥。键位、布局与提示行为见 [solver TUI](tui.md)。
+
+### `--replay` / `--step`
+
+- `--replay` 先求单关解，再逐步打印每个状态；无解时报错并退出 2。`--json` 不能与 `--replay` 组合。
+- `--step` 每一步等待回车或空格，必须与 `--replay` 一起使用。
+- 与 `--tui` 组合时交给 TUI 播放。
+
+## 校验与调试
+
+| 选项 | 行为 |
+| --- | --- |
+| `--verify <moves>` | 按 `--notation` 回放并校验给定解，仅单关；通过退出 0，未通过退出 2 |
+| `--dump` | 求解时打印初始棋盘（`--json` 时写入 `state`）；与 `--verify` 组合时在文本输出中打印每一步状态 |
+| `--dump-final` | 求解时打印最终棋盘（`--json` 时写入 `finalState`）；与 `--verify` 组合时打印校验后的终态 |
+| `--state` | 配合 `--dump`/`--dump-final` 输出可回读的关卡 JSON 快照 |
+| `--hash` | 棋盘附带调试哈希 |
+| `--emit-hash` | 输出初始状态的调试哈希（文本 `hash:`，JSON `hash`） |
+| `--out <文件>` | 把解按 `--notation` 写入文件；无解时不写 |
+
+`--verify` 的 JSON 输出包含 `level`、`solved`、`steps`、`noOps`、`notation`、`keys`；配合 `--dump` 或 `--dump-final` 时再带 `state` / `finalState`。文本校验遇真循环会打印循环帧与环长。
+
+`--state` 的约束：
+
+- 必须且只能与 `--dump` 或 `--dump-final` 之一组合。
+- 不能与 `--json`、`--bench`、`--play`、`--tui`、`--replay`、`--step`、`--repeat > 1`、`--out`、`--hash`、`--emit-hash`、解收集模式组合。
+- `--state --dump` 直接输出初始状态快照，不求解。
+- `--state --dump-final` 求解后输出终态快照；无解退出 2。
+- 与 `--verify` 组合时只能使用 `--dump-final`。
+
+状态快照的字段见 [关卡 JSON 格式](level-format.md)。
+
+## 示例
+
+```bash
+# 整套关卡：逐关打印解
+./solver/build/parallel_solver levels
+
+# 单关，JSON 输出
+./solver/build/parallel_solver levels/3-1.json --json
+
+# 单关 witness：验证一条解
+./solver/build/parallel_solver levels/1-1.json --verify ESSEEE
+
+# 单关，输出解到文件
+./solver/build/parallel_solver levels/3-1.json --out /tmp/3-1.txt --notation vim
+
+# 批量 JSON
+./solver/build/parallel_solver levels --json --max-depth 60
+
+# 限时搜索
+./solver/build/parallel_solver levels/5-1.json --astar-safe --timeout 10
+
+# 枚举小于 10 步的全部解
+./solver/build/parallel_solver levels/1-1.json --solution-under 10 --max-solutions 0
+```
+
+## 设计约束
+
+- 搜索单线程，没有并行或分布式扩展。
+- `--max-states` 的内存开销随状态数增长；上限调高时 visited 表同步变大，大规模批量求解需要关注内存。
+- `--timeout` 只覆盖搜索阶段；关卡解析、渲染与文件输出不计入。
+- 解收集模式用多父 BFS 记录前驱；`--max-solutions` 达到上限后停止输出并标记 `truncated`。
+- `--solution-at` / `--solution-under` 的搜索深度由各自步数决定；`--max-depth` 只约束 `--all-solution` 的最短解搜索。
+- `--via` 的两段各自受 `--max-depth` 限制，不保证合并路径不超过该值。
+- `--tui` 退出时取消后台提示搜索并等待 worker 退出；提示搜索预算为 `min(--max-states, 200000)`，单次搜索仍受 `--timeout` 限制。
+- `--repeat` 只统计搜索耗时，不含关卡加载。
+
+## 相关文档
+
+- [solver TUI](tui.md)
+- [关卡 JSON 格式](level-format.md)
+- [架构与开发计划](architecture.md)

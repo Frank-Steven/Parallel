@@ -79,3 +79,72 @@ TEST(tui_按键解码Esc与未知序列) {
     EXPECT_EQ(nonAscii.size(), size_t{3});
     EXPECT_TRUE(nonAscii[0].kind == KeyKind::Unknown);
 }
+
+TEST(tui_字符码映射控制键) {
+    KeyEvent event;
+    EXPECT_TRUE(decodeCharCode(3, event));
+    EXPECT_TRUE(event.kind == KeyKind::Ctrl && event.ch == 'c');
+
+    EXPECT_TRUE(decodeCharCode(7, event));
+    EXPECT_TRUE(event.kind == KeyKind::Ctrl && event.ch == 'g');
+
+    EXPECT_TRUE(decodeCharCode(18, event));
+    EXPECT_TRUE(event.kind == KeyKind::Ctrl && event.ch == 'r');
+
+    EXPECT_TRUE(decodeCharCode(24, event));
+    EXPECT_TRUE(event.kind == KeyKind::Ctrl && event.ch == 'x');
+
+    EXPECT_TRUE(decodeCharCode(31, event));
+    EXPECT_TRUE(event.kind == KeyKind::Ctrl && event.ch == '/');
+
+    EXPECT_TRUE(decodeCharCode(0x01, event));
+    EXPECT_TRUE(event.kind == KeyKind::Ctrl && event.ch == 'a');
+
+    EXPECT_TRUE(decodeCharCode(0x1a, event));
+    EXPECT_TRUE(event.kind == KeyKind::Ctrl && event.ch == 'z');
+}
+
+TEST(tui_字符码映射可打印字符) {
+    const unsigned samples[] = {32, 48, 65, 97, 126};
+    const char expected[] = {' ', '0', 'A', 'a', '~'};
+    for (size_t i = 0; i < sizeof samples / sizeof samples[0]; ++i) {
+        KeyEvent event;
+        EXPECT_TRUE(decodeCharCode(samples[i], event));
+        EXPECT_TRUE(event.kind == KeyKind::Char);
+        EXPECT_TRUE(event.ch == expected[i]);
+    }
+
+    for (unsigned code = 32; code <= 126; ++code) {
+        KeyEvent event;
+        EXPECT_TRUE(decodeCharCode(code, event));
+        EXPECT_TRUE(event.kind == KeyKind::Char);
+        EXPECT_EQ(event.ch, static_cast<char>(code));
+    }
+}
+
+TEST(tui_字符码映射退格与越界码) {
+    KeyEvent backspace;
+    EXPECT_TRUE(decodeCharCode(0x7f, backspace));
+    EXPECT_TRUE(backspace.kind == KeyKind::Backspace);
+
+    EXPECT_TRUE(decodeCharCode(0x08, backspace));
+    EXPECT_TRUE(backspace.kind == KeyKind::Backspace);
+
+    KeyEvent untouched{KeyKind::Char, 'q'};
+    EXPECT_FALSE(decodeCharCode(0, untouched));
+    EXPECT_TRUE(untouched.kind == KeyKind::Char && untouched.ch == 'q');
+    EXPECT_FALSE(decodeCharCode(27, untouched));
+    EXPECT_FALSE(decodeCharCode(0x80, untouched));
+    EXPECT_FALSE(decodeCharCode(0xff, untouched));
+    EXPECT_FALSE(decodeCharCode(0x4e00, untouched));
+    EXPECT_TRUE(untouched.kind == KeyKind::Char && untouched.ch == 'q');
+}
+
+TEST(tui_按键解码保留换行与退格) {
+    const std::vector<KeyEvent> events = decodeKeys("\x08\n\r\t");
+    EXPECT_EQ(events.size(), size_t{4});
+    EXPECT_TRUE(events[0].kind == KeyKind::Backspace);
+    EXPECT_TRUE(events[1].kind == KeyKind::Enter);
+    EXPECT_TRUE(events[2].kind == KeyKind::Enter);
+    EXPECT_TRUE(events[3].kind == KeyKind::Tab);
+}

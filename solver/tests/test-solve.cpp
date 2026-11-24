@@ -2,6 +2,7 @@
 #include "search/search.h"
 #include "test-util.h"
 
+#include <atomic>
 #include <filesystem>
 #include <iostream>
 #include <set>
@@ -586,4 +587,83 @@ TEST(solve_大搜索重复求解) {
         EXPECT_EQ(again.expanded, first.expanded);
         EXPECT_EQ(again.visited, first.visited);
     }
+}
+
+TEST(solve_默认参数不受超时与取消影响) {
+    const RuleSet rules = loadRepoRules("levels/1-1.json");
+    Solver solver(rules);
+    SearchOptions options;
+    options.maxDepth = 40;
+    options.maxStates = 2000000;
+    const SearchResult result = solver.solve(options);
+    EXPECT_TRUE(result.solved);
+    EXPECT_EQ(result.length, 6);
+    EXPECT_FALSE(result.timedOut);
+    EXPECT_FALSE(result.cancelled);
+
+    const AllSolutionsResult all = solver.solveAll(options);
+    EXPECT_TRUE(all.solved);
+    EXPECT_FALSE(all.timedOut);
+    EXPECT_FALSE(all.cancelled);
+}
+
+TEST(solve_墙钟超时中断) {
+    const RuleSet rules = loadRepoRules("levels/1-1.json");
+    for (int mode = 0; mode < 4; ++mode) {
+        Solver solver(rules);
+        SearchOptions options;
+        options.astar = mode != 0;
+        options.safeHeuristic = mode == 2;
+        options.reopen = mode == 3;
+        options.timeoutSeconds = 1e-12;
+        const SearchResult result = solver.solve(options);
+        EXPECT_FALSE(result.solved);
+        EXPECT_TRUE(result.timedOut);
+        EXPECT_FALSE(result.cancelled);
+        EXPECT_FALSE(result.limited);
+        EXPECT_TRUE(result.moves.empty());
+    }
+}
+
+TEST(solve_外部取消中断) {
+    const RuleSet rules = loadRepoRules("levels/1-1.json");
+    std::atomic<bool> cancel{true};
+    for (int mode = 0; mode < 4; ++mode) {
+        Solver solver(rules);
+        SearchOptions options;
+        options.astar = mode != 0;
+        options.safeHeuristic = mode == 2;
+        options.reopen = mode == 3;
+        options.cancel = &cancel;
+        const SearchResult result = solver.solve(options);
+        EXPECT_FALSE(result.solved);
+        EXPECT_TRUE(result.cancelled);
+        EXPECT_FALSE(result.timedOut);
+        EXPECT_FALSE(result.limited);
+        EXPECT_TRUE(result.moves.empty());
+    }
+}
+
+TEST(solve_枚举全部解超时与取消中断) {
+    const RuleSet rules = loadRepoRules("levels/1-1.json");
+    Solver solver(rules);
+
+    SearchOptions timeoutOptions;
+    timeoutOptions.timeoutSeconds = 1e-12;
+    const AllSolutionsResult timed = solver.solveAll(timeoutOptions);
+    EXPECT_FALSE(timed.solved);
+    EXPECT_TRUE(timed.timedOut);
+    EXPECT_FALSE(timed.cancelled);
+    EXPECT_FALSE(timed.limited);
+    EXPECT_TRUE(timed.solutions.empty());
+
+    std::atomic<bool> cancel{true};
+    SearchOptions cancelOptions;
+    cancelOptions.cancel = &cancel;
+    const AllSolutionsResult cancelled = solver.solveAll(cancelOptions);
+    EXPECT_FALSE(cancelled.solved);
+    EXPECT_TRUE(cancelled.cancelled);
+    EXPECT_FALSE(cancelled.timedOut);
+    EXPECT_FALSE(cancelled.limited);
+    EXPECT_TRUE(cancelled.solutions.empty());
 }

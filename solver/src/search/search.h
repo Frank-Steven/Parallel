@@ -5,6 +5,7 @@
 #include "engine/world.h"
 #include "search/heuristic.h"
 
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -46,12 +47,20 @@ namespace parallel {
         int collectDepth = -1;
         /** 最多输出多少条解；0 表示不限制 */
         size_t maxSolutions = 1000;
+        /** 墙钟超时（秒，<= 0 表示不限制） */
+        double timeoutSeconds = 0.0;
+        /** 外部取消标志；非空时搜索定期检查并尽快返回 */
+        const std::atomic<bool> *cancel = nullptr;
     };
 
     struct SearchResult {
         bool solved = false;
         /** 达到 maxDepth 或 maxStates 仍未找到解 */
         bool limited = false;
+        /** 墙钟超时导致中断；不写入 limited */
+        bool timedOut = false;
+        /** 外部 cancel 标志导致中断；不写入 limited */
+        bool cancelled = false;
         std::string moves;
         int length = 0;
         size_t expanded = 0;
@@ -64,6 +73,10 @@ namespace parallel {
         bool solved = false;
         /** 达到 maxDepth 或 maxStates 仍未找到解 */
         bool limited = false;
+        /** 墙钟超时导致中断；此时不输出已收集到的解 */
+        bool timedOut = false;
+        /** 外部 cancel 标志导致中断；此时不输出已收集到的解 */
+        bool cancelled = false;
         /** 输出达到 maxSolutions，可能还有更多 */
         bool truncated = false;
         /** Shortest / Exact 的步数；Under 为 -1（各解长度见 solutions） */
