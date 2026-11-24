@@ -101,13 +101,14 @@ namespace parallel {
                 for (int slot = 0; slot < rules.entityCount; ++slot) {
                     const EntityDef &door =
                         rules.entities[static_cast<size_t>(slot)];
-                    if (!door.isDoor)
+                    if (!door.isDoor || door.home.map != box.home.map)
                         continue;
-                    if (door.home.map != box.home.map ||
-                        door.home.x != box.home.x ||
-                        door.home.y != box.home.y) {
+                    // 可移动父箱能被推到同图的任意门格上；只有静态父箱
+                    // 才必须死在原格。漏掉这条会把可解状态误判成 dead。
+                    const bool onHome = door.home.x == box.home.x &&
+                                        door.home.y == box.home.y;
+                    if (!onHome && !box.movable)
                         continue;
-                    }
                     const size_t before = roots.size();
                     addSignalSources(rules, door, roots);
                     if (roots.size() > before)
