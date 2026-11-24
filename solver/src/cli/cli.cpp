@@ -230,8 +230,7 @@ namespace parallel {
                 << "                      ANSI 颜色（默认 auto）\n"
                 << "\n"
                 << "回放与校验：\n"
-                << "  --verify <moves>    按 --notation 回放并校验给定解（单关；\n"
-                << "                      遇到循环会打印循环帧）\n"
+                << "  --verify <moves>    按 --notation 回放并校验给定解（单关）\n"
                 << "                      配合 --dump 打印全部移动状态\n"
                 << "                      配合 --dump-final 打印最终状态\n"
                 << "                      再加 --state 输出最终态关卡 JSON\n"
@@ -1301,25 +1300,9 @@ namespace parallel {
             GameSession session(rules);
             int noOps = 0;
             for (size_t i = 0; i < moves.size(); ++i) {
-                std::vector<World> frames;
-                FrameObserver observer = [&frames](const World &frame) {
-                    frames.push_back(frame);
-                };
-                const TurnResult turn =
-                    session.apply(moves[i], &observer);
-                if (turn.frames == 0) {
+                const TurnResult turn = session.apply(moves[i]);
+                if (turn.frames == 0)
                     ++noOps;
-                } else if (!options.json && !replayStates &&
-                           !options.state && hasRealCycle(turn)) {
-                    const std::string header =
-                        std::string(tr(options.ascii, "第 ", "step ")) +
-                        std::to_string(session.steps()) +
-                        tr(options.ascii, " 步: ", ": ") +
-                        encodeMove(moves[i], options.notation, options.ascii);
-                    printLoopFrames(rules, frames, header, options,
-                                    turn.frames - turn.loopFrom,
-                                    turn.loopSolved);
-                }
             }
             const bool solved = session.solved();
             if (options.state) {
