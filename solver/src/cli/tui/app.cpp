@@ -1043,7 +1043,10 @@ namespace parallel::tui {
                     running = false;
                     break;
                 }
-                continue;
+                // 其余按键停止循环动画并交给常规处理，让 m/o/?/: 等浮层
+                // 与命令仍可用；移动本身仍由 applyMove 的 loopChecked 拦截。
+                loopAnimating = false;
+                loopFrames.clear();
             }
 
             if (replayActive) {
