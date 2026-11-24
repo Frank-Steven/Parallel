@@ -2,7 +2,7 @@ import { applyOrientation, DIRECTION_BY_NAME, sameCell } from "../../core/direct
 import { Direction } from "../../core/direction";
 import type { Vec2 } from "../../core/direction";
 import { normalizeOrientation } from "../../core/level";
-import type { LevelData } from "../../core/level";
+import type { LevelData, WinCondition } from "../../core/level";
 import { GameState } from "../../core/state";
 import { isConveyor } from "../../core/entity";
 import type { Entity } from "../../core/entity";
@@ -63,6 +63,100 @@ const ACTION_TO_DIRECTION: Partial<Record<KeyAction, Direction>> = {
   right: Direction.East,
 };
 
+/* ---- 通关条件 HUD 图标（内联 SVG，viewBox 0 0 24 24） ----
+ * 每种条件是一个二元关系「主体 → 目标」：两端小图标只标识身份（恒常显示，
+ * 不随状态变化）；达成与否由中间的箭头承载——未达成叠红叉，达成发光。
+ * 切掉类条件的目标态是「不存在」：图标褪灰并压红叉（红叉是身份的一部分）。 */
+const CROSS_RED = "#f94144";
+const ICON_GRAY = "#7a8199";
+const ICON_DIM = "#e8ecff";
+/** 与 renderer/theme.ts 的 ACCENT 同色：亮灯芯、达成箭头辉光 */
+const ACCENT_HEX = "#ffd166";
+
+function icon(inner: string): string {
+  return `<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">${inner}</svg>`;
+}
+
+/** 角色：带双眼的圆角方块 */
+function playerShape(color: string): string {
+  return (
+    `<rect x="3" y="3" width="18" height="18" rx="5" fill="${color}"/>` +
+    `<circle cx="9" cy="10" r="2.2" fill="#0b0e1a"/><circle cx="15" cy="10" r="2.2" fill="#0b0e1a"/>`
+  );
+}
+
+/** 箱子：实心方块 */
+function boxShape(color: string): string {
+  return `<rect x="4" y="4" width="16" height="16" fill="${color}"/>`;
+}
+
+/** 目标圆环 */
+function flagShape(color: string): string {
+  return `<circle cx="12" cy="12" r="7.5" stroke="${color}" stroke-width="3.5" fill="none"/>`;
+}
+
+/** 地图：有颜色的框（与自指图标同语系——框即一块空间） */
+function mapShape(color: string): string {
+  return `<rect x="4" y="4" width="16" height="16" rx="1.5" stroke="${color}" stroke-width="3" fill="none"/>`;
+}
+
+/** 消亡态：图形褪为灰色并压上红叉 */
+function crossedIcon(shape: string): string {
+  return icon(
+    `<g opacity="0.6">${shape}</g>` +
+    `<path d="M5.5 5.5 L18.5 18.5 M18.5 5.5 L5.5 18.5" stroke="${CROSS_RED}" stroke-width="3" stroke-linecap="round"/>`,
+  );
+}
+
+/** 自指嵌套·左：平级的两个小框 */
+function twoBoxesIcon(color: string): string {
+  return icon(
+    `<rect x="2.5" y="7.5" width="8" height="8" stroke="${color}" stroke-width="2.5" fill="none"/>` +
+    `<rect x="13.5" y="7.5" width="8" height="8" stroke="${color}" stroke-width="2.5" fill="none"/>`,
+  );
+}
+
+/** 自指嵌套·右：大框套小框 */
+function nestedIcon(color: string): string {
+  return icon(
+    `<rect x="3" y="3" width="18" height="18" stroke="${color}" stroke-width="2.5" fill="none"/>` +
+    `<rect x="9" y="9" width="6" height="6" fill="${color}"/>`,
+  );
+}
+
+/** 循环·左：两个平行的向下箭头 */
+function parallelArrowsIcon(): string {
+  return icon(
+    `<g stroke="${ICON_DIM}" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" fill="none">` +
+    `<path d="M8 4 V16 M5 13 L8 16 L11 13"/><path d="M16 4 V16 M13 13 L16 16 L19 13"/></g>`,
+  );
+}
+
+/** 循环·右：两道半圆弧，箭头首尾相接成环 */
+function cycleIcon(): string {
+  return icon(
+    `<g stroke="${ICON_DIM}" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" fill="none">` +
+    `<path d="M5 12 A7 7 0 0 1 19 12"/><path d="M15.8 8.8 L19 12 L22.2 8.8"/>` +
+    `<path d="M19 12 A7 7 0 0 1 5 12"/><path d="M1.8 15.2 L5 12 L8.2 15.2"/></g>`,
+  );
+}
+
+/** 灯（中性）：描边圆角方块 + 芯点 */
+function lampIcon(): string {
+  return icon(
+    `<rect x="5" y="5" width="14" height="14" rx="3" stroke="${ICON_DIM}" stroke-width="2.5" fill="none"/>` +
+    `<circle cx="12" cy="12" r="2.5" fill="${ICON_DIM}"/>`,
+  );
+}
+
+/** 灯的目标态：亮（ACCENT 芯）/ 灭（黯淡芯） */
+function lampStateIcon(lit: boolean): string {
+  return icon(
+    `<rect x="5" y="5" width="14" height="14" rx="3" stroke="${ICON_DIM}" stroke-width="2.5" fill="none" opacity="0.7"/>` +
+    `<circle cx="12" cy="12" r="3.2" fill="${lit ? ACCENT_HEX : ICON_GRAY}"/>`,
+  );
+}
+
 export class LevelPage extends Page {
   readonly gameplay = true;
   readonly ephemeral = true;
@@ -106,8 +200,8 @@ export class LevelPage extends Page {
   private readonly hud: HTMLElement;
   /** 通关条件图标容器（onSwapIn 时按当前配色重建） */
   private condsEl: HTMLElement | null = null;
-  /** 每组条件图标的根元素（与 level.conditions 同序，亮起/暗淡切换用） */
-  private condEls: HTMLElement[] = [];
+  /** 每组条件图标的根元素及其所属条件（lamps 拆成每灯一组，故不与 conditions 同序） */
+  private condEls: { el: HTMLElement; condition: WinCondition }[] = [];
 
   constructor(
     private readonly level: LevelData,
@@ -138,8 +232,8 @@ export class LevelPage extends Page {
     }
     const keymap = loadSettings().keymap;
     hud.append(center);
-    // 黑场掩护下淡入（onSwapIn 时置回 1），不等角色进场走完
-    hud.style.transition = "opacity 0.3s";
+    // 黑场掩护下淡入（onSwapIn 时置回 1），不等角色进场走完；
+    // transition 在 CSS 基础规则上（含 top——gameboy 预留区切换时平滑移动）
     hud.style.opacity = "0";
     this.hud = hud;
     this.layer.append(hud);
@@ -780,43 +874,108 @@ export class LevelPage extends Page {
     this.flushQueue();
   }
 
-  /** 通关条件图标：绑定实体的小图形（角色=带眼睛的圆角方块、箱子=方块）→ 同色目标圆环。 */
+  /** 通关条件图标：每组「左图标 → 箭头 → 右图标」，图标恒常显示身份，
+   *  达成状态由箭头承载（未达成叠红叉、达成发光；见文件头部的图标约定）。 */
   private renderConds(stage: Stage, boxColors: Map<string, number>): void {
     if (!this.condsEl) return;
     this.condsEl.replaceChildren();
     this.condEls = [];
     const hex = (color: number) => `#${color.toString(16).padStart(6, "0")}`;
+    const entityColor = (id: string) => hex(boxColors.get(id) ?? stage.charColor(id));
+    const entityType = (id: string) =>
+      this.level.objects.find((object) => object.id === id)?.type;
+    /** 绑定实体小图形：角色=带眼睛的圆角方块，其余=方块（查静态声明而非
+     *  动态状态——被切实体的图标仍要显示） */
+    const entityIcon = (id: string, color = entityColor(id)) =>
+      icon(entityType(id) === "player" ? playerShape(color) : boxShape(color));
+    const mapColor = (mapId: string) => hex(this.tints.get(mapId) ?? 0x7a8199);
+    /** 自指嵌套的配色：parabox 目标地图的 tint（嵌套的目标是「它里面的空间」） */
+    const selfContainColor = (paraboxId: string) => {
+      const parabox = this.level.objects.find(
+        (object) => object.id === paraboxId && object.type === "parabox",
+      );
+      return parabox?.type === "parabox" ? mapColor(parabox.target) : ICON_DIM;
+    };
+    const groups: { left: string; right: string; condition: WinCondition }[] = [];
     for (const condition of this.level.conditions) {
-      // 新条件类型的 HUD 展示尚未实现，先只渲染 match
-      if (condition.type !== "match") continue;
-      const color = boxColors.get(condition.player) ?? stage.charColor(condition.player);
+      switch (condition.type) {
+        case "match":
+          groups.push({
+            left: entityIcon(condition.player),
+            right: icon(flagShape(entityColor(condition.player))),
+            condition,
+          });
+          break;
+        case "enter-oracle":
+          groups.push({
+            left: entityIcon(condition.player),
+            right: `<span class="cond-oracle">${condition.kind === "infinity" ? "∞" : "ε"}</span>`,
+            condition,
+          });
+          break;
+        case "lamps":
+          // on/off 拆成每灯一组：中性灯 → 目标态（亮 / 灭）
+          for (const _id of condition.on) {
+            groups.push({ left: lampIcon(), right: lampStateIcon(true), condition });
+          }
+          for (const _id of condition.off) {
+            groups.push({ left: lampIcon(), right: lampStateIcon(false), condition });
+          }
+          break;
+        case "map-cut":
+          groups.push({
+            left: icon(mapShape(mapColor(condition.map))),
+            right: crossedIcon(mapShape(ICON_GRAY)),
+            condition,
+          });
+          break;
+        case "entity-cut": {
+          const shape = entityType(condition.player) === "player" ? playerShape : boxShape;
+          groups.push({
+            left: entityIcon(condition.player),
+            right: crossedIcon(shape(ICON_GRAY)),
+            condition,
+          });
+          break;
+        }
+        case "self-contain": {
+          const color = selfContainColor(condition.player);
+          groups.push({ left: twoBoxesIcon(color), right: nestedIcon(color), condition });
+          break;
+        }
+        case "loop":
+          groups.push({ left: parallelArrowsIcon(), right: cycleIcon(), condition });
+          break;
+      }
+    }
+    for (const { left, right, condition } of groups) {
       const group = document.createElement("span");
       group.className = "cond";
-      group.style.setProperty("--cond-color", hex(color));
-      const entity = document.createElement("span");
-      entity.className =
-        this.state.entities.get(condition.player)?.type === "player"
-          ? "cond-icon player"
-          : "cond-icon box";
-      entity.style.background = hex(color);
+      const leftEl = document.createElement("span");
+      leftEl.className = "cond-icon";
+      leftEl.innerHTML = left;
       const arrow = document.createElement("span");
       arrow.className = "cond-arrow";
       arrow.textContent = "→";
-      const flag = document.createElement("span");
-      flag.className = "cond-flag";
-      flag.style.borderColor = hex(color);
-      group.append(entity, arrow, flag);
+      const cross = document.createElement("span");
+      cross.className = "cond-cross";
+      cross.textContent = "✕";
+      arrow.appendChild(cross);
+      const rightEl = document.createElement("span");
+      rightEl.className = "cond-icon";
+      rightEl.innerHTML = right;
+      group.append(leftEl, arrow, rightEl);
       this.condsEl.append(group);
-      this.condEls.push(group);
+      this.condEls.push({ el: group, condition });
     }
     this.updateConds();
   }
 
-  /** 按当前状态刷新每组条件的亮起（达成）/暗淡（未达成）。 */
+  /** 按当前状态刷新每组条件的箭头状态（达成：去红叉、发光）。 */
   private updateConds(): void {
-    this.level.conditions.forEach((condition, index) => {
-      this.condEls[index]?.classList.toggle("met", this.state.isConditionMet(condition));
-    });
+    for (const { el, condition } of this.condEls) {
+      el.classList.toggle("met", this.state.isConditionMet(condition));
+    }
   }
 
   /** 黑场盖满、走位结束之后：多视角平铺在黑场掩护下开张（槽直接落在

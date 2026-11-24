@@ -266,7 +266,9 @@
   transition: opacity 0.6s;
 }
 
-/* 关卡内 HUD：关卡名与通关条件提示 */
+/* 关卡内 HUD：关卡名与通关条件提示。
+   top 过渡在基础规则上（而非仅 gameboy 态）——否则移除布局类时新态没有
+   transition，HUD 会跳回默认位置；opacity 过渡同样在此（内联只切 opacity 值） */
 .level-hud {
   position: absolute;
   top: 18px;
@@ -278,6 +280,9 @@
   gap: 24px;
   padding: 0 16px;
   box-sizing: border-box;
+  transition:
+    opacity 0.3s,
+    top 0.3s ease;
 }
 
 .level-name {
@@ -314,66 +319,65 @@
   letter-spacing: 0.15em;
 }
 
-/* 一组通关条件：实体图标 → 目标圆环（默认暗淡，达成时亮起） */
+/* 一组通关条件：左图标 → 箭头 → 右图标。两端图标恒常显示身份（不随状态
+   变化），达成状态由箭头承载：未达成叠红叉，达成去红叉并发光 */
 .cond {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  opacity: 0.3;
-  transition: opacity 0.25s;
 }
 
-.cond.met {
-  opacity: 1;
-}
-
-.cond.met .cond-icon,
-.cond.met .cond-flag {
-  box-shadow: 0 0 6px var(--cond-color);
-}
-
-/* 绑定实体小图形：角色=带眼睛的圆角方块，箱子=方块 */
 .cond-icon {
-  width: 10px;
-  height: 10px;
+  width: 12px;
+  height: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
-.cond-icon.player {
-  position: relative;
-  border-radius: 3px;
+.cond-icon svg {
+  width: 100%;
+  height: 100%;
+  display: block;
 }
 
-.cond-icon.player::before,
-.cond-icon.player::after {
-  content: "";
-  position: absolute;
-  top: 2px;
-  width: 2px;
-  height: 2px;
-  border-radius: 50%;
-  background: #0b0e1a;
-}
-
-.cond-icon.player::before {
-  left: 2px;
-}
-
-.cond-icon.player::after {
-  right: 2px;
-}
-
-/* 目标圆环（与游戏内圆环同色） */
-.cond-flag {
-  width: 9px;
-  height: 9px;
-  box-sizing: border-box;
-  border: 2px solid;
-  border-radius: 50%;
+/* 神谕目标：∞ / ε 文字 */
+.cond-oracle {
+  font-size: 12px;
+  line-height: 1;
+  opacity: 0.85;
 }
 
 .cond-arrow {
+  position: relative;
   font-size: 9px;
   opacity: 0.6;
+  transition:
+    color 0.25s,
+    text-shadow 0.25s,
+    opacity 0.25s;
+}
+
+/* 未达成：箭头上压一把红叉 */
+.cond-cross {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  color: #f94144;
+  font-size: 8px;
+  line-height: 1;
+}
+
+/* 达成：红叉消失，箭头发光（与游戏内 ACCENT 同色） */
+.cond.met .cond-arrow {
+  color: #ffd166;
+  opacity: 1;
+  text-shadow: 0 0 6px rgba(255, 209, 102, 0.8);
+}
+
+.cond.met .cond-cross {
+  display: none;
 }
 
 /* ---- 虚拟按键（gameboy 模式，见 ui/gamepad.ts / ui/gameboy.ts） ----
@@ -687,10 +691,10 @@
 }
 
 /* 竖屏 gameboy：HUD 让开顶部预留区（取景框 y = 8%，见 ui/gameboy.ts 的
-   GAMEBOY_FRAMING.portrait）——状态栏/摄像头挖孔在预留区内，HUD 顶到框缘 */
+   GAMEBOY_FRAMING.portrait）——状态栏/摄像头挖孔在预留区内，HUD 顶到框缘；
+   top 过渡由基础规则提供，两个方向都平滑 */
 .gameboy-portrait .level-hud {
   top: calc(8vh + 4px);
-  transition: top 0.3s ease;
 }
 
 /* 小布局：收窄字号与字距，避免 HUD 文字溢出（提示条已随格子缩放，不在此列） */

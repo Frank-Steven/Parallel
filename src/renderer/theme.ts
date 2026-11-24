@@ -53,19 +53,26 @@ export function tintedWall(tint?: number): THREE.Color {
 /** 目标圆环的基础色（脉冲在它与强调色之间往复） */
 export const RING_DIM = ACCENT.clone().lerp(BLOCK_BG, 0.45);
 
-/** 控件块的层叠高度：地板 0 → 机关 ≤0.03 → 护栏 0.035 → 黑场 0.04 → 角色 0.05 */
+/** 层叠高度（自底向上，俯视相机按 y 排深度）：
+ *  地板 0 → 墙 0.01 → 地面标记 0.02（目标圆环、装置外框）→ 地面件 0.03
+ *  （踏板垫/灯身/带面/钥匙孔）→ 带纹 0.04 → 装置 0.05（门闸/灯芯/开关/门缝/
+ *  指示器）→ 护栏 0.06 → 可动物 0.07（箱子/钥匙/parabox——推过门缝与装置
+ *  不与任何静态层共面）→ 黑场 0.08 → 角色 0.09 */
 export const LAYER = {
   floor: 0,
   wall: 0.01,
-  border: 0.015,
-  body: 0.02,
+  border: 0.02,
+  body: 0.03,
   /** 传送带条纹/转弯环：带面之上、箱子之下（皮带被物体压在下方） */
-  beltStripe: 0.025,
-  device: 0.03,
-  /** 传送带护栏：高于条纹，与箱体重叠区不交界（护栏在格缘） */
-  rail: 0.035,
-  blackout: 0.04,
-  player: 0.05,
+  beltStripe: 0.04,
+  device: 0.05,
+  /** 传送带护栏：高于条纹与装置，与箱体重叠区不交界（护栏在格缘） */
+  rail: 0.06,
+  /** 可动物：箱子/钥匙/parabox——在一切地面装置与护栏之上（滑过打开的门、
+   *  骑上踏板时始终可见，不与装置共面）；源角落小灯再抬高一点以免被箱体压住 */
+  movable: 0.07,
+  blackout: 0.08,
+  player: 0.09,
 } as const;
 
 export function roundedRectGeometry(width: number, height: number, corner: number): THREE.ShapeGeometry {
@@ -598,7 +605,7 @@ function flatMesh(
  *  大小经等面积归一化（keyShapeGeometry），各形状的模糊光斑亮度一致、位置重合。 */
 export function makeKeyMesh(shape: KeyShape, color: number): THREE.Group {
   const group = new THREE.Group();
-  group.add(flatMesh(keyShapeGeometry(shape, KEY_SIZE), color, LAYER.device));
+  group.add(flatMesh(keyShapeGeometry(shape, KEY_SIZE), color, LAYER.movable));
   return group;
 }
 
@@ -650,7 +657,7 @@ export interface SourceLampRig {
 export function makeSourceLamp(color: number): SourceLampRig {
   const c = new THREE.Color(color);
   const dim = c.clone().lerp(BLOCK_BG, 0.75);
-  const lamp = flatMesh(roundedRectGeometry(0.15, 0.15, 0.04), dim, LAYER.device + 0.002);
+  const lamp = flatMesh(roundedRectGeometry(0.15, 0.15, 0.04), dim, LAYER.movable + 0.002);
   const glowMat = new THREE.MeshBasicMaterial({
     color: c.clone(),
     transparent: true,
@@ -661,7 +668,7 @@ export function makeSourceLamp(color: number): SourceLampRig {
   });
   const glow = new THREE.Mesh(new THREE.CircleGeometry(0.15, 16), glowMat);
   glow.rotation.x = -Math.PI / 2;
-  glow.position.y = LAYER.device + 0.001;
+  glow.position.y = LAYER.movable + 0.001;
   const group = new THREE.Group();
   group.add(glow, lamp);
   return { group, lampMat: lamp.material as THREE.MeshBasicMaterial, glowMat, color: c, dim };
@@ -958,12 +965,12 @@ export function makeParabox(clone = false): ParaboxRig {
   const backing = flatMesh(
     new THREE.PlaneGeometry(0.7, 0.7),
     clone ? backingColor.lerp(new THREE.Color(0xffffff), 0.35) : backingColor,
-    LAYER.device,
+    LAYER.movable,
   );
   const windowMat = new THREE.MeshBasicMaterial();
   const windowMesh = new THREE.Mesh(new THREE.PlaneGeometry(PARABOX_WINDOW, PARABOX_WINDOW), windowMat);
   windowMesh.rotation.x = -Math.PI / 2;
-  windowMesh.position.y = LAYER.device + 0.002;
+  windowMesh.position.y = LAYER.movable + 0.001;
   windowMesh.visible = false; // 贴上录制纹理后才显示
   const group = new THREE.Group();
   group.add(backing, windowMesh);
@@ -972,7 +979,7 @@ export function makeParabox(clone = false): ParaboxRig {
     const veil = flatMesh(
       new THREE.PlaneGeometry(PARABOX_WINDOW, PARABOX_WINDOW),
       new THREE.Color(0xffffff),
-      LAYER.device + 0.004,
+      LAYER.movable + 0.002,
       0.25,
     );
     group.add(veil);

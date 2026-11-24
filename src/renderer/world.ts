@@ -1077,7 +1077,7 @@ export class WorldRenderer {
       new THREE.MeshBasicMaterial({ color: color ?? BOX_COLOR, transparent: true }),
     );
     mesh.rotation.x = -Math.PI / 2;
-    mesh.position.set(position.x, LAYER.device, position.y);
+    mesh.position.set(position.x, LAYER.movable, position.y);
     this.entities.set(id, { object: mesh, pos: { x: position.x, y: position.y } });
     this.scene.add(mesh);
   }
@@ -1336,7 +1336,8 @@ export class WorldRenderer {
           new THREE.MeshBasicMaterial({ color: flag.colors[i] ?? FLAG_COLOR }),
         );
         arc.rotation.x = -Math.PI / 2;
-        arc.position.set(flag.position.x, LAYER.body, flag.position.y);
+        // 地面标记层：目标圆环画在地板上，被上面的箱子/角色压住
+        arc.position.set(flag.position.x, LAYER.border, flag.position.y);
         this.deviceGroup(this.flagsGroups, flag.mapId).add(arc);
       }
     }
