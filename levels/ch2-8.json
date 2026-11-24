@@ -1,0 +1,166 @@
+{
+  "maps": [
+    {
+      "id": "m",
+      "tiles": [
+        "WWWWWWWWWWWWW",
+        "W.....W..WWWW",
+        "W.....W..WWWW",
+        "W........W..W",
+        "W.....W.....W",
+        "W....WW..W..W",
+        "W.....W..W..W",
+        "W.....W..WWWW",
+        "W.....W..WWWW",
+        "W.....W..WWWW",
+        "WWWWWWWWWWWWW"
+      ]
+    }
+  ],
+  "objects": [
+    {
+      "type": "player",
+      "id": "A",
+      "position": {
+        "x": 2,
+        "y": 4
+      }
+    },
+    {
+      "type": "player",
+      "id": "B",
+      "position": {
+        "x": 2,
+        "y": 5
+      }
+    },
+    {
+      "type": "box",
+      "id": "O1",
+      "position": {
+        "x": 3,
+        "y": 3
+      }
+    },
+    {
+      "type": "switch",
+      "id": "s1",
+      "position": {
+        "x": 2,
+        "y": 1
+      }
+    },
+    {
+      "type": "switch",
+      "id": "s2",
+      "position": {
+        "x": 4,
+        "y": 4
+      }
+    },
+    {
+      "type": "plate",
+      "id": "p1",
+      "position": {
+        "x": 4,
+        "y": 5
+      }
+    },
+    {
+      "type": "door",
+      "id": "d1",
+      "position": {
+        "x": 6,
+        "y": 3
+      },
+      "signals": [
+        "s1",
+        "s2"
+      ],
+      "signalMode": "all"
+    },
+    {
+      "type": "door",
+      "id": "d2",
+      "position": {
+        "x": 9,
+        "y": 4
+      },
+      "signals": [
+        "p1"
+      ]
+    },
+    {
+      "type": "lamp",
+      "id": "l1",
+      "position": {
+        "x": 11,
+        "y": 1
+      },
+      "signals": [
+        "s1"
+      ]
+    },
+    {
+      "type": "lamp",
+      "id": "l2",
+      "position": {
+        "x": 10,
+        "y": 9
+      },
+      "signals": [
+        "s2"
+      ]
+    },
+    {
+      "type": "flag",
+      "id": "o",
+      "position": {
+        "x": 11,
+        "y": 4
+      }
+    },
+    {
+      "type": "flag",
+      "id": "a",
+      "position": {
+        "x": 10,
+        "y": 4
+      }
+    },
+    {
+      "type": "flag",
+      "id": "b",
+      "position": {
+        "x": 4,
+        "y": 5
+      }
+    }
+  ],
+  "conditions": [
+    {
+      "type": "match",
+      "player": "A",
+      "flag": "a"
+    },
+    {
+      "type": "match",
+      "player": "B",
+      "flag": "b"
+    },
+    {
+      "type": "match",
+      "player": "O1",
+      "flag": "o"
+    },
+    {
+      "type": "lamps",
+      "on": [
+        "l1"
+      ],
+      "off": [
+        "l2"
+      ]
+    }
+  ]
+}

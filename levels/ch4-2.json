@@ -1,0 +1,134 @@
+{
+  "maps": [
+    {
+      "id": "m",
+      "tiles": [
+        "WWWWWWWWW",
+        "W....W..W",
+        "W.......W",
+        "W.......W",
+        "W.......W",
+        "W.......W",
+        "WWWWWWWWW"
+      ]
+    },
+    {
+      "id": "t",
+      "tiles": [
+        "WWW.WWW",
+        "W.....W",
+        "W.....W",
+        ".......",
+        "W.....W",
+        "W.....W",
+        "WWW.WWW"
+      ]
+    }
+  ],
+  "objects": [
+    {
+      "type": "player",
+      "id": "A",
+      "map": "m",
+      "position": {
+        "x": 4,
+        "y": 5
+      }
+    },
+    {
+      "type": "player",
+      "id": "B",
+      "map": "t",
+      "position": {
+        "x": 3,
+        "y": 1
+      }
+    },
+    {
+      "type": "parabox",
+      "id": "p",
+      "map": "m",
+      "position": {
+        "x": 4,
+        "y": 4
+      },
+      "target": "t"
+    },
+    {
+      "type": "box",
+      "id": "tb",
+      "map": "t",
+      "position": {
+        "x": 2,
+        "y": 3
+      }
+    },
+    {
+      "type": "flag",
+      "id": "ft",
+      "map": "m",
+      "position": {
+        "x": 5,
+        "y": 2
+      }
+    },
+    {
+      "type": "flag",
+      "id": "fb",
+      "map": "m",
+      "position": {
+        "x": 3,
+        "y": 1
+      }
+    },
+    {
+      "type": "flag",
+      "id": "fa",
+      "map": "t",
+      "position": {
+        "x": 3,
+        "y": 5
+      }
+    },
+    {
+      "type": "box",
+      "id": "tc",
+      "map": "t",
+      "position": {
+        "x": 5,
+        "y": 3
+      }
+    },
+    {
+      "type": "flag",
+      "id": "fq",
+      "map": "m",
+      "position": {
+        "x": 3,
+        "y": 4
+      }
+    }
+  ],
+  "conditions": [
+    {
+      "type": "match",
+      "player": "tb",
+      "flag": "ft"
+    },
+    {
+      "type": "match",
+      "player": "tc",
+      "flag": "fq"
+    },
+    {
+      "type": "match",
+      "player": "B",
+      "flag": "fb"
+    },
+    {
+      "type": "match",
+      "player": "A",
+      "flag": "fa"
+    }
+  ]
+}

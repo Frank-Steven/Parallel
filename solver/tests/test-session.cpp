@@ -26,7 +26,7 @@ namespace {
 } // namespace
 
 TEST(session_移动与撞墙) {
-    const RuleSet rules = loadRepoRules("levels/1-1.json");
+    const RuleSet rules = loadRepoRules("solver/tests/fixtures/legacy-levels/1-1.json");
     GameSession session(rules);
     const int player = slotOf(rules, "A");
 
@@ -43,7 +43,7 @@ TEST(session_移动与撞墙) {
 }
 
 TEST(session_撤销与重置) {
-    const RuleSet rules = loadRepoRules("levels/1-1.json");
+    const RuleSet rules = loadRepoRules("solver/tests/fixtures/legacy-levels/1-1.json");
     GameSession session(rules);
     const int player = slotOf(rules, "A");
     const std::string initial = debugStateHash(rules, session.world());
@@ -76,7 +76,7 @@ TEST(session_无移动不计步) {
 }
 
 TEST(session_撤销计数) {
-    const RuleSet rules = loadRepoRules("levels/1-1.json");
+    const RuleSet rules = loadRepoRules("solver/tests/fixtures/legacy-levels/1-1.json");
     GameSession session(rules);
     EXPECT_FALSE(session.undo());
     EXPECT_EQ(session.undoCount(), 0);
@@ -100,7 +100,7 @@ TEST(session_撤销计数) {
 }
 
 TEST(session_完整通关) {
-    const RuleSet rules = loadRepoRules("levels/1-1.json");
+    const RuleSet rules = loadRepoRules("solver/tests/fixtures/legacy-levels/1-1.json");
     GameSession session(rules);
     for (char c : std::string("ESSEEE")) {
         session.apply(directionFromCanonical(c));
@@ -155,7 +155,7 @@ TEST(session_真循环可撤销) {
 }
 
 TEST(session_逐帧观察者) {
-    const RuleSet rules = loadRepoRules("levels/2-2.json");
+    const RuleSet rules = loadRepoRules("solver/tests/fixtures/legacy-levels/2-2.json");
     GameSession session(rules);
     const std::string initial = debugStateHash(rules, session.world());
 

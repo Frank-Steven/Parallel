@@ -44,20 +44,8 @@ const { North, South, East, West } = Direction;
 
 /** 各关卡的参考解法（按键序列）。 */
 const SOLUTIONS: Record<string, Direction[]> = {
-  // 迷你迷宫：南下绕到最下行一路向东
-  "1-1.json": [East, South, South, East, East, East],
-  // A 借南行绕道东侧上行到位（B 被西墙挡住不动），B 再一路向西
-  "1-2.json": [South, East, East, East, East, East, East, North, West, West, West, West, West, West],
-  // 镜像 B：同按「东」，A 东推箱、B 西行推箱，双双到位
-  "1-3.json": [East, East, East],
-  // 推箱上传送带送到右侧，再绕到上方往下推到目标；B 随后乘带东行一步到位
-  "2-1.json": [East, East, North, East, East, East, East, South, South, East, North, North, North],
-  // 一步：箱子侧向进入传送带东移到目标，B 由纵向传送带南送到目标
-  "2-2.json": [South],
-  // 先把箱子顶到 S 形传送带入口西侧，再向东推上带：绕四个转角送抵目标；B 沿东侧北上
-  "2-3.json": [West, West, West, North, North, North, North, West, West, North, East, East, North],
-  // 双双南下到位后一把向东：A 推箱上带绕弯北送东抵目标，B 踏上纵向带北送到目标
-  "2-4.json": [South, South, South, South, East],
+  "ch1-1.json": [North, West, West, South, West, South, East, East, East, East, East, North, East, North],
+  "ch1-2.json": [South, South, West, West, North, North, West, West, South, East, South, East, East, East, East, East, South, South, South, East, South, East],
 };
 
 describe("关卡清单", () => {

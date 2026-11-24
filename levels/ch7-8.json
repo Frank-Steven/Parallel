@@ -1,0 +1,229 @@
+{
+ "maps": [
+  {
+   "id": "m",
+   "tiles": [
+    "WWWWWWWWWWW",
+    "W...W.....W",
+    "W...W.....W",
+    "W...W.....W",
+    "W......W..W",
+    "W...W.W...W",
+    "W...W.....W",
+    "W...W...W.W",
+    "WWWWWWWWWWW"
+   ]
+  },
+  {
+   "id": "t",
+   "tiles": [
+    "......W",
+    ".......",
+    "......W",
+    ".......",
+    "......."
+   ]
+  },
+  {
+   "id": "s",
+   "tiles": [
+    ".....",
+    ".....",
+    ".....",
+    ".....",
+    "....."
+   ]
+  }
+ ],
+ "objects": [
+  {
+   "type": "player",
+   "id": "A",
+   "position": {
+    "x": 1,
+    "y": 4
+   },
+   "map": "m"
+  },
+  {
+   "type": "player",
+   "id": "B",
+   "position": {
+    "x": 7,
+    "y": 2
+   },
+   "map": "m"
+  },
+  {
+   "type": "parabox",
+   "id": "p",
+   "position": {
+    "x": 5,
+    "y": 4
+   },
+   "map": "m",
+   "target": "t"
+  },
+  {
+   "type": "clone",
+   "id": "c",
+   "position": {
+    "x": 6,
+    "y": 4
+   },
+   "map": "m",
+   "of": "p"
+  },
+  {
+   "type": "door",
+   "id": "dE",
+   "position": {
+    "x": 4,
+    "y": 4
+   },
+   "map": "m",
+   "signals": [
+    "q3"
+   ]
+  },
+  {
+   "type": "box",
+   "id": "O2",
+   "position": {
+    "x": 8,
+    "y": 3
+   },
+   "map": "m"
+  },
+  {
+   "type": "plate",
+   "id": "q3",
+   "position": {
+    "x": 8,
+    "y": 6
+   },
+   "map": "m"
+  },
+  {
+   "type": "parabox",
+   "id": "q",
+   "position": {
+    "x": 9,
+    "y": 3
+   },
+   "map": "m",
+   "target": "s"
+  },
+  {
+   "type": "door",
+   "id": "dq",
+   "position": {
+    "x": 9,
+    "y": 3
+   },
+   "map": "m",
+   "signals": [
+    "sq"
+   ]
+  },
+  {
+   "type": "switch",
+   "id": "sq",
+   "position": {
+    "x": 9,
+    "y": 4
+   },
+   "map": "m",
+   "active": true
+  },
+  {
+   "type": "box",
+   "id": "O1",
+   "position": {
+    "x": 3,
+    "y": 3
+   },
+   "map": "t"
+  },
+  {
+   "type": "plate",
+   "id": "q2",
+   "position": {
+    "x": 3,
+    "y": 1
+   },
+   "map": "t"
+  },
+  {
+   "type": "door",
+   "id": "dB",
+   "position": {
+    "x": 9,
+    "y": 6
+   },
+   "map": "m",
+   "signals": [
+    "q2"
+   ]
+  },
+  {
+   "type": "flag",
+   "id": "fa",
+   "position": {
+    "x": 6,
+    "y": 1
+   },
+   "map": "t"
+  },
+  {
+   "type": "flag",
+   "id": "fb",
+   "position": {
+    "x": 9,
+    "y": 7
+   },
+   "map": "m"
+  },
+  {
+   "type": "plate",
+   "id": "q4",
+   "map": "t",
+   "position": {
+    "x": 0,
+    "y": 3
+   }
+  },
+  {
+   "type": "door",
+   "id": "dF",
+   "map": "t",
+   "position": {
+    "x": 5,
+    "y": 1
+   },
+   "signals": [
+    "q4"
+   ]
+  }
+ ],
+ "conditions": [
+  {
+   "type": "self-contain",
+   "player": "p"
+  },
+  {
+   "type": "map-cut",
+   "map": "s"
+  },
+  {
+   "type": "match",
+   "player": "A",
+   "flag": "fa"
+  },
+  {
+   "type": "match",
+   "player": "B",
+   "flag": "fb"
+  }
+ ]
+}

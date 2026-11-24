@@ -1,0 +1,144 @@
+{
+ "maps": [
+  {
+   "id": "m",
+   "tiles": [
+    "WWWWWWWWWWW",
+    "W..........",
+    "W....WW....",
+    "W.....W....",
+    "W.W......WW",
+    "W..W.......",
+    "W..........",
+    "W..........",
+    "WWWWWWWWWWW"
+   ]
+  },
+  {
+   "id": "u",
+   "tiles": [
+    ".....",
+    ".....",
+    ".....",
+    "..W..",
+    "....."
+   ]
+  }
+ ],
+ "objects": [
+  {
+   "type": "player",
+   "id": "A",
+   "map": "m",
+   "position": {
+    "x": 5,
+    "y": 6
+   }
+  },
+  {
+   "type": "player",
+   "id": "B",
+   "map": "m",
+   "position": {
+    "x": 1,
+    "y": 6
+   }
+  },
+  {
+   "type": "parabox",
+   "id": "q",
+   "map": "m",
+   "position": {
+    "x": 2,
+    "y": 5
+   },
+   "target": "u"
+  },
+  {
+   "type": "clone",
+   "id": "cq",
+   "of": "q",
+   "map": "u",
+   "position": {
+    "x": 2,
+    "y": 4
+   }
+  },
+  {
+   "type": "door",
+   "id": "dS",
+   "map": "u",
+   "position": {
+    "x": 2,
+    "y": 4
+   },
+   "signals": [
+    "swS"
+   ]
+  },
+  {
+   "type": "switch",
+   "id": "swS",
+   "map": "m",
+   "position": {
+    "x": 1,
+    "y": 4
+   },
+   "active": true
+  },
+  {
+   "type": "switch",
+   "id": "swL",
+   "map": "m",
+   "position": {
+    "x": 4,
+    "y": 3
+   },
+   "active": true
+  },
+  {
+   "type": "lamp",
+   "id": "l1",
+   "map": "m",
+   "position": {
+    "x": 1,
+    "y": 1
+   },
+   "signals": [
+    "swL"
+   ]
+  },
+  {
+   "type": "flag",
+   "id": "fb",
+   "map": "m",
+   "position": {
+    "x": 9,
+    "y": 1
+   }
+  }
+ ],
+ "conditions": [
+  {
+   "type": "enter-oracle",
+   "player": "A",
+   "source": "u",
+   "kind": "epsilon"
+  },
+  {
+   "type": "entity-cut",
+   "player": "cq"
+  },
+  {
+   "type": "lamps",
+   "off": [
+    "l1"
+   ]
+  },
+  {
+   "type": "match",
+   "player": "B",
+   "flag": "fb"
+  }
+ ]
+}

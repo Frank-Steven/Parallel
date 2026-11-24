@@ -1,0 +1,210 @@
+{
+ "maps": [
+  {
+   "id": "m",
+   "tiles": [
+    "WWWWWWWWWWW",
+    "W.........W",
+    "W.........W",
+    "W.........W",
+    "W.....W...W",
+    "W.........W",
+    "WWWWWWWWWWW"
+   ]
+  },
+  {
+   "id": "t",
+   "tiles": [
+    ".........",
+    ".........",
+    ".W.W.....",
+    "..W......",
+    ".........",
+    ".........",
+    "........."
+   ]
+  }
+ ],
+ "objects": [
+  {
+   "type": "player",
+   "id": "A",
+   "position": {
+    "x": 3,
+    "y": 4
+   },
+   "map": "m"
+  },
+  {
+   "type": "player",
+   "id": "B",
+   "position": {
+    "x": 1,
+    "y": 1
+   },
+   "map": "t"
+  },
+  {
+   "type": "parabox",
+   "id": "p",
+   "position": {
+    "x": 4,
+    "y": 4
+   },
+   "map": "m",
+   "target": "t"
+  },
+  {
+   "type": "clone",
+   "id": "c1",
+   "position": {
+    "x": 5,
+    "y": 4
+   },
+   "map": "m",
+   "of": "p"
+  },
+  {
+   "type": "clone",
+   "id": "c2",
+   "position": {
+    "x": 3,
+    "y": 4
+   },
+   "map": "t",
+   "of": "p"
+  },
+  {
+   "type": "door",
+   "id": "d1",
+   "position": {
+    "x": 2,
+    "y": 1
+   },
+   "map": "t",
+   "signals": [
+    "q1"
+   ]
+  },
+  {
+   "type": "plate",
+   "id": "q1",
+   "position": {
+    "x": 7,
+    "y": 4
+   },
+   "map": "t"
+  },
+  {
+   "type": "box",
+   "id": "O1",
+   "position": {
+    "x": 7,
+    "y": 1
+   },
+   "map": "t"
+  },
+  {
+   "type": "door",
+   "id": "dF",
+   "position": {
+    "x": 4,
+    "y": 4
+   },
+   "map": "t",
+   "signals": [
+    "q"
+   ]
+  },
+  {
+   "type": "plate",
+   "id": "q",
+   "position": {
+    "x": 2,
+    "y": 2
+   },
+   "map": "t"
+  },
+  {
+   "type": "flag",
+   "id": "fa",
+   "position": {
+    "x": 2,
+    "y": 2
+   },
+   "map": "t"
+  },
+  {
+   "type": "flag",
+   "id": "fb",
+   "position": {
+    "x": 4,
+    "y": 4
+   },
+   "map": "t"
+  },
+  {
+   "type": "conveyor",
+   "id": "k1",
+   "position": {
+    "x": 5,
+    "y": 4
+   },
+   "map": "t",
+   "entrance": "west",
+   "exit": "east"
+  },
+  {
+   "type": "conveyor",
+   "id": "k2",
+   "position": {
+    "x": 6,
+    "y": 4
+   },
+   "map": "t",
+   "entrance": "west",
+   "exit": "south"
+  },
+  {
+   "type": "conveyor",
+   "id": "k3",
+   "position": {
+    "x": 6,
+    "y": 5
+   },
+   "map": "t",
+   "entrance": "north",
+   "exit": "west"
+  },
+  {
+   "type": "conveyor",
+   "id": "k4",
+   "position": {
+    "x": 5,
+    "y": 5
+   },
+   "map": "t",
+   "entrance": "east",
+   "exit": "north"
+  }
+ ],
+ "conditions": [
+  {
+   "type": "loop"
+  },
+  {
+   "type": "self-contain",
+   "player": "p"
+  },
+  {
+   "type": "match",
+   "player": "A",
+   "flag": "fa"
+  },
+  {
+   "type": "match",
+   "player": "B",
+   "flag": "fb"
+  }
+ ]
+}

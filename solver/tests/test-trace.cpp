@@ -26,7 +26,7 @@ namespace {
     };
 
     RuleSet loadTraceLevel(const std::string &name) {
-        const std::string inLevels = repoPath("levels/" + name);
+        const std::string inLevels = repoPath("solver/tests/fixtures/legacy-levels/" + name);
         if (std::filesystem::exists(inLevels)) {
             return RuleSet::fromLevel(loadLevelFile(inLevels));
         }

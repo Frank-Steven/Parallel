@@ -1,0 +1,134 @@
+{
+  "maps": [
+    {
+      "id": "m",
+      "tiles": [
+        "WWWWWWWWWWW",
+        "W.W..WWW.WW",
+        "WWW.WWWW.WW",
+        "W......W.WW",
+        "W.........W",
+        "W.........W",
+        "WWWWWWWWWWW"
+      ]
+    },
+    {
+      "id": "t",
+      "tiles": [
+        ".........",
+        ".........",
+        ".........",
+        ".........",
+        ".......W.",
+        "......W.W",
+        "........."
+      ]
+    }
+  ],
+  "objects": [
+    {
+      "type": "player",
+      "id": "A",
+      "map": "m",
+      "position": {
+        "x": 1,
+        "y": 3
+      }
+    },
+    {
+      "type": "player",
+      "id": "B",
+      "map": "m",
+      "position": {
+        "x": 2,
+        "y": 4
+      }
+    },
+    {
+      "type": "parabox",
+      "id": "p",
+      "map": "m",
+      "position": {
+        "x": 1,
+        "y": 1
+      },
+      "target": "t"
+    },
+    {
+      "type": "clone",
+      "id": "c2",
+      "of": "p",
+      "map": "m",
+      "position": {
+        "x": 2,
+        "y": 3
+      }
+    },
+    {
+      "type": "clone",
+      "id": "c1",
+      "of": "p",
+      "map": "t",
+      "position": {
+        "x": 2,
+        "y": 4
+      }
+    },
+    {
+      "type": "switch",
+      "id": "s",
+      "map": "t",
+      "position": {
+        "x": 7,
+        "y": 5
+      },
+      "active": true
+    },
+    {
+      "type": "door",
+      "id": "d",
+      "map": "m",
+      "position": {
+        "x": 5,
+        "y": 3
+      },
+      "signals": [
+        "s"
+      ]
+    },
+    {
+      "type": "flag",
+      "id": "fa",
+      "map": "m",
+      "position": {
+        "x": 8,
+        "y": 1
+      }
+    },
+    {
+      "type": "flag",
+      "id": "fc",
+      "map": "t",
+      "position": {
+        "x": 6,
+        "y": 4
+      }
+    }
+  ],
+  "conditions": [
+    {
+      "type": "match",
+      "player": "A",
+      "flag": "fa"
+    },
+    {
+      "type": "match",
+      "player": "c1",
+      "flag": "fc"
+    },
+    {
+      "type": "entity-cut",
+      "player": "c2"
+    }
+  ]
+}

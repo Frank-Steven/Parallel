@@ -51,7 +51,7 @@ namespace {
     std::vector<std::string> realLevelNames() {
         std::vector<std::string> names;
         const Json index =
-            parseJson(readTextFile(repoPath("levels/index.json")));
+            parseJson(readTextFile(repoPath("solver/tests/fixtures/legacy-levels/index.json")));
         for (const Json &chapter : index.at("chapters").array) {
             for (const Json &level : chapter.at("levels").array) {
                 names.push_back(level.string);
@@ -139,7 +139,7 @@ TEST(astar_全部关卡) {
     EXPECT_FALSE(names.empty());
     for (const std::string &name : names) {
         const RuleSet rules =
-            RuleSet::fromLevel(loadLevelFile(repoPath("levels/" + name)));
+            RuleSet::fromLevel(loadLevelFile(repoPath("solver/tests/fixtures/legacy-levels/" + name)));
         const Outcome bfs = run(rules, false, false);
         const Outcome fast = run(rules, true, false);
         const Outcome safe = run(rules, true, true);

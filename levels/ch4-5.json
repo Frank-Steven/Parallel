@@ -1,0 +1,119 @@
+{
+  "maps": [
+    {
+      "id": "m",
+      "tiles": [
+        "WWWWW",
+        "WW.WW",
+        "WW.WW",
+        "WWWWW",
+        "WWWWW"
+      ]
+    },
+    {
+      "id": "t",
+      "tiles": [
+        "WWWW.WWWW",
+        "WWWWWWWWW",
+        "W.......W",
+        "WWWWWWW.W",
+        "W.......W",
+        "W.......W",
+        "W.......W",
+        "W.......W",
+        "WWWWWWWWW"
+      ]
+    }
+  ],
+  "objects": [
+    {
+      "type": "player",
+      "id": "A",
+      "map": "t",
+      "position": {
+        "x": 5,
+        "y": 4
+      }
+    },
+    {
+      "type": "player",
+      "id": "B",
+      "map": "t",
+      "position": {
+        "x": 6,
+        "y": 6
+      }
+    },
+    {
+      "type": "parabox",
+      "id": "p",
+      "map": "m",
+      "position": {
+        "x": 2,
+        "y": 2
+      },
+      "target": "t"
+    },
+    {
+      "type": "clone",
+      "id": "c",
+      "of": "p",
+      "map": "t",
+      "position": {
+        "x": 7,
+        "y": 7
+      }
+    },
+    {
+      "type": "plate",
+      "id": "q",
+      "map": "m",
+      "position": {
+        "x": 2,
+        "y": 1
+      }
+    },
+    {
+      "type": "flag",
+      "id": "fa",
+      "map": "m",
+      "position": {
+        "x": 2,
+        "y": 1
+      }
+    },
+    {
+      "type": "door",
+      "id": "dd",
+      "map": "t",
+      "position": {
+        "x": 2,
+        "y": 2
+      },
+      "signals": [
+        "q"
+      ]
+    },
+    {
+      "type": "flag",
+      "id": "fb",
+      "map": "t",
+      "position": {
+        "x": 1,
+        "y": 2
+      }
+    }
+  ],
+  "conditions": [
+    {
+      "type": "match",
+      "player": "A",
+      "flag": "fa"
+    },
+    {
+      "type": "match",
+      "player": "B",
+      "flag": "fb"
+    }
+  ]
+}

@@ -15,7 +15,7 @@ namespace {
 
     std::vector<std::string> levelNames() {
         std::vector<std::string> names;
-        const Json index = parseJson(readTextFile(repoPath("levels/index.json")));
+        const Json index = parseJson(readTextFile(repoPath("solver/tests/fixtures/legacy-levels/index.json")));
         for (const Json &chapter : index.at("chapters").array) {
             for (const Json &level : chapter.at("levels").array) {
                 names.push_back(level.string);
@@ -33,7 +33,7 @@ TEST(solve_全部关卡可解且与golden等长) {
     size_t solved = 0;
     for (const std::string &name : names) {
         const RuleSet rules =
-            RuleSet::fromLevel(loadLevelFile(repoPath("levels/" + name)));
+            RuleSet::fromLevel(loadLevelFile(repoPath("solver/tests/fixtures/legacy-levels/" + name)));
         Solver solver(rules);
         SearchOptions options;
         options.maxDepth = 40;
@@ -64,7 +64,7 @@ TEST(solve_全部关卡可解且与golden等长) {
 }
 
 TEST(solve_深度上限标记limited) {
-    const RuleSet rules = loadRepoRules("levels/1-1.json");
+    const RuleSet rules = loadRepoRules("solver/tests/fixtures/legacy-levels/1-1.json");
     SearchOptions options;
     options.maxDepth = 1;
     for (int mode = 0; mode < 3; ++mode) {
@@ -95,7 +95,7 @@ TEST(solve_真无解不标记limited) {
 }
 
 TEST(solve_从当前状态求解) {
-    const RuleSet rules = loadRepoRules("levels/1-1.json");
+    const RuleSet rules = loadRepoRules("solver/tests/fixtures/legacy-levels/1-1.json");
     Solver solver(rules);
     SearchOptions options;
     const SearchResult full = solver.solve(options);
@@ -486,7 +486,7 @@ TEST(solve_真循环回合后不再搜索) {
 }
 
 TEST(solve_maxStates边界与重复求解) {
-    const RuleSet rules = loadRepoRules("levels/1-1.json");
+    const RuleSet rules = loadRepoRules("solver/tests/fixtures/legacy-levels/1-1.json");
     Solver solver(rules);
     SearchOptions options;
     options.maxDepth = 40;
@@ -569,7 +569,7 @@ TEST(solve_maxStates边界与重复求解) {
 }
 
 TEST(solve_大搜索重复求解) {
-    const RuleSet rules = loadRepoRules("levels/3-6.json");
+    const RuleSet rules = loadRepoRules("solver/tests/fixtures/legacy-levels/3-6.json");
     Solver solver(rules);
     SearchOptions options;
     options.maxDepth = 40;
@@ -590,7 +590,7 @@ TEST(solve_大搜索重复求解) {
 }
 
 TEST(solve_默认参数不受超时与取消影响) {
-    const RuleSet rules = loadRepoRules("levels/1-1.json");
+    const RuleSet rules = loadRepoRules("solver/tests/fixtures/legacy-levels/1-1.json");
     Solver solver(rules);
     SearchOptions options;
     options.maxDepth = 40;
@@ -608,7 +608,7 @@ TEST(solve_默认参数不受超时与取消影响) {
 }
 
 TEST(solve_墙钟超时中断) {
-    const RuleSet rules = loadRepoRules("levels/1-1.json");
+    const RuleSet rules = loadRepoRules("solver/tests/fixtures/legacy-levels/1-1.json");
     for (int mode = 0; mode < 4; ++mode) {
         Solver solver(rules);
         SearchOptions options;
@@ -626,7 +626,7 @@ TEST(solve_墙钟超时中断) {
 }
 
 TEST(solve_外部取消中断) {
-    const RuleSet rules = loadRepoRules("levels/1-1.json");
+    const RuleSet rules = loadRepoRules("solver/tests/fixtures/legacy-levels/1-1.json");
     std::atomic<bool> cancel{true};
     for (int mode = 0; mode < 4; ++mode) {
         Solver solver(rules);
@@ -645,7 +645,7 @@ TEST(solve_外部取消中断) {
 }
 
 TEST(solve_枚举全部解超时与取消中断) {
-    const RuleSet rules = loadRepoRules("levels/1-1.json");
+    const RuleSet rules = loadRepoRules("solver/tests/fixtures/legacy-levels/1-1.json");
     Solver solver(rules);
 
     SearchOptions timeoutOptions;

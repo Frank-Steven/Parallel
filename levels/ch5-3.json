@@ -1,0 +1,50 @@
+{
+  "maps": [
+    {
+      "id": "m",
+      "tiles": [
+        "WWWWWWWWWWW",
+        "W.........W",
+        "W.....D...W",
+        "W.....pcW.W",
+        "W.....a...W",
+        "W.....W...W",
+        "W.........W",
+        "W.......D.W",
+        "WWWWWWWWWWW"
+      ]
+    },
+    {
+      "id": "t",
+      "tiles": [
+        "WWW.WWW",
+        "W.....W",
+        "W.....W",
+        ".W....W",
+        "WWWDWWW",
+        "W.....W",
+        "WWWWWWW"
+      ]
+    }
+  ],
+  "objects": [
+    {"type":"player","id":"B","map":"m","position":{"x":1,"y":3}},
+    {"type":"parabox","id":"p","map":"m","position":{"x":6,"y":3},"target":"t"},
+    {"type":"clone","id":"cin","of":"p","map":"m","position":{"x":6,"y":4}},
+    {"type":"clone","id":"c1","of":"p","map":"m","position":{"x":7,"y":3}},
+    {"type":"door","id":"d2","map":"m","position":{"x":6,"y":2},"signals":["qa"]},
+    {"type":"door","id":"d4","map":"m","position":{"x":8,"y":7},"signals":["pq"]},
+    {"type":"flag","id":"fb","map":"m","position":{"x":9,"y":7}},
+    {"type":"player","id":"A","map":"t","position":{"x":4,"y":5}},
+    {"type":"box","id":"b","map":"t","position":{"x":2,"y":5}},
+    {"type":"plate","id":"qa","map":"t","position":{"x":1,"y":5}},
+    {"type":"plate","id":"pq","map":"t","position":{"x":3,"y":0}},
+    {"type":"door","id":"d3","map":"t","position":{"x":3,"y":4},"signals":["pq"]},
+    {"type":"flag","id":"fa","map":"t","position":{"x":5,"y":1}}
+  ],
+  "conditions": [
+    {"type":"self-contain","player":"p"},
+    {"type":"match","player":"A","flag":"fa"},
+    {"type":"match","player":"B","flag":"fb"}
+  ]
+}

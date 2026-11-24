@@ -46,7 +46,7 @@ namespace {
     }
 
     std::string levelPath() {
-        return repoPath("levels/1-1.json");
+        return repoPath("solver/tests/fixtures/legacy-levels/1-1.json");
     }
 
     /** 测试用临时目录；析构时递归删除，失败路径也不留垃圾 */

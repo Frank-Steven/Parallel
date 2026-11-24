@@ -23,7 +23,7 @@ namespace {
 } // namespace
 
 TEST(level_加载1_1) {
-    const LevelData level = loadLevelFile(repoPath("levels/1-1.json"));
+    const LevelData level = loadLevelFile(repoPath("solver/tests/fixtures/legacy-levels/1-1.json"));
     EXPECT_EQ(level.maps.size(), size_t{1});
     EXPECT_TRUE(level.maps[0].width % 2 == 1);
     EXPECT_FALSE(level.objects.empty());
@@ -31,7 +31,7 @@ TEST(level_加载1_1) {
 }
 
 TEST(level_规则含Oracle地图) {
-    const LevelData level = loadLevelFile(repoPath("levels/1-1.json"));
+    const LevelData level = loadLevelFile(repoPath("solver/tests/fixtures/legacy-levels/1-1.json"));
     const RuleSet rules = RuleSet::fromLevel(level);
     EXPECT_EQ(rules.maps.size(), size_t{3});
     EXPECT_TRUE(rules.maps[0].oracle == false);
@@ -45,7 +45,7 @@ TEST(level_规则含Oracle地图) {
 }
 
 TEST(level_初始钥匙锁存) {
-    const LevelData level = loadLevelFile(repoPath("levels/3-6.json"));
+    const LevelData level = loadLevelFile(repoPath("solver/tests/fixtures/legacy-levels/3-6.json"));
     const RuleSet rules = RuleSet::fromLevel(level);
     EXPECT_FALSE(rules.keySlots.empty());
     EXPECT_FALSE(rules.keyholeSlots.empty());

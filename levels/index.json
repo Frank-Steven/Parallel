@@ -4,59 +4,112 @@
       "id": "1",
       "title": "第 1 章 · 同行",
       "levels": [
-        "1-1.json",
-        "1-2.json",
-        "1-3.json"
+        "ch1-1.json",
+        "ch1-2.json",
+        "ch1-3.json",
+        "ch1-4.json",
+        "ch1-5.json",
+        "ch1-6.json",
+        "ch1-7.json",
+        "ch1-8.json"
       ]
     },
     {
       "id": "2",
-      "title": "第 2 章 · 传送带",
+      "title": "第 2 章 · 信号",
       "levels": [
-        "2-1.json",
-        "2-2.json",
-        "2-3.json",
-        "2-4.json"
+        "ch2-1.json",
+        "ch2-2.json",
+        "ch2-3.json",
+        "ch2-4.json",
+        "ch2-5.json",
+        "ch2-6.json",
+        "ch2-7.json",
+        "ch2-8.json"
       ]
     },
     {
       "id": "3",
-      "title": "第 3 章 · 信号与钥匙",
+      "title": "第 3 章 · 切割",
       "levels": [
-        "3-1.json",
-        "3-2.json",
-        "3-3.json",
-        "3-4.json",
-        "3-5.json",
-        "3-6.json",
-        "3-7.json",
-        "3-8.json"
+        "ch3-1.json",
+        "ch3-2.json",
+        "ch3-3.json",
+        "ch3-4.json",
+        "ch3-5.json",
+        "ch3-6.json",
+        "ch3-7.json",
+        "ch3-8.json"
       ]
     },
     {
       "id": "4",
-      "title": "第 4 章 · 开关与传送门",
+      "title": "第 4 章 · 容器",
       "levels": [
-        "4-1.json",
-        "4-2.json",
-        "4-3.json",
-        "4-4.json",
-        "4-5.json",
-        "4-6.json",
-        "4-7.json",
-        "4-8.json"
+        "ch4-1.json",
+        "ch4-2.json",
+        "ch4-3.json",
+        "ch4-4.json",
+        "ch4-5.json",
+        "ch4-6.json",
+        "ch4-7.json",
+        "ch4-8.json"
       ]
     },
     {
       "id": "5",
-      "title": "第 5 章 · 悖论与神谕",
+      "title": "第 5 章 · 悖论",
       "levels": [
-        "5-1.json",
-        "5-2.json",
-        "5-3.json",
-        "5-4.json",
-        "5-5.json",
-        "5-6.json"
+        "ch5-1.json",
+        "ch5-2.json",
+        "ch5-3.json",
+        "ch5-4.json",
+        "ch5-5.json",
+        "ch5-6.json",
+        "ch5-7.json",
+        "ch5-8.json"
+      ]
+    },
+    {
+      "id": "6",
+      "title": "第 6 章 · 合流",
+      "levels": [
+        "ch6-1.json",
+        "ch6-2.json",
+        "ch6-3.json",
+        "ch6-4.json",
+        "ch6-5.json",
+        "ch6-6.json",
+        "ch6-7.json",
+        "ch6-8.json"
+      ]
+    },
+    {
+      "id": "7",
+      "title": "第 7 章 · 回响",
+      "levels": [
+        "ch7-1.json",
+        "ch7-2.json",
+        "ch7-3.json",
+        "ch7-4.json",
+        "ch7-5.json",
+        "ch7-6.json",
+        "ch7-7.json",
+        "ch7-8.json"
+      ]
+    },
+    {
+      "id": "8",
+      "title": "第 8 章 · 试炼",
+      "levels": [
+        "ch8-1.json",
+        "ch8-2.json",
+        "ch8-3.json",
+        "ch8-4.json",
+        "ch8-5.json",
+        "ch8-6.json",
+        "ch8-7.json",
+        "ch8-8.json"
       ]
     }
   ]

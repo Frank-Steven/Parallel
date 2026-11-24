@@ -1,0 +1,153 @@
+{
+  "maps": [
+    {
+      "id": "1",
+      "tiles": [
+        "WWWWWWWWWWW",
+        "WW.W.W....W",
+        "W....WW...W",
+        "W....D.W..W",
+        "W....WW...W",
+        "W....W....W",
+        "WD...W....W",
+        "W.W..D....W",
+        "WW...W....W",
+        "W....W....W",
+        "WWWWWWWWWWW"
+      ]
+    }
+  ],
+  "objects": [
+    {
+      "type": "player",
+      "id": "A",
+      "position": {
+        "x": 6,
+        "y": 3
+      }
+    },
+    {
+      "type": "player",
+      "id": "B",
+      "position": {
+        "x": 1,
+        "y": 3
+      }
+    },
+    {
+      "type": "box",
+      "id": "O1",
+      "position": {
+        "x": 3,
+        "y": 3
+      }
+    },
+    {
+      "type": "plate",
+      "id": "pA",
+      "position": {
+        "x": 2,
+        "y": 1
+      }
+    },
+    {
+      "type": "plate",
+      "id": "pC",
+      "position": {
+        "x": 1,
+        "y": 5
+      }
+    },
+    {
+      "type": "plate",
+      "id": "pFa",
+      "position": {
+        "x": 1,
+        "y": 7
+      }
+    },
+    {
+      "type": "door",
+      "id": "dB",
+      "position": {
+        "x": 5,
+        "y": 3
+      },
+      "signals": [
+        "pA"
+      ],
+      "orientation": {
+        "rotation": 1
+      }
+    },
+    {
+      "type": "door",
+      "id": "dC",
+      "position": {
+        "x": 1,
+        "y": 6
+      },
+      "signals": [
+        "pC"
+      ],
+      "orientation": {
+        "rotation": 1
+      }
+    },
+    {
+      "type": "door",
+      "id": "dA",
+      "position": {
+        "x": 5,
+        "y": 7
+      },
+      "signals": [
+        "pFa"
+      ],
+      "orientation": {
+        "rotation": 1
+      }
+    },
+    {
+      "type": "flag",
+      "id": "a",
+      "position": {
+        "x": 1,
+        "y": 7
+      }
+    },
+    {
+      "type": "flag",
+      "id": "b",
+      "position": {
+        "x": 8,
+        "y": 7
+      }
+    },
+    {
+      "type": "flag",
+      "id": "o",
+      "position": {
+        "x": 1,
+        "y": 5
+      }
+    }
+  ],
+  "conditions": [
+    {
+      "type": "match",
+      "player": "A",
+      "flag": "a"
+    },
+    {
+      "type": "match",
+      "player": "B",
+      "flag": "b"
+    },
+    {
+      "type": "match",
+      "player": "O1",
+      "flag": "o"
+    }
+  ]
+}

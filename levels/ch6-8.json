@@ -1,0 +1,176 @@
+{
+ "maps": [
+  {
+   "id": "m",
+   "tiles": [
+    "WWWWWWWWWWWWW",
+    "W.....W.....W",
+    "W...........W",
+    "WW....W.....W",
+    "W.W...W.....W",
+    "WW....W.....W",
+    "W.....W.....W",
+    "W.....W.....W",
+    "WWWWWWWWWWWWW"
+   ]
+  },
+  {
+   "id": "t",
+   "tiles": [
+    ".....",
+    "..W..",
+    ".....",
+    ".....",
+    "....."
+   ]
+  }
+ ],
+ "objects": [
+  {
+   "type": "player",
+   "id": "A",
+   "map": "m",
+   "position": {
+    "x": 2,
+    "y": 6
+   }
+  },
+  {
+   "type": "player",
+   "id": "B",
+   "map": "m",
+   "position": {
+    "x": 4,
+    "y": 7
+   }
+  },
+  {
+   "type": "parabox",
+   "id": "p",
+   "map": "m",
+   "position": {
+    "x": 1,
+    "y": 4
+   },
+   "target": "t"
+  },
+  {
+   "type": "clone",
+   "id": "c1",
+   "of": "p",
+   "map": "m",
+   "position": {
+    "x": 3,
+    "y": 7
+   }
+  },
+  {
+   "type": "clone",
+   "id": "cn",
+   "of": "p",
+   "map": "t",
+   "position": {
+    "x": 1,
+    "y": 0
+   }
+  },
+  {
+   "type": "clone",
+   "id": "cs",
+   "of": "p",
+   "map": "t",
+   "position": {
+    "x": 3,
+    "y": 4
+   }
+  },
+  {
+   "type": "switch",
+   "id": "s1",
+   "map": "m",
+   "position": {
+    "x": 2,
+    "y": 1
+   },
+   "active": true
+  },
+  {
+   "type": "door",
+   "id": "d1",
+   "map": "m",
+   "position": {
+    "x": 6,
+    "y": 2
+   },
+   "signals": [
+    "s1"
+   ]
+  },
+  {
+   "type": "lamp",
+   "id": "l1",
+   "map": "m",
+   "position": {
+    "x": 1,
+    "y": 1
+   },
+   "signals": [
+    "s1"
+   ]
+  },
+  {
+   "type": "door",
+   "id": "dp",
+   "map": "m",
+   "position": {
+    "x": 1,
+    "y": 4
+   },
+   "signals": [
+    "sp"
+   ]
+  },
+  {
+   "type": "switch",
+   "id": "sp",
+   "map": "m",
+   "position": {
+    "x": 8,
+    "y": 5
+   },
+   "active": true
+  },
+  {
+   "type": "flag",
+   "id": "fb",
+   "map": "m",
+   "position": {
+    "x": 10,
+    "y": 4
+   }
+  }
+ ],
+ "conditions": [
+  {
+   "type": "enter-oracle",
+   "player": "A",
+   "source": "t",
+   "kind": "epsilon"
+  },
+  {
+   "type": "match",
+   "player": "B",
+   "flag": "fb"
+  },
+  {
+   "type": "lamps",
+   "off": [
+    "l1"
+   ]
+  },
+  {
+   "type": "map-cut",
+   "map": "t"
+  }
+ ]
+}

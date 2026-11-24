@@ -1,0 +1,180 @@
+{
+  "maps": [
+    {
+      "id": "1",
+      "tiles": [
+        "WWWWWWWWWWWWW",
+        "W.WW........W",
+        "W.........WWW",
+        "WWWW...WW..WW",
+        "WWWW..WWWWWWW",
+        "WWWWW.WWWWWWW",
+        "WWWWW.WWWWWWW",
+        "WWWWWWWWWWWWW",
+        "WWWWWWWWWWWWW"
+      ]
+    }
+  ],
+  "objects": [
+    {
+      "type": "player",
+      "id": "A",
+      "position": {
+        "x": 5,
+        "y": 6
+      }
+    },
+    {
+      "type": "player",
+      "id": "B",
+      "position": {
+        "x": 4,
+        "y": 1
+      }
+    },
+    {
+      "type": "key",
+      "id": "k1",
+      "position": {
+        "x": 5,
+        "y": 5
+      }
+    },
+    {
+      "type": "keyhole",
+      "id": "h1",
+      "position": {
+        "x": 5,
+        "y": 3
+      },
+      "key": "k1"
+    },
+    {
+      "type": "box",
+      "id": "O1",
+      "position": {
+        "x": 5,
+        "y": 1
+      }
+    },
+    {
+      "type": "plate",
+      "id": "q1",
+      "position": {
+        "x": 5,
+        "y": 1
+      }
+    },
+    {
+      "type": "lamp",
+      "id": "l1",
+      "position": {
+        "x": 6,
+        "y": 3
+      },
+      "signals": [
+        "s1"
+      ]
+    },
+    {
+      "type": "door",
+      "id": "d1",
+      "position": {
+        "x": 3,
+        "y": 2
+      },
+      "signals": [
+        "q1",
+        "s3"
+      ],
+      "signalMode": "all"
+    },
+    {
+      "type": "door",
+      "id": "d2",
+      "position": {
+        "x": 10,
+        "y": 1
+      },
+      "signals": [
+        "h1"
+      ]
+    },
+    {
+      "type": "flag",
+      "id": "a",
+      "position": {
+        "x": 1,
+        "y": 1
+      }
+    },
+    {
+      "type": "flag",
+      "id": "b",
+      "position": {
+        "x": 11,
+        "y": 1
+      }
+    },
+    {
+      "type": "flag",
+      "id": "c",
+      "position": {
+        "x": 7,
+        "y": 1
+      }
+    },
+    {
+      "type": "switch",
+      "id": "s1",
+      "position": {
+        "x": 10,
+        "y": 3
+      },
+      "active": true
+    },
+    {
+      "type": "door",
+      "id": "d3",
+      "position": {
+        "x": 7,
+        "y": 2
+      },
+      "signals": [
+        "s1"
+      ]
+    },
+    {
+      "type": "switch",
+      "id": "s3",
+      "map": "1",
+      "position": {
+        "x": 5,
+        "y": 2
+      }
+    }
+  ],
+  "conditions": [
+    {
+      "type": "match",
+      "player": "A",
+      "flag": "a"
+    },
+    {
+      "type": "match",
+      "player": "B",
+      "flag": "b"
+    },
+    {
+      "type": "match",
+      "player": "O1",
+      "flag": "c"
+    },
+    {
+      "type": "lamps",
+      "off": [
+        "l1"
+      ]
+    }
+  ]
+}

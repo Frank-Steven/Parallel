@@ -1,0 +1,33 @@
+{
+  "maps": [
+    {
+      "id": "m",
+      "tiles": [
+        "WWWWWWWWW",
+        "W.......W",
+        "WWWW.WWWW",
+        "WWWW.WWWW",
+        "WWWW.WWWW",
+        "W.......W",
+        "W.......W",
+        "W.......W",
+        "WWWWWWWWW"
+      ]
+    }
+  ],
+  "objects": [
+    { "type": "player", "id": "A", "map": "m", "position": { "x": 4, "y": 6 } },
+    { "type": "player", "id": "B", "map": "m", "position": { "x": 2, "y": 5 } },
+    { "type": "box", "id": "o2", "map": "m", "position": { "x": 4, "y": 5 } },
+    { "type": "box", "id": "w", "map": "m", "position": { "x": 2, "y": 6 } },
+    { "type": "plate", "id": "p1", "map": "m", "position": { "x": 2, "y": 5 } },
+    { "type": "door", "id": "d1", "map": "m", "position": { "x": 4, "y": 3 }, "signals": ["p1"] },
+    { "type": "flag", "id": "a", "map": "m", "position": { "x": 1, "y": 1 } },
+    { "type": "flag", "id": "b", "map": "m", "position": { "x": 2, "y": 1 } }
+  ],
+  "conditions": [
+    { "type": "match", "player": "A", "flag": "a" },
+    { "type": "match", "player": "B", "flag": "b" },
+    { "type": "entity-cut", "player": "o2" }
+  ]
+}

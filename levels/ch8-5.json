@@ -1,0 +1,214 @@
+{
+ "maps": [
+  {
+   "id": "m",
+   "tiles": [
+    "WWWWWWWWWWWWWWW",
+    "W.....W.......W",
+    "W.....W.......W",
+    "W.....W.......W",
+    "W.....W.......W",
+    "W.............W",
+    "W..W.WW.......W",
+    "W..W.WW.......W",
+    "WWWWWWWWWWWWWWW"
+   ]
+  },
+  {
+   "id": "u",
+   "tiles": [
+    ".sW..",
+    "..W..",
+    "..W..",
+    "..W..",
+    "..W.."
+   ]
+  }
+ ],
+ "objects": [
+  {
+   "type": "player",
+   "id": "A",
+   "map": "m",
+   "position": {
+    "x": 1,
+    "y": 4
+   }
+  },
+  {
+   "type": "player",
+   "id": "B",
+   "map": "m",
+   "position": {
+    "x": 5,
+    "y": 4
+   }
+  },
+  {
+   "type": "plate",
+   "id": "q1a",
+   "map": "m",
+   "position": {
+    "x": 5,
+    "y": 4
+   }
+  },
+  {
+   "type": "plate",
+   "id": "q1b",
+   "map": "m",
+   "position": {
+    "x": 4,
+    "y": 6
+   }
+  },
+  {
+   "type": "box",
+   "id": "b1",
+   "map": "m",
+   "position": {
+    "x": 4,
+    "y": 6
+   }
+  },
+  {
+   "type": "flag",
+   "id": "f1",
+   "map": "m",
+   "position": {
+    "x": 4,
+    "y": 7
+   }
+  },
+  {
+   "type": "box",
+   "id": "b2",
+   "map": "m",
+   "position": {
+    "x": 11,
+    "y": 3
+   }
+  },
+  {
+   "type": "box",
+   "id": "b3",
+   "map": "m",
+   "position": {
+    "x": 11,
+    "y": 5
+   }
+  },
+  {
+   "type": "flag",
+   "id": "f2",
+   "map": "m",
+   "position": {
+    "x": 2,
+    "y": 5
+   }
+  },
+  {
+   "type": "flag",
+   "id": "f3",
+   "map": "m",
+   "position": {
+    "x": 1,
+    "y": 5
+   }
+  },
+  {
+   "type": "parabox",
+   "id": "p",
+   "map": "m",
+   "position": {
+    "x": 10,
+    "y": 4
+   },
+   "target": "u"
+  },
+  {
+   "type": "door",
+   "id": "dK",
+   "map": "m",
+   "position": {
+    "x": 10,
+    "y": 4
+   },
+   "signals": [
+    "sK"
+   ]
+  },
+  {
+   "type": "switch",
+   "id": "sK",
+   "map": "u",
+   "position": {
+    "x": 1,
+    "y": 0
+   },
+   "active": true
+  },
+  {
+   "type": "door",
+   "id": "d1",
+   "map": "m",
+   "position": {
+    "x": 6,
+    "y": 5
+   },
+   "signals": [
+    "q1a",
+    "q1b"
+   ]
+  },
+  {
+   "type": "flag",
+   "id": "fa",
+   "map": "m",
+   "position": {
+    "x": 4,
+    "y": 2
+   }
+  },
+  {
+   "type": "flag",
+   "id": "fb",
+   "map": "m",
+   "position": {
+    "x": 7,
+    "y": 2
+   }
+  }
+ ],
+ "conditions": [
+  {
+   "type": "match",
+   "player": "b1",
+   "flag": "f1"
+  },
+  {
+   "type": "match",
+   "player": "b2",
+   "flag": "f2"
+  },
+  {
+   "type": "match",
+   "player": "b3",
+   "flag": "f3"
+  },
+  {
+   "type": "match",
+   "player": "A",
+   "flag": "fa"
+  },
+  {
+   "type": "match",
+   "player": "B",
+   "flag": "fb"
+  },
+  {
+   "type": "entity-cut",
+   "player": "p"
+  }
+ ]
+}

@@ -20,7 +20,7 @@ namespace {
 } // namespace
 
 TEST(state_json_初始状态可回读) {
-    const LevelData level = loadLevelFile(repoPath("levels/5-5.json"));
+    const LevelData level = loadLevelFile(repoPath("solver/tests/fixtures/legacy-levels/5-5.json"));
     const RuleSet rules = RuleSet::fromLevel(level);
     const World world = World::initial(rules);
     const StateJsonResult snapshot = levelStateJson(level, rules, world, false);
@@ -31,7 +31,7 @@ TEST(state_json_初始状态可回读) {
 }
 
 TEST(state_json_移动后状态可回读) {
-    const LevelData level = loadLevelFile(repoPath("levels/5-5.json"));
+    const LevelData level = loadLevelFile(repoPath("solver/tests/fixtures/legacy-levels/5-5.json"));
     const RuleSet rules = RuleSet::fromLevel(level);
     GameSession session(rules);
     session.apply(Direction::North);
@@ -81,7 +81,7 @@ TEST(state_json_开关锁存可回读) {
 }
 
 TEST(state_json_切图状态可回读) {
-    const LevelData level = loadLevelFile(repoPath("levels/1-1.json"));
+    const LevelData level = loadLevelFile(repoPath("solver/tests/fixtures/legacy-levels/1-1.json"));
     const RuleSet rules = RuleSet::fromLevel(level);
     World world = World::initial(rules);
     world.cut = 1;
@@ -93,7 +93,7 @@ TEST(state_json_切图状态可回读) {
 }
 
 TEST(state_json_looped与实体cut可回读) {
-    const LevelData level = loadLevelFile(repoPath("levels/1-1.json"));
+    const LevelData level = loadLevelFile(repoPath("solver/tests/fixtures/legacy-levels/1-1.json"));
     const RuleSet rules = RuleSet::fromLevel(level);
     World world = World::initial(rules);
     const int playerSlot = slotOf(rules, "A");

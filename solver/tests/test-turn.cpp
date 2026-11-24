@@ -6,7 +6,7 @@
 using namespace parallel;
 
 TEST(turn_简单移动) {
-    const RuleSet rules = loadRepoRules("levels/1-1.json");
+    const RuleSet rules = loadRepoRules("solver/tests/fixtures/legacy-levels/1-1.json");
     World world = World::initial(rules);
     TurnScratch scratch;
     const TurnResult result = runTurn(rules, world, Direction::East, scratch);
@@ -17,7 +17,7 @@ TEST(turn_简单移动) {
 }
 
 TEST(turn_撞墙不移动但记一帧) {
-    const RuleSet rules = loadRepoRules("levels/1-1.json");
+    const RuleSet rules = loadRepoRules("solver/tests/fixtures/legacy-levels/1-1.json");
     World world = World::initial(rules);
     const std::string before = debugStateHash(rules, world);
     TurnScratch scratch;

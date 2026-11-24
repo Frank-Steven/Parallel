@@ -46,7 +46,7 @@ namespace {
 } // namespace
 
 TEST(render_1_1初始棋盘) {
-    const std::string text = renderInitial("levels/1-1.json");
+    const std::string text = renderInitial("solver/tests/fixtures/legacy-levels/1-1.json");
     EXPECT_TRUE(has(text, "[map 1 7×13]"));
     EXPECT_TRUE(has(text, "#######\n#.....#\n####.##\n#A....#\n##.####\n"
                           "#....x#\n#######\n#.....#\n####.##\n#B....#\n"
@@ -59,7 +59,7 @@ TEST(render_1_1初始棋盘) {
 }
 
 TEST(render_1_2双角色与目标) {
-    const std::string text = renderInitial("levels/1-2.json");
+    const std::string text = renderInitial("solver/tests/fixtures/legacy-levels/1-2.json");
     EXPECT_TRUE(has(text, "#A....#x#"));
     EXPECT_TRUE(has(text, "#x.....B#"));
     EXPECT_TRUE(has(text, "A 玩家 A @ 1(1,2) 朝北"));
@@ -69,7 +69,7 @@ TEST(render_1_2双角色与目标) {
 }
 
 TEST(render_3_6机关字形) {
-    const std::string text = renderInitial("levels/3-6.json");
+    const std::string text = renderInitial("solver/tests/fixtures/legacy-levels/3-6.json");
     EXPECT_TRUE(has(text, "#.h..#....#"));
     EXPECT_TRUE(has(text, "#h.k.D..x.#"));
     EXPECT_TRUE(has(text, "#.k..#....#"));
@@ -96,7 +96,7 @@ TEST(render_克隆字形) {
 }
 
 TEST(render_固定装置实例ID) {
-    const std::string text = renderInitial("levels/4-4.json");
+    const std::string text = renderInitial("solver/tests/fixtures/legacy-levels/4-4.json");
     EXPECT_TRUE(has(text, "s 开关 s1 @ 1(2,2)（关）"));
     EXPECT_TRUE(has(text, "h 钥匙孔 h1 @ 1(1,5)（未激活）"));
     EXPECT_TRUE(has(text, "_ 压力板 p1 @ 1(3,7)（未压）"));
@@ -105,12 +105,12 @@ TEST(render_固定装置实例ID) {
 }
 
 TEST(render_灯实例ID) {
-    const std::string text = renderInitial("levels/3-7.json");
+    const std::string text = renderInitial("solver/tests/fixtures/legacy-levels/3-7.json");
     EXPECT_TRUE(has(text, "l 灯 l1 @ 1(6,2)（灭）"));
 }
 
 TEST(render_配对颜色) {
-    const std::string text = renderInitial("levels/3-6.json", true);
+    const std::string text = renderInitial("solver/tests/fixtures/legacy-levels/3-6.json", true);
     EXPECT_TRUE(has(text, "\x1b[31mA\x1b[0m 玩家 \x1b[31mA\x1b[0m"));
     EXPECT_TRUE(has(text, "\x1b[31mx\x1b[0m 目标 \x1b[31ma\x1b[0m"));
     EXPECT_TRUE(has(text, "\x1b[32mB\x1b[0m 玩家 \x1b[32mB\x1b[0m"));
@@ -238,7 +238,7 @@ TEST(render_parabox目标图墙体同色) {
 }
 
 TEST(render_关联信息) {
-    const std::string text = renderInitial("levels/3-7.json");
+    const std::string text = renderInitial("solver/tests/fixtures/legacy-levels/3-7.json");
     EXPECT_TRUE(has(text, "关联:"));
     EXPECT_TRUE(has(text, "钥匙 k1 -> 钥匙孔 h1（未激活）"));
     EXPECT_TRUE(has(text, "门 d1 <- h1, p1（全部，当前关）"));
@@ -247,14 +247,14 @@ TEST(render_关联信息) {
 }
 
 TEST(render_传送门关联) {
-    const std::string text = renderInitial("levels/4-5.json");
+    const std::string text = renderInitial("solver/tests/fixtures/legacy-levels/4-5.json");
     EXPECT_TRUE(has(text, "传送门 p1 (1): 1(5,2) west <-> 1(5,4) east"));
     EXPECT_TRUE(has(text, "传送门 p2 (2): 1(5,4) west <-> 1(5,2) east"));
 }
 
 TEST(render_宽格基础) {
     const RuleSet rules = RuleSet::fromLevel(
-        loadLevelFile(repoPath("levels/1-1.json")));
+        loadLevelFile(repoPath("solver/tests/fixtures/legacy-levels/1-1.json")));
     RenderOptions options;
     options.cellWidth = 5;
     options.cellHeight = 3;
@@ -268,7 +268,7 @@ TEST(render_宽格基础) {
 
 TEST(render_宽格箱子钥匙) {
     const RuleSet rules = RuleSet::fromLevel(
-        loadLevelFile(repoPath("levels/4-4.json")));
+        loadLevelFile(repoPath("solver/tests/fixtures/legacy-levels/4-4.json")));
     RenderOptions options;
     options.cellWidth = 5;
     options.cellHeight = 3;
@@ -281,7 +281,7 @@ TEST(render_宽格箱子钥匙) {
 
 TEST(render_宽格条件主体箱子颜色) {
     const RuleSet rules = RuleSet::fromLevel(
-        loadLevelFile(repoPath("levels/4-7.json")));
+        loadLevelFile(repoPath("solver/tests/fixtures/legacy-levels/4-7.json")));
     RenderOptions options;
     options.cellWidth = 5;
     options.cellHeight = 3;
@@ -334,7 +334,7 @@ TEST(render_宽格钥匙压板) {
 
 TEST(render_宽格镜像) {
     const RuleSet rules = RuleSet::fromLevel(
-        loadLevelFile(repoPath("levels/1-3.json")));
+        loadLevelFile(repoPath("solver/tests/fixtures/legacy-levels/1-3.json")));
     RenderOptions options;
     options.cellWidth = 5;
     options.cellHeight = 3;
@@ -416,7 +416,7 @@ TEST(render_传送带实例显隐) {
 
 TEST(render_宽格传送门) {
     const RuleSet rules = RuleSet::fromLevel(
-        loadLevelFile(repoPath("levels/4-5.json")));
+        loadLevelFile(repoPath("solver/tests/fixtures/legacy-levels/4-5.json")));
     RenderOptions options;
     options.cellWidth = 5;
     options.cellHeight = 3;
@@ -428,13 +428,13 @@ TEST(render_宽格传送门) {
 }
 
 TEST(render_窄格传送门墙颜色) {
-    const std::string text = renderInitial("levels/4-5.json", true);
+    const std::string text = renderInitial("solver/tests/fixtures/legacy-levels/4-5.json", true);
     EXPECT_TRUE(has(text, "\x1b[97m@"));
     EXPECT_FALSE(has(text, "\x1b[97m#"));
 }
 
 TEST(render_窄格传送门在墙上显示at) {
-    const std::string text = renderInitial("levels/4-5.json");
+    const std::string text = renderInitial("solver/tests/fixtures/legacy-levels/4-5.json");
     EXPECT_TRUE(has(text, "@"));
 }
 
@@ -538,7 +538,7 @@ TEST(render_宽格钥匙孔激活) {
 
 TEST(render_只有地图) {
     const RuleSet rules = RuleSet::fromLevel(
-        loadLevelFile(repoPath("levels/3-6.json")));
+        loadLevelFile(repoPath("solver/tests/fixtures/legacy-levels/3-6.json")));
     RenderOptions options;
     options.legend = false;
     const std::string text =
@@ -551,7 +551,7 @@ TEST(render_只有地图) {
 
 TEST(render_只有详情) {
     const RuleSet rules = RuleSet::fromLevel(
-        loadLevelFile(repoPath("levels/3-6.json")));
+        loadLevelFile(repoPath("solver/tests/fixtures/legacy-levels/3-6.json")));
     RenderOptions options;
     options.showMap = false;
     const std::string text =
@@ -597,8 +597,8 @@ TEST(render_跳过空神谕地图) {
 }
 
 TEST(render_颜色开关) {
-    const std::string plain = renderInitial("levels/1-1.json", false);
-    const std::string colored = renderInitial("levels/1-1.json", true);
+    const std::string plain = renderInitial("solver/tests/fixtures/legacy-levels/1-1.json", false);
+    const std::string colored = renderInitial("solver/tests/fixtures/legacy-levels/1-1.json", true);
     EXPECT_FALSE(has(plain, "\x1b["));
     EXPECT_TRUE(has(colored, "\x1b["));
 }
@@ -1020,7 +1020,7 @@ TEST(render_宽格重叠角标) {
 }
 
 TEST(render_关联信息着色) {
-    const std::string text = renderInitial("levels/3-7.json", true);
+    const std::string text = renderInitial("solver/tests/fixtures/legacy-levels/3-7.json", true);
     EXPECT_TRUE(has(text, "\x1b[33mk1\x1b[0m"));
     EXPECT_TRUE(has(text, "\x1b[33mh1\x1b[0m"));
     EXPECT_TRUE(has(text, "\x1b[34mp1\x1b[0m"));
@@ -1029,13 +1029,13 @@ TEST(render_关联信息着色) {
     EXPECT_TRUE(has(text, "条件: \x1b[31mA\x1b[0m -> \x1b[31ma\x1b[0m"));
     EXPECT_TRUE(has(text, "\x1b[32mB\x1b[0m -> \x1b[32mb\x1b[0m"));
 
-    const std::string portals = renderInitial("levels/4-5.json", true);
+    const std::string portals = renderInitial("solver/tests/fixtures/legacy-levels/4-5.json", true);
     EXPECT_TRUE(has(portals, "\x1b[31mp1\x1b[0m (1):"));
     EXPECT_TRUE(has(portals, "\x1b[32mp2\x1b[0m (2):"));
 }
 
 TEST(render_ascii英文图例与关联) {
-    const std::string text = renderAscii("levels/3-7.json");
+    const std::string text = renderAscii("solver/tests/fixtures/legacy-levels/3-7.json");
     EXPECT_TRUE(has(text, "[map 1 11x9]"));
     EXPECT_TRUE(has(text, "A player A @ 1(2,4) facing N"));
     EXPECT_TRUE(has(text, "k key k1 @ 1(3,2)"));
@@ -1051,20 +1051,20 @@ TEST(render_ascii英文图例与关联) {
 }
 
 TEST(render_ascii宽格与传送带详情) {
-    const std::string wide = renderAscii("levels/5-5.json", true);
+    const std::string wide = renderAscii("solver/tests/fixtures/legacy-levels/5-5.json", true);
     EXPECT_TRUE(has(wide, "[map m 5x5 parent:p [1]]"));
     EXPECT_TRUE(has(wide, "[oracle m:epsilon 5x5]"));
     EXPECT_TRUE(has(wide, "parabox p @ m(0,2) -> m"));
     EXPECT_TRUE(has(wide, "x target fb @ oracle:m:epsilon(1,1)"));
     EXPECT_TRUE(pureAscii(wide));
 
-    const std::string conveyors = renderAscii("levels/2-1.json");
+    const std::string conveyors = renderAscii("solver/tests/fixtures/legacy-levels/2-1.json");
     EXPECT_TRUE(has(conveyors, "(in: west -> out: east)"));
     EXPECT_TRUE(pureAscii(conveyors));
 }
 
 TEST(render_parent标题着色) {
-    const std::string text = renderInitial("levels/5-1.json", true);
+    const std::string text = renderInitial("solver/tests/fixtures/legacy-levels/5-1.json", true);
     EXPECT_TRUE(has(text, "parent:\x1b["));
     EXPECT_TRUE(has(text, "parent:"));
 }
@@ -1105,7 +1105,7 @@ TEST(render_灯条件与颜色) {
 }
 
 TEST(render_详情显示parabox朝向) {
-    const RuleSet rules = loadRepoRules("levels/5-1.json");
+    const RuleSet rules = loadRepoRules("solver/tests/fixtures/legacy-levels/5-1.json");
     const World world = World::initial(rules);
     RenderOptions options;
     options.ascii = true;

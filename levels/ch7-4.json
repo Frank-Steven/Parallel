@@ -1,0 +1,125 @@
+{
+  "maps": [
+    {
+      "id": "m",
+      "tiles": [
+        "WWWWWWW",
+        "W.....W",
+        "W.....W",
+        "W.....W",
+        "W..pc.W",
+        "W.....W",
+        "WWWWWWW"
+      ]
+    },
+    {
+      "id": "t",
+      "tiles": [
+        ".......",
+        ".......",
+        ".......",
+        ".......",
+        ".......",
+        ".......",
+        "......."
+      ]
+    }
+  ],
+  "objects": [
+    {
+      "type": "player",
+      "id": "A",
+      "map": "t",
+      "position": {
+        "x": 1,
+        "y": 1
+      }
+    },
+    {
+      "type": "player",
+      "id": "B",
+      "map": "m",
+      "position": {
+        "x": 3,
+        "y": 4
+      }
+    },
+    {
+      "type": "parabox",
+      "id": "p",
+      "map": "m",
+      "position": {
+        "x": 4,
+        "y": 4
+      },
+      "target": "t"
+    },
+    {
+      "type": "clone",
+      "id": "c",
+      "map": "m",
+      "position": {
+        "x": 5,
+        "y": 4
+      },
+      "of": "p"
+    },
+    {
+      "type": "box",
+      "id": "w",
+      "map": "t",
+      "position": {
+        "x": 4,
+        "y": 4
+      }
+    },
+    {
+      "type": "flag",
+      "id": "fa",
+      "map": "t",
+      "position": {
+        "x": 1,
+        "y": 5
+      }
+    },
+    {
+      "type": "flag",
+      "id": "fb",
+      "map": "t",
+      "position": {
+        "x": 5,
+        "y": 1
+      }
+    },
+    {
+      "type": "flag",
+      "id": "fw",
+      "map": "t",
+      "position": {
+        "x": 5,
+        "y": 5
+      }
+    }
+  ],
+  "conditions": [
+    {
+      "type": "self-contain",
+      "player": "p"
+    },
+    {
+      "type": "match",
+      "player": "A",
+      "flag": "fa"
+    },
+    {
+      "type": "match",
+      "player": "B",
+      "flag": "fb"
+    },
+    {
+      "type": "match",
+      "player": "w",
+      "flag": "fw"
+    }
+  ]
+}

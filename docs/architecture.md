@@ -9,13 +9,13 @@
 - **测试**：Vitest
 - **包管理**：yarn
 
-游戏核心（规则、动量系统、状态转移）全部在 TypeScript 前端实现，与渲染层解耦，可独立测试。`solver/` 是独立的 C++ 求解器：零依赖、CMake 构建，逐函数移植 `core/` 的状态转移；默认 BFS 求最短解，`--astar` 为快速启发式模式、`--astar-safe` 为可采纳的保守模式（容器/神谕用 0/1 代价边建模，解最短），`--weight` 调快速模式的启发式权重。启发式对 `match` 用反向 0-1 BFS 距离；箱子 `match` 额外建反向拉箱推箱距离场，Safe 在没有容器和传送带时取推箱距离与静态距离的较大者，有免费移动箱子时取较小者保可采纳；没有容器的关卡还用含传送带/传送门的反向可达场剪掉推不到目标的箱子状态。新条件在 Fast 模式用同一张松弛图的多根距离场（oracle 地图、目标地图、灯信号源、切割来源、传送带/传送门），Safe 模式只保留可采纳的 `self-contain` 距离与未满足条件的 1 步下界。并支持 `--notation`（nsew/vim/emacs/arrows/wasd/lrud，`--play` 默认 wasd、其余默认 nsew）输出、`--dump` / `--replay` / `--verify`（遇真循环会打印循环帧与环长；`--dump` 打印全部移动状态，`--dump-final` 打印终态）/ `--state`（配合 `--dump`/`--dump-final` 输出可回读的关卡 JSON 快照，含位置、朝向、开关锁存、切图、实体 cut 与 looped）/ `--out`、`--wide` 5×3 宽格（含方向、镜像与传送门面）、`--ascii` 切英文纯 ASCII 输出（帮助、错误、结果、棋盘与游玩文案；`--notation arrows` 同时改用 `^ v < >`）、多文件/目录递归求解，以及行式游玩的 `--play`（`:check` 判断当前状态是否可通关、`:next [n|all]` 给出接下来 n 步或完整剩余路径、`:map [wide|compact] [id]` 查看地图、`:detail` 查看图例与实例信息（含传送带入口/出口）、`:u [n]` 撤销多步；真循环会逐帧展示并锁定移动，通关后停留在提示符并可用 `:u` 撤销）、全屏交互式 `--tui`（备用屏 + 差量刷新、地图切换与自动跟随、详情/条件进度、后台提示与下一步建议、逐帧动画、历史与 redo、`--replay`/`--step`、`--tui --ascii` 纯 ASCII 界面，详见 `docs/tui.md`）；不参与前端构建。求解器可用 `--repeat N` 做单关稳定基准；`--all-solution` / `--solution-at N` / `--solution-under N` 用多父 BFS 分别枚举全部最短解、恰好 N 步的全部解、小于 N 步的全部解（仅 BFS，不能与 A* 组合，三种模式互斥），`--max-solutions N` 限制输出数量（默认 1000，0 表示不限制）；构建时可用 `-DSOLVER_LTO=ON` 与 `-DSOLVER_NATIVE=ON` 进一步优化。
+游戏核心（规则、动量系统、状态转移）全部在 TypeScript 前端实现，与渲染层解耦，可独立测试。`solver/` 是独立的 C++ 求解器：零依赖、CMake 构建，逐函数移植 `core/` 的状态转移；默认 BFS 求最短解，`--astar` 为快速启发式模式、`--astar-safe` 为可采纳的保守模式（容器/神谕用 0/1 代价边建模，解最短），`--weight` 调快速模式的启发式权重。启发式对 `match` 用反向 0-1 BFS 距离；箱子 `match` 额外建反向拉箱推箱距离场，Safe 在没有容器和传送带时取推箱距离与静态距离的较大者，有免费移动箱子时取较小者保可采纳；没有容器的关卡还用含传送带/传送门的反向可达场剪掉推不到目标的箱子状态。新条件在 Fast 模式用同一张松弛图的多根距离场（oracle 地图、目标地图、灯信号源、切割来源、传送带/传送门），Safe 模式只保留可采纳的 `self-contain` 距离与未满足条件的 1 步下界。并支持 `--notation`（nsew/vim/emacs/arrows/wasd/lrud，`--play` 默认 wasd、其余默认 nsew）输出、`--dump` / `--replay` / `--verify`（单独运行只输出验证结果；`--dump` / `--replay` 会打印循环帧与环长；`--dump` 打印全部移动状态，`--dump-final` 打印终态）/ `--state`（配合 `--dump`/`--dump-final` 输出可回读的关卡 JSON 快照，含位置、朝向、开关锁存、切图、实体 cut 与 looped）/ `--out`、`--wide` 5×3 宽格（含方向、镜像与传送门面）、`--ascii` 切英文纯 ASCII 输出（帮助、错误、结果、棋盘与游玩文案；`--notation arrows` 同时改用 `^ v < >`）、多文件/目录递归求解，以及行式游玩的 `--play`（`:check` 判断当前状态是否可通关、`:next [n|all]` 给出接下来 n 步或完整剩余路径、`:map [wide|compact] [id]` 查看地图、`:detail` 查看图例与实例信息（含传送带入口/出口）、`:u [n]` 撤销多步；真循环会逐帧展示并锁定移动，通关后停留在提示符并可用 `:u` 撤销）、全屏交互式 `--tui`（备用屏 + 差量刷新、地图切换与自动跟随、详情/条件进度、后台提示与下一步建议、逐帧动画、历史与 redo、`--replay`/`--step`、`--tui --ascii` 纯 ASCII 界面，详见 `docs/tui.md`）；不参与前端构建。求解器可用 `--repeat N` 做单关稳定基准；`--all-solution` / `--solution-at N` / `--solution-under N` 用多父 BFS 分别枚举全部最短解、恰好 N 步的全部解、小于 N 步的全部解（仅 BFS，不能与 A* 组合，三种模式互斥），`--max-solutions N` 限制输出数量（默认 1000，0 表示不限制）；构建时可用 `-DSOLVER_LTO=ON` 与 `-DSOLVER_NATIVE=ON` 进一步优化。
 
 ## 目录结构
 
 ```
 parallel/
-├── docs/                  # 设计文档（profile / vision / audio / level-format / levels-design / multiview-parabox / 本文档）
+├── docs/                  # 设计文档（profile / vision / audio / level-format / levels-design / levels-plan / levels-coverage / multiview-parabox / 本文档）
 ├── src/
 │   ├── index.html         # Vite 入口
 │   ├── main.ts            # 启动：常驻世界 + 常驻舞台 + 场景管理器，登记各场景
@@ -158,7 +158,7 @@ C++ 求解器与 `core/` 的一致性由 golden trace 对拍保证：`src/core/s
 3. ~~机关视觉补齐~~ ✅（门闸开合、压力板、铡刀开关、灯发光、钥匙/钥匙孔形状配对、关门切割裂解；传送带视觉已完成）；
 4. 传送门：核心与边界测试已完成（1 对 1 双向建模 + 折叠重定向 + 闸门/容器边界 + 表面唯一性校验），视觉已完成（端点面光缝 + 钻入/钻出动画），剩其余几何校验；
 5. ~~关卡选择岛 + 通关进度链~~ ✅（已完成）；
-6. 关卡内容批量制作（按 docs/levels-design.md 重写：第 1–5 章共 29 关已落地——章节规划全部压缩到五章以内：同行/传送带/信号与钥匙/开关与传送门/悖论与神谕，每章最多 8 关、选关页网格 2×4，全部双角色双目标、全部经 BFS 可解性回归测试验证，见 core/level-solve.test.ts；4-8 与 5-1~5-6 已随多视图平铺落地，5-7 依赖的 loop 条件已实现，传送门/parabox 视觉已就绪）；
+6. 关卡内容批量制作（按 docs/levels-design.md 完成 8 章 × 8 关共 64 关：同行/信号/切割/容器/悖论/合流/回响/试炼；全部经求解器验证可解，逐关 L / 条件 / witness 见 docs/levels-coverage.md，章节 brief 见 docs/levels-plan.md；核心侧 core/level-solve.test.ts 覆盖第 1 章 8 关）；
 7. M4 音频与视效（粒子/泛光/分层音乐，可与 6 并行）；
 8. M5 Parabox 视觉与关卡内容（核心已完成）；
 9. 入场剧情动画（发布前润色）。

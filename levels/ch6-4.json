@@ -1,0 +1,207 @@
+{
+  "maps": [
+    {
+      "id": "m",
+      "tiles": [
+        "WWWWWWWWWWWWW",
+        "W...WWWWWWWWW",
+        "WWW.WWWW.WWWW",
+        "WW..WWWW.WWWW",
+        "W..........WW",
+        "WW..WWWWWWWWW",
+        "WWWWWWWWWWWWW",
+        "WWWWWWWWWWWWW",
+        "WWWWWWWWWWWWW"
+      ]
+    },
+    {
+      "id": "t",
+      "tiles": [
+        ".....",
+        ".....",
+        ".....",
+        ".....",
+        "....."
+      ]
+    },
+    {
+      "id": "u",
+      "tiles": [
+        "WWWWWWW",
+        ".....WW",
+        "WWWW.WW",
+        "WWWW.W.",
+        "W....WW",
+        "WWWWWWW",
+        "WWWWWWW"
+      ]
+    }
+  ],
+  "objects": [
+    {
+      "type": "player",
+      "id": "A",
+      "map": "m",
+      "position": {
+        "x": 1,
+        "y": 1
+      }
+    },
+    {
+      "type": "player",
+      "id": "B",
+      "map": "m",
+      "position": {
+        "x": 5,
+        "y": 4
+      }
+    },
+    {
+      "type": "parabox",
+      "id": "p",
+      "map": "m",
+      "position": {
+        "x": 4,
+        "y": 4
+      },
+      "target": "t"
+    },
+    {
+      "type": "clone",
+      "id": "c3",
+      "of": "p",
+      "map": "m",
+      "position": {
+        "x": 2,
+        "y": 3
+      }
+    },
+    {
+      "type": "plate",
+      "id": "q1",
+      "map": "m",
+      "position": {
+        "x": 3,
+        "y": 1
+      }
+    },
+    {
+      "type": "door",
+      "id": "d1",
+      "map": "m",
+      "position": {
+        "x": 7,
+        "y": 4
+      },
+      "signals": [
+        "q1"
+      ]
+    },
+    {
+      "type": "door",
+      "id": "d3",
+      "map": "m",
+      "position": {
+        "x": 9,
+        "y": 4
+      },
+      "signals": [
+        "q1"
+      ]
+    },
+    {
+      "type": "switch",
+      "id": "s2",
+      "map": "m",
+      "position": {
+        "x": 8,
+        "y": 3
+      },
+      "active": true
+    },
+    {
+      "type": "lamp",
+      "id": "l1",
+      "map": "m",
+      "position": {
+        "x": 8,
+        "y": 2
+      },
+      "signals": [
+        "s2"
+      ]
+    },
+    {
+      "type": "flag",
+      "id": "b",
+      "map": "m",
+      "position": {
+        "x": 10,
+        "y": 4
+      }
+    },
+    {
+      "type": "portal",
+      "id": "P",
+      "a": {
+        "mapId": "m",
+        "position": {
+          "x": 0,
+          "y": 4
+        },
+        "direction": "east"
+      },
+      "b": {
+        "mapId": "u",
+        "position": {
+          "x": 0,
+          "y": 4
+        },
+        "direction": "east"
+      }
+    },
+    {
+      "type": "parabox",
+      "id": "p2",
+      "map": "u",
+      "position": {
+        "x": 6,
+        "y": 3
+      },
+      "target": "u"
+    },
+    {
+      "type": "clone",
+      "id": "c2",
+      "of": "p2",
+      "map": "u",
+      "position": {
+        "x": 3,
+        "y": 1
+      }
+    }
+  ],
+  "conditions": [
+    {
+      "type": "enter-oracle",
+      "player": "A",
+      "source": "u",
+      "kind": "epsilon"
+    },
+    {
+      "type": "self-contain",
+      "player": "p"
+    },
+    {
+      "type": "lamps",
+      "off": [
+        "l1"
+      ]
+    },
+    {
+      "type": "match",
+      "player": "B",
+      "flag": "b"
+    }
+  ]
+}

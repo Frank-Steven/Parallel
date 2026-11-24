@@ -1,0 +1,88 @@
+{
+  "maps": [
+    {
+      "id": "1",
+      "tiles": [
+        "WWWWWWWWWWWWW",
+        "W.......W...W",
+        "W.......W...W",
+        "W.....WWW.W.W",
+        "W....W.WW.W.W",
+        "W..........WW",
+        "W.......W.WWW",
+        "W......WW...W",
+        "WWWWWWWWWWWWW"
+      ]
+    }
+  ],
+  "objects": [
+    {
+      "type": "player",
+      "id": "A",
+      "position": {
+        "x": 2,
+        "y": 6
+      }
+    },
+    {
+      "type": "player",
+      "id": "B",
+      "position": {
+        "x": 3,
+        "y": 5
+      },
+      "orientation": {
+        "mirrored": true
+      }
+    },
+    {
+      "type": "box",
+      "id": "O1",
+      "position": {
+        "x": 6,
+        "y": 5
+      }
+    },
+    {
+      "type": "flag",
+      "id": "a",
+      "position": {
+        "x": 11,
+        "y": 7
+      }
+    },
+    {
+      "type": "flag",
+      "id": "b",
+      "position": {
+        "x": 1,
+        "y": 2
+      }
+    },
+    {
+      "type": "flag",
+      "id": "c",
+      "position": {
+        "x": 9,
+        "y": 5
+      }
+    }
+  ],
+  "conditions": [
+    {
+      "type": "match",
+      "player": "A",
+      "flag": "a"
+    },
+    {
+      "type": "match",
+      "player": "B",
+      "flag": "b"
+    },
+    {
+      "type": "match",
+      "player": "O1",
+      "flag": "c"
+    }
+  ]
+}

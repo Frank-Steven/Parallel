@@ -1,0 +1,177 @@
+{
+ "maps": [
+  {
+   "id": "m",
+   "tiles": [
+    "WWWWWWWWWWW",
+    "W.........W",
+    "W........WW",
+    "W.WWWWWWW.W",
+    "W...d.....W",
+    "W.........W",
+    "W.......W.W",
+    "W.......W.W",
+    "WWWWWWWWWWW"
+   ]
+  },
+  {
+   "id": "t",
+   "tiles": [
+    ".....",
+    ".....",
+    ".....",
+    ".....",
+    "....."
+   ]
+  }
+ ],
+ "objects": [
+  {
+   "type": "player",
+   "id": "A",
+   "map": "m",
+   "position": {
+    "x": 8,
+    "y": 1
+   }
+  },
+  {
+   "type": "box",
+   "id": "bq",
+   "map": "m",
+   "position": {
+    "x": 7,
+    "y": 1
+   }
+  },
+  {
+   "type": "plate",
+   "id": "q1",
+   "map": "m",
+   "position": {
+    "x": 7,
+    "y": 1
+   }
+  },
+  {
+   "type": "box",
+   "id": "x",
+   "map": "m",
+   "position": {
+    "x": 9,
+    "y": 1
+   }
+  },
+  {
+   "type": "parabox",
+   "id": "p",
+   "map": "m",
+   "position": {
+    "x": 4,
+    "y": 4
+   },
+   "target": "t"
+  },
+  {
+   "type": "player",
+   "id": "B",
+   "map": "t",
+   "position": {
+    "x": 3,
+    "y": 2
+   }
+  },
+  {
+   "type": "box",
+   "id": "w",
+   "map": "t",
+   "position": {
+    "x": 2,
+    "y": 2
+   }
+  },
+  {
+   "type": "plate",
+   "id": "q2",
+   "map": "m",
+   "position": {
+    "x": 5,
+    "y": 5
+   }
+  },
+  {
+   "type": "door",
+   "id": "d1",
+   "map": "m",
+   "position": {
+    "x": 4,
+    "y": 4
+   },
+   "signals": [
+    "q1"
+   ]
+  },
+  {
+   "type": "door",
+   "id": "d2",
+   "map": "m",
+   "position": {
+    "x": 9,
+    "y": 1
+   },
+   "signals": [
+    "q1"
+   ]
+  },
+  {
+   "type": "door",
+   "id": "d3",
+   "map": "m",
+   "position": {
+    "x": 9,
+    "y": 6
+   },
+   "signals": [
+    "q2"
+   ]
+  },
+  {
+   "type": "flag",
+   "id": "a",
+   "map": "m",
+   "position": {
+    "x": 9,
+    "y": 7
+   }
+  },
+  {
+   "type": "flag",
+   "id": "b",
+   "map": "m",
+   "position": {
+    "x": 1,
+    "y": 7
+   }
+  }
+ ],
+ "conditions": [
+  {
+   "type": "entity-cut",
+   "player": "x"
+  },
+  {
+   "type": "map-cut",
+   "map": "t"
+  },
+  {
+   "type": "match",
+   "player": "A",
+   "flag": "a"
+  },
+  {
+   "type": "match",
+   "player": "B",
+   "flag": "b"
+  }
+ ]
+}

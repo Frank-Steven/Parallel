@@ -1,0 +1,101 @@
+{
+  "maps": [
+    {
+      "id": "m",
+      "tiles": [
+        "WWWWW.WWWWW",
+        "W...W.W...W",
+        "W...W.W...W",
+        "W...W.W...W",
+        "W...W.....W",
+        "W....WWW..W",
+        "W.........W",
+        "W.........W",
+        "WWWWWWWWWWW"
+      ]
+    }
+  ],
+  "objects": [
+    {
+      "type": "player",
+      "id": "A",
+      "map": "m",
+      "position": {
+        "x": 5,
+        "y": 6
+      }
+    },
+    {
+      "type": "player",
+      "id": "B",
+      "map": "m",
+      "position": {
+        "x": 7,
+        "y": 6
+      }
+    },
+    {
+      "type": "parabox",
+      "id": "p",
+      "map": "m",
+      "position": {
+        "x": 5,
+        "y": 3
+      },
+      "target": "m"
+    },
+    {
+      "type": "clone",
+      "id": "c",
+      "of": "p",
+      "map": "m",
+      "position": {
+        "x": 6,
+        "y": 6
+      }
+    },
+    {
+      "type": "plate",
+      "id": "q",
+      "map": "m",
+      "position": {
+        "x": 8,
+        "y": 6
+      }
+    },
+    {
+      "type": "door",
+      "id": "d",
+      "map": "m",
+      "position": {
+        "x": 6,
+        "y": 4
+      },
+      "signals": [
+        "q"
+      ]
+    },
+    {
+      "type": "flag",
+      "id": "fa",
+      "map": "m",
+      "position": {
+        "x": 2,
+        "y": 7
+      }
+    }
+  ],
+  "conditions": [
+    {
+      "type": "match",
+      "player": "A",
+      "flag": "fa"
+    },
+    {
+      "type": "enter-oracle",
+      "player": "B",
+      "source": "m",
+      "kind": "epsilon"
+    }
+  ]
+}

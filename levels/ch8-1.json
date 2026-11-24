@@ -1,0 +1,140 @@
+{
+  "maps": [
+    {
+      "id": "m",
+      "tiles": [
+        "WWWWWWWWWWWWW",
+        "W...........W",
+        "W...WWWWWW..W",
+        "WWWW........W",
+        "WWWWWWWWWWWWW"
+      ]
+    },
+    {
+      "id": "t",
+      "tiles": [
+        ".....",
+        ".....",
+        ".....",
+        ".....",
+        "....."
+      ]
+    }
+  ],
+  "objects": [
+    {
+      "type": "player",
+      "id": "A",
+      "map": "m",
+      "position": {
+        "x": 1,
+        "y": 2
+      }
+    },
+    {
+      "type": "player",
+      "id": "B",
+      "map": "t",
+      "position": {
+        "x": 2,
+        "y": 2
+      }
+    },
+    {
+      "type": "parabox",
+      "id": "p",
+      "map": "m",
+      "position": {
+        "x": 2,
+        "y": 2
+      },
+      "target": "t"
+    },
+    {
+      "type": "clone",
+      "id": "c",
+      "map": "m",
+      "position": {
+        "x": 3,
+        "y": 2
+      },
+      "of": "p"
+    },
+    {
+      "type": "switch",
+      "id": "sw1",
+      "map": "m",
+      "position": {
+        "x": 10,
+        "y": 2
+      },
+      "active": true
+    },
+    {
+      "type": "lamp",
+      "id": "l1",
+      "map": "m",
+      "position": {
+        "x": 1,
+        "y": 1
+      },
+      "signals": [
+        "sw1"
+      ]
+    },
+    {
+      "type": "flag",
+      "id": "fp",
+      "map": "t",
+      "position": {
+        "x": 0,
+        "y": 4
+      }
+    },
+    {
+      "type": "flag",
+      "id": "fa",
+      "map": "t",
+      "position": {
+        "x": 2,
+        "y": 4
+      }
+    },
+    {
+      "type": "flag",
+      "id": "fb",
+      "map": "m",
+      "position": {
+        "x": 4,
+        "y": 3
+      }
+    }
+  ],
+  "conditions": [
+    {
+      "type": "match",
+      "player": "A",
+      "flag": "fa"
+    },
+    {
+      "type": "match",
+      "player": "B",
+      "flag": "fb"
+    },
+    {
+      "type": "match",
+      "player": "p",
+      "flag": "fp"
+    },
+    {
+      "type": "self-contain",
+      "player": "p"
+    },
+    {
+      "type": "lamps",
+      "off": [
+        "l1"
+      ]
+    }
+  ]
+}

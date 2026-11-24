@@ -1,0 +1,153 @@
+{
+ "maps": [
+  {
+   "id": "m",
+   "tiles": [
+    "WWWWWWWWWWWWW",
+    "W....dWWWWWWW",
+    "W...W.WWWWWWW",
+    "W...W.WWWWWWW",
+    "W...W.WWWWWWW",
+    "WWdWW......WW",
+    "W...W.....WWW",
+    "W...W.....WWW",
+    "WWWWWWWWWWWWW"
+   ]
+  }
+ ],
+ "objects": [
+  {
+   "type": "player",
+   "id": "A",
+   "map": "m",
+   "position": {
+    "x": 2,
+    "y": 2
+   }
+  },
+  {
+   "type": "player",
+   "id": "B",
+   "map": "m",
+   "position": {
+    "x": 6,
+    "y": 5
+   }
+  },
+  {
+   "type": "box",
+   "id": "sac",
+   "map": "m",
+   "position": {
+    "x": 5,
+    "y": 1
+   }
+  },
+  {
+   "type": "box",
+   "id": "w",
+   "map": "m",
+   "position": {
+    "x": 2,
+    "y": 5
+   }
+  },
+  {
+   "type": "box",
+   "id": "bq",
+   "map": "m",
+   "position": {
+    "x": 7,
+    "y": 7
+   }
+  },
+  {
+   "type": "plate",
+   "id": "q1",
+   "map": "m",
+   "position": {
+    "x": 7,
+    "y": 7
+   }
+  },
+  {
+   "type": "plate",
+   "id": "q2",
+   "map": "m",
+   "position": {
+    "x": 1,
+    "y": 7
+   }
+  },
+  {
+   "type": "door",
+   "id": "d1",
+   "map": "m",
+   "position": {
+    "x": 5,
+    "y": 1
+   },
+   "signals": [
+    "q1"
+   ]
+  },
+  {
+   "type": "door",
+   "id": "d2",
+   "map": "m",
+   "position": {
+    "x": 2,
+    "y": 5
+   },
+   "signals": [
+    "q1"
+   ]
+  },
+  {
+   "type": "door",
+   "id": "d3",
+   "map": "m",
+   "position": {
+    "x": 9,
+    "y": 5
+   },
+   "signals": [
+    "q2"
+   ]
+  },
+  {
+   "type": "flag",
+   "id": "a",
+   "map": "m",
+   "position": {
+    "x": 10,
+    "y": 5
+   }
+  },
+  {
+   "type": "flag",
+   "id": "b",
+   "map": "m",
+   "position": {
+    "x": 9,
+    "y": 7
+   }
+  }
+ ],
+ "conditions": [
+  {
+   "type": "entity-cut",
+   "player": "sac"
+  },
+  {
+   "type": "match",
+   "player": "A",
+   "flag": "a"
+  },
+  {
+   "type": "match",
+   "player": "B",
+   "flag": "b"
+  }
+ ]
+}

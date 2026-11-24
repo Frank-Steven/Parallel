@@ -1,0 +1,147 @@
+{
+  "maps": [
+    {
+      "id": "m",
+      "tiles": [
+        "WWWWWWWWW",
+        "WxW.WWWWW",
+        "W...W....",
+        "W...W...W",
+        "W...W...W",
+        "W...WWWWW",
+        "WWWWWWWWW"
+      ]
+    }
+  ],
+  "objects": [
+    {
+      "type": "player",
+      "id": "A",
+      "map": "m",
+      "position": {
+        "x": 1,
+        "y": 3
+      }
+    },
+    {
+      "type": "player",
+      "id": "B",
+      "map": "m",
+      "position": {
+        "x": 1,
+        "y": 5
+      }
+    },
+    {
+      "type": "key",
+      "id": "k1",
+      "map": "m",
+      "position": {
+        "x": 6,
+        "y": 3
+      }
+    },
+    {
+      "type": "portal",
+      "id": "g",
+      "a": {
+        "mapId": "m",
+        "position": {
+          "x": 4,
+          "y": 3
+        },
+        "direction": "west"
+      },
+      "b": {
+        "mapId": "m",
+        "position": {
+          "x": 8,
+          "y": 3
+        },
+        "direction": "west"
+      }
+    },
+    {
+      "type": "keyhole",
+      "id": "h",
+      "position": {
+        "x": 3,
+        "y": 1
+      },
+      "key": "k1",
+      "map": "m"
+    },
+    {
+      "type": "door",
+      "id": "dA",
+      "map": "m",
+      "position": {
+        "x": 7,
+        "y": 2
+      },
+      "signals": [
+        "h"
+      ]
+    },
+    {
+      "type": "flag",
+      "id": "fa",
+      "map": "m",
+      "position": {
+        "x": 8,
+        "y": 2
+      }
+    },
+    {
+      "type": "flag",
+      "id": "fb",
+      "map": "m",
+      "position": {
+        "x": 1,
+        "y": 1
+      }
+    },
+    {
+      "type": "box",
+      "id": "O2",
+      "map": "m",
+      "position": {
+        "x": 2,
+        "y": 4
+      }
+    },
+    {
+      "type": "plate",
+      "id": "pB",
+      "map": "m",
+      "position": {
+        "x": 2,
+        "y": 5
+      }
+    },
+    {
+      "type": "door",
+      "id": "dB",
+      "map": "m",
+      "position": {
+        "x": 1,
+        "y": 2
+      },
+      "signals": [
+        "pB"
+      ]
+    }
+  ],
+  "conditions": [
+    {
+      "type": "match",
+      "player": "A",
+      "flag": "fa"
+    },
+    {
+      "type": "match",
+      "player": "B",
+      "flag": "fb"
+    }
+  ]
+}

@@ -1,0 +1,156 @@
+{
+  "maps": [
+    {
+      "id": "m",
+      "tiles": [
+        "WWWWWWWWWWW",
+        "W.........W",
+        "W.........W",
+        "W.........W",
+        "W...pW....W",
+        "W...W.....W",
+        "WWWW......W",
+        "W.........W",
+        "WWWWWWWWWWW"
+      ]
+    },
+    {
+      "id": "t",
+      "tiles": [
+        "WW.WW",
+        "W...W",
+        ".....",
+        ".W..W",
+        "WWWWW"
+      ]
+    }
+  ],
+  "objects": [
+    {
+      "type": "player",
+      "id": "A",
+      "map": "m",
+      "position": {
+        "x": 1,
+        "y": 1
+      }
+    },
+    {
+      "type": "player",
+      "id": "B",
+      "map": "m",
+      "position": {
+        "x": 6,
+        "y": 6
+      }
+    },
+    {
+      "type": "parabox",
+      "id": "p",
+      "map": "m",
+      "position": {
+        "x": 4,
+        "y": 4
+      },
+      "target": "t"
+    },
+    {
+      "type": "clone",
+      "id": "cw",
+      "of": "p",
+      "map": "t",
+      "position": {
+        "x": 0,
+        "y": 2
+      }
+    },
+    {
+      "type": "switch",
+      "id": "s1",
+      "map": "t",
+      "position": {
+        "x": 0,
+        "y": 3
+      },
+      "active": true
+    },
+    {
+      "type": "lamp",
+      "id": "l1",
+      "map": "m",
+      "position": {
+        "x": 8,
+        "y": 1
+      },
+      "signals": [
+        "s1"
+      ]
+    },
+    {
+      "type": "box",
+      "id": "O2",
+      "map": "m",
+      "position": {
+        "x": 8,
+        "y": 6
+      }
+    },
+    {
+      "type": "plate",
+      "id": "q",
+      "map": "m",
+      "position": {
+        "x": 8,
+        "y": 7
+      }
+    },
+    {
+      "type": "door",
+      "id": "d",
+      "map": "m",
+      "position": {
+        "x": 3,
+        "y": 7
+      },
+      "signals": [
+        "q"
+      ]
+    },
+    {
+      "type": "flag",
+      "id": "fa",
+      "map": "m",
+      "position": {
+        "x": 1,
+        "y": 7
+      }
+    },
+    {
+      "type": "flag",
+      "id": "fb",
+      "map": "m",
+      "position": {
+        "x": 2,
+        "y": 7
+      }
+    }
+  ],
+  "conditions": [
+    {
+      "type": "lamps",
+      "off": [
+        "l1"
+      ]
+    },
+    {
+      "type": "match",
+      "player": "A",
+      "flag": "fa"
+    },
+    {
+      "type": "match",
+      "player": "B",
+      "flag": "fb"
+    }
+  ]
+}

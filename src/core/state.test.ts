@@ -496,11 +496,11 @@ describe("fromLevel", () => {
     expect(positionOf(after, "c")).toEqual({ x: 3, y: 1 });
   });
 
-  it("载入真实的 1-1 关卡", () => {
+  it("载入真实的 ch1-1 关卡", () => {
     const level = parseLevel(
       JSON.parse(
         readFileSync(
-          join(import.meta.dirname, "../../levels/1-1.json"),
+          join(import.meta.dirname, "../../levels/ch1-1.json"),
           "utf-8",
         ),
       ),
@@ -510,8 +510,8 @@ describe("fromLevel", () => {
     expect([...state.entities.keys()]).toEqual(["A", "B", "a", "b"]);
 
     const after = step(state, Direction.East);
-    expect(positionOf(after, "A")).toEqual({ x: 2, y: 3 });
-    expect(positionOf(after, "B")).toEqual({ x: 2, y: 9 });
+    expect(positionOf(after, "A")).toEqual({ x: 2, y: 1 });
+    expect(positionOf(after, "B")).toEqual({ x: 6, y: 4 });
     expect(after.isSolved()).toBe(false);
   });
 });

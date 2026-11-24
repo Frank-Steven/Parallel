@@ -1,0 +1,107 @@
+{
+  "maps": [
+    {
+      "id": "1",
+      "tiles": [
+        "WWWWWWWWWWWWW",
+        "WWWWWW.WWWWWW",
+        "W...........W",
+        "W.WWWW..WW.WW",
+        "W...........W",
+        "WWWWWWWWWWWWW",
+        "WWWWWWWWWWWWW"
+      ]
+    }
+  ],
+  "objects": [
+    {
+      "type": "player",
+      "id": "A",
+      "position": {
+        "x": 2,
+        "y": 2
+      }
+    },
+    {
+      "type": "player",
+      "id": "B",
+      "position": {
+        "x": 11,
+        "y": 2
+      },
+      "orientation": {
+        "mirrored": true
+      }
+    },
+    {
+      "type": "box",
+      "id": "O1",
+      "position": {
+        "x": 3,
+        "y": 2
+      }
+    },
+    {
+      "type": "box",
+      "id": "O2",
+      "position": {
+        "x": 8,
+        "y": 2
+      }
+    },
+    {
+      "type": "flag",
+      "id": "a",
+      "position": {
+        "x": 1,
+        "y": 4
+      }
+    },
+    {
+      "type": "flag",
+      "id": "b",
+      "position": {
+        "x": 10,
+        "y": 4
+      }
+    },
+    {
+      "type": "flag",
+      "id": "c1",
+      "position": {
+        "x": 11,
+        "y": 2
+      }
+    },
+    {
+      "type": "flag",
+      "id": "c2",
+      "position": {
+        "x": 6,
+        "y": 1
+      }
+    }
+  ],
+  "conditions": [
+    {
+      "type": "match",
+      "player": "A",
+      "flag": "a"
+    },
+    {
+      "type": "match",
+      "player": "B",
+      "flag": "b"
+    },
+    {
+      "type": "match",
+      "player": "O1",
+      "flag": "c1"
+    },
+    {
+      "type": "match",
+      "player": "O2",
+      "flag": "c2"
+    }
+  ]
+}

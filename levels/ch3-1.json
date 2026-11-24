@@ -1,0 +1,29 @@
+{
+  "maps": [{"id":"m","tiles":[
+    "WWWWWWWWW",
+    "W.WWWWW.W",
+    "W.WWWWW.W",
+    "W...W...W",
+    "W.......W",
+    "W...W...W",
+    "W...W...W",
+    "W...W...W",
+    "WWWWWWWWW"
+  ]}],
+  "objects": [
+    {"type":"player","id":"A","map":"m","position":{"x":1,"y":3}},
+    {"type":"player","id":"B","map":"m","position":{"x":7,"y":3}},
+    {"type":"key","id":"k2","map":"m","position":{"x":2,"y":4}},
+    {"type":"key","id":"k1","map":"m","position":{"x":6,"y":4}},
+    {"type":"keyhole","id":"h1","map":"m","position":{"x":1,"y":4},"key":"k1"},
+    {"type":"keyhole","id":"h2","map":"m","position":{"x":7,"y":4},"key":"k2"},
+    {"type":"door","id":"dA","map":"m","position":{"x":7,"y":2},"signals":["h1"]},
+    {"type":"door","id":"dB","map":"m","position":{"x":1,"y":2},"signals":["h2"]},
+    {"type":"flag","id":"a","map":"m","position":{"x":7,"y":1}},
+    {"type":"flag","id":"b","map":"m","position":{"x":1,"y":1}}
+  ],
+  "conditions": [
+    {"type":"match","player":"A","flag":"a"},
+    {"type":"match","player":"B","flag":"b"}
+  ]
+}

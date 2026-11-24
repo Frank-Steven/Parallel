@@ -1,0 +1,206 @@
+{
+ "maps": [
+  {
+   "id": "m",
+   "tiles": [
+    "WWWWWWWWWWW",
+    "W.W....W..W",
+    "W......D..W",
+    "W......W..W",
+    "W......WWWW",
+    "W.W.......W",
+    "WW.W......W",
+    "W.W.......W",
+    "WWWWWWWWWWW"
+   ]
+  },
+  {
+   "id": "t",
+   "tiles": [
+    ".....",
+    "..W..",
+    ".....",
+    ".....",
+    "....."
+   ]
+  }
+ ],
+ "objects": [
+  {
+   "type": "player",
+   "id": "A",
+   "map": "m",
+   "position": {
+    "x": 3,
+    "y": 2
+   }
+  },
+  {
+   "type": "player",
+   "id": "B",
+   "map": "m",
+   "position": {
+    "x": 6,
+    "y": 7
+   }
+  },
+  {
+   "type": "parabox",
+   "id": "p",
+   "map": "m",
+   "position": {
+    "x": 2,
+    "y": 6
+   },
+   "target": "t"
+  },
+  {
+   "type": "clone",
+   "id": "ce2",
+   "of": "p",
+   "map": "m",
+   "position": {
+    "x": 8,
+    "y": 3
+   }
+  },
+  {
+   "type": "clone",
+   "id": "cn",
+   "of": "p",
+   "map": "t",
+   "position": {
+    "x": 1,
+    "y": 0
+   }
+  },
+  {
+   "type": "box",
+   "id": "O1",
+   "map": "m",
+   "position": {
+    "x": 5,
+    "y": 6
+   }
+  },
+  {
+   "type": "switch",
+   "id": "s1",
+   "map": "m",
+   "position": {
+    "x": 9,
+    "y": 1
+   },
+   "active": true
+  },
+  {
+   "type": "door",
+   "id": "d1",
+   "map": "m",
+   "position": {
+    "x": 7,
+    "y": 2
+   },
+   "signals": [
+    "s1"
+   ]
+  },
+  {
+   "type": "door",
+   "id": "d2",
+   "map": "m",
+   "position": {
+    "x": 1,
+    "y": 2
+   },
+   "signals": [
+    "s1"
+   ]
+  },
+  {
+   "type": "lamp",
+   "id": "l1",
+   "map": "m",
+   "position": {
+    "x": 4,
+    "y": 1
+   },
+   "signals": [
+    "s1"
+   ]
+  },
+  {
+   "type": "flag",
+   "id": "b",
+   "map": "m",
+   "position": {
+    "x": 1,
+    "y": 1
+   }
+  },
+  {
+   "type": "flag",
+   "id": "c",
+   "map": "m",
+   "position": {
+    "x": 9,
+    "y": 6
+   }
+  },
+  {
+   "type": "clone",
+   "id": "cs",
+   "of": "p",
+   "map": "t",
+   "position": {
+    "x": 3,
+    "y": 4
+   }
+  },
+  {
+   "type": "plate",
+   "id": "qA",
+   "map": "m",
+   "position": {
+    "x": 8,
+    "y": 1
+   }
+  },
+  {
+   "type": "door",
+   "id": "d3",
+   "map": "m",
+   "position": {
+    "x": 4,
+    "y": 6
+   },
+   "signals": [
+    "qA"
+   ]
+  }
+ ],
+ "conditions": [
+  {
+   "type": "match",
+   "player": "B",
+   "flag": "b"
+  },
+  {
+   "type": "match",
+   "player": "O1",
+   "flag": "c"
+  },
+  {
+   "type": "enter-oracle",
+   "player": "A",
+   "source": "t",
+   "kind": "epsilon"
+  },
+  {
+   "type": "lamps",
+   "off": [
+    "l1"
+   ]
+  }
+ ]
+}

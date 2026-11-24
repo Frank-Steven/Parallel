@@ -1,0 +1,157 @@
+{
+  "maps": [
+    {
+      "id": "1",
+      "tiles": [
+        "WWWWWWWWWWWWW",
+        "WWWWWW....WWW",
+        "W....W.....WW",
+        "WWWWWW.WWW.WW",
+        "W....W.....WW",
+        "WWWWWW.....WW",
+        "WWWWWWWWWWWWW"
+      ]
+    }
+  ],
+  "objects": [
+    {
+      "type": "player",
+      "id": "A",
+      "position": {
+        "x": 1,
+        "y": 2
+      }
+    },
+    {
+      "type": "player",
+      "id": "B",
+      "position": {
+        "x": 1,
+        "y": 4
+      }
+    },
+    {
+      "type": "plate",
+      "id": "q1",
+      "position": {
+        "x": 2,
+        "y": 2
+      }
+    },
+    {
+      "type": "plate",
+      "id": "q2",
+      "position": {
+        "x": 10,
+        "y": 3
+      }
+    },
+    {
+      "type": "door",
+      "id": "d1",
+      "position": {
+        "x": 3,
+        "y": 4
+      },
+      "signals": [
+        "q1"
+      ]
+    },
+    {
+      "type": "door",
+      "id": "d2",
+      "position": {
+        "x": 3,
+        "y": 2
+      },
+      "signals": [
+        "q2"
+      ]
+    },
+    {
+      "type": "portal",
+      "id": "p1",
+      "a": {
+        "position": {
+          "x": 5,
+          "y": 2
+        },
+        "direction": "west"
+      },
+      "b": {
+        "position": {
+          "x": 5,
+          "y": 4
+        },
+        "direction": "east"
+      }
+    },
+    {
+      "type": "portal",
+      "id": "p2",
+      "a": {
+        "position": {
+          "x": 5,
+          "y": 4
+        },
+        "direction": "west"
+      },
+      "b": {
+        "position": {
+          "x": 5,
+          "y": 2
+        },
+        "direction": "east"
+      }
+    },
+    {
+      "type": "flag",
+      "id": "a",
+      "position": {
+        "x": 9,
+        "y": 2
+      }
+    },
+    {
+      "type": "flag",
+      "id": "b",
+      "position": {
+        "x": 9,
+        "y": 1
+      }
+    },
+    {
+      "type": "box",
+      "id": "O1",
+      "position": {
+        "x": 7,
+        "y": 4
+      }
+    },
+    {
+      "type": "flag",
+      "id": "c",
+      "position": {
+        "x": 8,
+        "y": 4
+      }
+    }
+  ],
+  "conditions": [
+    {
+      "type": "match",
+      "player": "A",
+      "flag": "a"
+    },
+    {
+      "type": "match",
+      "player": "B",
+      "flag": "b"
+    },
+    {
+      "type": "match",
+      "player": "O1",
+      "flag": "c"
+    }
+  ]
+}

@@ -82,7 +82,7 @@ TEST(tui_文本折行) {
 }
 
 TEST(tui_帧在宽终端包含侧栏与全部地图) {
-    const RuleSet rules = loadRepoRules("levels/5-5.json");
+    const RuleSet rules = loadRepoRules("solver/tests/fixtures/legacy-levels/5-5.json");
     const World world = World::initial(rules);
     const ViewState state = asciiView();
     const Frame frame = composeFrame(rules, world, state, 120, 32);
@@ -104,7 +104,7 @@ TEST(tui_帧在宽终端包含侧栏与全部地图) {
 }
 
 TEST(tui_帧在窄终端隐藏侧栏) {
-    const RuleSet rules = loadRepoRules("levels/5-5.json");
+    const RuleSet rules = loadRepoRules("solver/tests/fixtures/legacy-levels/5-5.json");
     const World world = World::initial(rules);
     const ViewState state = asciiView();
     const Frame frame = composeFrame(rules, world, state, 80, 24);
@@ -118,7 +118,7 @@ TEST(tui_帧在窄终端隐藏侧栏) {
 }
 
 TEST(tui_帧宽格模式) {
-    const RuleSet rules = loadRepoRules("levels/5-5.json");
+    const RuleSet rules = loadRepoRules("solver/tests/fixtures/legacy-levels/5-5.json");
     const World world = World::initial(rules);
     ViewState state = asciiView();
     state.wide = true;
@@ -132,7 +132,7 @@ TEST(tui_帧宽格模式) {
 }
 
 TEST(tui_帧过小窗口) {
-    const RuleSet rules = loadRepoRules("levels/5-5.json");
+    const RuleSet rules = loadRepoRules("solver/tests/fixtures/legacy-levels/5-5.json");
     const World world = World::initial(rules);
     const ViewState state = asciiView();
     const Frame frame = composeFrame(rules, world, state, 40, 10);
@@ -145,7 +145,7 @@ TEST(tui_帧过小窗口) {
 }
 
 TEST(tui_帧详情浮层) {
-    const RuleSet rules = loadRepoRules("levels/5-5.json");
+    const RuleSet rules = loadRepoRules("solver/tests/fixtures/legacy-levels/5-5.json");
     const World world = World::initial(rules);
     ViewState state = asciiView();
     state.showDetails = true;
@@ -162,7 +162,7 @@ TEST(tui_帧详情浮层) {
 }
 
 TEST(tui_命令光标位置) {
-    const RuleSet rules = loadRepoRules("levels/5-5.json");
+    const RuleSet rules = loadRepoRules("solver/tests/fixtures/legacy-levels/5-5.json");
     const World world = World::initial(rules);
     ViewState state = asciiView();
     state.promptActive = true;
@@ -175,7 +175,7 @@ TEST(tui_命令光标位置) {
 }
 
 TEST(tui_条件进度与详情文本) {
-    const RuleSet rules = loadRepoRules("levels/5-5.json");
+    const RuleSet rules = loadRepoRules("solver/tests/fixtures/legacy-levels/5-5.json");
     const World world = World::initial(rules);
     EXPECT_EQ(rules.conditions.size(), size_t{2});
     const std::vector<std::string> first =
@@ -196,7 +196,7 @@ TEST(tui_条件进度与详情文本) {
 }
 
 TEST(tui_详情浮层不带图例) {
-    const RuleSet rules = loadRepoRules("levels/5-5.json");
+    const RuleSet rules = loadRepoRules("solver/tests/fixtures/legacy-levels/5-5.json");
     const World world = World::initial(rules);
     const std::vector<std::string> withoutLegend =
         detailLines(rules, world, true, false, false, true, false);
@@ -217,7 +217,7 @@ TEST(tui_详情浮层不带图例) {
 }
 
 TEST(tui_胜利条件浮层) {
-    const RuleSet rules = loadRepoRules("levels/5-5.json");
+    const RuleSet rules = loadRepoRules("solver/tests/fixtures/legacy-levels/5-5.json");
     const World world = World::initial(rules);
     const std::vector<std::string> lines =
         victoryLines(rules, world, true, false, false);
@@ -242,7 +242,7 @@ TEST(tui_胜利条件浮层) {
 }
 
 TEST(tui_顶栏显示地图与通关) {
-    const RuleSet rules = loadRepoRules("levels/5-5.json");
+    const RuleSet rules = loadRepoRules("solver/tests/fixtures/legacy-levels/5-5.json");
     const World world = World::initial(rules);
     ViewState state = asciiView();
     state.mapLabel = "m";
@@ -266,7 +266,7 @@ TEST(tui_折行保留颜色) {
 }
 
 TEST(tui_详情保留颜色) {
-    const RuleSet rules = loadRepoRules("levels/5-5.json");
+    const RuleSet rules = loadRepoRules("solver/tests/fixtures/legacy-levels/5-5.json");
     const World world = World::initial(rules);
     const std::vector<std::string> lines =
         detailLines(rules, world, true, false, true, true);
@@ -335,7 +335,7 @@ TEST(tui_灯条件逐盏拆分) {
 }
 
 TEST(tui_侧栏隐藏传送带实例) {
-    const RuleSet rules = loadRepoRules("levels/2-1.json");
+    const RuleSet rules = loadRepoRules("solver/tests/fixtures/legacy-levels/2-1.json");
     const World world = World::initial(rules);
     const ViewState state = asciiView();
     const Frame frame = composeFrame(rules, world, state, 120, 34);

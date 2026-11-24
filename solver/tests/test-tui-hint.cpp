@@ -26,7 +26,7 @@ namespace {
 } // namespace
 
 TEST(tui_后台提示服务) {
-    const RuleSet rules = loadRepoRules("levels/5-5.json");
+    const RuleSet rules = loadRepoRules("solver/tests/fixtures/legacy-levels/5-5.json");
     const World world = World::initial(rules);
     HintService hint(rules, 40, 200000);
     hint.request(world, debugStateHash(rules, world));
@@ -40,7 +40,7 @@ TEST(tui_后台提示服务) {
 }
 
 TEST(tui_后台提示取最新请求) {
-    const RuleSet rules = loadRepoRules("levels/5-5.json");
+    const RuleSet rules = loadRepoRules("solver/tests/fixtures/legacy-levels/5-5.json");
     const World world = World::initial(rules);
     HintService hint(rules, 40, 200000);
     hint.request(world, "stale");
@@ -53,7 +53,7 @@ TEST(tui_后台提示取最新请求) {
 }
 
 TEST(tui_后台提示命中缓存) {
-    const RuleSet rules = loadRepoRules("levels/5-5.json");
+    const RuleSet rules = loadRepoRules("solver/tests/fixtures/legacy-levels/5-5.json");
     const World world = World::initial(rules);
     const std::string hash = debugStateHash(rules, world);
     HintService hint(rules, 40, 200000);
@@ -72,7 +72,7 @@ TEST(tui_后台提示命中缓存) {
 }
 
 TEST(tui_后台提示超时映射为受限) {
-    const RuleSet rules = loadRepoRules("levels/1-1.json");
+    const RuleSet rules = loadRepoRules("solver/tests/fixtures/legacy-levels/1-1.json");
     const World world = World::initial(rules);
     const std::string hash = debugStateHash(rules, world);
     HintService hint(rules, 40, 200000, 1e-12);
