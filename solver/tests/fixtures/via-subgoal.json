@@ -1,0 +1,5 @@
+{
+  "conditions": [
+    { "type": "match", "player": "X", "flag": "f" }
+  ]
+}

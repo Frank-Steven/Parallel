@@ -32,6 +32,7 @@ namespace parallel {
             std::vector<std::string> paths;
             std::string outPath;
             std::string verifyMoves;
+            std::string viaPath;
 
             bool astar = false;
             bool astarSafe = false;
@@ -93,6 +94,12 @@ namespace parallel {
                        "                      (weighted, may be non-optimal)\n"
                     << "  --weight W          A* heuristic weight (default 1.0, "
                        "fast/reopen modes only)\n"
+                    << "  --via <file>        two-stage solve: first reach the "
+                       "conditions in <file>\n"
+                    << "                      (level JSON or "
+                       "{\"conditions\": [...]}), then solve the full level\n"
+                    << "                      from that state (single level; "
+                       "each stage obeys --max-depth)\n"
                     << "  --max-depth N       maximum steps (default 40)\n"
                     << "  --max-states N      maximum states (default 2000000)\n"
                     << "  A real loop is solved only if every frame inside it "
@@ -176,6 +183,10 @@ namespace parallel {
                 << "  --astar-safe        A* 保守模式（可采纳下界，解最短）\n"
                 << "  --astar-reopen      A* 快速启发式 + 重开闭集（加权，可能非最短）\n"
                 << "  --weight W          A* 启发式权重（默认 1.0，快速/重开模式）\n"
+                << "  --via <文件>        两段求解：先达到 <文件> 的子目标 conditions\n"
+                << "                      （关卡 JSON 或 {\"conditions\": [...]}），\n"
+                << "                      再从该状态解完整关卡（仅单关；两段各自受\n"
+                << "                      --max-depth 限制）\n"
                 << "  --max-depth N       最大步数（默认 40）\n"
                 << "  --max-states N      最大状态数（默认 2000000）\n"
                 << "  真循环内所有帧都满足全部通关条件才判胜（单帧顶住不算）\n"
@@ -246,6 +257,12 @@ namespace parallel {
                     options.astarReopen = true;
                 } else if (arg == "--weight" && i + 1 < argc) {
                     options.weight = std::stod(argv[++i]);
+                } else if (arg == "--via") {
+                    if (i + 1 >= argc)
+                        throw std::runtime_error(
+                            tr(ascii, "--via 缺少文件名",
+                               "--via requires a file"));
+                    options.viaPath = argv[++i];
                 } else if (arg == "--json") {
                     options.json = true;
                 } else if (arg == "--bench") {
@@ -502,6 +519,19 @@ namespace parallel {
                            "--verify with --state requires --dump-final"));
                 }
             }
+            if (!options.viaPath.empty()) {
+                if (options.play || options.tui || options.state ||
+                    !options.verifyMoves.empty() || collectEnabled ||
+                    options.repeat > 1) {
+                    throw std::runtime_error(
+                        tr(ascii,
+                           "--via 只支持单关求解，不能与 --play/--tui/--state/"
+                           "--verify/解收集模式/--repeat 组合",
+                           "--via only supports single-level solving and "
+                           "cannot be combined with --play/--tui/--state/"
+                           "--verify/collection modes/--repeat"));
+                }
+            }
             return options;
         }
 
@@ -599,6 +629,19 @@ namespace parallel {
                     tr(ascii, " 只支持单个关卡文件",
                        " only supports a single level file"));
             }
+        }
+
+        std::string readTextFile(const std::string &path, bool ascii) {
+            std::ifstream input(path, std::ios::binary);
+            if (!input) {
+                throw std::runtime_error(
+                    std::string(tr(ascii, "无法打开文件：",
+                                   "cannot open file: ")) +
+                    path);
+            }
+            std::ostringstream buffer;
+            buffer << input.rdbuf();
+            return buffer.str();
         }
 
         void printJsonString(const std::string &value) {
@@ -819,12 +862,110 @@ namespace parallel {
             }
         }
 
+        SearchOptions makeSearchOptions(const Options &options) {
+            SearchOptions searchOptions;
+            searchOptions.astar = options.astar;
+            searchOptions.safeHeuristic = options.astarSafe;
+            searchOptions.reopen = options.astarReopen;
+            searchOptions.weight = options.weight;
+            searchOptions.maxDepth = options.maxDepth;
+            searchOptions.maxStates = options.maxStates;
+            return searchOptions;
+        }
+
+        /**
+         * --via 两段求解：先用替换 conditions 的规则解到子目标，再回放到主规则，
+         * 从子目标状态解完整关卡，最后校验拼接解。
+         */
+        SearchResult solveVia(const std::string &path, const RuleSet &mainRules,
+                              const Options &options, int &firstLength,
+                              int &secondLength) {
+            const Json mainRoot =
+                parseJson(readTextFile(path, options.ascii));
+            const Json viaRoot =
+                parseJson(readTextFile(options.viaPath, options.ascii));
+            if (viaRoot.type != Json::Type::Object) {
+                throw std::runtime_error(
+                    tr(options.ascii,
+                       "--via 文件必须是关卡 JSON 或 {\"conditions\": [...]}",
+                       "--via file must be a level JSON or "
+                       "{\"conditions\": [...]}"));
+            }
+            const Json *viaConditions = viaRoot.find("conditions");
+            if (viaConditions == nullptr) {
+                throw std::runtime_error(
+                    tr(options.ascii, "--via 文件缺少 conditions",
+                       "--via file has no conditions"));
+            }
+            if (viaConditions->type != Json::Type::Array) {
+                throw std::runtime_error(
+                    tr(options.ascii, "--via 的 conditions 必须是数组",
+                       "--via conditions must be an array"));
+            }
+
+            // maps/objects 取自主关卡，只替换 conditions
+            Json stageRoot = mainRoot;
+            bool replaced = false;
+            for (auto &member : stageRoot.object) {
+                if (member.first == "conditions") {
+                    member.second = *viaConditions;
+                    replaced = true;
+                }
+            }
+            if (!replaced)
+                stageRoot.object.emplace_back("conditions", *viaConditions);
+            const LevelData stageLevel = parseLevel(stageRoot);
+            const RuleSet stageRules = RuleSet::fromLevel(stageLevel);
+
+            Solver stageSolver(stageRules);
+            SearchResult first = stageSolver.solve(makeSearchOptions(options));
+            firstLength = first.length;
+
+            SearchResult second;
+            if (first.solved) {
+                GameSession subgoal(mainRules);
+                for (Direction direction : canonicalMoves(first.moves))
+                    subgoal.apply(direction);
+
+                SearchOptions secondOptions = makeSearchOptions(options);
+                secondOptions.looped = subgoal.looped();
+                Solver fullSolver(mainRules);
+                second = fullSolver.solveFrom(subgoal.world(), secondOptions);
+                secondLength = second.length;
+            }
+
+            SearchResult combined;
+            combined.solved = first.solved && second.solved;
+            combined.limited = first.limited || second.limited;
+            combined.moves = first.moves + second.moves;
+            combined.length = static_cast<int>(combined.moves.size());
+            combined.expanded = first.expanded + second.expanded;
+            combined.visited = first.visited + second.visited;
+            combined.seconds = first.seconds + second.seconds;
+
+            if (combined.solved) {
+                GameSession check(mainRules);
+                for (Direction direction : canonicalMoves(combined.moves))
+                    check.apply(direction);
+                if (!check.solved()) {
+                    throw std::runtime_error(
+                        tr(options.ascii,
+                           "两段解拼接后未通过完整规则校验",
+                           "joined moves do not solve the full level"));
+                }
+            }
+            return combined;
+        }
+
         struct LevelRun {
             std::string name;
             SearchResult result;
             std::string hash;
             std::string initialState;
             std::string finalState;
+            bool via = false;
+            int viaFirstLength = 0;
+            int viaSecondLength = 0;
             int repeat = 1;
             double minSeconds = 0;
             double medianSeconds = 0;
@@ -857,14 +998,7 @@ namespace parallel {
                 }
             }
 
-            SearchOptions searchOptions;
-            searchOptions.astar = options.astar;
-            searchOptions.safeHeuristic = options.astarSafe;
-            searchOptions.reopen = options.astarReopen;
-            searchOptions.weight = options.weight;
-            searchOptions.maxDepth = options.maxDepth;
-            searchOptions.maxStates = options.maxStates;
-            run.result = solver.solve(searchOptions);
+            run.result = solver.solve(makeSearchOptions(options));
 
             if (options.dumpFinal) {
                 const std::vector<Direction> moves =
@@ -896,6 +1030,11 @@ namespace parallel {
             std::cout << ",\"visited\":" << run.result.visited;
             std::cout << ",\"seconds\":" << std::fixed
                       << std::setprecision(6) << run.result.seconds;
+            if (run.via) {
+                std::cout << ",\"via\":{\"firstLength\":"
+                          << run.viaFirstLength << ",\"secondLength\":"
+                          << run.viaSecondLength << "}";
+            }
             if (options.astar) {
                 std::cout << ",\"safe\":"
                           << (options.astarSafe ? "true" : "false");
@@ -940,6 +1079,10 @@ namespace parallel {
                                 "no solution within limits");
             } else {
                 std::cout << tr(options.ascii, "无解", "unsolvable");
+            }
+            if (run.via) {
+                std::cout << "  [via " << run.viaFirstLength << "+"
+                          << run.viaSecondLength << "]";
             }
             if (options.bench) {
                 std::cout << "  [expanded " << run.result.expanded
@@ -1089,32 +1232,36 @@ namespace parallel {
                                tr(options.ascii, "初始状态", "initial state"));
             }
 
-            SearchOptions searchOptions;
-            searchOptions.astar = options.astar;
-            searchOptions.safeHeuristic = options.astarSafe;
-            searchOptions.reopen = options.astarReopen;
-            searchOptions.weight = options.weight;
-            searchOptions.maxDepth = options.maxDepth;
-            searchOptions.maxStates = options.maxStates;
             SearchResult lastResult;
-            std::vector<double> times;
-            times.reserve(static_cast<size_t>(options.repeat));
-            for (int iteration = 0; iteration < options.repeat; ++iteration) {
-                lastResult = solver.solve(searchOptions);
-                times.push_back(lastResult.seconds);
+            if (!options.viaPath.empty()) {
+                run.via = true;
+                lastResult =
+                    solveVia(path, rules, options, run.viaFirstLength,
+                             run.viaSecondLength);
+            } else {
+                const SearchOptions searchOptions =
+                    makeSearchOptions(options);
+                std::vector<double> times;
+                times.reserve(static_cast<size_t>(options.repeat));
+                for (int iteration = 0; iteration < options.repeat;
+                     ++iteration) {
+                    lastResult = solver.solve(searchOptions);
+                    times.push_back(lastResult.seconds);
+                }
+                if (options.repeat > 1) {
+                    std::sort(times.begin(), times.end());
+                    run.repeat = options.repeat;
+                    run.minSeconds = times.front();
+                    run.medianSeconds = times[times.size() / 2];
+                    double sum = 0;
+                    for (double value : times)
+                        sum += value;
+                    run.meanSeconds =
+                        sum / static_cast<double>(times.size());
+                    lastResult.seconds = run.medianSeconds;
+                }
             }
             run.result = lastResult;
-            if (options.repeat > 1) {
-                std::sort(times.begin(), times.end());
-                run.repeat = options.repeat;
-                run.minSeconds = times.front();
-                run.medianSeconds = times[times.size() / 2];
-                double sum = 0;
-                for (double value : times)
-                    sum += value;
-                run.meanSeconds = sum / static_cast<double>(times.size());
-                run.result.seconds = run.medianSeconds;
-            }
 
             const std::vector<Direction> moves =
                 canonicalMoves(run.result.moves);
@@ -1798,8 +1945,26 @@ namespace parallel {
         try {
             prepareTerminal();
             const Options options = parseArgs(argc, argv, ascii);
+            if (!options.viaPath.empty()) {
+                std::error_code error;
+                const bool directory =
+                    options.paths.size() == 1 &&
+                    std::filesystem::is_directory(options.paths.front(),
+                                                  error);
+                if (options.paths.size() != 1 || directory) {
+                    throw std::runtime_error(
+                        tr(options.ascii,
+                           "--via 只支持单个关卡文件（不支持目录或多个文件）",
+                           "--via only supports a single level file "
+                           "(directories and multiple files are not "
+                           "supported)"));
+                }
+            }
             const std::vector<std::string> files =
                 collectLevelFiles(options.paths, options.ascii);
+
+            if (!options.viaPath.empty())
+                requireSingleFile(files, "--via", "--via", options.ascii);
 
             if (options.state)
                 requireSingleFile(files, "--state", "--state", options.ascii);
