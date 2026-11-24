@@ -3,13 +3,14 @@ import { Stage } from "./ui/stage";
 import { SceneManager } from "./ui/scene";
 import { loadLevelIndex } from "./ui/levels";
 import {
-  GAMEBOY_FRAMING,
   GAMEBOY_SUSPENDED,
+  gameboyFraming,
   gameboyLayout,
   gameboySuspended,
-  landscapeCenterBias,
+  installVpadVars,
 } from "./ui/gameboy";
 import { VirtualPad } from "./ui/gamepad";
+import { installUiScale } from "./ui/scale";
 import { SETTINGS_CHANGED, loadSettings } from "./ui/store";
 import { MainMenuPage } from "./ui/pages/main-menu";
 import { SettingsPage } from "./ui/pages/settings";
@@ -55,6 +56,9 @@ async function main(): Promise<void> {
   // 横 ↔ 竖：先按旧布局滑出，换新布局再从边缘滑入
   let gbShown: "portrait" | "landscape" | null = null;
   let gbTimer: number | null = null;
+  /** 滑出定时器的目标布局：拖动窗口产生的连续 resize 不断重评估，
+   *  目标不变时不重排定时器（否则整场拖动期间交换永不发生） */
+  let gbPending: "portrait" | "landscape" | null = null;
   const GB_SLIDE_MS = 320;
   const setGameboyClasses = (layout: "portrait" | "landscape" | null) => {
     container.classList.toggle("gameboy", layout !== null);
@@ -64,18 +68,15 @@ async function main(): Promise<void> {
   const applyGameboy = () => {
     // 页面级暂停（如键位设置页）：恢复全屏取景、隐藏虚拟按键
     const layout = gameboySuspended() ? null : gameboyLayout(loadSettings());
-    world.setFraming(layout ? GAMEBOY_FRAMING[layout] : null);
-    // 横屏按键居中系数：比例越接近正方形按键越靠屏幕中央（见 ui.css）
-    container.style.setProperty(
-      "--gb-center",
-      layout === "landscape" ? landscapeCenterBias().toFixed(3) : "0",
-    );
+    world.setFraming(layout ? gameboyFraming(layout) : null);
     const exiting = container.classList.contains("vpad-off");
-    if (layout === gbShown && !exiting) return;
+    if (gbTimer !== null && layout === gbPending) return;
     if (gbTimer !== null) {
       window.clearTimeout(gbTimer);
       gbTimer = null;
+      gbPending = null;
     }
+    if (layout === gbShown && !exiting) return;
     if (layout === gbShown) {
       // 滑出途中折返：取消滑出，原布局滑回
       container.classList.remove("vpad-off");
@@ -92,8 +93,10 @@ async function main(): Promise<void> {
     }
     // 有 → 无 / 横 ↔ 竖：先滑出，到位后切换（新布局从边缘滑入）
     container.classList.add("vpad-off");
+    gbPending = layout;
     gbTimer = window.setTimeout(() => {
       gbTimer = null;
+      gbPending = null;
       const swap = layout !== null && layout !== gbShown;
       setGameboyClasses(layout);
       gbShown = layout;
@@ -112,6 +115,10 @@ async function main(): Promise<void> {
   window.addEventListener("resize", applyGameboy);
   window.addEventListener(SETTINGS_CHANGED, applyGameboy);
   window.addEventListener(GAMEBOY_SUSPENDED, applyGameboy);
+  // 全局 UI 比例尺（--ui-scale）：HUD/提示/虚拟按键边缘距共用（见 ui/scale.ts）
+  installUiScale();
+  // 虚拟按键几何（--vbtn/--gb-m/--gb-cy/--gb-band 等，见 ui/gameboy.ts）
+  installVpadVars();
   // 虚拟按键常驻：显隐由容器模式类控制（见 ui/gamepad.ts、ui.css）
   new VirtualPad(container);
 

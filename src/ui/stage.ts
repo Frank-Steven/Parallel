@@ -91,9 +91,9 @@ export class Stage {
   private staticWalls = new Set<string>();
   /** 随场景内容变化的实心格（如设置页当前子页面的机关） */
   private dynamicWalls = new Set<string>();
-  /** 登记的箱子位置；boxesActive 时箱子是障碍（仅音量页） */
+  /** 登记的箱子位置；在 activeBoxes 中的箱子是障碍（当前子页面的） */
   private readonly boxCells = new Map<string, Vec2>();
-  private boxesActive = false;
+  private activeBoxes = new Set<string>();
   /** 闲置游走不踩的格子（踏板可行走，但不在上面停留） */
   private noWander = new Set<string>();
   /** 角色是否自主行动（走位/游走/交互）；关卡内由游戏规则驱动，舞台停摆 */
@@ -146,9 +146,9 @@ export class Stage {
     }
     const key = `${x},${y}`;
     if (this.staticWalls.has(key) || this.dynamicWalls.has(key)) return true;
-    if (this.boxesActive) {
-      for (const cell of this.boxCells.values()) {
-        if (cell.x === x && cell.y === y) return true;
+    if (this.activeBoxes.size > 0) {
+      for (const [id, cell] of this.boxCells) {
+        if (this.activeBoxes.has(id) && cell.x === x && cell.y === y) return true;
       }
     }
     return false;
@@ -168,7 +168,7 @@ export class Stage {
     this.staticWalls.clear();
     this.dynamicWalls.clear();
     this.noWander = new Set();
-    this.boxesActive = false;
+    this.activeBoxes.clear();
   }
 
   /** 设置随内容变化的实心格（设置页当前子页面的实心机关；音量页为空）。 */
@@ -176,9 +176,10 @@ export class Stage {
     this.dynamicWalls = new Set(cells.map(cellKey));
   }
 
-  /** 登记的箱子是否为障碍（离开音量页时箱子消失、不再阻挡）。 */
-  setBoxesActive(active: boolean): void {
-    this.boxesActive = active;
+  /** 作为障碍的箱子（当前子页面的；空 = 箱子不阻挡，隐藏子页面的箱子
+   *  仍在登记表中但不妨碍走位）。 */
+  setActiveBoxes(ids: string[]): void {
+    this.activeBoxes = new Set(ids);
   }
 
   /** 登记可推的箱子。 */

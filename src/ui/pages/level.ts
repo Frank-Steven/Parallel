@@ -9,6 +9,7 @@ import type { Entity } from "../../core/entity";
 import type { ViewportRequest } from "../../renderer/viewport-layout";
 import { activeSignalSources, litLamps, openDoors } from "../../core/signals";
 import { boundsOfTiles, solidCellsOfTiles } from "../tiles";
+import { uiScale } from "../scale";
 import type { Rect } from "../../renderer/geometry";
 import { insetRect } from "../../renderer/geometry";
 import type { TerrainSpec } from "../../renderer/map-view";
@@ -198,6 +199,10 @@ export class LevelPage extends Page {
   private queue: { at: number; run: () => void }[] = [];
   private readonly tiles: string[];
   private readonly hud: HTMLElement;
+  /** HUD 内容容器（设计空间 2× 光栅化，layout 按可用宽写 transform 缩放） */
+  private readonly hudCenter: HTMLElement;
+  /** HUD 设计空间内容宽（测量缓存；重建条件图标后失效重测） */
+  private hudDesignW: number | null = null;
   /** 通关条件图标容器（onSwapIn 时按当前配色重建） */
   private condsEl: HTMLElement | null = null;
   /** 每组条件图标的根元素及其所属条件（lamps 拆成每灯一组，故不与 conditions 同序） */
@@ -232,6 +237,7 @@ export class LevelPage extends Page {
     }
     const keymap = loadSettings().keymap;
     hud.append(center);
+    this.hudCenter = center;
     // 黑场掩护下淡入（onSwapIn 时置回 1），不等角色进场走完；
     // transition 在 CSS 基础规则上（含 top——gameboy 预留区切换时平滑移动）
     hud.style.opacity = "0";
@@ -318,6 +324,21 @@ export class LevelPage extends Page {
   /** 镜头留白：关卡内为零（与平铺槽取景一致，直渲 ↔ 录制/投影无缝切换）。 */
   cameraPadding(): number {
     return 0;
+  }
+
+  /** HUD 内容在设计空间 2× 光栅化（见 ui.css 的 .level-hud 注释），这里
+   *  逐帧写 transform 缩放 = 0.5 × 全局 UI 比例尺 × 超宽收缩 fit（与底部
+   *  按键提示同法，见 page.ts 的 fitOf）：可用宽 = HUD 盒宽 − 两侧内边距
+   *  （gameboy 横屏时盒已收进两侧按键带之间），内容宽取设计空间自然宽
+   *  （测量缓存，重建条件图标后失效重测）——任何屏宽下 HUD 都完整显示
+   *  在可用区内，不溢出、不压虚拟按键 */
+  layout(): void {
+    super.layout();
+    const base = 0.5 * uiScale();
+    this.hudDesignW ??= this.hudCenter.offsetWidth;
+    const avail = this.hud.clientWidth - 32;
+    const fit = Math.min(1, avail / Math.max(this.hudDesignW * base, 1e-4));
+    this.hudCenter.style.transform = `scale(${base * fit})`;
   }
 
   /** 关卡玩家编制：出生点即转场站位（单格范围，世界坐标——排布镜像槽位
@@ -880,6 +901,8 @@ export class LevelPage extends Page {
     if (!this.condsEl) return;
     this.condsEl.replaceChildren();
     this.condEls = [];
+    // 条件组内容变了：HUD 设计空间内容宽缓存失效（layout 下次测量）
+    this.hudDesignW = null;
     const hex = (color: number) => `#${color.toString(16).padStart(6, "0")}`;
     const entityColor = (id: string) => hex(boxColors.get(id) ?? stage.charColor(id));
     const entityType = (id: string) =>
@@ -1118,7 +1141,17 @@ export class LevelPage extends Page {
       if (hint) {
         hint.textContent = this.clearedNext ? "点击或按任意键进入下一关" : "点击或按任意键返回选关";
       }
-      document.getElementById("overlay")!.classList.add("show");
+      const overlay = document.getElementById("overlay")!;
+      overlay.classList.add("show");
+      // 避让虚拟按键区后浮层变窄（横屏 gameboy 两侧带）：文字行超宽时整体
+      // 收缩（合成器缩放），始终完整显示在有效区内；scrollWidth 为缩放前的
+      // 排版宽，基础缩放 = 0.5 × UI 比例尺（与 index.html 的默认缩放一致）
+      const availW = overlay.clientWidth - 32;
+      for (const div of overlay.querySelectorAll<HTMLElement>(":scope > div")) {
+        const base = 0.5 * uiScale();
+        const fit = Math.min(1, availW / Math.max(div.scrollWidth * base, 1));
+        div.style.transform = `scale(${base * fit})`;
+      }
     }
   }
 

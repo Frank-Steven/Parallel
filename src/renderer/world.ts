@@ -66,9 +66,11 @@ const GLANCE_MIN = 0.6; // 两次随机瞥视的最短间隔（秒）
 const GLANCE_SPAN = 1.6; // 间隔的随机部分
 
 // 渲染分辨率：原生 DPR 在高分屏上代价高昂（3x 屏每帧着色 9 倍像素），
-// 封顶 2 并按帧耗自动降档/回升，GPU 占用换几乎不可见的清晰度损失
+// 封顶 2 并按帧耗自动降档/回升，GPU 占用换几乎不可见的清晰度损失。
+// 档位只取整数 2x/1x：非整数像素比（1.25/1.5/1.75）的再采样在移动端
+// WebView 上会产生明显模糊，整数档要么原生清晰、要么明确降档
 const PIXEL_RATIO_CAP = 2;
-const PIXEL_RATIO_STEPS = [2, 1.75, 1.5, 1.25, 1];
+const PIXEL_RATIO_STEPS = [2, 1];
 const FRAME_BUDGET_MS = 26; // 帧耗 EMA 持续超过 → 降一档
 const FRAME_HEADROOM_MS = 13; // 帧耗 EMA 持续低于 → 升一档
 const ADJUST_INTERVAL_S = 1.5; // 两次调整的最小间隔（秒）
@@ -479,6 +481,12 @@ export class WorldRenderer {
    *  即时计算（无 framing 为全画布）。 */
   private layoutArea(): { x: number; y: number; w: number; h: number } {
     return this.frozenArea ?? this.computeLayoutArea();
+  }
+
+  /** 当前有效屏幕区（framing 之内；无 framing 为全画布）：供 UI 元素
+   *  避让虚拟按键等专属区（如底部按键提示的可用宽，见 ui/page.ts）。 */
+  effectiveArea(): { x: number; y: number; w: number; h: number } {
+    return this.layoutArea();
   }
 
   private computeLayoutArea(): { x: number; y: number; w: number; h: number } {

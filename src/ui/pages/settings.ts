@@ -50,7 +50,21 @@ const VOLUME_ROWS: { key: keyof Settings["volumes"]; label: string; y: number }[
 const PLATE_XS = [8, 9, 10, 11, 12, 13]; // 0/20/40/60/80/100，右对齐
 const SWITCH_CELL: Vec2 = { x: 13, y: 4 };
 const GAMEBOY_CELL: Vec2 = { x: 13, y: 7 };
+// 按键尺寸滑条（画面页顶部行）：6 档倍率，最大档 100%（默认），其余依次缩小
+const GB_SCALE_STEPS = [4 / 9, 5 / 9, 6 / 9, 7 / 9, 8 / 9, 1];
+const GB_SCALE_ROW = 2;
+const GB_SCALE_XS = [8, 9, 10, 11, 12, 13];
+const GB_SCALE_BOX = "gb-scale";
 const CONTENT_LABEL_X = 7.4;
+
+/** 倍率最近的档位下标（存储值可能不是档位值，如旧版/手改数据） */
+function gbScaleIndex(scale: number): number {
+  let best = 0;
+  GB_SCALE_STEPS.forEach((s, i) => {
+    if (Math.abs(s - scale) < Math.abs(GB_SCALE_STEPS[best] - scale)) best = i;
+  });
+  return best;
+}
 
 const SPECS: CharacterSpec[] = [
   {
@@ -76,6 +90,7 @@ export class SettingsPage extends Page {
   private readonly sliders: Record<keyof Settings["volumes"], SliderGroup>;
   private readonly switchBlock: SwitchBlock;
   private readonly gameboySwitch: SwitchBlock;
+  private readonly gbScaleSlider: SliderGroup;
   private readonly subRoots: Record<SubPage, HTMLElement>;
   private subPage: SubPage = "volume";
   private pageBusy = false;
@@ -154,9 +169,34 @@ export class SettingsPage extends Page {
       }),
     ) as Record<keyof Settings["volumes"], SliderGroup>;
 
-    // 画面页：全屏与虚拟按键开关（1×1 铡刀，任意方向推动都切换）
+    // 画面页：按键尺寸滑条（踏板 + 箱子，同音量页）+ 全屏与虚拟按键开关
+    // （1×1 铡刀，任意方向推动都切换）
     this.building = "display";
     const displayRoot = this.pageDiv();
+    new TextBlock(
+      this,
+      "gb-scale-label",
+      { minX: GB_SCALE_XS[0] - 0.4, minY: GB_SCALE_ROW - 0.72, maxX: GB_SCALE_XS[GB_SCALE_XS.length - 1], maxY: GB_SCALE_ROW - 0.72 },
+      "按键尺寸",
+      "secondary",
+      "left",
+      displayRoot,
+    );
+    this.gbScaleSlider = new SliderGroup(
+      this,
+      {
+        id: GB_SCALE_BOX,
+        row: GB_SCALE_ROW,
+        xs: GB_SCALE_XS,
+        boxId: GB_SCALE_BOX,
+        value: () => gbScaleIndex(this.settings.gameboyScale),
+        onChange: (index) => {
+          this.settings.gameboyScale = GB_SCALE_STEPS[index];
+          saveSettings(this.settings);
+        },
+      },
+      displayRoot,
+    );
     new TextBlock(
       this,
       "display-label",
@@ -311,11 +351,12 @@ export class SettingsPage extends Page {
     for (const group_ of Object.values(this.sliders)) {
       for (const block of group_.blocks) group.add(block.object);
     }
+    for (const block of this.gbScaleSlider.blocks) group.add(block.object);
     group.add(this.switchBlock.object, this.gameboySwitch.object);
     return [{ mapId: MAIN_MAP_ID, group }];
   }
 
-  /** 黑场盖满后换入本岛：音量箱就位（位置即当前值），应用当前页面状态。 */
+  /** 黑场盖满后换入本岛：音量箱/按键尺寸箱就位（位置即当前值），应用当前页面状态。 */
   onSwapIn(stage: Stage): void {
     stage.world.setConveyors([]);
     stage.world.setFlags([]);
@@ -330,8 +371,16 @@ export class SettingsPage extends Page {
       stage.world.ensureBox(boxId, pos);
       keep.add(boxId);
     }
+    const gbPos = stage.boxCell(GB_SCALE_BOX) ?? {
+      x: GB_SCALE_XS[gbScaleIndex(this.settings.gameboyScale)],
+      y: GB_SCALE_ROW,
+    };
+    stage.trackBox(GB_SCALE_BOX, gbPos);
+    stage.world.ensureBox(GB_SCALE_BOX, gbPos);
+    keep.add(GB_SCALE_BOX);
     stage.world.removeBoxesExcept(keep);
     for (const slider of Object.values(this.sliders)) slider.refresh();
+    this.gbScaleSlider.refresh();
     this.applyPage(this.subPage, true);
   }
 
@@ -340,6 +389,7 @@ export class SettingsPage extends Page {
     return [
       ...this.subTextCells[this.subPage],
       ...VOLUME_ROWS.flatMap((row) => PLATE_XS.map((x) => ({ x, y: row.y }))),
+      ...GB_SCALE_XS.map((x) => ({ x, y: GB_SCALE_ROW })),
     ];
   }
 
@@ -368,7 +418,16 @@ export class SettingsPage extends Page {
 
   /** 各子页面的实心机关格（内容变化时角色需要让位的格子）。 */
   private pageSolidCells(page: SubPage): Vec2[] {
-    if (page === "display") return [SWITCH_CELL, GAMEBOY_CELL];
+    if (page === "display") {
+      return [
+        SWITCH_CELL,
+        GAMEBOY_CELL,
+        this.stage.boxCell(GB_SCALE_BOX) ?? {
+          x: GB_SCALE_XS[gbScaleIndex(this.settings.gameboyScale)],
+          y: GB_SCALE_ROW,
+        },
+      ];
+    }
     if (page === "volume") {
       return VOLUME_ROWS.map(
         (row) =>
@@ -381,7 +440,7 @@ export class SettingsPage extends Page {
     return [];
   }
 
-  /** 子页面的淡入淡出目标：音量页包含踏板与箱子，画面页是开关。 */
+  /** 子页面的淡入淡出目标：音量页包含踏板与箱子，画面页是开关与尺寸滑条。 */
   private pageFadeTargets(page: SubPage): { objects: THREE.Object3D[]; entityIds: string[] } {
     if (page === "volume") {
       const objects = Object.values(this.sliders).flatMap((slider) =>
@@ -390,15 +449,28 @@ export class SettingsPage extends Page {
       return { objects, entityIds: VOLUME_ROWS.map((row) => `vol-${row.key}`) };
     }
     if (page === "display") {
-      return { objects: [this.switchBlock.object, this.gameboySwitch.object], entityIds: [] };
+      return {
+        objects: [
+          this.switchBlock.object,
+          this.gameboySwitch.object,
+          ...this.gbScaleSlider.fadeTargets().objects,
+        ],
+        entityIds: [GB_SCALE_BOX],
+      };
     }
     return { objects: [], entityIds: [] };
   }
 
-  /** 应用子页面障碍（实心机关 + 箱子是否为障碍）。 */
+  /** 应用子页面障碍（实心机关 + 当前子页面的箱子为障碍）。 */
   private applyPageObstacles(page: SubPage): void {
     this.stage.setDynamicWalls(page === "display" ? [SWITCH_CELL, GAMEBOY_CELL] : []);
-    this.stage.setBoxesActive(page === "volume");
+    this.stage.setActiveBoxes(
+      page === "volume"
+        ? VOLUME_ROWS.map((row) => `vol-${row.key}`)
+        : page === "display"
+          ? [GB_SCALE_BOX]
+          : [],
+    );
   }
 
   /** 立即切到某子页面（转场到达用，岛屿刚亮起，不做内容动画）。 */
@@ -414,6 +486,7 @@ export class SettingsPage extends Page {
         for (const row of VOLUME_ROWS) {
           this.stage.world.setEntityVisible(`vol-${row.key}`, page === "volume");
         }
+        this.stage.world.setEntityVisible(GB_SCALE_BOX, page === "display");
       }
     }
     for (const entry of this.sidebar) entry.block.refresh();
@@ -460,7 +533,11 @@ export class SettingsPage extends Page {
     if (this.subPage === "volume") {
       for (const key of ["music", "sfx", "ui"] as const) contentItems.push(this.sliders[key].kbItem());
     } else if (this.subPage === "display") {
-      contentItems.push(this.switchBlock.kbItem(), this.gameboySwitch.kbItem());
+      contentItems.push(
+        this.gbScaleSlider.kbItem(),
+        this.switchBlock.kbItem(),
+        this.gameboySwitch.kbItem(),
+      );
     } else {
       for (const [rowIndex, row] of this.keyRows.entries()) {
         contentItems.push({
@@ -509,6 +586,7 @@ export class SettingsPage extends Page {
     this.stage.clearJobs();
     this.sidebarGroup.clearPending();
     for (const slider of Object.values(this.sliders)) slider.clearPending();
+    this.gbScaleSlider.clearPending();
   }
 
   /** 层隐藏时指针可能收不到 mouseleave：统一恢复悬停/按下态。 */
@@ -518,6 +596,8 @@ export class SettingsPage extends Page {
       slider.resetHovers();
       slider.refresh();
     }
+    this.gbScaleSlider.resetHovers();
+    this.gbScaleSlider.refresh();
     this.switchBlock.resetHover();
     this.gameboySwitch.resetHover();
   }

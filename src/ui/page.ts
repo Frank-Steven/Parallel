@@ -3,6 +3,7 @@ import { cellsOfRectSnapped } from "../renderer/geometry";
 import type { Scene, SceneManager } from "./scene";
 import type { Stage } from "./stage";
 import { SETTINGS_CHANGED, loadSettings } from "./store";
+import { uiScale } from "./scale";
 import type { KeyAction, Settings } from "./store";
 
 /**
@@ -32,7 +33,23 @@ export interface Projected {
   /** 宽度（格），0 = 自适应 */
   w: number;
   align: "center" | "right" | "left";
+  /** 文字缩放规格（来自 CSS 自定义属性 --fk/--fcap/--fbase）：
+   *  显示字号 = min(格宽 × fk, cap × max(1, uiScale))，元素按 base 字号
+   *  光栅化后 transform 缩放；
+   *  null = 无文字缩放的静态元素（点击区等，宽度逐帧跟随格宽）；
+   *  undefined = 未读取（project 时元素可能尚未挂载，layout 里惰性读取） */
+  font?: { fk: number; cap: number; base: number } | null;
 }
+
+/** 文字设计空间格宽（px）：基准格宽的 2 倍。文字一律按设计空间尺寸光栅化
+ * （CSS 里写死的设计字号），之后随镜头只做 transform 缩放——合成器缩放不触发
+ * 逐帧重排与文字重光栅（移动端 WebView 文字抖动/模糊的来源）；且设计字号 =
+ * 2 × 显示上限（base = 2 × cap），uiScale ≤ 2（短边 1440px）内缩放恒为
+ * 向下采样，任何时刻都清晰。 */
+export const DESIGN_CELL = 96;
+
+/** 按键提示的文字缩放规格（.menu-hint；显示字号 = 基准 × 全局 UI 比例尺，见 ui/scale.ts） */
+const HINT_FONT = { cap: 19, base: 38 };
 
 /** 键位指示的小方块（HUD、菜单提示里框住键名）。 */
 export function kbd(label: string): HTMLElement {
@@ -163,9 +180,32 @@ export abstract class Page implements Scene {
     };
   }
 
-  /** 登记逐帧投影的 DOM 元素。 */
+  /** 登记逐帧投影的 DOM 元素。带 --fk/--fcap/--fbase 的元素进设计空间
+   * （宽度按 DESIGN_CELL 定格、文字 transform 缩放）；其余保持旧行为
+   * （宽度逐帧跟随格宽）。 */
   project(el: HTMLElement, cell: Vec2, w: number, align: "center" | "right" | "left"): void {
-    this.projected.push({ el, cell, w, align });
+    const p: Projected = { el, cell, w, align };
+    this.projected.push(p);
+    this.fontSpec(p);
+  }
+
+  /** 读取元素的文字缩放规格（每元素一次）。元素未挂载时（页面构造期 layer
+   *  尚未入文档）getComputedStyle 读不到自定义属性——留 undefined 待下帧
+   *  重试，绝不能缓存失败结果（否则全部回落成不缩放的静态模式）。 */
+  private fontSpec(p: Projected): NonNullable<Projected["font"]> | null {
+    if (p.font !== undefined) return p.font;
+    if (!p.el.isConnected) return null;
+    const style = getComputedStyle(p.el);
+    const fk = parseFloat(style.getPropertyValue("--fk"));
+    p.font = Number.isFinite(fk)
+      ? {
+          fk,
+          cap: parseFloat(style.getPropertyValue("--fcap")),
+          base: parseFloat(style.getPropertyValue("--fbase")),
+        }
+      : null;
+    if (p.font && p.w > 0) p.el.style.width = `${p.w * DESIGN_CELL}px`;
+    return p.font;
   }
 
   /** 覆盖在场景块/踏板/开关上的透明点击区（转场/忙时不响应）。 */
@@ -207,66 +247,92 @@ export abstract class Page implements Scene {
     return button;
   }
 
-  /** 投影元素的字号适配缓存：上次适配时的格宽与文本（都未变则跳过测量） */
-  private readonly fitCache = new Map<HTMLElement, { cellPx: number; text: string }>();
+  /** 设计空间测量缓存：文字/盒尺寸（文字不变则不变，与格宽无关） */
+  private readonly measureCache = new Map<HTMLElement, { text: string; dw: number; dh: number; contentW: number }>();
+
+  /** 元素的设计空间尺寸与内容宽（文字改变时重测；visibility 隐藏不影响布局测量） */
+  private measure(el: HTMLElement): { text: string; dw: number; dh: number; contentW: number } {
+    const text = el.textContent ?? "";
+    const cached = this.measureCache.get(el);
+    if (cached && cached.text === text) return cached;
+    const m = { text, dw: el.offsetWidth, dh: el.offsetHeight, contentW: el.scrollWidth };
+    this.measureCache.set(el, m);
+    return m;
+  }
+
+  /** 内容超出可用宽时的收缩系数（≤1；以缩放实现，不再改字号） */
+  private fitOf(el: HTMLElement, avail: number): number {
+    return Math.min(1, avail / Math.max(this.measure(el).contentW, 1e-4));
+  }
 
   /** 底部按键提示（layout 时锚定到地图的水平投影范围，见 layout） */
   private readonly hints: HTMLElement[] = [];
 
   /**
    * DOM 逐帧跟随镜头投影（仅活跃场景被管理器调用）。
-   * 字号始终与格子匹配：CSS 按 --cell 比例缩放（无下限），内容再宽于块宽时
-   * 这里按超出比例收缩字号——文字不溢出块外。先全部定位（写），再统一测量
-   * （读），最后收缩（写）：读写分离，每帧至多一次整体重排。
-   * 底部按键提示：水平位置始终居中于屏幕（多地图平铺时没有唯一的地图锚点），
-   * 宽度锚定地图的水平投影范围（宽不超出地图）。
+   * 文字元素在设计空间（DESIGN_CELL，2× 基准）一次性光栅化，这里只写
+   * translate + scale：缩放与超宽收缩都走合成器，不触发重排/重光栅，
+   * 移动端 WebView 上文字渲染稳定；先全部定位（写）、测量走缓存。
+   * 底部按键提示：水平居中于有效屏幕区（无 framing 时 = 屏幕中央，见
+   * world.effectiveArea），缩放用全局 UI 比例尺（ui/scale.ts，与 HUD/
+   * 虚拟按键边缘距共用）；可用宽取「地图设计宽 − 内边距」与「有效区宽 −
+   * 内边距」的较小者——既不外凸于地图，也不压虚拟按键等专属区。
    */
   layout(): void {
     const a = this.stage.world.cellToScreen({ x: 0, y: 0 });
     const b = this.stage.world.cellToScreen({ x: 1, y: 0 });
     const cellPx = b.x - a.x;
-    const fitting: { el: HTMLElement; avail: number }[] = [];
     if (this.hints.length > 0) {
       const bd = this.bounds();
-      // cellToScreen 给的是格心，左右各补半格外缘（Rect 为含端点格范围）
-      const x0 = this.stage.world.cellToScreen({ x: bd.minX, y: 0 }).x - cellPx / 2;
-      const x1 = this.stage.world.cellToScreen({ x: bd.maxX, y: 0 }).x + cellPx / 2;
+      const dw = (bd.maxX - bd.minX + 1) * DESIGN_CELL;
+      const area = this.stage.world.effectiveArea();
+      const avail = Math.min(dw - 48, area.w - 16);
+      // 显示字号 = 上限 19px × 全局 UI 比例尺（与 HUD 等同尺，见 ui/scale.ts）
+      const display = HINT_FONT.cap * uiScale();
+      const base = display / HINT_FONT.base;
       for (const hint of this.hints) {
-        hint.style.left = `${window.innerWidth / 2}px`;
-        hint.style.width = `${x1 - x0}px`;
-        // 提示永远单行：比地图宽时收缩字号适配（减去左右各 12px 内边距）
-        const text = hint.textContent ?? "";
-        const cached = this.fitCache.get(hint);
-        if (cached && cached.cellPx === cellPx && cached.text === text) continue;
-        hint.style.fontSize = ""; // 回到 CSS 基准再测量
-        this.fitCache.set(hint, { cellPx, text });
-        fitting.push({ el: hint, avail: x1 - x0 - 24 });
+        hint.style.left = `${area.x + area.w / 2}px`;
+        // 提示永远单行：超宽时收缩。盒子宽度由内容决定（max-content），用
+        // translate(-50%) 居中——不能用定宽盒 + text-align:center：nowrap
+        // 内容超宽时并不居中，而是从左缘开始向右溢出（整体右偏）。
+        // fitOf 的可用宽要先折算到设计空间（avail/base）：contentW 是设计空间
+        // 测量值，直接比较会与设计缩放 base 叠加成双重收缩，提示小得看不清
+        const s = base * this.fitOf(hint, avail / base);
+        hint.style.transform = `translate(-50%, 0) scale(${s})`;
       }
     }
     for (const p of this.projected) {
       const screen = this.stage.world.cellToScreen(p.cell);
       p.el.style.left = `${screen.x}px`;
       p.el.style.top = `${screen.y}px`;
-      if (p.w > 0) p.el.style.width = `${p.w * cellPx}px`;
-      p.el.style.transform =
-        p.align === "right"
-          ? "translate(-105%, -50%)"
-          : p.align === "left"
-            ? "translate(5%, -50%)"
-            : "translate(-50%, -50%)";
-      if (p.w <= 0) continue;
-      const text = p.el.textContent ?? "";
-      const cached = this.fitCache.get(p.el);
-      if (cached && cached.cellPx === cellPx && cached.text === text) continue;
-      p.el.style.fontSize = ""; // 回到 CSS 基准（随 --cell 缩放）再测量
-      this.fitCache.set(p.el, { cellPx, text });
-      fitting.push({ el: p.el, avail: p.w * cellPx });
-    }
-    for (const { el, avail } of fitting) {
-      const shrink = Math.min(1, avail / Math.max(el.scrollWidth, 1e-4));
-      if (shrink < 0.995) {
-        el.style.fontSize = `${parseFloat(getComputedStyle(el).fontSize) * shrink}px`;
+      const font = this.fontSpec(p);
+      if (!font) {
+        if (p.w > 0) p.el.style.width = `${p.w * cellPx}px`;
+        p.el.style.transform =
+          p.align === "right"
+            ? "translate(-105%, -50%)"
+            : p.align === "left"
+              ? "translate(5%, -50%)"
+              : "translate(-50%, -50%)";
+        continue;
       }
+      const m = p.w > 0 ? null : this.measure(p.el);
+      const dw = p.w > 0 ? p.w * DESIGN_CELL : m!.dw;
+      const dh = p.w > 0 ? this.measure(p.el).dh : m!.dh;
+      const fit = p.w > 0 ? this.fitOf(p.el, dw) : 1;
+      // 字号上限随 UI 比例尺放大：短边 >720px 时地图格宽线性增大，文字上限
+      // 同步放大（cap 恒为格宽的同一比例），大屏上文字不与地图脱节
+      const cap = font.cap * Math.max(1, uiScale());
+      const s = (Math.min(cellPx * font.fk, cap) / font.base) * fit;
+      // translate 在前 scale 在后（平移量即屏幕 px，不被缩放），scale 绕盒中心：
+      // 居中 = 盒心锚点；左/右对齐的 5% 内缩随缩放同比收缩
+      const tx =
+        p.align === "left"
+          ? 0.05 * dw * s - (dw / 2) * (1 - s)
+          : p.align === "right"
+            ? -0.05 * dw * s - (dw / 2) * (1 + s)
+            : -dw / 2;
+      p.el.style.transform = `translate(${tx}px, ${-dh / 2}px) scale(${s})`;
     }
   }
 

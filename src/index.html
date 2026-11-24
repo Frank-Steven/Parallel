@@ -30,7 +30,9 @@
         justify-content: center;
         flex-direction: column;
         color: #e8ecff;
-        font: 300 32px/1.5 system-ui, sans-serif;
+        /* 设计空间 2× 光栅化（显示 32px），随全局 UI 比例尺经 transform 缩放
+           （与 HUD/提示/虚拟按键同尺，见 src/ui/scale.ts），合成器缩放不重光栅 */
+        font: 300 64px/1.5 system-ui, sans-serif;
         letter-spacing: 0.3em;
         background: rgba(11, 14, 26, 0.6);
         pointer-events: none;
@@ -38,18 +40,33 @@
       #overlay.show {
         display: flex;
       }
+      /* 文字行绕各自中心缩放；行间距不随 transform 缩放，直接按 UI 比例尺写 */
+      #overlay > div {
+        transform: scale(calc(0.5 * var(--ui-scale, 1)));
+      }
       /* 通关统计（步数 · 撤销次数）与去向提示 */
       #overlay-stats {
-        margin-top: 14px;
-        font-size: 13px;
+        margin-top: calc(14px * var(--ui-scale, 1));
+        font-size: 26px;
         letter-spacing: 0.2em;
         opacity: 0.65;
       }
       #overlay-hint {
-        margin-top: 26px;
-        font-size: 12px;
+        margin-top: calc(26px * var(--ui-scale, 1));
+        font-size: 24px;
         letter-spacing: 0.3em;
         opacity: 0.45;
+      }
+      /* gameboy 模式下浮层收进取景有效区（不压虚拟按键专属区，--gb-band 见
+         src/ui/gameboy.ts）：横屏让开两侧按键带，竖屏让开顶部预留区与底部
+         按键带；避让后变窄时标题由 level.ts 收缩适配 */
+      #app.gameboy-landscape ~ #overlay {
+        left: var(--gb-band, 0);
+        right: var(--gb-band, 0);
+      }
+      #app.gameboy-portrait ~ #overlay {
+        top: 8vh;
+        bottom: var(--gb-band-h, 46vh);
       }
     </style>
   </head>

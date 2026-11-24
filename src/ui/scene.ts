@@ -7,6 +7,7 @@ import type { Rect } from "../renderer/geometry";
 import type { TerrainSpec } from "../renderer/map-view";
 import { unionRects, insetRect } from "../renderer/geometry";
 import type { Stage } from "./stage";
+import { uiScale } from "./scale";
 import type { CharacterSpec } from "./character";
 import { recordLevelStarted } from "./store";
 
@@ -146,12 +147,9 @@ export class SceneManager {
       this.heldKeys.clear();
       this.staleKeys.clear();
     });
-    // DOM 逐帧跟随镜头投影；场景内文字随格子大小缩放。
+    // DOM 逐帧跟随镜头投影（文字的格宽缩放由 Page.layout 以 transform 实现）。
     // 所有可见层都投影：转场中新层在镜头变焦就位前已显示，投影不能落下。
     this.stage.world.addFrameListener(() => {
-      const a = this.stage.world.cellToScreen({ x: 0, y: 0 });
-      const b = this.stage.world.cellToScreen({ x: 1, y: 0 });
-      this.root.style.setProperty("--cell", `${b.x - a.x}px`);
       for (const scene of this.scenes.values()) {
         if (!scene.layer.classList.contains("hidden")) scene.layout();
       }
@@ -178,6 +176,10 @@ export class SceneManager {
     const toast = document.createElement("div");
     toast.className = "menu-toast";
     toast.textContent = text;
+    // 设计空间 26px 光栅化后按全局 UI 比例尺缩放（与 HUD/提示同尺，见
+    // ui/scale.ts）：r=1 时显示 13px，小屏平滑收缩，不触发文字重光栅
+    const s = 0.5 * uiScale();
+    toast.style.transform = `scale(${s})`;
     this.root.appendChild(toast);
     this.later(() => {
       toast.style.opacity = "0";

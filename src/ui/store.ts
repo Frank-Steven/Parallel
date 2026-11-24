@@ -80,6 +80,8 @@ export interface Settings {
   fullscreen: boolean;
   /** 虚拟按键（gameboy 模式）：true/false 显式开关；"auto" = 移动设备竖屏比例时默认启用 */
   virtualButtons: boolean | "auto";
+  /** 虚拟按键的尺寸倍率（设置/画面的「按键尺寸」滑条，见 gameboy.ts vpadSpec） */
+  gameboyScale: number;
   keymap: Keymap;
 }
 
@@ -110,14 +112,21 @@ const DEFAULT_SETTINGS: Settings = {
   volumes: { music: 80, sfx: 80, ui: 80 },
   fullscreen: false,
   virtualButtons: "auto",
+  gameboyScale: 1,
   keymap: DEFAULT_KEYMAP,
 };
+
+/** 按键尺寸倍率的合法范围（滑条档位 4/9–1，见 settings.ts GB_SCALE_STEPS；
+ *  存储值宽松校验，下限须 ≤ 最小档位，否则最小档落回默认值） */
+export const GAMEBOY_SCALE_MIN = 0.4;
+export const GAMEBOY_SCALE_MAX = 1.5;
 
 export function loadSettings(): Settings {
   try {
     const raw = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "null") as
       | Partial<Settings>
       | null;
+    const scale = raw?.gameboyScale;
     return {
       volumes: { ...DEFAULT_SETTINGS.volumes, ...raw?.volumes },
       fullscreen: raw?.fullscreen ?? DEFAULT_SETTINGS.fullscreen,
@@ -125,6 +134,10 @@ export function loadSettings(): Settings {
         typeof raw?.virtualButtons === "boolean"
           ? raw.virtualButtons
           : DEFAULT_SETTINGS.virtualButtons,
+      gameboyScale:
+        typeof scale === "number" && scale >= GAMEBOY_SCALE_MIN && scale <= GAMEBOY_SCALE_MAX
+          ? scale
+          : DEFAULT_SETTINGS.gameboyScale,
       keymap: { ...DEFAULT_KEYMAP, ...raw?.keymap },
     };
   } catch {
@@ -132,6 +145,7 @@ export function loadSettings(): Settings {
       volumes: { ...DEFAULT_SETTINGS.volumes },
       fullscreen: DEFAULT_SETTINGS.fullscreen,
       virtualButtons: DEFAULT_SETTINGS.virtualButtons,
+      gameboyScale: DEFAULT_SETTINGS.gameboyScale,
       keymap: { ...DEFAULT_KEYMAP },
     };
   }

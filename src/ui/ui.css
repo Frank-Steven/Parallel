@@ -1,6 +1,19 @@
 /* 界面样式：极简线框风格，文字悬浮于场景之上（见 docs/vision.md）。
-   所有场景（菜单/设置/存档/关卡 HUD）共用；字号随格子大小缩放
-  （--cell 由 SceneManager 逐帧投影时更新）。 */
+   所有场景（菜单/设置/存档/关卡 HUD）共用；文字在设计空间（2× 基准）固定
+   字号光栅化，随格子的缩放由 Page.layout 以 transform 逐帧写入（见 page.ts
+   的 DESIGN_CELL 与 --fk/--fcap/--fbase 约定）。 */
+
+/* 虚拟按键几何变量：由 JS 单一数据源发布到 :root（installVpadVars，
+   见 ui/gameboy.ts），这里的兜底值只在 JS 未跑到时生效 */
+:root {
+  --vbtn: 50px;
+  --gb-m: 40px;
+  --gb-cy: 120px;
+  --gb-small-cy: 250px;
+  --gb-band: 220px;
+  --gb-band-h: 320px;
+  --gb-lift: 0px;
+}
 
 .menu-ui {
   position: fixed;
@@ -10,6 +23,28 @@
   font-family: system-ui, sans-serif;
   user-select: none;
 }
+
+/* 移动端 WebView 的默认反馈关闭：点按蓝色高亮、长按弹窗、双击缩放延迟——
+   游戏自绘所有按压态（held / 目标圆环 / 块闪烁），系统反馈只会叠花画面 */
+*,
+*::before,
+*::after {
+  -webkit-tap-highlight-color: transparent;
+}
+
+html,
+body {
+  touch-action: manipulation;
+  overscroll-behavior: none;
+  -webkit-touch-callout: none;
+}
+
+/* 场景内文字：一律在设计空间（2× 基准，见 page.ts 的 DESIGN_CELL）按固定
+   设计字号光栅化，再经 transform 缩放呈现（--fk/--fcap/--fbase：显示字号 =
+   min(格宽 × fk, fcap × max(1, uiScale))，元素按 fbase 光栅化，缩放 =
+   显示字号 / fbase）。缩放只走合成器：不逐帧重排/重光栅（移动端文字抖动
+   模糊的来源），且 fbase = 2 × fcap 保证 uiScale ≤ 2（短边 1440px）内
+   恒为向下采样。 */
 
 /* 场景层：转场时淡出而非突兀消失 */
 .page-layer {
@@ -64,7 +99,10 @@
 }
 
 .text-title {
-  font-size: min(calc(var(--cell, 48px) * 0.5), 40px);
+  --fk: 0.5;
+  --fcap: 40;
+  --fbase: 80;
+  font-size: 80px;
   font-weight: 200;
   letter-spacing: 0.5em;
   /* 末字符的字间距会把视觉中心左移半个间距，缩进一半补偿居中；
@@ -73,11 +111,17 @@
 }
 
 .text-normal {
-  font-size: min(calc(var(--cell, 48px) * 0.32), 15px);
+  --fk: 0.32;
+  --fcap: 15;
+  --fbase: 30;
+  font-size: 30px;
 }
 
 .text-secondary {
-  font-size: min(calc(var(--cell, 48px) * 0.22), 12px);
+  --fk: 0.22;
+  --fcap: 12;
+  --fbase: 24;
+  font-size: 24px;
   letter-spacing: 0.15em;
   opacity: 0.45;
 }
@@ -86,20 +130,21 @@
    放在场景中的块内，本身透明无边框；点击区覆盖整个块（块有多大，点哪里都行）。
    统一用 flex 双向居中；末字符字间距造成的视觉左偏用左内边距补偿。 */
 .menu-option {
+  --fk: 0.3;
+  --fcap: 18;
+  --fbase: 36;
   position: absolute;
-  transform: translate(-50%, -50%);
   display: flex;
   align-items: center;
   justify-content: center;
   pointer-events: auto;
-  height: calc(var(--cell, 48px) * 0.8);
-  padding: 4px 8px 4px calc(8px + 0.4em);
+  height: 76.8px;
+  padding: 8px 16px 8px calc(16px + 0.4em);
   background: transparent;
   border: none;
   color: #e8ecff;
-  /* 字号随格子缩放（无下限，始终与格子匹配）；再宽于块宽时由
-     Page.layout 按比例收缩，不得溢出块范围 */
-  font-size: min(calc(var(--cell, 48px) * 0.3), 18px);
+  /* 设计字号固定，缩放由 layout 写 transform（含超宽收缩），不溢出块外 */
+  font-size: 36px;
   overflow: hidden;
   font-weight: 300;
   letter-spacing: 0.4em;
@@ -114,11 +159,11 @@
 .menu-option.has-detail {
   flex-direction: column;
   height: auto;
-  gap: 2px;
+  gap: 4px;
 }
 
 .option-detail {
-  font-size: min(calc(var(--cell, 48px) * 0.18), 12px);
+  font-size: 24px;
   letter-spacing: 0.1em;
   opacity: 0.5;
 }
@@ -140,28 +185,31 @@
   text-shadow: 0 0 14px rgba(255, 209, 102, 0.55);
 }
 
-/* 底部按键提示：字号随格子缩放（与地图同比例）；gameboy 模式下地图可能很小，
-   提示改为与虚拟按键同基准独立缩放（见下方 gameboy 规则） */
+/* 底部按键提示：设计空间 38px 光栅化，缩放由 layout 写 transform
+   （显示字号 = 19px × 全局 UI 比例尺，见 ui/scale.ts 与 page.ts 的 HINT_FONT）；
+   底缘距离按间距比例尺 --ui-space 缩放（43.2px = 720p 短边下的 6%，无 0.65
+   下限——文字缩到下限后间距继续收缩，小屏不浮空，见 ui/scale.ts uiSpace） */
 .menu-hint {
   position: absolute;
-  bottom: 6%;
-  /* 水平位置与宽度由 layout 逐帧锚定到地图投影范围（宽不超出地图），
-     元素按左定位、-50% 平移居中；首帧投影前的回落值为全宽居中 */
+  bottom: calc(43.2px * var(--ui-space, 1));
+  /* 水平由 layout 逐帧锚定屏幕中央：宽度由内容决定（max-content），
+     translate(-50%) 居中——定宽盒 + text-align:center 对超宽 nowrap 内容
+     不居中（从左缘向右溢出）；超宽收缩在 layout 里以缩放实现 */
   left: 50%;
-  width: 100%;
-  transform: translateX(-50%);
+  width: max-content;
+  transform-origin: 50% 50%;
   text-align: center;
-  font-size: min(calc(var(--cell, 48px) * 0.26), 15px);
+  font-size: 38px;
   letter-spacing: 0.3em;
   text-indent: 0.15em;
   opacity: 0.35;
-  /* 永远单行：地图过窄时由 layout 收缩字号适配（与各尺寸一致），不折行；
+  /* 永远单行：地图过窄时由 layout 收缩缩放适配（与各尺寸一致），不折行；
      内边距避免贴边 */
   white-space: nowrap;
-  padding: 0 12px;
+  padding: 0 24px;
   box-sizing: border-box;
-  /* 竖屏 gameboy 收起/展开虚拟按键时提示随滑出/滑入同步下移/上移
-     （与 vpad-zone 的 0.3s 滑动补间同节奏） */
+  /* 竖屏 gameboy：提示在底部按键条带内（按键组上移 --gb-lift 腾出空间，
+     见下方 .gameboy-portrait .menu-hint），底缘距不变 */
   transition: bottom 0.3s ease;
 }
 
@@ -176,13 +224,13 @@
   pointer-events: auto;
 }
 
-/* 键位指示：键名外套一个小方块，特殊键用图标表示 */
+/* 键位指示：键名外套一个小方块，特殊键用图标表示（设计空间尺寸，随宿主缩放） */
 .kbd {
   display: inline-block;
   min-width: 1.6em;
   padding: 0.1em 0.35em;
-  border: 1px solid rgba(232, 236, 255, 0.4);
-  border-radius: 4px;
+  border: 2px solid rgba(232, 236, 255, 0.4);
+  border-radius: 8px;
   background: rgba(22, 26, 46, 0.85);
   font-family: inherit;
   font-size: 0.9em;
@@ -195,16 +243,18 @@
 
 /* 键位绑定按钮：行内小块样式，三态区分（悬停/捕获中/普通） */
 .key-binding {
+  --fk: 0.26;
+  --fcap: 13;
+  --fbase: 26;
   position: absolute;
-  transform: translate(-50%, -50%);
   pointer-events: auto;
-  padding: 4px 0;
+  padding: 8px 0;
   background: #161a2e;
-  border: 1px solid #2a3052;
-  border-radius: 6px;
+  border: 2px solid #2a3052;
+  border-radius: 12px;
   color: #e8ecff;
-  /* 字号随格子缩放（无下限，始终与格子匹配），再宽于块宽时由 Page.layout 收缩 */
-  font-size: min(calc(var(--cell, 48px) * 0.26), 13px);
+  /* 设计字号固定，缩放由 layout 写 transform（含超宽收缩） */
+  font-size: 26px;
   overflow: hidden;
   font-weight: 300;
   letter-spacing: 0.2em;
@@ -236,10 +286,13 @@
 
 /* 键位行旁的重置键（恢复默认绑定） */
 .key-reset {
+  --fk: 0.22;
+  --fcap: 12;
+  --fbase: 24;
   color: #8b93b8;
   letter-spacing: 0;
   text-indent: 0;
-  font-size: min(calc(var(--cell, 48px) * 0.22), 12px);
+  font-size: 24px;
 }
 
 .key-reset:hover:not(:disabled),
@@ -254,30 +307,37 @@
   }
 }
 
+/* 浮动提示：设计空间 26px 光栅化，创建时按屏宽写 transform 缩放
+   （见 scene.ts toast；与 page.ts 的文字方案同理，恒为向下采样） */
 .menu-toast {
   position: absolute;
   bottom: 12%;
   width: 100%;
   text-align: center;
-  font-size: 13px;
+  font-size: 26px;
   letter-spacing: 0.25em;
   text-indent: 0.125em;
   opacity: 0.7;
   transition: opacity 0.6s;
 }
 
-/* 关卡内 HUD：关卡名与通关条件提示。
+/* 关卡内 HUD：关卡名与通关条件提示。内容（.level-center）按设计空间 2×
+   光栅化（字号/图标/间距均为显示的 2 倍），level.ts 逐帧写 transform 缩放
+   = 0.5 × 全局 UI 比例尺（与提示/虚拟按键边缘距同尺，见 ui/scale.ts，比例尺
+   随短边线性增长、大屏文字同步放大）× 超宽收缩 fit（与按键提示同法）——
+   合成器缩放不重排/不重光栅，缩放恒为向下采样，小屏平滑收缩（不再需要
+   媒体查询断点）。
    top 过渡在基础规则上（而非仅 gameboy 态）——否则移除布局类时新态没有
    transition，HUD 会跳回默认位置；opacity 过渡同样在此（内联只切 opacity 值） */
 .level-hud {
   position: absolute;
-  top: 18px;
+  /* 顶缘距离按全局 UI 比例尺缩放（18px = 比例尺 1 时的值，见 ui/scale.ts） */
+  top: calc(18px * var(--ui-scale, 1));
   left: 0;
   width: 100%;
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: center;
-  gap: 24px;
   padding: 0 16px;
   box-sizing: border-box;
   transition:
@@ -286,35 +346,37 @@
 }
 
 .level-name {
-  font-size: 15px;
+  font-size: 30px;
   font-weight: 300;
   letter-spacing: 0.4em;
   text-indent: 0.2em;
   opacity: 0.8;
-  /* 小布局下关卡名不溢出：超出部分省略 */
-  max-width: 100%;
+  /* 关卡名不溢出：与按键提示同法——内容自然铺开，超宽由 layout 收缩缩放
+     适配（见 level.ts 的 fit），不再省略号截断 */
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
-/* 关卡名 + 通关条件提示的纵向容器 */
+/* 关卡名 + 通关条件提示的纵向容器：设计空间 2×，宽度取内容自然宽
+   （max-content），超宽收缩在 level.ts 以缩放实现（与按键提示同法）；
+   transform 缩放绕顶边中点（HUD 始终顶到框缘，缩放不向下滑） */
 .level-center {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 3px;
-  max-width: 100%;
+  gap: 6px;
+  width: max-content;
+  transform-origin: 50% 0;
 }
 
-/* 关卡名下方的小字：通关条件提示（小图形，颜色与游戏内一致） */
+/* 关卡名下方的小字：通关条件提示（小图形，颜色与游戏内一致）。
+   永远单行：条件组过多时由 HUD 整体收缩缩放适配，不折行 */
 .level-conds {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   justify-content: center;
   align-items: center;
-  gap: 10px;
-  font-size: 11px;
+  gap: 20px;
+  font-size: 22px;
   font-weight: 300;
   letter-spacing: 0.15em;
 }
@@ -324,12 +386,12 @@
 .cond {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 8px;
 }
 
 .cond-icon {
-  width: 12px;
-  height: 12px;
+  width: 24px;
+  height: 24px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -343,14 +405,14 @@
 
 /* 神谕目标：∞ / ε 文字 */
 .cond-oracle {
-  font-size: 12px;
+  font-size: 24px;
   line-height: 1;
   opacity: 0.85;
 }
 
 .cond-arrow {
   position: relative;
-  font-size: 9px;
+  font-size: 18px;
   opacity: 0.6;
   transition:
     color 0.25s,
@@ -365,7 +427,7 @@
   top: 50%;
   transform: translate(-50%, -50%);
   color: #f94144;
-  font-size: 8px;
+  font-size: 16px;
   line-height: 1;
 }
 
@@ -404,18 +466,30 @@
   pointer-events: auto;
   touch-action: none;
   /* 三态切换的滑动补间（main.ts 的 vpad-off 滑出态）：无 ↔ 有从屏幕边缘
-     滑入/滑出，横 ↔ 竖先滑出再滑入 */
-  transition: transform 0.3s ease;
+     滑入/滑出，横 ↔ 竖先滑出再滑入；条带尺寸（--gb-band / --gb-band-h）
+     随窗口与按键尺寸倍率的变化同样平滑补间，不跳变 */
+  transition:
+    transform 0.3s ease,
+    width 0.25s ease,
+    height 0.25s ease;
 }
 
-/* 换布局的瞬间：滑出态换形不参与补间（见 main.ts 的横 ↔ 竖切换） */
-.vpad-cut .vpad-zone {
+/* 换布局的瞬间：滑出态换形不参与任何补间（见 main.ts 的横 ↔ 竖切换；
+   子元素的几何补间也一并关掉，否则斜滑） */
+.vpad-cut .vpad-zone,
+.vpad-cut .vpad-zone * {
   transition: none;
 }
 
-/* 滑出态（挂载/卸载与布局切换的中间态）：按键区整体移出屏幕边缘 */
+/* 滑出态（挂载/卸载与布局切换的中间态）：按键区整体移出屏幕边缘。
+   竖屏滑出距离取 115% 与按钮堆叠高（边距 + 6.2 键面 + 提示条带 --gb-lift）
+   的较大者：条带高只有 46% 屏高，而十字键组坐在条带上部、可向上溢出条带
+   （尤其转场发生在窗口已变宽之后，长边基准的键面相对屏高很大）——115%
+   的条带高不足以把溢出的按钮完全推出屏幕（下收不彻底的来源） */
 .gameboy-portrait.vpad-off .vpad-zone {
-  transform: translateY(115%);
+  transform: translateY(
+    max(115%, calc(var(--gb-m) + 6.2 * var(--vbtn) + var(--gb-lift)))
+  );
 }
 
 .gameboy-landscape.vpad-off .vpad-left {
@@ -436,11 +510,11 @@
   -webkit-backdrop-filter: blur(12px);
 }
 
-/* 竖屏（gameboy 式）：底部条带，左十字右确认/返回，内缘向上渐隐 */
-.gameboy-portrait .vpad {
-  --vbtn: min(11.5vw, 5.9vh);
-}
-
+/* 竖屏（gameboy 式）：底部条带，左十字右确认/返回，内缘向上渐隐。
+   键面 --vbtn 与边距 --gb-m 由 JS 发布（vpadSpec，见 ui/gameboy.ts）：
+   比例长于 16:9 时 = 40%/10% 短边，偏方屏 = 22.5%/5.625% 长边，两套
+   基准在 16:9 附近的过渡带内平滑插值（无跳变）；
+   键面 = 十字宽 / 3.12（3 键 + 2 缝，缝 0.06 键面） */
 .gameboy-portrait .vpad-zone::before {
   mask-image: linear-gradient(to top, black 45%, transparent);
   -webkit-mask-image: linear-gradient(to top, black 45%, transparent);
@@ -450,21 +524,21 @@
   left: 0;
   bottom: 0;
   width: 50%;
-  height: 46%;
+  /* 带高随按键尺寸倍率涨缩（见 gameboy.ts portraitBandH），默认 ≈46% 屏高 */
+  height: var(--gb-band-h);
 }
 
 .gameboy-portrait .vpad-right {
   right: 0;
   bottom: 0;
   width: 50%;
-  height: 46%;
+  height: var(--gb-band-h);
 }
 
-/* 横屏（switch 式）：左右两条侧带（加宽兼作摄像头安全区），内缘向屏幕中央渐隐 */
-.gameboy-landscape .vpad {
-  --vbtn: min(4.8vw, 10vh);
-}
-
+/* 横屏（switch 式）：左右两条侧带（兼作摄像头安全区），内缘向屏幕中央
+   渐隐。键面/边距同竖屏取自 JS 发布值；侧带宽 --gb-band = 边距 + 十字宽 +
+   内侧 0.4 键面呼吸（与 gameboy.ts gameboyFraming 同源），按键组始终收进
+   侧带、不压取景区 */
 .gameboy-landscape .vpad-left::before {
   mask-image: linear-gradient(to right, black 40%, transparent);
   -webkit-mask-image: linear-gradient(to right, black 40%, transparent);
@@ -479,14 +553,14 @@
   left: 0;
   top: 0;
   bottom: 0;
-  width: 20%;
+  width: var(--gb-band);
 }
 
 .gameboy-landscape .vpad-right {
   right: 0;
   top: 0;
   bottom: 0;
-  width: 20%;
+  width: var(--gb-band);
 }
 
 .vpad button {
@@ -499,16 +573,69 @@
   cursor: pointer;
   touch-action: none;
   padding: 0;
+  /* 键名文字层（.vpad-label）居中于键面 */
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  /* 颜色是按下反馈（快）；尺寸/位置是布局量（慢）：窗口尺寸、按键倍率、
+     16:9 过渡带插值引起的几何变化一律平滑补间，不跳变 */
   transition:
     background 0.08s,
     color 0.08s,
-    border-color 0.08s;
+    border-color 0.08s,
+    left 0.25s ease,
+    right 0.25s ease,
+    top 0.25s ease,
+    bottom 0.25s ease,
+    width 0.25s ease,
+    height 0.25s ease;
+}
+
+/* 触发区大于键面：伪元素向外扩一圈（不可见、不影响键面视觉），便于手指点按 */
+.vpad button::after {
+  content: "";
+  position: absolute;
+  inset: calc(var(--vbtn) * -0.18);
+}
+
+/* 圆钮是 flex 子项：补定位上下文供触发区伪元素锚定
+   （方向键已有 relative，小键自身是 absolute） */
+.vpad-round {
+  position: relative;
+}
+
+/* 十字键四键紧密排列：朝十字中心一侧少扩（不与邻键争抢缝隙），外侧多扩 */
+.vpad-up::after {
+  inset: calc(var(--vbtn) * -0.3) calc(var(--vbtn) * -0.14) calc(var(--vbtn) * -0.06);
+}
+
+.vpad-down::after {
+  inset: calc(var(--vbtn) * -0.06) calc(var(--vbtn) * -0.14) calc(var(--vbtn) * -0.3);
+}
+
+.vpad-left-btn::after {
+  inset: calc(var(--vbtn) * -0.14) calc(var(--vbtn) * -0.06) calc(var(--vbtn) * -0.14) calc(var(--vbtn) * -0.3);
+}
+
+.vpad-right-btn::after {
+  inset: calc(var(--vbtn) * -0.14) calc(var(--vbtn) * -0.3) calc(var(--vbtn) * -0.14) calc(var(--vbtn) * -0.06);
 }
 
 .vpad button.held {
   background: #ffd166;
   color: #0b0e1a;
   border-color: #ffd166;
+}
+
+/* 十字键/圆钮组容器：几何变化与按钮同节奏平滑补间（见 .vpad button） */
+.vpad-dpad,
+.vpad-actions {
+  transition:
+    left 0.25s ease,
+    right 0.25s ease,
+    top 0.25s ease,
+    bottom 0.25s ease,
+    gap 0.25s ease;
 }
 
 /* 十字键：四键紧密排列只留一线缝隙，探出按钮的三角形基本铺满中央方形
@@ -539,7 +666,6 @@
   /* 键形由 SVG 描边提供；按钮自身无边框，padding 盒 = 键面，SVG 不错位 */
   border: none;
   position: relative;
-  line-height: 1;
 }
 
 .vpad-shape {
@@ -566,11 +692,16 @@
   stroke: #ffd166;
 }
 
-/* 键名文字居中于正方形（按钮本身就是正方形区域），字号与圆钮统一 */
+/* 键名文字：居中于键面（按钮即正方形区域，flex 居中），所有键同规格。
+   设计空间 34px（= 设计键面 100px × 0.34）光栅化，缩放由 gamepad.ts 按
+   实际键面写 transform（合成器缩放，不触发重排/重光栅）；relative 是为了
+   叠在方向键的键形 SVG 之上 */
 .vpad-label {
   position: relative;
-  font-size: calc(var(--vbtn) * 0.34);
+  font-size: 34px;
   font-weight: 600;
+  line-height: 1;
+  transform-origin: 50% 50%;
 }
 
 .vpad-up {
@@ -604,16 +735,14 @@
   flex-direction: column;
 }
 
-/* 圆钮与方向键同尺寸、同字号（键面规格统一） */
+/* 圆钮与方向键同尺寸（键面规格统一；文字规格在 .vpad-label） */
 .vpad-round {
   width: var(--vbtn);
   height: var(--vbtn);
   border-radius: 50%;
-  font-size: calc(var(--vbtn) * 0.34);
-  font-weight: 600;
 }
 
-/* 撤销/重置小键：与方向键/圆钮同尺寸同字号的方钮（各在所属区域的下部） */
+/* 撤销/重置小键：与方向键/圆钮同尺寸的方钮（各在所属区域的下部） */
 .vpad-small {
   position: absolute;
   left: 50%;
@@ -623,88 +752,121 @@
   height: var(--vbtn);
   padding: 0;
   border-radius: 16%;
-  font-size: calc(var(--vbtn) * 0.34);
-  font-weight: 600;
   white-space: nowrap;
 }
 
-/* 竖屏：按键组与屏幕侧缘/底缘留出间隔，便于点按 */
+/* 竖屏：按键组收进底部条带，边距 = --gb-m（见上方规格）。
+   左侧：十字/小键中心距屏幕左缘 边距 + 半个十字宽（1.56 键面）；
+   右侧：圆钮组/小键右缘对齐右边距（右锚定 + translate(-50%) 居中） */
 .gameboy-portrait .vpad-left .vpad-dpad,
 .gameboy-portrait .vpad-left .vpad-small {
-  left: 55%;
+  left: calc(var(--gb-m) + 1.56 * var(--vbtn));
 }
 
-.gameboy-portrait .vpad-right .vpad-actions,
+/* 右侧：圆钮组/小键右锚定——translateX(+50%) 使 right 值即组中心到右缘的
+   距离（右锚定下 -50% 会再左移半个身位），中心 = 边距 + 组半宽 1.2 键面 */
+.gameboy-portrait .vpad-right .vpad-actions {
+  left: auto;
+  right: calc(var(--gb-m) + 1.2 * var(--vbtn));
+  transform: translate(50%, 50%);
+}
+
 .gameboy-portrait .vpad-right .vpad-small {
-  left: 45%;
+  left: auto;
+  /* 与圆钮组同中心线 */
+  right: calc(var(--gb-m) + 1.2 * var(--vbtn));
+  transform: translateX(50%);
 }
 
+/* 垂直堆叠（自底向上）：小键底缘 = 边距 + 提示条带 --gb-lift（按键组整体
+   上移，底部腾出的空间放按键提示，见 gameboy.ts portraitHintLift）；
+   十字/圆钮组中心 = 小键 (1) + 间隔 (1.1) + 半个十字高 (1.56) = 边距 +
+   lift + 3.66 键面（translate(-50%, 50%) 使 bottom 值即中心位置） */
 .gameboy-portrait .vpad-dpad,
 .gameboy-portrait .vpad-actions {
-  top: 37%;
+  top: auto;
+  bottom: calc(var(--gb-m) + 3.66 * var(--vbtn) + var(--gb-lift));
+  transform: translate(-50%, 50%);
 }
 
 .gameboy-portrait .vpad-small {
-  bottom: 21%;
+  bottom: calc(var(--gb-m) + var(--gb-lift));
 }
 
-/* 横屏：按键组不靠屏幕外缘，整体向画面一侧内移；垂直方向随屏幕
-   比例调整——宽屏（--gb-center = 0）收进屏幕上方 3/5 区域，比例越
-   接近正方形（--gb-center → 1，main.ts 按屏幕比例下发）越向竖直
-   中央靠拢（十字/圆钮 30%→50%，小键同步下移 20%） */
+/* 横屏：按键组收进左右侧带，中心高 --gb-cy / --gb-small-cy 由 JS 发布
+   （宽屏自顶缘边距起算、偏方屏参照屏幕竖直中心，两套基准在 16:9 过渡带
+   内平滑插值，见 ui/gameboy.ts installVpadVars）；侧缘边距 = --gb-m */
 .gameboy-landscape .vpad-dpad,
 .gameboy-landscape .vpad-actions {
-  top: calc(30% + var(--gb-center, 0) * 20%);
+  top: var(--gb-cy);
 }
 
 .gameboy-landscape .vpad-small {
-  top: calc(50% + var(--gb-center, 0) * 20%);
+  top: calc(var(--gb-small-cy) - 0.5 * var(--vbtn));
   bottom: auto;
 }
 
+/* 左侧带：十字/小键中心距屏幕左缘 边距 + 半个十字宽 */
 .gameboy-landscape .vpad-left .vpad-dpad,
 .gameboy-landscape .vpad-left .vpad-small {
-  left: 64%;
+  left: calc(var(--gb-m) + 1.56 * var(--vbtn));
 }
 
+/* 右侧带：圆钮/小键右锚定（translateX(+50%) 使 right 值即中心到右缘的
+   距离，见竖屏同规则注释），中心 = 边距 + 0.5 键面 */
 .gameboy-landscape .vpad-right .vpad-actions,
 .gameboy-landscape .vpad-right .vpad-small {
-  left: 36%;
+  left: auto;
+  right: calc(var(--gb-m) + 0.5 * var(--vbtn));
 }
 
-/* gameboy 模式下的按键提示词：底部/两侧被虚拟按键占据，提示挪到按键区之外
-   （水平范围仍锚定地图投影，取景框已保证地图落在按键区之间）；
-   字号不随地图（此时地图很小），与虚拟按键同基准（--vbtn 公式）独立缩放 */
-.gameboy-portrait .menu-hint {
-  bottom: calc(46% + 8px);
-  font-size: calc(min(11.5vw, 5.9vh) * 0.28);
+.gameboy-landscape .vpad-right .vpad-actions {
+  transform: translate(50%, -50%);
 }
 
-/* 竖屏收起虚拟按键的滑出期间（main.ts 的 vpad-off 中间态）：提示同步回落
-   到底部默认位置，而不是等 320ms 后布局类切换（或横屏按钮出来）才动 */
-.gameboy-portrait.vpad-off .menu-hint {
-  bottom: 6%;
+.gameboy-landscape .vpad-right .vpad-small {
+  transform: translateX(50%);
 }
 
-.gameboy-landscape .menu-hint {
-  font-size: calc(min(4.8vw, 10vh) * 0.32);
+/* gameboy 竖屏：按键组上移 --gb-lift 后，底部条带腾出的空间放按键提示
+   （底缘距与非 gameboy 一致）。提示要压在深色保护垫之上（.vpad z-index 10），
+   但提示在 .menu-ui > .page-layer 两层 fixed 包裹内，层叠上下文逐层
+   关住子元素的 z-index——所以整体抬升这两层。垫区内的页面内容只有提示
+   （地图/菜单都在取景框内），不会遮挡按钮 */
+.gameboy-portrait .page-layer {
+  z-index: 11;
+}
+
+.gameboy-portrait .menu-ui {
+  z-index: 11;
 }
 
 /* 竖屏 gameboy：HUD 让开顶部预留区（取景框 y = 8%，见 ui/gameboy.ts 的
-   GAMEBOY_FRAMING.portrait）——状态栏/摄像头挖孔在预留区内，HUD 顶到框缘；
+   GAMEBOY_FRAMING_PORTRAIT）——状态栏/摄像头挖孔在预留区内，HUD 顶到框缘；
    top 过渡由基础规则提供，两个方向都平滑 */
 .gameboy-portrait .level-hud {
-  top: calc(8vh + 4px);
+  top: calc(8vh + 4px * var(--ui-scale, 1));
 }
 
-/* 小布局：收窄字号与字距，避免 HUD 文字溢出（提示条已随格子缩放，不在此列） */
-@media (max-width: 600px) {
-  .level-hud {
-    top: 12px;
-  }
-
-  .level-name {
-    font-size: 13px;
-    letter-spacing: 0.2em;
-  }
+/* 横屏 gameboy：HUD 收进两侧按键带之间（不压虚拟按键专属区，--gb-band
+   见 ui/gameboy.ts）；内容超宽由 level.ts 的 fit 收缩适配该宽度 */
+.gameboy-landscape .level-hud {
+  left: var(--gb-band);
+  right: var(--gb-band);
+  width: auto;
 }
+
+/* gameboy 模式下的浮动提示（toast）：竖屏抬到底部按键带之上，
+   横屏收进两侧带之间——始终完整显示、不压虚拟按键专属区 */
+.gameboy-portrait .menu-toast {
+  bottom: calc(var(--gb-band-h) + 12px * var(--ui-scale, 1));
+}
+
+.gameboy-landscape .menu-toast {
+  left: var(--gb-band);
+  right: var(--gb-band);
+  width: auto;
+}
+
+/* 小布局的 HUD 适配由 .level-center 的 transform 缩放平滑覆盖（见上方
+   HUD 注释），不再用媒体查询断点 */

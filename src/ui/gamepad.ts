@@ -24,6 +24,14 @@ const REPEAT_INTERVAL_MS = 150;
 const DPAD_PATH =
   "M 8 0 L 92 0 Q 100 0 100 8 L 100 92 Q 100 100 94.3 105.9 L 55.5 145.1 Q 50 151 44.5 145.1 L 5.7 105.9 Q 0 100 0 92 L 0 8 Q 0 0 8 0 Z";
 
+/**
+ * 键面文字的设计空间：按设计键面 100px（设计字号 34px = 键面 × 0.34）
+ * 一次性光栅化，之后随实际键面只做 transform 缩放——与 page.ts 的文字
+ * 方案同理：合成器缩放不触发重排/重光栅，移动端 WebView 上渲染稳定，
+ * 且键面 ≤100px 内缩放恒为向下采样。
+ */
+const DESIGN_VBTN = 100;
+
 export class VirtualPad {
   private readonly root = document.createElement("div");
   private readonly buttons: { action: KeyAction; label: HTMLElement }[] = [];
@@ -45,12 +53,15 @@ export class VirtualPad {
 
     // SVG 描边按 viewBox 用户单位（2.5 ≈ 键面 2.5%）随键面缩放，键面极小时
     // 渲染不足一像素会发虚糊边；这里按实际键面补足到约 0.8 CSS px，
-    // 键面 ≥32px 时保持 2.5 不变（正常尺寸不受影响）
+    // 键面 ≥32px 时保持 2.5 不变（正常尺寸不受影响）。键面文字同步按
+    // 设计空间缩放（见 DESIGN_VBTN）：所有键共用同一 --vbtn，一次测量全覆盖
     const probe = dpad.querySelector<HTMLElement>(".vpad-btn")!;
     new ResizeObserver(() => {
       const vbtn = probe.getBoundingClientRect().width;
       const sw = Math.max(2.5, 80 / Math.max(vbtn, 1));
       for (const path of this.shapes) path.style.strokeWidth = `${sw}`;
+      const s = vbtn / DESIGN_VBTN;
+      for (const { label } of this.buttons) label.style.transform = `scale(${s})`;
     }).observe(probe);
 
     const right = this.zone("vpad-right");
@@ -87,7 +98,10 @@ export class VirtualPad {
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = className;
-    let label: HTMLElement = btn;
+    // 键名一律放在独立文字层（设计空间缩放，见 DESIGN_VBTN；方向键还需
+    // 叠在键形 SVG 之上）
+    const span = document.createElement("span");
+    span.className = "vpad-label";
     if (rotate !== null) {
       const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
       svg.setAttribute("viewBox", "0 0 100 151");
@@ -100,12 +114,11 @@ export class VirtualPad {
       if (rotate !== 0) path.setAttribute("transform", `rotate(${rotate} 50 50)`);
       svg.appendChild(path);
       this.shapes.push(path);
-      const span = document.createElement("span");
-      span.className = "vpad-label";
       btn.append(svg, span);
-      label = span;
+    } else {
+      btn.appendChild(span);
     }
-    this.buttons.push({ action, label });
+    this.buttons.push({ action, label: span });
     let delay: number | null = null;
     let repeat: number | null = null;
     let heldKey: string | null = null;
