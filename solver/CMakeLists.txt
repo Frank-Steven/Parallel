@@ -77,6 +77,7 @@ add_executable(parallel_solver_tests
     tests/test-astar.cpp
     tests/test-trace.cpp
     tests/test-solve.cpp
+    tests/test-symmetry.cpp
 )
 target_link_libraries(parallel_solver_tests PRIVATE parallel_core)
 target_include_directories(parallel_solver_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)

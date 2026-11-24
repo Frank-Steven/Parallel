@@ -54,6 +54,13 @@ namespace parallel {
     Key packKey(const RuleSet &rules, const World &world);
     void unpackKey(const RuleSet &rules, const Key &key, World &world);
 
+    /**
+     * 把可互换箱子按 (存活, 格 id) 规范化到固定槽位
+     * @description 只重排 `boxSymmetrySlots` 内的 cell 与 alive 位；箱子的朝向不入 key。
+     * 组内箱子未被通关条件引用，重排不改变胜负与最短步数，只让对称状态共享同一个 key。
+     */
+    void canonicalizeBoxSymmetry(const RuleSet &rules, World &world);
+
     uint64_t hashKey(const Key &key, int wordCount);
     /** 只比较实际使用的 words（热路径，内联） */
     inline bool keyEquals(const Key &a, const Key &b, int wordCount) {

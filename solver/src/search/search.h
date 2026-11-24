@@ -33,6 +33,11 @@ namespace parallel {
         double weight = 1.0;
         /** 起始状态是否由真循环产生；用于 loop 条件的根节点判定 */
         bool looped = false;
+        /**
+         * 可互换箱子按 (存活, 格 id) 规范化后去重
+         * @description solveAll 忽略此选项，保持精确解计数
+         */
+        bool boxSymmetry = true;
         int maxDepth = 40;
         size_t maxStates = 2000000;
         /** 收集方式；solve() 忽略 */

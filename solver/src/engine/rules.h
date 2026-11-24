@@ -127,6 +127,11 @@ namespace parallel {
         std::vector<int> dynamicSlots;
         /** 静态实体槽位（按对象顺序） */
         std::vector<int> staticSlots;
+        /**
+         * 可互换箱子槽位：普通 box、非 parabox/clone、未被任何通关条件引用。
+         * 组内箱子可以跨地图互换，用于搜索状态规范化。
+         */
+        std::vector<int> boxSymmetrySlots;
         std::vector<int> conveyorSlots;
         std::vector<int> doorSlots;
         std::vector<int> lampSlots;

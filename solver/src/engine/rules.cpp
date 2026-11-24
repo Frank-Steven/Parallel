@@ -514,6 +514,33 @@ namespace parallel {
             rules.conditions.push_back(std::move(condition));
         }
 
+        // 6.1 可互换箱子：普通 box 且未被任何通关条件引用
+        {
+            uint64_t referenced = 0;
+            for (const Condition &condition : rules.conditions) {
+                if (condition.subjectSlot >= 0) {
+                    referenced |= uint64_t{1}
+                                  << static_cast<uint64_t>(condition.subjectSlot);
+                }
+                if (condition.flagSlot >= 0) {
+                    referenced |= uint64_t{1}
+                                  << static_cast<uint64_t>(condition.flagSlot);
+                }
+                for (const auto &[slot, on] : condition.lampStates) {
+                    (void)on;
+                    referenced |= uint64_t{1} << static_cast<uint64_t>(slot);
+                }
+            }
+            for (int slot = 0; slot < rules.entityCount; ++slot) {
+                const EntityDef &def = rules.entities[static_cast<size_t>(slot)];
+                if (!def.isBox || def.isParabox || def.isClone)
+                    continue;
+                if (((referenced >> slot) & 1) != 0)
+                    continue;
+                rules.boxSymmetrySlots.push_back(slot);
+            }
+        }
+
         // 7. 状态快照的初始动态状态
         rules.initialAlive =
             rules.entityCount >= 64

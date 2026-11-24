@@ -53,6 +53,20 @@ namespace parallel {
                 return a.depth == b.depth && a.key == b.key;
             }
         };
+
+        /** 对称组内是否有箱子换了格子或存活位；没变时无需重新规范化 */
+        bool boxGroupChanged(const RuleSet &rules, const World &before,
+                             const World &after) {
+            for (int slot : rules.boxSymmetrySlots) {
+                if (!(before.cell[slot] == after.cell[slot]))
+                    return true;
+                const uint64_t bit =
+                    uint64_t{1} << static_cast<uint64_t>(slot);
+                if (((before.alive ^ after.alive) & bit) != 0)
+                    return true;
+            }
+            return false;
+        }
     } // namespace
 
     Solver::Solver(const RuleSet &rules)
@@ -141,7 +155,13 @@ namespace parallel {
         const auto started = std::chrono::steady_clock::now();
         SearchResult result;
 
-        if (isSolved(rules_, startWorld, options.looped)) {
+        const bool symmetry =
+            options.boxSymmetry && rules_.boxSymmetrySlots.size() >= 2;
+        World root = startWorld;
+        if (symmetry)
+            canonicalizeBoxSymmetry(rules_, root);
+
+        if (isSolved(rules_, root, options.looped)) {
             result.solved = true;
             result.seconds =
                 std::chrono::duration<double>(std::chrono::steady_clock::now() -
@@ -162,7 +182,7 @@ namespace parallel {
         std::fill(table_.begin(), table_.end(), 0);
         tableCount_ = 0;
 
-        nodes_.push_back(Node{keyOf(startWorld, options.looped), 0, -1, 0});
+        nodes_.push_back(Node{keyOf(root, options.looped), 0, -1, 0});
         insertKey(nodes_[0].key, 0);
 
         bool limited = false;
@@ -197,6 +217,8 @@ namespace parallel {
                         runTurn(rules_, next, direction, scratch_);
                     if (turn.frames == 0)
                         continue;
+                    if (symmetry && boxGroupChanged(rules_, base, next))
+                        canonicalizeBoxSymmetry(rules_, next);
                     const bool looped = hasRealCycle(turn);
                     if (looped && !turn.loopSolved)
                         continue;
@@ -234,7 +256,7 @@ namespace parallel {
             const double weight = options.safeHeuristic
                                       ? 1.0
                                       : std::max(1.0, options.weight);
-            if (hfun.dead(startWorld)) {
+            if (hfun.dead(root)) {
                 result.seconds =
                     std::chrono::duration<double>(
                         std::chrono::steady_clock::now() - started)
@@ -263,7 +285,7 @@ namespace parallel {
             std::priority_queue<QueueEntry, std::vector<QueueEntry>,
                                 QueueCompare>
                 queue;
-            const int rootH = hfun.estimate(startWorld);
+            const int rootH = hfun.estimate(root);
             queue.push(QueueEntry{static_cast<double>(rootH) * weight, rootH,
                                   0, 0});
 
@@ -314,6 +336,8 @@ namespace parallel {
                         runTurn(rules_, next, direction, scratch_);
                     if (turn.frames == 0)
                         continue;
+                    if (symmetry && boxGroupChanged(rules_, base, next))
+                        canonicalizeBoxSymmetry(rules_, next);
                     const bool looped = hasRealCycle(turn);
                     if (looped && !turn.loopSolved)
                         continue;
@@ -373,7 +397,7 @@ namespace parallel {
             const double weight = options.safeHeuristic
                                       ? 1.0
                                       : std::max(1.0, options.weight);
-            if (hfun.dead(startWorld)) {
+            if (hfun.dead(root)) {
                 result.seconds =
                     std::chrono::duration<double>(
                         std::chrono::steady_clock::now() - started)
@@ -399,7 +423,7 @@ namespace parallel {
             std::priority_queue<QueueEntry, std::vector<QueueEntry>,
                                 QueueCompare>
                 queue;
-            const int rootH = hfun.estimate(startWorld);
+            const int rootH = hfun.estimate(root);
             queue.push(QueueEntry{static_cast<double>(rootH) * weight, rootH,
                                   0});
 
@@ -430,6 +454,8 @@ namespace parallel {
                         runTurn(rules_, next, direction, scratch_);
                     if (turn.frames == 0)
                         continue;
+                    if (symmetry && boxGroupChanged(rules_, base, next))
+                        canonicalizeBoxSymmetry(rules_, next);
                     const bool looped = hasRealCycle(turn);
                     if (looped && !turn.loopSolved)
                         continue;
@@ -490,6 +516,8 @@ namespace parallel {
                                             const SearchOptions &options) {
         const auto started = std::chrono::steady_clock::now();
         AllSolutionsResult result;
+        // 箱子对称规范化会合并等价状态，改变精确解计数；
+        // solveAll 始终按原始 key 枚举，SearchOptions::boxSymmetry 在此无效
         const CollectMode mode = options.collectMode;
         const int collectDepth = options.collectDepth;
 

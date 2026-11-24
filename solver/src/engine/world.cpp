@@ -371,6 +371,63 @@ namespace parallel {
         world.syncLatchedKeys(rules);
     }
 
+    void canonicalizeBoxSymmetry(const RuleSet &rules, World &world) {
+        const size_t count = rules.boxSymmetrySlots.size();
+        if (count < 2)
+            return;
+
+        struct BoxState {
+            Cell cell;
+            bool alive = false;
+        };
+        BoxState states[kMaxEntities];
+
+        // 地图按 offset 递增排列，比较 (map, y, x) 等价于比较全局格 id
+        const auto before = [](const BoxState &a, const BoxState &b) {
+            if (a.alive != b.alive)
+                return a.alive;
+            if (a.cell.map != b.cell.map)
+                return a.cell.map < b.cell.map;
+            if (a.cell.y != b.cell.y)
+                return a.cell.y < b.cell.y;
+            return a.cell.x < b.cell.x;
+        };
+
+        bool ordered = true;
+        for (size_t i = 0; i < count; ++i) {
+            const int slot = rules.boxSymmetrySlots[i];
+            const bool alive =
+                ((world.alive >> static_cast<uint64_t>(slot)) & 1) != 0;
+            states[i] = BoxState{world.cell[slot], alive};
+            if (i > 0 && before(states[i], states[i - 1]))
+                ordered = false;
+        }
+        if (ordered)
+            return;
+
+        // 组内箱子通常只有 2–4 个，插入排序比 std::sort 更省
+        for (size_t i = 1; i < count; ++i) {
+            const BoxState key = states[i];
+            size_t j = i;
+            while (j > 0 && before(key, states[j - 1])) {
+                states[j] = states[j - 1];
+                --j;
+            }
+            states[j] = key;
+        }
+        uint64_t alive = world.alive;
+        for (size_t i = 0; i < count; ++i) {
+            const int slot = rules.boxSymmetrySlots[i];
+            const uint64_t bit = uint64_t{1} << static_cast<uint64_t>(slot);
+            world.cell[slot] = states[i].cell;
+            if (states[i].alive)
+                alive |= bit;
+            else
+                alive &= ~bit;
+        }
+        world.alive = alive;
+    }
+
     uint64_t hashKey(const Key &key, int wordCount) {
         uint64_t hash = 14695981039346656037ull;
         for (int i = 0; i < wordCount; ++i) {
