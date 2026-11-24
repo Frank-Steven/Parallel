@@ -15,7 +15,7 @@ import { ButtonGroup } from "../blocks/group";
 import { TextBlock } from "../blocks/text";
 
 /**
- * 关卡选择岛（与设置岛同构，17×11）：左侧栏是章节列表（角色 A 住侧栏区），
+ * 关卡选择岛（与设置岛同构加高，17×13）：左侧栏是章节列表（角色 A 住侧栏区），
  * 右侧内容区是当前章节的关卡网格（角色 B 住内容区），两边以实墙隔开。
  * 关卡块显示关卡名与进度（已通关点亮 / 进行中 / 未解锁）；点击已解锁的关卡，
  * 角色挤压后进入该关。解锁按章节：本章首关到达后，同章的关可直接连跳；
@@ -25,12 +25,12 @@ import { TextBlock } from "../blocks/text";
  * （黑场掩护下刷新，揭示时内容已就位）。
  */
 
-// 岛屿 17×11：侧栏走廊 x1–5，隔墙 x=6，内容区 x7–15（按钮左右各空一格）
-const DIVIDER: Rect = { minX: 6, minY: 1, maxX: 6, maxY: 9 };
-const BACK_RECT: Rect = { minX: 2, minY: 8, maxX: 4, maxY: 8 };
+// 岛屿 17×13：侧栏走廊 x1–5（8 个章节块 + 返回块纵排），隔墙 x=6，内容区 x7–15（按钮左右各空一格）
+const DIVIDER: Rect = { minX: 6, minY: 1, maxX: 6, maxY: 11 };
+const BACK_RECT: Rect = { minX: 2, minY: 10, maxX: 4, maxY: 10 };
 const chapterRect = (index: number): Rect => ({ minX: 2, minY: 2 + index, maxX: 4, maxY: 2 + index });
 
-/** 关卡网格：2 列 × 4 行（每章最多 8 关），块宽 3，左右各空一格 */
+/** 关卡网格：2 列 × 4 行（每章 8 关），块宽 3，左右各空一格 */
 const GRID_RECTS: Rect[] = [0, 1, 2, 3].flatMap((row) =>
   [8, 12].map((x) => ({ minX: x, minY: 3 + row, maxX: x + 2, maxY: 3 + row })),
 );
@@ -38,16 +38,16 @@ const GRID_RECTS: Rect[] = [0, 1, 2, 3].flatMap((row) =>
 const SPECS: CharacterSpec[] = [
   {
     id: "A",
-    spawn: { x: 1, y: 9 },
-    // 转场站位只在最底行：上一行有「返回」按钮，不能站上按钮
-    target: { minX: 1, minY: 9, maxX: 5, maxY: 9 },
-    region: { minX: 1, minY: 1, maxX: 5, maxY: 9 },
+    spawn: { x: 1, y: 11 },
+    // 转场站位只在最底行：上面一行有「返回」按钮，不能站上按钮
+    target: { minX: 1, minY: 11, maxX: 5, maxY: 11 },
+    region: { minX: 1, minY: 1, maxX: 5, maxY: 11 },
   },
   {
     id: "B",
-    spawn: { x: 13, y: 9 },
-    target: { minX: 7, minY: 9, maxX: 15, maxY: 9 },
-    region: { minX: 7, minY: 1, maxX: 15, maxY: 9 },
+    spawn: { x: 13, y: 11 },
+    target: { minX: 7, minY: 11, maxX: 15, maxY: 11 },
+    region: { minX: 7, minY: 1, maxX: 15, maxY: 11 },
   },
 ];
 
@@ -64,7 +64,7 @@ export class LevelSelectPage extends Page {
   constructor(stage: Stage, manager: SceneManager) {
     super(stage, manager, "levels");
     const index = levelIndex();
-    this.tiles = islandTiles(17, 11, (x, y) => {
+    this.tiles = islandTiles(17, 13, (x, y) => {
       if (containsCell(DIVIDER, { x, y })) return true;
       if (containsCell(BACK_RECT, { x, y })) return true;
       if (index.chapters.some((_, i) => containsCell(chapterRect(i), { x, y }))) return true;

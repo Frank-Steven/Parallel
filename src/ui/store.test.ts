@@ -2,9 +2,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { loadSaves, recordLevelCleared } from "./store";
 
 /**
- * 存档迁移回归：章节重排的改名映射只在版本升级时跑一次。
- * 新旧文件名互相占用（如 4-1 既是旧「一把钥匙」又是新「铡刀开关」），
- * 每次读取都迁移会把新写入的 URL 再次映射走，导致第 4 章永远无法解锁。
+ * 存档迁移回归：改名映射只在版本升级时跑一次。
+ * 新旧文件名互相占用（如 4-1 既是 v2「铡刀开关」又是 v3 的第 4 章首关），
+ * 每次读取都迁移会把新写入的 URL 再次映射走，导致章节永远无法解锁。
  */
 
 const storage = new Map<string, string>();
@@ -23,9 +23,9 @@ function seed(data: unknown): void {
 beforeEach(() => storage.clear());
 
 describe("存档迁移", () => {
-  it("v2 存档：新章节 URL 原样保留，不再套用改名映射", () => {
+  it("v3 存档：当前版本 URL 原样保留，不再套用改名映射", () => {
     seed({
-      v: 2,
+      v: 3,
       active: 0,
       slots: [{ current: "/4-1.json", unlocked: ["/4-1.json"], cleared: ["/3-8.json"], updatedAt: 1 }],
     });
@@ -35,20 +35,35 @@ describe("存档迁移", () => {
     expect(slot?.cleared).toContain("/3-8.json");
   });
 
-  it("无版本号旧档：改名迁移只跑一次", () => {
+  it("v2 存档：按流程位置顺移到新 64 关", () => {
+    seed({
+      v: 2,
+      active: 0,
+      // v2 流程第 16 关（0 起 15）→ v3 流程第 16 关 = 2-8
+      slots: [{ current: "/4-1.json", unlocked: ["/4-1.json"], cleared: ["/3-8.json"], updatedAt: 1 }],
+    });
+    const slot = loadSaves()[0];
+    expect(slot?.current).toBe("/2-8.json");
+    expect(slot?.unlocked).toContain("/2-8.json");
+    // v2 流程第 15 关（0 起 14）→ v3 的 2-7
+    expect(slot?.cleared).toContain("/2-7.json");
+  });
+
+  it("无版本号旧档：v1 → v2 → v3 链式迁移只跑一次", () => {
     seed({
       active: 0,
       slots: [{ current: "/5-3.json", unlocked: ["/5-3.json"], cleared: [], updatedAt: 1 }],
     });
-    expect(loadSaves()[0]?.current).toBe("/4-5.json");
-    // 迁移已写回（v2）：再次读取不能把 /4-5.json 继续映射成 /4-1.json
-    expect(loadSaves()[0]?.current).toBe("/4-5.json");
-    expect(loadSaves()[0]?.unlocked).toContain("/4-5.json");
+    // v1 5-3 → v2 4-5 → v3 流程第 20 关（0 起 19）= 3-4
+    expect(loadSaves()[0]?.current).toBe("/3-4.json");
+    // 迁移已写回（v3）：再次读取不能把 /3-4.json 继续按 v2 名映射成 /2-3.json
+    expect(loadSaves()[0]?.current).toBe("/3-4.json");
+    expect(loadSaves()[0]?.unlocked).toContain("/3-4.json");
   });
 
   it("通关第 3 章末关后，解锁的第 4 章首关在下次读取时仍然解锁", () => {
     seed({
-      v: 2,
+      v: 3,
       active: 0,
       slots: [{ current: "/3-8.json", unlocked: ["/1-1.json", "/3-8.json"], cleared: [], updatedAt: 1 }],
     });

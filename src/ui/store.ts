@@ -159,10 +159,12 @@ export function saveSettings(settings: Settings): void {
   window.dispatchEvent(new CustomEvent(SETTINGS_CHANGED));
 }
 
-/** 存档结构版本：v2 起带版本号。改名迁移只在版本升级时跑一次——每次读取都迁移会把新写入的 URL 再次映射走（新旧文件名互相占用，映射表不是幂等的）。 */
-const SAVES_VERSION = 2;
+/** 存档结构版本：v2 起带版本号，v3 起关卡换新（8 章 × 8 关）。改名迁移只在版本
+ *  升级时跑一次——每次读取都迁移会把新写入的 URL 再次映射走（新旧文件名互相
+ *  占用，映射表不是幂等的）；低版本逐级链式迁移（v1 → v2 → v3）。 */
+const SAVES_VERSION = 3;
 
-/** 章节重排（全部压缩到五章、每章最多 8 关）改名的关卡：旧档 URL 迁移到新文件名。 */
+/** 章节重排（全部压缩到五章、每章最多 8 关）改名的关卡：v1 档 URL 迁移到 v2 文件名。 */
 const RENAMED_LEVELS: Record<string, string> = {
   "/4-1.json": "/3-5.json",
   "/4-2.json": "/3-6.json",
@@ -180,24 +182,42 @@ const RENAMED_LEVELS: Record<string, string> = {
   "/6-3.json": "/4-7.json",
 };
 
-function migrateLevelUrl(url: string, rename: boolean): string {
-  const withSlash = url.startsWith("/") ? url : `/${url}`;
-  return rename ? (RENAMED_LEVELS[withSlash] ?? withSlash) : withSlash;
+/** v2 流程（五章 29 关，按顺序展开）。 */
+const V2_FLOW = [
+  "1-1", "1-2", "1-3",
+  "2-1", "2-2", "2-3", "2-4",
+  "3-1", "3-2", "3-3", "3-4", "3-5", "3-6", "3-7", "3-8",
+  "4-1", "4-2", "4-3", "4-4", "4-5", "4-6", "4-7", "4-8",
+  "5-1", "5-2", "5-3", "5-4", "5-5", "5-6",
+];
+
+/** v2 → v3：关卡全部换新（8 章 × 8 关），旧关不复存在，按流程位置顺移
+ *  （旧第 i 关 → 新第 i 关），保住「玩到流程的哪个位置」。 */
+const RENAMED_LEVELS_V3: Record<string, string> = Object.fromEntries(
+  V2_FLOW.map((name, i) => [`/${name}.json`, `/${Math.floor(i / 8) + 1}-${(i % 8) + 1}.json`]),
+);
+
+/** URL 逐级迁移到当前版本（fromVersion = 数据里的版本号，缺失按 v1）。 */
+function migrateLevelUrl(url: string, fromVersion: number): string {
+  let u = url.startsWith("/") ? url : `/${url}`;
+  if (fromVersion < 2) u = RENAMED_LEVELS[u] ?? u;
+  if (fromVersion < 3) u = RENAMED_LEVELS_V3[u] ?? u;
+  return u;
 }
 
-function normalizeSlots(raw: unknown, rename: boolean): (SaveSlot | null)[] {
+function normalizeSlots(raw: unknown, fromVersion: number): (SaveSlot | null)[] {
   const list = Array.isArray(raw) ? (raw as (SaveSlot | null)[]) : [];
   return Array.from({ length: SAVE_SLOT_COUNT }, (_, i) => {
     const slot = list[i];
     return slot && typeof slot.current === "string"
       ? {
           // 旧档可能存的是不带斜杠的文件名：统一补成 URL 形式；改名迁移按版本号只做一次
-          current: migrateLevelUrl(slot.current, rename),
+          current: migrateLevelUrl(slot.current, fromVersion),
           unlocked: Array.isArray(slot.unlocked)
-            ? slot.unlocked.map((u) => migrateLevelUrl(u, rename))
-            : [migrateLevelUrl(slot.current, rename)],
+            ? slot.unlocked.map((u) => migrateLevelUrl(u, fromVersion))
+            : [migrateLevelUrl(slot.current, fromVersion)],
           cleared: Array.isArray(slot.cleared)
-            ? slot.cleared.map((u) => migrateLevelUrl(u, rename))
+            ? slot.cleared.map((u) => migrateLevelUrl(u, fromVersion))
             : [],
           updatedAt: typeof slot.updatedAt === "number" ? slot.updatedAt : 0,
         }
@@ -213,13 +233,13 @@ function loadData(): SavesData {
         typeof raw.active === "number" && raw.active >= 0 && raw.active < SAVE_SLOT_COUNT
           ? raw.active
           : null;
-      const rename = raw.v !== SAVES_VERSION;
+      const fromVersion = typeof raw.v === "number" ? raw.v : 1;
       const data: SavesData = {
         v: SAVES_VERSION,
         active,
-        slots: normalizeSlots(raw.slots, rename),
+        slots: normalizeSlots(raw.slots, fromVersion),
       };
-      if (rename) saveData(data);
+      if (fromVersion !== SAVES_VERSION) saveData(data);
       return data;
     }
   } catch {
@@ -229,7 +249,7 @@ function loadData(): SavesData {
   try {
     const old = JSON.parse(localStorage.getItem(PROGRESS_KEY) ?? "null") as SaveSlot | null;
     if (old && typeof old.current === "string") {
-      const data: SavesData = { v: SAVES_VERSION, active: 0, slots: normalizeSlots([old], true) };
+      const data: SavesData = { v: SAVES_VERSION, active: 0, slots: normalizeSlots([old], 1) };
       localStorage.removeItem(PROGRESS_KEY);
       saveData(data);
       return data;
@@ -237,7 +257,7 @@ function loadData(): SavesData {
   } catch {
     /* 忽略损坏的旧数据 */
   }
-  return { v: SAVES_VERSION, active: null, slots: normalizeSlots(null, false) };
+  return { v: SAVES_VERSION, active: null, slots: normalizeSlots(null, SAVES_VERSION) };
 }
 
 function saveData(data: SavesData): void {

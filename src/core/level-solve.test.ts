@@ -45,14 +45,14 @@ function solve(file: string, maxDepth = 40): string | null {
 }
 
 const LEVELS = [
-  "ch1-1.json",
-  "ch1-2.json",
-  "ch1-3.json",
-  "ch1-4.json",
-  "ch1-5.json",
-  "ch1-6.json",
-  "ch1-7.json",
-  "ch1-8.json",
+  "1-1.json",
+  "1-2.json",
+  "1-3.json",
+  "1-4.json",
+  "1-5.json",
+  "1-6.json",
+  "1-7.json",
+  "1-8.json",
 ];
 
 describe("关卡可解性（BFS）", () => {

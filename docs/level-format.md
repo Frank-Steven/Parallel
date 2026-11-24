@@ -2,7 +2,7 @@
 
 ## 概述
 
-关卡是 `levels/` 下的 JSON 文件，按「章-序号」命名（如 `levels/ch1-1.json`）。`core/level.ts` 的 `parseLevel` 负责校验并规范化，`GameState.fromLevel` 负责构建运行时状态。
+关卡是 `levels/` 下的 JSON 文件，按「章-序号」命名（如 `levels/1-1.json`）。`core/level.ts` 的 `parseLevel` 负责校验并规范化，`GameState.fromLevel` 负责构建运行时状态。
 
 坐标以左上角为原点，x 向右、y 向下。方向名固定为 `north`、`south`、`east`、`west`。
 
@@ -16,7 +16,7 @@
     {
       "id": "1",
       "title": "第 1 章 · 同行",
-      "levels": ["ch1-1.json", "ch1-2.json", "ch1-3.json"]
+      "levels": ["1-1.json", "1-2.json", "1-3.json"]
     }
   ]
 }
@@ -313,4 +313,4 @@
 
 - [玩法与机关](profile.md)
 - [架构与开发计划](architecture.md)
-- [关卡示例](../levels/ch1-1.json)
+- [关卡示例](../levels/1-1.json)

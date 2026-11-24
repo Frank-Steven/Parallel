@@ -21,13 +21,13 @@ ctest --test-dir solver/build --output-on-failure
 
 ```bash
 # 单关
-./solver/build/parallel_solver levels/ch1-1.json
+./solver/build/parallel_solver levels/1-1.json
 
 # 整个目录（递归收集 *.json）
 ./solver/build/parallel_solver levels
 
 # 多个文件或目录
-./solver/build/parallel_solver levels/ch1-1.json levels/ch2-1.json levels/ch3-1.json
+./solver/build/parallel_solver levels/1-1.json levels/2-1.json levels/3-1.json
 ```
 
 - 参数是关卡文件或目录，可以混传多个。目录递归收集 `*.json`，目录内按路径排序；重复路径只求解一次，保留首次出现的顺序。
@@ -116,7 +116,7 @@ ctest --test-dir solver/build --output-on-failure
 单关结果形如：
 
 ```text
-ch1-1.json: 14 步 NWWSWSEEEEENEN
+1-1.json: 14 步 NWWSWSEEEEENEN
 ```
 
 - 未解时显示 `无解`；达到搜索上限时显示 `未找到解（达到搜索上限）`；超时或中断另有标注。
@@ -157,7 +157,7 @@ ch1-1.json: 14 步 NWWSWSEEEEENEN
 ### 批量 JSON
 
 ```json
-[{"level":"ch1-1.json","solved":true,"limited":false,"timedOut":false,"cancelled":false,"length":14,"moves":"NWWSWSEEEEENEN","notation":"nsew","keys":"NWWSWSEEEEENEN","expanded":524,"visited":599,"seconds":0.000785},{"level":"ch1-2.json","solved":true,"limited":false,"timedOut":false,"cancelled":false,"length":22,"moves":"SSWWNNWWSESEEEEESSSESE","notation":"nsew","keys":"SSWWNNWWSESEEEEESSSESE","expanded":177564,"visited":274922,"seconds":0.269644}]
+[{"level":"1-1.json","solved":true,"limited":false,"timedOut":false,"cancelled":false,"length":14,"moves":"NWWSWSEEEEENEN","notation":"nsew","keys":"NWWSWSEEEEENEN","expanded":524,"visited":599,"seconds":0.000785},{"level":"1-2.json","solved":true,"limited":false,"timedOut":false,"cancelled":false,"length":22,"moves":"SSWWNNWWSESEEEEESSSESE","notation":"nsew","keys":"SSWWNNWWSESEEEEESSSESE","expanded":177564,"visited":274922,"seconds":0.269644}]
 ```
 
 单个文件读取或解析失败时，该位置输出错误对象，其余文件继续求解：
@@ -173,7 +173,7 @@ ch1-1.json: 14 步 NWWSWSEEEEENEN
 ### 解收集 JSON
 
 ```json
-{"level":"ch1-1.json","mode":"shortest","solved":true,"limited":false,"timedOut":false,"cancelled":false,"length":14,"truncated":true,"notation":"nsew","solutions":["NWWSWSEEEEEENE","NWWSWSEEEEENEN","WNWSWSEEEEENEN"]}
+{"level":"1-1.json","mode":"shortest","solved":true,"limited":false,"timedOut":false,"cancelled":false,"length":14,"truncated":true,"notation":"nsew","solutions":["NWWSWSEEEEEENE","NWWSWSEEEEENEN","WNWSWSEEEEENEN"]}
 ```
 
 | 字段 | 说明 |
@@ -201,10 +201,10 @@ ch1-1.json: 14 步 NWWSWSEEEEENEN
 ## 游玩
 
 ```bash
-./solver/build/parallel_solver levels/ch5-5.json --play
-./solver/build/parallel_solver levels/ch5-5.json --tui
-./solver/build/parallel_solver levels/ch1-1.json --replay
-./solver/build/parallel_solver levels/ch1-1.json --replay --step
+./solver/build/parallel_solver levels/5-5.json --play
+./solver/build/parallel_solver levels/5-5.json --tui
+./solver/build/parallel_solver levels/1-1.json --replay
+./solver/build/parallel_solver levels/1-1.json --replay --step
 ```
 
 ### `--play`
@@ -265,13 +265,13 @@ ch1-1.json: 14 步 NWWSWSEEEEENEN
 ./solver/build/parallel_solver levels
 
 # 单关，JSON 输出
-./solver/build/parallel_solver levels/ch3-1.json --json
+./solver/build/parallel_solver levels/3-1.json --json
 
 # 单关 witness：验证一条解
-./solver/build/parallel_solver levels/ch1-1.json --verify ESSEEE
+./solver/build/parallel_solver levels/1-1.json --verify ESSEEE
 
 # 单关，输出解到文件
-./solver/build/parallel_solver levels/ch3-1.json --out /tmp/3-1.txt --notation vim
+./solver/build/parallel_solver levels/3-1.json --out /tmp/3-1.txt --notation vim
 
 # 批量 JSON
 ./solver/build/parallel_solver levels --json --max-depth 60
@@ -280,7 +280,7 @@ ch1-1.json: 14 步 NWWSWSEEEEENEN
 ./solver/build/parallel_solver levels/5-1.json --astar-safe --timeout 10
 
 # 枚举小于 10 步的全部解
-./solver/build/parallel_solver levels/ch1-1.json --solution-under 10 --max-solutions 0
+./solver/build/parallel_solver levels/1-1.json --solution-under 10 --max-solutions 0
 ```
 
 ## 设计约束

@@ -44,8 +44,8 @@ const { North, South, East, West } = Direction;
 
 /** 各关卡的参考解法（按键序列）。 */
 const SOLUTIONS: Record<string, Direction[]> = {
-  "ch1-1.json": [North, West, West, South, West, South, East, East, East, East, East, North, East, North],
-  "ch1-2.json": [South, South, West, West, North, North, West, West, South, East, South, East, East, East, East, East, South, South, South, East, South, East],
+  "1-1.json": [North, West, West, South, West, South, East, East, East, East, East, North, East, North],
+  "1-2.json": [South, South, West, West, North, North, West, West, South, East, South, East, East, East, East, East, South, South, South, East, South, East],
 };
 
 describe("关卡清单", () => {
