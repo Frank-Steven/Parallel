@@ -6,7 +6,7 @@ import { PLAYER_COLORS } from "../renderer/theme";
  * 常驻角色：舞台上全程连续存在的「光之旅人」。数量不限（菜单常驻 A/B，
  * 关卡按关卡数据可以只有一个或更多——见 Scene.characters），角色在场景
  * 之间连续存在，永不瞬移、不凭空消失或出现：转场时不再需要/被取代的
- * 角色走出画面后才移除，新角色从画面外走进来（见 stage.ensureCharacters）。
+ * 角色走出画面后才移除，新角色从画面外走进来（见 ui/roster.ts 的编制差分）。
  */
 
 /** 角色编制：场景声明自己需要哪些角色、站位与活动范围。 */
@@ -21,7 +21,7 @@ export interface CharacterSpec {
   /**
    * 出生朝向/镜像（缺省不旋转不镜像）。朝向/镜像不同 = 镜中的另一个角色：
    * 转场时同 id 但朝向不同的角色不保留，旧角色走出画面、新角色从画面外走进来
-   * （见 stage.ensureCharacters）。
+   * （见 roster.planRoster 的「换角色」差分）。
    */
   orientation?: Orientation;
   /** 脚步间隔（毫秒），缺省用默认值；场景可赋予个性（如设置岛的 B 更快） */
@@ -48,7 +48,10 @@ export class Character {
   held = false;
   /** 尚未进场到站（等退场/走进来途中）；转场变焦的镜头追踪其站位而非实时位置 */
   offstage = false;
-  /** 配色：按编制下标从配色表取；换角色时沿用旧角色配色（见 stage.beginRosterExit） */
+  /** 走位收束后保留的最后一步：转场走位先逼近到离目标一格，
+   *  由 Stage.completeFinalSteps 统一落位进目标网格位置 */
+  finalStep: Vec2 | null = null;
+  /** 配色：按编制下标从配色表取；换角色时沿用旧角色配色（见 roster.planRoster） */
   color: number;
 
   constructor(
@@ -74,5 +77,6 @@ export class Character {
     this.pushSteps = [];
     this.pushBoxId = null;
     this.onPushDone = null;
+    this.finalStep = null;
   }
 }

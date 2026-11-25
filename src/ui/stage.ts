@@ -1,6 +1,6 @@
-import { cellKey, sameCell, sameOrientation, IDENTITY_ORIENTATION } from "../core/direction";
+import { cellKey, sameCell, IDENTITY_ORIENTATION } from "../core/direction";
 import { Direction } from "../core/direction";
-import type { Orientation, Vec2 } from "../core/direction";
+import type { Vec2 } from "../core/direction";
 import { boundingRect, rectCenter } from "../renderer/geometry";
 import type { Rect } from "../renderer/geometry";
 import type { WorldRenderer } from "../renderer/world";
@@ -12,6 +12,9 @@ import {
   nearestOpenCell,
   stationsAround,
 } from "./way-finder";
+import { findEdgeEntry, pickStation, planRoster, MAX_ENTER_STEPS } from "./roster";
+import type { Entrance, RosterPlan } from "./roster";
+import { matchGrid, planWalk, straightPath, taperPath } from "./grid-match";
 
 /**
  * 舞台：常驻世界 + 常驻角色们（数量不限，见 character.ts）。
@@ -20,21 +23,18 @@ import {
  * 所有场景共用这一个舞台——角色在场景之间连续存在，转场编排见 scene.ts。
  */
 
-/** 角色挤压后操作生效的延迟（毫秒） */
-const EFFECT_DELAY = 400;
+/** 全局节拍（毫秒）：一切自主移动（走位/游走/推箱/进出场）与交互生效都对齐到
+ *  同一个节拍网格——一拍一动，全员在同一拍上起步（慢角色 = 每数拍一动）。
+ *  tick 以更高频率运行，但只在越过拍点的那一拍处理移动。 */
+const BEAT_MS = 90;
+/** 挤压交互的生效拍数：到位后在拍点上挤一下，数拍后操作才生效 */
+const EFFECT_BEATS = 4;
+/** 脚步间隔（毫秒）换算为拍数（至少一拍） */
+const beatsOf = (interval: number): number => Math.max(1, Math.round(interval / BEAT_MS));
 /** 被其他角色挡住多久后绕行（毫秒） */
 const DETOUR_AFTER = 400;
 /** 闲置多久后开始随意走动（毫秒）：脚步间隔越大越懒 */
 const WANDER_AFTER = 5000;
-
-/** 进场信息：新角色从画面外走进来的全部参数（黑场盖满后由 releaseEntrances 统一放行；换角色时与旧角色同侧）。 */
-interface Entrance {
-  char: Character;
-  spec: CharacterSpec;
-  orientation: Orientation;
-  /** 进场侧（换角色时与旧角色的出场侧相同：从同一侧画面外走进来） */
-  side?: -1 | 1;
-}
 
 /** 走位/退场的占位判定阈值（格心距）：角色身体宽约 0.7 格，中心距小于此值即视觉重叠。 */
 const OVERLAP_DIST = 0.75;
@@ -47,22 +47,19 @@ function occupying(a: Vec2, b: Vec2): boolean {
   return Math.abs(a.x - b.x) < OVERLAP_DIST && Math.abs(a.y - b.y) < OVERLAP_DIST;
 }
 
-/** 水平直走出/走进画面的路径（不含起点，含终点；转场走位中无遮拦，直线即可）。 */
-function straightPathTo(from: Vec2, to: Vec2): Vec2[] {
-  const path: Vec2[] = [];
-  const dir = Math.sign(to.x - from.x);
-  for (let x = from.x + dir; dir > 0 ? x <= to.x : x >= to.x; x += dir) {
-    path.push({ x, y: from.y });
-  }
-  return path;
+/** 衔接点位置数据：各角色的屏幕（client）位置 + 反投影基准（捕获时的取景）。 */
+export interface ScreenAnchor {
+  points: ReadonlyMap<string, { x: number; y: number }>;
+  view: Rect;
 }
 
 export class Stage {
   readonly effects: WorldRenderer["effects"];
   private characters: Character[] = [];
-  /** 本次转场是否有新角色进场（用于「亮相」：到位后停留片刻再揭示） */
-  private hadEntrance = false;
-  /** 退场中的角色：走出画面后移除；换角色时携带新角色的进场信息。
+  /** 本次转场的编制差分计划（planRoster 产物；startExits/applyRoster 消费） */
+  private rosterPlan: RosterPlan | null = null;
+  /** 退场中的角色：走出画面后移除。渲染实体已改名为「exit:原id」（见
+   *  startExit）——换角色的新旧实例由此同时在场，退场、进场、留任走位并发。
    *  pos 随行更新：退场角色对其他角色的走位仍然是障碍（避免转场中穿过它） */
   private exiting: {
     id: string;
@@ -72,19 +69,15 @@ export class Stage {
     lastStep: number;
     /** 去路被其他角色占住的起始时间（垂直换行绕行用） */
     blockedSince: number | null;
-    enter?: Entrance;
   }[] = [];
-  /** 待进场的新角色：黑场中登记，黑场盖满后由 releaseEntrances 放行（揭示前到位） */
+  /** 待进场的新角色（含换角色的替代者）：黑场中登记，黑场盖满后由
+   *  releaseEntrances 与退场走位并发放行（揭示前到位） */
   private pendingEntrances: Entrance[] = [];
-  /** 进场已放行（黑场盖满后）：此后再登记的进场（换角色的替代者）立即出发 */
-  private entrancesReleased = false;
-  /** 放行进场的「画面外」基准视野（当前视野 ∪ 揭示视野） */
-  private entranceView: Rect = { minX: 0, minY: 0, maxX: 0, maxY: 0 };
-  /** 换角色时预创建的新角色（退场开始时创建，黑场换岛编制调整时入列） */
-  private readonly preRegistered = new Map<
-    string,
-    { char: Character; spec: CharacterSpec; orientation: Orientation }
-  >();
+  /** 本次转场已预留的格子（各角色的最终落点 + 收束等待位，取整）：留任
+   *  走位（walkToTargets）与进场放行（startEnter）共享——后规划的角色
+   *  寻路把预留格当墙（路径不得穿过、终点不得落上），否则两人规划到
+   *  同一落点/收束点，等待期或最后一步叠在一起 */
+  private transitionReserved: Vec2[] = [];
   /** 当前可活动范围（边界之外一律阻挡） */
   private bounds: Rect = { minX: 0, minY: 0, maxX: 0, maxY: 0 };
   /** 地形实心格（当前场景，转场黑场中清空） */
@@ -102,6 +95,10 @@ export class Stage {
   private traveling = false;
   private speedScale = 1;
   private squeezing = false;
+  /** 上一个已处理的拍号（tick 只在越过拍点时处理移动/交互，见 BEAT_MS） */
+  private lastBeat = -1;
+  /** 待生效的挤压交互与其生效拍号（挤压在拍点上开始，数拍后生效） */
+  private pendingEffect: { atBeat: number; effect: () => void } | null = null;
   private pendingInteraction: { rect: Rect; effect: () => void; onCancel?: () => void } | null = null;
   /** 排队的交互任务（如连续点击多个踏板；当前交互完成后依次执行） */
   private readonly jobs: (() => void)[] = [];
@@ -200,136 +197,88 @@ export class Stage {
   // ---------- 角色编制 ----------
 
   /**
-   * 转场开始（世界仍可见）时先退场：不留任（删减/朝向不同被取代）的角色立即
-   * 径直走向画面外——观众看着它走出屏幕边缘才消失。view 取「当前视野 ∪ 揭示
-   * 视野」，保证转场全程（变焦拉近→揭示拉远）它都在画面外才移除。
-   * 换角色的新角色在此预创建（held 待进场），编制调整（ensureCharacters）时入列。
+   * 确定进出场与目标位置（转场四步之二）：差分当前角色与场景编制。
+   * 计划一次算清（见 roster.planRoster），此后 Stage 只执行不再决策；
+   * 在世界仍可见时调用安全（只读世界朝向、就地更新留任角色的范围/脚步）。
    */
-  beginRosterExit(specs: CharacterSpec[], view: Rect): void {
-    const now = performance.now();
-    const roster = new Map(specs.map((spec) => [spec.id, spec]));
-    const staying: Character[] = [];
-    for (const char of this.characters) {
-      const spec = roster.get(char.id);
-      const orientation = spec?.orientation ?? IDENTITY_ORIENTATION;
-      const current = this.world.orientationOf(char.id) ?? IDENTITY_ORIENTATION;
-      if (spec && sameOrientation(current, orientation)) {
-        staying.push(char);
-        continue;
-      }
-      if (spec) {
-        // 换角色（同 id 不同朝向 = 镜中的另一个角色）：沿用配色，之后从同侧进场
-        const replacement = new Character(spec.id, spec, specs.indexOf(spec));
-        replacement.color = this.world.playerColor(spec.id);
-        replacement.held = true;
-        replacement.offstage = true;
-        this.preRegistered.set(spec.id, { char: replacement, spec, orientation });
-        this.startExit(char, now, view, {
-          char: replacement,
-          spec,
-          orientation,
-        });
-      } else {
-        this.startExit(char, now, view);
-      }
-    }
-    this.characters = staying;
+  planRoster(specs: CharacterSpec[]): RosterPlan {
+    this.rosterPlan = planRoster(
+      this.characters,
+      specs,
+      (id) => this.world.orientationOf(id),
+      (id) => this.world.playerColor(id),
+    );
+    return this.rosterPlan;
   }
 
   /**
-   * 按场景编制调整角色（黑场掩护下调用）：保留的角色连续存在、从当前位置走位；
-   * 新角色登记为待进场，黑场盖满后由 releaseEntrances 从画面外走进来（揭示前到位）。
-   * （不留任的角色已在 beginRosterExit 走向画面外。）
+   * 旧角色走出画面（转场四步之一，世界仍可见时调用；平铺场景拆回直渲收拢后
+   * 补发）：不留任（删减/被取代）的角色立即径直走向画面外——观众看着它走出
+   * 屏幕边缘才消失，而不是在世界变暗时原地消失。view 取「当前视野 ∪ 揭示
+   * 视野」（平铺补发时再并上收拢等效框），保证转场全程它都在画面外才移除。
+   * 换角色的替代者由退场携带，旧实例走出画面后从同侧进场。
+   * 调用后场上只剩留任角色。
    */
-  ensureCharacters(specs: CharacterSpec[]): void {
+  startExits(view: Rect): void {
+    if (!this.rosterPlan) return;
     const now = performance.now();
-    const previous = new Map(this.characters.map((char) => [char.id, char]));
-    const next: Character[] = [];
-    specs.forEach((spec, index) => {
-      const orientation = spec.orientation ?? IDENTITY_ORIENTATION;
-      const pre = this.preRegistered.get(spec.id);
-      if (pre) {
-        // 换角色的替代者：转场开始时已预创建（旧角色正在退场，走完转为待进场）
-        this.preRegistered.delete(spec.id);
-        pre.char.region = spec.region;
-        pre.char.stepInterval =
-          spec.stepInterval ?? DEFAULT_STEP_INTERVALS[index % DEFAULT_STEP_INTERVALS.length];
-        next.push(pre.char);
-        return;
-      }
-      const existing = previous.get(spec.id);
-      const current = this.world.orientationOf(spec.id) ?? IDENTITY_ORIENTATION;
-      if (existing && sameOrientation(current, orientation)) {
-        existing.region = spec.region;
-        // 场景未指定脚步间隔时恢复默认（如离开设置岛后 B 不再加速）
-        existing.stepInterval =
-          spec.stepInterval ?? DEFAULT_STEP_INTERVALS[index % DEFAULT_STEP_INTERVALS.length];
-        next.push(existing);
-        return;
-      }
-      // 新角色：登记为待进场（入场位置/路径在黑场盖满放行时按并集视野计算）
-      const char = new Character(spec.id, spec, index);
-      char.held = true;
-      char.offstage = true;
-      next.push(char);
-      if (existing) {
-        // 兜底：转场开始未预退场（正常流程不会发生），旧角色黑场中退场
-        char.color = this.world.playerColor(spec.id);
-        this.startExit(existing, now, this.world.currentViewRect(), {
-          char,
-          spec,
-          orientation,
-        });
-      } else {
-        this.pendingEntrances.push({ char, spec, orientation });
-      }
-    });
-    // 纯删减兜底：旧角色走出画面后移除（排除已在退场中的）
-    for (const char of previous.values()) {
-      if (
-        !specs.some((spec) => spec.id === char.id) &&
-        !this.exiting.some((exit) => exit.id === char.id)
-      ) {
-        this.startExit(char, now, this.world.currentViewRect());
-      }
+    for (const exit of this.rosterPlan.exits) {
+      const side = this.startExit(exit.char, now, view);
+      // 换角色的编排意图：替代者从旧角色的出场侧进场（一个从这边出去、
+      // 一个从这边进来）；几何不可达时 findEdgeEntry 回退另一侧
+      if (exit.replacement) exit.replacement.preferredSide = side;
     }
-    this.preRegistered.clear();
-    this.characters = next;
+    this.characters = this.rosterPlan.members
+      .filter((member) => !member.char.held)
+      .map((member) => member.char);
   }
 
-  /** 旧角色退场：径直走向 view 之外一段距离（记录出场侧，换角色的新角色从同侧进场）。 */
-  private startExit(char: Character, now: number, view: Rect, enter?: Entrance): void {
+  /**
+   * 编制落地（黑场掩护下调用，须在 startExits 之后）：留任与待进场角色
+   * 按编制顺序入列（留任角色连续存在、从当前位置走位）；全部进场（含换
+   * 角色的替代者）登记为待进场，黑场盖满后由 releaseEntrances 放行——
+   * 与退场走位并发，不再等旧实例走出画面（旧实例的渲染实体已改名让位）。
+   */
+  applyRoster(): void {
+    if (!this.rosterPlan) return;
+    this.characters = this.rosterPlan.members.map((member) => member.char);
+    this.pendingEntrances.push(...this.rosterPlan.entrances);
+  }
+
+  /** 旧角色退场：径直走向 view 之外一段距离。渲染实体改名为「exit:原id」
+   *  让位——换角色的替代者以原 id 与退场并发进场（新角色进场同样参与走位，
+   *  而不是等旧实例离场后才动）。退场角色保持常亮（高于黑场遮罩）：观众
+   *  看着它从屏幕边缘走出去，而不是在世界变暗时原地消失。
+   *  返回出场侧（startExits 标记替代者的优先进场侧）。 */
+  private startExit(char: Character, now: number, view: Rect): -1 | 1 {
     const side = char.pos.x <= (view.minX + view.maxX) / 2 ? -1 : 1;
     const exitPoint = {
       x: side < 0 ? Math.floor(view.minX) - 3 : Math.ceil(view.maxX) + 3,
       y: char.pos.y,
     };
-    // 退场角色属于旧世界：压到黑场遮罩之下，随世界一起变暗——否则常亮的
-    // 它在黑场里独自赶路，换角色时被读作「新角色出现后又飘出屏幕」
-    this.world.setEntityShaded(char.id, true);
+    const exitId = `exit:${char.id}`;
+    this.world.renameEntity(char.id, exitId);
     this.exiting.push({
-      id: char.id,
+      id: exitId,
       pos: { ...char.pos },
-      path: straightPathTo(char.pos, exitPoint),
-      // 退场提速：黑场不宜被长距离退场拖长（也决定换角色替代者何时能进场）
+      path: straightPath(char.pos, exitPoint),
+      // 退场提速：黑场不宜被长距离退场拖长
       stepInterval: Math.min(char.stepInterval, 90),
       lastStep: now,
       blockedSince: null,
-      enter: enter ? { ...enter, side } : undefined,
     });
+    return side;
   }
 
   /**
-   * 黑场盖满后：待进场的新角色从画面外（当前视野 ∪ 揭示视野之外）走进来，
-   * 揭示前到位——揭示时新岛与角色一起出现，没有角色在亮起的画面里赶路。
-   * 此后再登记的进场（换角色的替代者等旧实例走出画面）立即出发，不再排队。
+   * 黑场盖满后放行全部待进场的新角色（view = 进场的「屏幕外」基准：揭示
+   * 视野 ∪ 走位期视野，见 scene.ts swapScene）——与退场、留任走位并发：
+   * 新角色进场同样参与走位阶段，全员到位（含进场到站）才收束（whenIdle）。
    */
-  releaseEntrances(view: Rect): void {
-    this.entrancesReleased = true;
-    this.entranceView = view;
+  releaseEntrances(view: Rect, solids: Vec2[]): void {
     if (this.pendingEntrances.length === 0) return;
     const now = performance.now();
-    for (const enter of this.pendingEntrances.splice(0)) this.startEnter(enter, now, view);
+    for (const enter of this.pendingEntrances.splice(0)) this.startEnter(enter, now, view, solids);
   }
 
   /** 转场站位的中心格（进场落点/镜头对焦用；站位是范围而非点）。 */
@@ -340,61 +289,92 @@ export class Stage {
     };
   }
 
-  /** 新角色进场：从画面外（指定侧）走到站位范围内最近的格子。 */
-  private startEnter(enter: Entrance, now: number, view: Rect): void {
+  /**
+   * 新角色进场（黑场掩护下，view = 进场的「屏幕外」基准）：首选「视野边缘
+   * 短路入场」——换角色优先从旧角色的出场侧、新角色优先从近侧，自视野边
+   * 缘外一格出发常亮走几格短路到站位（一个从这边出去、一个从这边进来；
+   * 路短读作上台就位，横跨屏幕的长路才读作掠过）。两侧都没有 ≤
+   * MAX_ENTER_STEPS 的入口时仍取最短可行入口（入场必须从屏幕外走进来）；
+   * 完全不可达才回退：在站位落位、随黑场淡入（揭示时与新岛同步亮起）。
+   * 几何求解（站位选择/入口搜索）见 roster.ts 的纯函数。
+   */
+  private startEnter(enter: Entrance, now: number, view: Rect, solids: Vec2[]): void {
     const { char, spec } = enter;
-    this.hadEntrance = true;
-    const station = this.stationOf(spec);
-    const side = enter.side ?? (station.x <= (view.minX + view.maxX) / 2 ? -1 : 1);
-    const entry = {
-      x: side < 0 ? Math.floor(view.minX) - 3 : Math.ceil(view.maxX) + 3,
-      y: station.y,
-    };
-    char.pos = { ...entry };
+    const pointTarget =
+      spec.target.minX === spec.target.maxX && spec.target.minY === spec.target.maxY;
+    // 占位/避让按「目标位置」判定（留任角色正在走位，当前位置不是终点——
+    // 站位选了别人的目标格，最后一步就会叠上去）；新岛实心格与他人已预留
+    // 的落点/收束等待位同样不可落
+    const targetOf = (c: Character) => c.finalStep ?? c.path[c.path.length - 1] ?? c.pos;
+    const solidKeys = new Set(solids.map(cellKey));
+    const reservedKeys = new Set(this.transitionReserved.map(cellKey));
+    const taken = (cell: Vec2) =>
+      solidKeys.has(cellKey(cell)) ||
+      reservedKeys.has(cellKey(cell)) ||
+      this.characters.some((c) => c !== char && occupying(targetOf(c), cell));
+    const spot = pickStation(spec, taken);
+    const nearSide = spot.x <= (view.minX + view.maxX) / 2 ? -1 : 1;
+    const others = [
+      ...this.characters
+        .filter((c) => c !== char)
+        .map((c) => {
+          const target = targetOf(c);
+          return { x: Math.round(target.x), y: Math.round(target.y) };
+        }),
+      ...solids,
+    ];
+    const found = findEdgeEntry({
+      // 预留格当墙：路径不得穿过别人要站的地方（穿过则收束点可能占位）
+      blocked: (x, y) => this.blocked(x, y) || reservedKeys.has(`${x},${y}`),
+      view,
+      station: spot,
+      target: spec.target,
+      taken,
+      others,
+      preferredSide: enter.preferredSide ?? nearSide,
+      maxSteps: MAX_ENTER_STEPS,
+    });
     char.held = false;
     char.region = spec.region;
-    this.world.addPlayer(char.id, entry, char.color);
-    this.world.teleportEntity(char.id, entry);
-    this.world.setOrientation(char.id, enter.orientation);
-    // 进场允许穿越界外与地形（转场表现：从画面外径直走进来）；限制搜索范围防无界寻路
-    const outOfReach = (x: number, y: number) =>
-      x < view.minX - 5 || x > view.maxX + 5 || y < view.minY - 5 || y > view.maxY + 5;
-    // 与 walkToTargets 相同的整数化寻路 + 终点小数偏移吸收（点站位带小数时
-    // 走位终点就是最终地图上的精确位置；入口本身是整数格，无需吸收起点偏移）
-    const region = {
-      minX: Math.round(spec.target.minX),
-      minY: Math.round(spec.target.minY),
-      maxX: Math.round(spec.target.maxX),
-      maxY: Math.round(spec.target.maxY),
-    };
-    const exact =
-      spec.target.minX === spec.target.maxX && spec.target.minY === spec.target.maxY
-        ? { x: spec.target.minX, y: spec.target.minY }
-        : null;
-    const path = findPathToRegion(outOfReach, entry, region, []);
-    if (path.length === 0) {
-      char.offstage = false; // 入口即站位（极端）：直接算到场
-    } else {
-      const endCell = path[path.length - 1];
-      const endOff = exact
-        ? { x: exact.x - endCell.x, y: exact.y - endCell.y }
-        : { x: 0, y: 0 };
-      char.path = path.map((p, i) => {
-        const t = (i + 1) / path.length;
-        return { x: p.x + endOff.x * t, y: p.y + endOff.y * t };
-      });
-    }
     char.lastStep = now;
     char.idleSince = now;
+    if (found) {
+      // offstage 保持 true：走步提速（offstage 角色脚步间隔收紧），镜头按
+      // 站位对焦（charactersRect 取路径终点）；到站时走步循环自行复位
+      const exact = pointTarget ? { x: spec.target.minX, y: spec.target.minY } : null;
+      // 与留任走位同一套匹配与收束构造（grid-match.planWalk）：入口在公共
+      // 网格的边缘整数格上（偏移 0），终点匹配到新地图的网格
+      const plan = planWalk(found.path, matchGrid(found.entry), exact ? matchGrid(exact) : null);
+      char.pos = { ...found.entry };
+      char.offstage = true;
+      char.path = plan.path;
+      char.finalStep = plan.finalStep;
+      this.reserve(plan);
+      this.world.addPlayer(char.id, char.pos, char.color);
+      this.world.teleportEntity(char.id, char.pos);
+      this.world.setOrientation(char.id, enter.orientation);
+      // 平铺开张后角色靠所属图的录制纹理呈现：layer 必须在揭示前就分派好
+      // （规则同步在进场之后才跑，等它分派会在揭示后缺席一段再弹出=闪烁），
+      // 按走位终点（揭示时的所在位置）判定所属图
+      this.world.assignEntityLayerAt(char.id, plan.destination);
+    } else {
+      // 回退：站位落位、随黑场淡入（黑场褪尽渲染器自动恢复材质）
+      char.pos = { ...spot };
+      char.offstage = false;
+      char.path = [];
+      this.world.addPlayer(char.id, char.pos, char.color);
+      this.world.teleportEntity(char.id, char.pos);
+      this.world.setOrientation(char.id, enter.orientation);
+      this.world.assignEntityLayerAt(char.id, spot);
+      this.world.fadeEntityWithBlackout(char.id);
+    }
   }
 
   /** 立即放置角色（仅启动直落使用，画面尚未呈现，不构成可见瞬移）。 */
   placeCharacters(specs: CharacterSpec[]): void {
     this.exiting.length = 0;
     this.pendingEntrances.length = 0;
-    this.preRegistered.clear();
-    this.hadEntrance = false;
-    this.entrancesReleased = false;
+    this.rosterPlan = null;
     this.world.removePlayersExcept(new Set(specs.map((spec) => spec.id)));
     const previous = new Map(this.characters.map((char) => [char.id, char]));
     const now = performance.now();
@@ -418,10 +398,27 @@ export class Stage {
     });
   }
 
-  /** 角色各自寻路到站位范围内最近的格子（转场站位是范围而非点）。 */
-  walkToTargets(specs: CharacterSpec[]): void {
+  /** 预留一个走位计划的落点与收束等待位（取整格）：后续角色的寻路把
+   *  预留格当墙（见 walkToTargets/startEnter）。 */
+  private reserve(plan: { destination: Vec2; waiting: Vec2 }): void {
+    this.transitionReserved.push(
+      { x: Math.round(plan.destination.x), y: Math.round(plan.destination.y) },
+      { x: Math.round(plan.waiting.x), y: Math.round(plan.waiting.y) },
+    );
+  }
+
+  /**
+   * 角色各自寻路到站位范围内最近的格子（转场站位是范围而非点）。
+   * 起终点都先匹配到公共网格（matchGrid：起点分解当前位置、终点分解
+   * 精确目标），BFS 在整数格上进行，路径由 planWalk 收敛两端偏移并
+   * 扣留最后一步。solids = 新岛实心格（揭示前不设防：路径可穿过，
+   * 但终点格不得落在上面——否则最后一步正好走上墙）；他人的落点与
+   * 收束等待位按编制顺序先计划先占（transitionReserved，路径不得穿过），
+   * 否则两人规划到同一格子，等待期或最后一步叠在一起。
+   */
+  walkToTargets(specs: CharacterSpec[], solids: Vec2[]): void {
     const now = performance.now();
-    const blocked = (x: number, y: number) => this.blocked(x, y);
+    this.transitionReserved = [];
     this.characters.forEach((char, i) => {
       const spec = specs[i];
       // 待进场的角色放行时才走位（见 releaseEntrances）
@@ -431,11 +428,6 @@ export class Stage {
       const others = this.characters
         .filter((c) => c !== char)
         .map((c) => ({ x: Math.round(c.pos.x), y: Math.round(c.pos.y) }));
-      // 两端小数偏移吸收（世界排布镜像槽位布局时出生点带小数，走位终点必须
-      // 就是最终地图上的位置）：BFS 按整数格寻路（就近取整，小数起点永远踩
-      // 不到整数格，会把搜索跑爆），起点与终点的小数偏移沿路径线性收敛——
-      // 每步大致沿轴移动且偏移逐步归零，最后一步正好落在精确终点，揭示时
-      // 与平铺槽位逐像素对齐，全程无突变
       const region = {
         minX: Math.round(spec.target.minX),
         minY: Math.round(spec.target.minY),
@@ -447,31 +439,17 @@ export class Stage {
         spec.target.minX === spec.target.maxX && spec.target.minY === spec.target.maxY
           ? { x: spec.target.minX, y: spec.target.minY }
           : null;
-      const start = { x: Math.round(char.pos.x), y: Math.round(char.pos.y) };
-      const path = findPathToRegion(blocked, start, region, others);
-      if (path.length === 0) {
-        // 取整起点已在站位范围内：滑步收敛掉偏移（有精确终点就落到精确终点）
-        char.path =
-          exact && (char.pos.x !== exact.x || char.pos.y !== exact.y)
-            ? [exact]
-            : Number.isInteger(char.pos.x) && Number.isInteger(char.pos.y)
-              ? []
-              : [start];
-      } else {
-        const startOff = { x: char.pos.x - start.x, y: char.pos.y - start.y };
-        const endCell = path[path.length - 1];
-        const endOff = exact
-          ? { x: exact.x - endCell.x, y: exact.y - endCell.y }
-          : { x: 0, y: 0 };
-        char.path = path.map((p, i) => {
-          const t = (i + 1) / path.length;
-          return {
-            x: p.x + startOff.x * (1 - t) + endOff.x * t,
-            y: p.y + startOff.y * (1 - t) + endOff.y * t,
-          };
-        });
-      }
+      const start = matchGrid(char.pos);
+      // 预留格当墙（路径不得穿过别人要站的地方）；实心格与他人当前位置
+      // 只滤终点（实心格不设防可穿过；他人会走开，穿行由走步循环避让）
+      const reservedKeys = new Set(this.transitionReserved.map(cellKey));
+      const blockedBy = (x: number, y: number) => this.blocked(x, y) || reservedKeys.has(`${x},${y}`);
+      const path = findPathToRegion(blockedBy, start.cell, region, [...others, ...solids]);
+      const plan = planWalk(path, start, exact ? matchGrid(exact) : null);
+      char.path = plan.path;
+      char.finalStep = plan.finalStep;
       char.idleSince = now;
+      this.reserve(plan);
     });
   }
 
@@ -484,6 +462,79 @@ export class Stage {
       char.pos = { ...pos };
       char.path = [];
       char.idleSince = now;
+    }
+  }
+
+  // ---------- 衔接点重锚（渲染连续的唯一事实来源：屏幕位置） ----------
+
+  /**
+   * 捕获角色们的屏幕位置与反投影基准（渲染帧切换前调用）：
+   * 平铺 = 槽投影，直渲 = 主镜头投影。多地图网格可能互不对齐，一切渲染帧
+   * 切换（换岛/收拢/开平铺）都必须先把角色匹配到公共网格——屏幕位置是
+   * 唯一不随帧切换改变的事实。
+   */
+  captureScreenAnchor(): ScreenAnchor {
+    const points = this.world.isTiling()
+      ? this.world.entityScreenPositions(this.charIds())
+      : new Map(this.characters.map((char) => [char.id, this.world.worldToScreen(char.pos)]));
+    return { points, view: this.world.currentViewRect() };
+  }
+
+  /**
+   * 渲染帧切换后按锚点重投影：角色屏幕位置逐像素连续，世界坐标落到新帧
+   * 的对应点（frame = 平铺收拢的等效取景框基准；缺省按捕获时的取景反投影
+   * ——与锚点捕获互为逆运算，直渲切换是精确的恒等重锚）。在补间中途被
+   * 重锚的角色丢弃残留路径，走位由后续流程重新计算。
+   */
+  reanchorToScreenPositions(
+    anchor: ScreenAnchor,
+    frame?: { frame: Rect; scale: number } | null,
+  ): void {
+    const now = performance.now();
+    for (const char of this.characters) {
+      const point = anchor.points.get(char.id);
+      if (!point) continue;
+      const pos = frame
+        ? this.world.screenToWorldFrame(point, frame.frame, frame.scale)
+        : this.world.screenToWorld(point, anchor.view);
+      char.pos = pos;
+      char.path = [];
+      char.idleSince = now;
+      this.world.teleportEntity(char.id, pos);
+    }
+  }
+
+  /**
+   * 平铺开张（直渲 → 平铺的渲染帧切换）后按槽投影重锚：与主镜头投影
+   * 不一致的角色落到槽内对应点（世界排布镜像槽位布局时为零位移恒等；
+   * 不一致在此显式修正，不再依赖不变式）。
+   */
+  reanchorToSlots(anchor: ScreenAnchor): void {
+    for (const char of this.characters) {
+      const point = anchor.points.get(char.id);
+      if (!point) continue;
+      const mapId = this.world.mapOf(char.id);
+      const pos = mapId ? this.world.screenToWorldSlot(point, mapId) : null;
+      if (!pos) continue;
+      const delta = Math.abs(pos.x - char.pos.x) + Math.abs(pos.y - char.pos.y);
+      if (delta < 0.01) continue;
+      char.pos = pos;
+      char.path = [];
+      char.finalStep = null;
+      this.world.teleportEntity(char.id, pos);
+    }
+  }
+
+  /**
+   * 最后一步：走位在离目标一步处收束（退场走出、进场入场、留任逼近），
+   * 全员到位后统一落位进目标多地图的网格位置——目标网格与公共网格的
+   * 残余对齐误差由这一步吸收，落位是揭示前最后一次位置变化。
+   */
+  completeFinalSteps(): void {
+    for (const char of this.characters) {
+      if (!char.finalStep) continue;
+      char.path.push(char.finalStep);
+      char.finalStep = null;
     }
   }
 
@@ -508,8 +559,8 @@ export class Stage {
 
   /**
    * 转场变焦时镜头追踪的矩形：框住所有「场上角色」——留任角色取实时位置，
-   * 进场中/待进场的新角色取站位（它从画面外走向站位，镜头始终框住它要
-   * 走到的位置，走进来的全程留在画面里，而不是只对焦某一个角色）。
+   * 待进场/进场中的新角色取站位（黑场盖满后它从视野边缘短路走位到站位，
+   * 镜头始终框住它要去的位置，而不是只对焦某一个角色）。
    * 退场角色不计入（它正走出画面，镜头不追，让它走出取景）。
    */
   charactersRect(): Rect {
@@ -519,23 +570,20 @@ export class Stage {
         points.push(char.pos);
         continue;
       }
-      // 进场中：路径终点即站位；待进场（等放行/等旧角色退场完）：按编制算站位
+      // 进场中取路径终点（站位；最后一步扣留期间取扣留的目标格）；
+      // 待进场（等放行/等旧角色退场完）按编制算站位
       const station =
-        char.path[char.path.length - 1] ?? this.pendingStation(char.id);
+        char.finalStep ?? char.path[char.path.length - 1] ?? this.pendingStation(char.id);
       if (station) points.push(station);
     }
     if (points.length === 0) return this.bounds; // 全员退场中：镜头留在旧岛
     return boundingRect(points);
   }
 
-  /** 待进场角色的站位中心（登记在待进场队列/退场携带的进场信息/预创建表里）。 */
+  /** 待进场角色的站位中心（编制计划里的进场信息；待放行/等旧角色退场完都查得到）。 */
   private pendingStation(id: string): Vec2 | null {
-    const enter =
-      this.pendingEntrances.find((e) => e.char.id === id) ??
-      this.exiting.find((e) => e.enter?.char.id === id)?.enter;
-    if (enter) return this.stationOf(enter.spec);
-    const pre = this.preRegistered.get(id);
-    return pre ? this.stationOf(pre.spec) : null;
+    const enter = this.rosterPlan?.entrances.find((e) => e.char.id === id);
+    return enter ? this.stationOf(enter.spec) : null;
   }
 
   /**
@@ -588,13 +636,6 @@ export class Stage {
   /** 所有角色都停下后回调（转场走位、让位完成检测）。 */
   whenIdle(callback: () => void): void {
     this.idleCallbacks.push(callback);
-  }
-
-  /** 消费「本次转场有新角色进场」标记：读取并清零（亮相停顿用一次）。 */
-  consumeEntrance(): boolean {
-    const had = this.hadEntrance;
-    this.hadEntrance = false;
-    return had;
   }
 
   /**
@@ -765,20 +806,26 @@ export class Stage {
 
   private tick(): void {
     const now = performance.now();
-    if (this.charsActive) {
+    const beat = Math.floor(now / BEAT_MS);
+    const onBeat = beat > this.lastBeat;
+    if (onBeat) this.lastBeat = beat;
+    // 移动与交互只在拍点上处理（一拍一动，全员在同一拍起步）；
+    // 完成检测/任务队列不驱动移动，保持 tick 频率即时响应
+    if (this.charsActive && onBeat) {
       for (const char of this.characters) {
-        if (char.held) continue; // 等旧角色走出画面后才进场走位
+        if (char.held) continue; // 待进场角色放行时才走位（见 releaseEntrances）
         // 避障对象包括正在退场的角色：走位不能穿过它（转场中旧角色尚未移除）
         const others: { pos: Vec2; path: Vec2[] }[] = [
           ...this.characters.filter((c) => c !== char),
           ...this.exiting,
         ];
         // 进场提速（与退场同理）：黑场不宜被画面外的长距离入场拖长
-        const interval =
+        const every = beatsOf(
           (char.offstage ? Math.min(char.stepInterval, 120) : char.stepInterval) *
-          this.speedScale;
+            this.speedScale,
+        );
         if (char.path.length > 0) {
-          if (now - char.lastStep < interval) continue;
+          if (beat - Math.floor(char.lastStep / BEAT_MS) < every) continue;
           // 不与其他角色重叠：对方正站在下一格就等它走开；
           // 等太久（对向相遇/对方停在路上）就绕开对方当前位置重新寻路
           const blocker = others.find((c) => occupying(c.pos, char.path[0]));
@@ -787,24 +834,15 @@ export class Stage {
             if (char.blockedSince === null) char.blockedSince = now;
             const blockedFor = now - char.blockedSince;
             if (blockedFor > DETOUR_AFTER) {
-              // 小数坐标下按取整格寻路（小数起点的 BFS 永远踩不到小数终点），
-              // 起终点偏移沿路径线性收敛（同 walkToTargets）
-              const destination = char.path[char.path.length - 1];
-              const start = { x: Math.round(char.pos.x), y: Math.round(char.pos.y) };
-              const goal = { x: Math.round(destination.x), y: Math.round(destination.y) };
+              // 起终点匹配到公共网格再寻路（小数起点的 BFS 永远踩不到整数格），
+              // 偏移沿路径线性收敛（grid-match：与 walkToTargets 同一套匹配）
+              const start = matchGrid(char.pos);
+              const end = matchGrid(char.path[char.path.length - 1]);
               const blockedBy = (x: number, y: number) =>
                 this.blocked(x, y) || occupying(blocker.pos, { x, y });
-              const detour = findPath(blockedBy, start, goal);
+              const detour = findPath(blockedBy, start.cell, end.cell);
               if (detour.length > 0) {
-                const startOff = { x: char.pos.x - start.x, y: char.pos.y - start.y };
-                const endOff = { x: destination.x - goal.x, y: destination.y - goal.y };
-                char.path = detour.map((p, i) => {
-                  const t = (i + 1) / detour.length;
-                  return {
-                    x: p.x + startOff.x * (1 - t) + endOff.x * t,
-                    y: p.y + startOff.y * (1 - t) + endOff.y * t,
-                  };
-                });
+                char.path = taperPath(detour, start.offset, end.offset);
                 char.blockedSince = null;
               } else if (blockedFor > DETOUR_AFTER * 6) {
                 // 绕行无果（极端，如终点被对方占据）：强行通过——短暂重叠好过
@@ -813,7 +851,7 @@ export class Stage {
                 char.pos = char.path.shift()!;
                 char.idleSince = now;
                 this.world.moveEntity(char.id, char.pos);
-                if (char.path.length === 0) char.offstage = false;
+                if (char.path.length === 0 && !char.finalStep) char.offstage = false;
               }
             }
             continue;
@@ -824,9 +862,10 @@ export class Stage {
           char.lastStep = now;
           char.idleSince = now;
           this.world.moveEntity(char.id, next);
-          if (char.path.length === 0) char.offstage = false; // 进场到站
+          // 进场到站（扣留最后一步时到位于收束点，仍视为未进站）
+          if (char.path.length === 0 && !char.finalStep) char.offstage = false;
         } else if (char.pushSteps.length > 0) {
-          if (now - char.lastStep < interval) continue;
+          if (beat - Math.floor(char.lastStep / BEAT_MS) < every) continue;
           const step = char.pushSteps.shift()!;
           char.pos = step.char;
           char.lastStep = now;
@@ -850,24 +889,20 @@ export class Stage {
       }
     }
 
-    // 退场走位：走出画面后移除；换角色的新角色转为进场（已放行则立即出发，
-    // 否则待进场——黑场盖满放行后从同侧画面外走进来）。
+    // 退场走位：走出画面后移除（换角色的替代者已由 releaseEntrances 并发放行，
+    // 不在这里接力）。
     // 退场径直走向画面外，但不能穿过其他角色（留任/进场/其他退场）：
     // 去路被占就等它走开，等太久垂直换一行继续直出
-    if (this.charsActive) {
+    if (this.charsActive && onBeat) {
       const occupiedByOther = (exit: (typeof this.exiting)[number], cell: Vec2) =>
         [...this.characters, ...this.exiting].some(
           (c) => c !== exit && occupying(c.pos, cell),
         );
       for (let i = this.exiting.length - 1; i >= 0; i--) {
         const exit = this.exiting[i];
-        // 黑场已盖满：看不见的退场直接收尾——替代者立刻从画面外进场，不留
-        // 「旧角色在黑暗里走半天才轮到新角色入场」的空窗
-        if (exit.path.length > 0 && this.world.blackout.value() >= 0.98) {
-          exit.path.length = 0;
-        }
         if (exit.path.length > 0) {
-          if (now - exit.lastStep < exit.stepInterval * this.speedScale) continue;
+          if (beat - Math.floor(exit.lastStep / BEAT_MS) < beatsOf(exit.stepInterval * this.speedScale))
+            continue;
           if (occupiedByOther(exit, exit.path[0])) {
             exit.lastStep = now;
             if (exit.blockedSince === null) exit.blockedSince = now;
@@ -880,7 +915,7 @@ export class Stage {
               if (sidestep) {
                 exit.pos = sidestep;
                 this.world.moveEntity(exit.id, exit.pos);
-                exit.path = straightPathTo(exit.pos, { x: exitX, y: sidestep.y });
+                exit.path = straightPath(exit.pos, { x: exitX, y: sidestep.y });
                 exit.blockedSince = null;
               } else if (now - exit.blockedSince > DETOUR_AFTER * 6) {
                 // 两侧都被堵死（极端）：继续走，优先保证转场不被卡死
@@ -899,27 +934,26 @@ export class Stage {
         if (exit.path.length > 0) continue;
         this.exiting.splice(i, 1);
         this.world.removePlayer(exit.id);
-        if (exit.enter) {
-          if (this.entrancesReleased) this.startEnter(exit.enter, now, this.entranceView);
-          else this.pendingEntrances.push(exit.enter);
-        }
       }
     }
 
-    // 交互序列：角色到位 → 挤压 → 生效
-    if (this.pendingInteraction && this.characters.every((c) => !c.busy)) {
+    // 交互序列：角色到位 →（拍点上）挤压 → 数拍后生效
+    if (onBeat && this.pendingInteraction && this.characters.every((c) => !c.busy)) {
       const { rect, effect } = this.pendingInteraction;
       this.pendingInteraction = null;
       this.squeezing = true;
       this.squeezeTowards(rect);
-      this.later(() => {
-        this.squeezing = false;
-        effect();
-      }, EFFECT_DELAY);
+      this.pendingEffect = { atBeat: beat + EFFECT_BEATS, effect };
+    }
+    if (onBeat && this.pendingEffect && beat >= this.pendingEffect.atBeat) {
+      const { effect } = this.pendingEffect;
+      this.pendingEffect = null;
+      this.squeezing = false;
+      effect();
     }
 
     // 转场走位/让位完成检测（退场角色走出画面、进场角色到站才算全员到位；
-    // 待进场 held 的角色不算阻碍——换角色的替代者要等旧实例走出画面才放行）
+    // 待进场 held 的角色不算阻碍——黑场盖满放行后才走位）
     if (
       this.idleCallbacks.length > 0 &&
       this.exiting.length === 0 &&

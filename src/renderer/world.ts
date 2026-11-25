@@ -172,6 +172,9 @@ interface MapRecorder {
 /** 录制内黑场的共享几何（各图一面，缩放/定位随图；材质各自独立调透明度） */
 const BLACKOUT_PLANE = new THREE.PlaneGeometry(1, 1);
 
+/** 随黑场淡入的实体（转场进场角色）的层叠高度基态（黑场褪尽时恢复，
+ *  见 fadeEntityWithBlackout） */
+
 /**
  * 常驻世界渲染器：2D 俯视（正交相机 + 平面图形）。整个游戏只有一个世界，
  * 场景切换时地形整组换入换出、实体按需增删；角色与镜头常驻。
@@ -259,10 +262,9 @@ export class WorldRenderer {
   private readonly recordIdle = new Map<string, number>();
   /** 上一帧录制时的黑场值（平铺中黑场变化 → 遮罩透明度变 → 全图重录） */
   private lastRecordBlackout = -1;
-  /** 开发诊断（frame-probe）：录制器重建计数（重建 = 旧纹理 dispose 换新） */
-  private recorderEpoch = 0;
-  /** 开发诊断（frame-probe）：本帧实际重录的图数（0 = 全部沿用缓存纹理） */
-  private lastRecordedCount = -1;
+  /** 随黑场淡入的实体及其原层叠高度（转场进场角色；黑场褪尽自动恢复并除名，
+   *  见 fadeEntityWithBlackout） */
+  private readonly blackoutFaded = new Map<string, number>();
   /** layer → 地图反查（传送动画的目标图定位；applyLayers 重建） */
   private layerToMap = new Map<number, string>();
   /** 地图 → three.js layer（录制相机按 layer 只录本图内容；池化回收——
@@ -624,6 +626,27 @@ export class WorldRenderer {
     mesh.traverse((obj) => obj.layers.set(layer));
   }
 
+  /** 按世界坐标判定实体所在地图并分派 layer（转场进场角色在规则同步之外
+   *  直接落位时用：平铺只呈现各槽的录制纹理，未分派 layer 的实体揭示后不
+   *  在任何槽内，直到下一次 sync 才出现——读作闪烁）。不在任何图内时归
+   *  缺省图。直渲不受影响（主相机渲染所有 layer）。 */
+  assignEntityLayerAt(id: string, pos: Vec2): void {
+    for (const [mapId, view] of this.mapViews) {
+      const cells = this.mapCells.get(mapId);
+      if (!cells) continue;
+      if (
+        pos.x >= view.origin.x - 0.5 &&
+        pos.x <= view.origin.x + cells.w - 0.5 &&
+        pos.y >= view.origin.y - 0.5 &&
+        pos.y <= view.origin.y + cells.h - 0.5
+      ) {
+        this.setEntityLayer(id, mapId);
+        return;
+      }
+    }
+    this.setEntityLayer(id, this.defaultMapId);
+  }
+
   /** 多视角平铺：驱动各槽的有效框与取景（null 退回单镜头追踪模式）。
    *  冷启动（直渲 → 平铺，关卡揭示）槽直接落在最终布局——开张在黑场
    *  掩护下进行，地图亮出时已排在最终位置。 */
@@ -683,16 +706,64 @@ export class WorldRenderer {
       // 含 +0.5 格心约定）对同一世界坐标的投影逐像素一致
       if (rect) origins.set(request.mapId, { x: rect.x / s + 0.5, y: rect.y / s + 0.5 });
     }
-    return {
-      frame: {
-        minX: area.x / s,
-        minY: area.y / s,
-        maxX: (area.x + area.w) / s,
-        maxY: (area.y + area.h) / s,
-      },
-      scale: s,
-      origins,
+    const frame = {
+      minX: area.x / s,
+      minY: area.y / s,
+      maxX: (area.x + area.w) / s,
+      maxY: (area.y + area.h) / s,
     };
+    // 前后网格中心对齐：黑场走位在公共网格上进行，新排布默认锚在有效区
+    // 左上角换算的世界坐标——与旧排布的位置无关，留任角色要长途迁徙。
+    // 把整组排布（取景框 + 各图原点）平移到新旧内容并集的中心对齐；整组
+    // 同平移保持「排布镜像槽位布局」的逐像素不变式（相对关系不变）
+    const before = this.contentCenter();
+    if (before) {
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      for (const request of requests) {
+        const origin = origins.get(request.mapId);
+        if (!origin) continue;
+        minX = Math.min(minX, origin.x);
+        minY = Math.min(minY, origin.y);
+        maxX = Math.max(maxX, origin.x + request.cells.w - 1);
+        maxY = Math.max(maxY, origin.y + request.cells.h - 1);
+      }
+      if (Number.isFinite(minX)) {
+        const dx = before.x - (minX + maxX) / 2;
+        const dy = before.y - (minY + maxY) / 2;
+        if (dx !== 0 || dy !== 0) {
+          frame.minX += dx;
+          frame.maxX += dx;
+          frame.minY += dy;
+          frame.maxY += dy;
+          for (const origin of origins.values()) {
+            origin.x += dx;
+            origin.y += dy;
+          }
+        }
+      }
+    }
+    return { frame, scale: s, origins };
+  }
+
+  /** 当前世界内容的并集中心（旧排布各图占据的格区；停放到远处的图不计——
+   *  它不在任何取景内，会把中心带偏）。换地形前调用才有意义（旧图还在）。 */
+  private contentCenter(): Vec2 | null {
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const [mapId, view] of this.mapViews) {
+      if (view.origin.x >= PARK_ORIGIN_X) continue;
+      const cells = this.mapCells.get(mapId) ?? { w: 1, h: 1 };
+      minX = Math.min(minX, view.origin.x);
+      minY = Math.min(minY, view.origin.y);
+      maxX = Math.max(maxX, view.origin.x + cells.w - 1);
+      maxY = Math.max(maxY, view.origin.y + cells.h - 1);
+    }
+    return Number.isFinite(minX) ? { x: (minX + maxX) / 2, y: (minY + maxY) / 2 } : null;
   }
 
   /** 把各地图按求解出的世界原点排布（镜像最终槽位布局；scale 归 1）。
@@ -805,6 +876,39 @@ export class WorldRenderer {
       x: v.minX + ((point.x - rect.left) / Math.max(w, 1)) * (v.maxX - v.minX),
       y: v.minY + ((point.y - rect.top) / Math.max(h, 1)) * (v.maxY - v.minY),
     };
+  }
+
+  /** 世界坐标 → 屏幕（client）位置（直渲主镜头投影；衔接点锚点捕获用，
+   *  与 screenToWorld 互为反投影）。 */
+  worldToScreen(point: Vec2): { x: number; y: number } {
+    const canvas = this.renderer.domElement;
+    const rect = canvas.getBoundingClientRect();
+    const w = canvas.width / this.renderer.getPixelRatio();
+    const h = canvas.height / this.renderer.getPixelRatio();
+    const p = this.rig.project(point, w, h);
+    return { x: rect.left + p.x, y: rect.top + p.y };
+  }
+
+  /** 屏幕（client）位置反投影到槽内世界坐标（平铺开张后角色重锚用；
+   *  该图不在任何槽内时返回 null——图间空隙本就不可见，无需保持连续）。 */
+  screenToWorldSlot(point: { x: number; y: number }, mapId: string): Vec2 | null {
+    const plan = this.lastPlans.find((p) => p.mapId === mapId);
+    const cells = this.mapCells.get(mapId);
+    const view = this.mapViews.get(mapId);
+    if (!plan || !cells || !view) return null;
+    const canvas = this.renderer.domElement;
+    const rect = canvas.getBoundingClientRect();
+    const w = canvas.width / this.renderer.getPixelRatio();
+    const h = canvas.height / this.renderer.getPixelRatio();
+    // cellToScreen 的逆变换（槽矩形 y 自底向上；图内 y 自顶向下）
+    const u = ((point.x - rect.left) / w - plan.rect.x) / plan.rect.w;
+    const v = ((point.y - rect.top) / h - (1 - plan.rect.y - plan.rect.h)) / plan.rect.h;
+    return localToWorld(view, { x: u * cells.w - 0.5, y: v * cells.h - 0.5 });
+  }
+
+  /** 实体所属地图（平铺重锚用）。 */
+  mapOf(id: string): string | undefined {
+    return this.entityMap.get(id);
   }
 
   /** 结束平铺：退回直渲，清掉槽四边形与钻箱叠加层（黑场掩护下调用）。 */
@@ -921,35 +1025,6 @@ export class WorldRenderer {
     this.frameListeners.delete(callback);
   }
 
-  /** 开发诊断（frame-probe）：画布元素与当帧渲染状态快照（生产无消费者）。 */
-  debugCanvas(): HTMLCanvasElement {
-    return this.renderer.domElement;
-  }
-
-  debugFrameState(): Record<string, unknown> {
-    const canvas = this.renderer.domElement;
-    const view = this.rig.viewRect(
-      canvas.width / this.renderer.getPixelRatio(),
-      canvas.height / this.renderer.getPixelRatio(),
-    );
-    const round = (n: number) => Math.round(n * 100) / 100;
-    const firstMask = this.mapBlackouts.values().next().value;
-    return {
-      tiling: this.tiling ? 1 : 0,
-      blackout: round(this.blackout.value()),
-      plans: this.lastPlans.length,
-      recs: this.recorders.size,
-      forceAll: this.recordAllMaps ? 1 : 0,
-      px: PIXEL_RATIO_STEPS[this.pixelRatioIndex],
-      view: `${round(view.minX)},${round(view.minY)}~${round(view.maxX)},${round(view.maxY)}`,
-      epoch: this.recorderEpoch,
-      recorded: this.lastRecordedCount,
-      maskOp: firstMask ? round(firstMask.material.opacity) : -1,
-      starDim: round(this.compositeBg.debugDim()),
-      quads: this.quads.size,
-    };
-  }
-
   // ---------- 实体 ----------
 
   /** 角色颜色（目标圆环按绑定角色分段用）。 */
@@ -1048,6 +1123,28 @@ export class WorldRenderer {
     this.facingGroups.delete(id);
     this.playerColors.delete(id);
     this.orientations.delete(id);
+    this.blackoutFaded.delete(id);
+  }
+
+  /**
+   * 改实体 id（换角色的新旧实例同时在场用：旧实例改名让位，新实例以原 id
+   * 立即进场，走位并发）。所有按 id 键控的状态一并换键，画面无任何变化。
+   */
+  renameEntity(from: string, to: string): void {
+    if (from === to || !this.entities.has(from)) return;
+    const rekey = <V>(map: Map<string, V>) => {
+      const value = map.get(from);
+      if (value === undefined) return;
+      map.delete(from);
+      map.set(to, value);
+    };
+    rekey(this.entities);
+    rekey(this.facingGroups);
+    rekey(this.playerRigs);
+    rekey(this.orientations);
+    rekey(this.playerColors);
+    rekey(this.entityMap);
+    rekey(this.blackoutFaded);
   }
 
   /** 实体当前应用的朝向/镜像（未同步过的角色视为不旋转不镜像）。 */
@@ -1335,7 +1432,10 @@ export class WorldRenderer {
     this.invalidateRecordings();
     for (const group of this.flagsGroups.values()) disposeGroup(group);
     this.flagsGroups.clear();
-    for (const flag of flags) {
+    flags.forEach((flag, flagIndex) => {
+      // 目标圆环层（装置之上、可动物之下）：被踏板/门压住的目标仍然可见。
+      // 同格多目标按声明序微量抬升，避免共面闪烁（segments 同 flag 共享高度）
+      const y = LAYER.flag + flagIndex * 0.0004;
       const segments = Math.max(flag.colors.length, 1);
       const seg = (Math.PI * 2) / segments;
       for (let i = 0; i < segments; i++) {
@@ -1344,11 +1444,10 @@ export class WorldRenderer {
           new THREE.MeshBasicMaterial({ color: flag.colors[i] ?? FLAG_COLOR }),
         );
         arc.rotation.x = -Math.PI / 2;
-        // 地面标记层：目标圆环画在地板上，被上面的箱子/角色压住
-        arc.position.set(flag.position.x, LAYER.border, flag.position.y);
+        arc.position.set(flag.position.x, y, flag.position.y);
         this.deviceGroup(this.flagsGroups, flag.mapId).add(arc);
       }
-    }
+    });
   }
 
   /** 重建钥匙实体：配对形状的小图形（见 theme.keyShapeGeometry），随状态移动。
@@ -1653,17 +1752,6 @@ export class WorldRenderer {
     entry.target = undefined;
   }
 
-  /**
-   * 把角色压到黑场遮罩之下/放回遮罩之上（转场退场用）：角色通常高于黑场
-   * 保持常亮（跨场景的视觉线索），但退场角色属于旧世界——遮罩下它随世界
-   * 一起变暗、黑场盖满后彻底看不见，而不是在黑暗里常亮独走。
-   */
-  setEntityShaded(id: string, shaded: boolean): void {
-    const entry = this.entities.get(id);
-    if (!entry) return;
-    entry.object.position.y = shaded ? LAYER.blackout - 0.005 : LAYER.player;
-  }
-
   /** 实体的所有基础材质（特效层做淡入淡出用）。 */
   entityMaterials(id: string): THREE.MeshBasicMaterial[] {
     const object = this.entities.get(id)?.object;
@@ -1681,6 +1769,22 @@ export class WorldRenderer {
     this.invalidateRecordings();
     const object = this.entities.get(id)?.object;
     if (object) object.visible = visible;
+  }
+
+  /**
+   * 让实体随黑场淡入（转场进场角色的几何回退：全封闭地图无法从画面外走进来）：
+   * 暂时把实体降到黑场遮罩之下——它与整个世界一起被遮罩覆盖、一起亮起，
+   * 而不是自身半透明地浮现（半透明会让身下的目标圆环等地面件透过来，
+   * 读作「目标在角色身上闪一下」；角色本体跨场景常亮的规则只适用于走位
+   * 中的角色，淡入角色是静止的）。黑场褪尽时渲染器自行恢复高度并除名
+   * （animate 中），无需外部配对调用。只动层叠高度，材质保持不透明。
+   */
+  fadeEntityWithBlackout(id: string): void {
+    const entry = this.entities.get(id);
+    if (!entry || this.blackoutFaded.has(id)) return;
+    this.blackoutFaded.set(id, entry.object.position.y);
+    entry.object.position.y = LAYER.blackout - 0.005;
+    this.invalidateRecordings();
   }
 
   /** 实体的当前渲染位置（经补间后的实际画面位置）。 */
@@ -1748,6 +1852,17 @@ export class WorldRenderer {
     // 平面接管，避免双层叠加）
     const maskOpacity = this.tiling ? this.blackout.value() : 0;
     for (const mask of this.mapBlackouts.values()) mask.material.opacity = maskOpacity;
+    // 随黑场淡入的实体：高度降到遮罩之下，随世界一起被遮罩覆盖/亮起——
+    // 黑场褪尽（factor 回到 1）即恢复高度并除名——自愈：即使调用方遗漏
+    // 配对恢复，沉降态也不会被带进关卡
+    if (this.blackoutFaded.size > 0 && this.blackout.value() <= 0) {
+      for (const [id, baseY] of this.blackoutFaded) {
+        const entry = this.entities.get(id);
+        if (entry) entry.object.position.y = baseY;
+        this.blackoutFaded.delete(id);
+        this.invalidateRecordings();
+      }
+    }
     this.effects.tick(dt);
 
     // 平铺：逐槽方案 → 各图录制（只含地图内容）→ 投影合成（背景 + 槽四边形）；
@@ -1766,7 +1881,6 @@ export class WorldRenderer {
     // 录制缓存：帧首重置活跃集。强制额度（变更入口）/特效/平铺黑场变化/
     // 钻箱变焦无法归属单图或跨图，直接全图重录；逐图源在下方各动画循环标记
     this.recordActiveMaps.clear();
-    this.lastRecordedCount = -1;
     this.recordAllMaps = this.recordForceFrames > 0;
     if (this.effects.isActive()) this.recordAllMaps = true;
     const blackoutNow = this.blackout.value();
@@ -2175,7 +2289,7 @@ export class WorldRenderer {
     this.renderer.setScissorTest(false);
     const previousBg = this.scene.background;
     let bgSet = false;
-    let recorded = 0;
+
     for (const mapId of order) {
       const rec = this.ensureRecorder(mapId, texelOf(mapId));
       if (!rec) continue;
@@ -2196,9 +2310,7 @@ export class WorldRenderer {
       bgSet = true;
       this.renderer.setRenderTarget(rec.target);
       this.renderer.render(this.scene, rec.camera);
-      recorded++;
     }
-    this.lastRecordedCount = recorded;
     if (bgSet) this.scene.background = previousBg;
     this.renderer.setRenderTarget(null);
   }
@@ -2228,7 +2340,6 @@ export class WorldRenderer {
       camera.layers.set(layer);
       rec = { target, camera, layer, cells, texel: wanted, color, fresh: true };
       this.recorders.set(mapId, rec);
-      this.recorderEpoch++;
       // 纹理重建后立即重绑引用本图的观测窗：animate 的观测窗同步在 recordMaps
       // 之前运行，旧纹理已 dispose——不立刻换绑，本帧父图录制会采到失效纹理
       // （观测窗花一帧，只在转场重排/尺寸变化触发重建时出现）

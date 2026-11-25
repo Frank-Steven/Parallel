@@ -7,6 +7,7 @@ import type { Rect } from "../renderer/geometry";
 import type { TerrainSpec } from "../renderer/map-view";
 import { unionRects, insetRect } from "../renderer/geometry";
 import type { Stage } from "./stage";
+import type { RosterPlan } from "./roster";
 import { uiScale } from "./scale";
 import type { CharacterSpec } from "./character";
 import { recordLevelStarted } from "./store";
@@ -15,18 +16,19 @@ import { recordLevelStarted } from "./store";
  * 场景与场景管理器：主菜单/设置/存档/关卡都是「场景」——一座岛（字符画
  * 地形 + 实心格）+ 一层 DOM + 角色编制 + 镜头追踪目标。任何 tiles 变化
  * 的切换（菜单↔菜单、菜单↔关卡、关卡↔关卡）统一走 SceneManager.go 的
- * 同一套变焦转场：
- * 一、变焦拉近——不再留任的角色立即走向画面外（世界仍可见，观众看着它
- *   走出屏幕），镜头收到框住所有场上角色的矩形上，世界同时淡入黑场；
- * 二、黑场盖满——旧岛撤下、新岛原地就位（交换不可见），留任角色走位
- *   到新站位，新角色也从画面外径直走进来（走位全程直渲：角色在黑场上
- *   走位可见，转场中无遮拦；走位期间渲染位置始终跟随舞台，规则同步不
- *   会把角色甩向出生点）；
- * 三、全员到位（退场走出画面、进场到站）——镜头转向新岛的取景矩形
- *   （变焦拉远揭示新岛），黑场同步淡出，运镜与淡出并行；多视角平铺待
- *   镜头就位到等效取景框后在淡出期间开张（投影逐像素一致、切换零跳变，
- *   槽直接落在最终布局）；
- * 四、进场亮相——新角色已随揭示就位，停留片刻亮相，随后恢复交互。
+ * 同一套转场，四步流程：
+ * 一、旧场景淡出，保留角色——不留任的角色立即走向画面外（世界仍可见，
+ *   观众看着它走出屏幕），镜头收到框住所有场上角色的矩形，世界淡入黑场；
+ * 二、确定角色进出场情况和目标位置——编制差分在淡出前一次算清
+ *   （roster.planRoster：谁留任、谁退场、谁进场、换角色=退场携带替代者），
+ *   黑场盖满后旧岛撤下、新岛就位（交换不可见），编制落地；
+ * 三、角色走位——退场角色走出画面，留任角色走位到新站位，新角色从视野
+ *   边缘短路入场走到站位（走位全程直渲：角色在黑场上常亮可见，转场中
+ *   无遮拦；走位期间渲染位置始终跟随舞台，规则同步不会把角色甩向出生点）；
+ * 四、新场景淡入——全员到位后镜头转向新岛取景（变焦拉远揭示），黑场
+ *   同步淡出，运镜与淡出并行；多视角平铺待镜头就位到等效取景框后在淡出
+ *   期间开张（投影逐像素一致、切换零跳变，槽直接落在最终布局）；进场
+ *   角色停留片刻亮相，随后恢复交互。
  * 角色常驻同一舞台，永不瞬移、不凭空消失或出现：进出场都以「当前视野 ∪
  * 揭示视野」之外为画面外基准，不随变焦缩回屏幕内。
  */
@@ -219,18 +221,15 @@ export class SceneManager {
   }
 
   /**
-   * 全局唯一的场景切换（任何 tiles 变化都走这里）：变焦拉近 + 旧角色走出
-   * 画面 → 黑场中换岛、留任角色走位、新角色从画面外走进来 → 全员到位后
-   * 变焦拉远揭示新岛 → 亮相后恢复交互。
+   * 全局唯一的场景切换（任何 tiles 变化都走这里），四步流程：
+   * 一、旧场景淡出，保留角色（本方法同步启动）；二、确定角色进出场情况和
+   * 目标位置（编制差分一次算清，roster.planRoster）；三、角色走位——
+   * 退场角色退出，进场角色走位到指定地点；四、新场景淡入。
+   * 二~四的异步编排见 runTransition。
    */
   go(scene: Scene): void {
     if (this.transitioning || this.current === scene) return;
     if (!this.scenes.has(scene.name)) this.register(scene);
-    // 开发诊断钩子（dev/frame-probe.ts ?probe 注入）：记录导航来源调用栈
-    (window as unknown as { __navHook?: (from: string | null, to: string) => void }).__navHook?.(
-      this.current?.name ?? null,
-      scene.name,
-    );
     const from = this.current;
     this.transitioning = true;
     const seq = ++this.transitionSeq;
@@ -254,131 +253,210 @@ export class SceneManager {
     // 镜头留白提前就位：揭示视野（revealView）与收拢反投影都按新场景的
     // 最终取景计算（原在阶段三设置就太迟了）
     this.stage.world.rig.primary.padding = scene.cameraPadding?.() ?? 1;
-    // 进出场的「画面外」基准：揭示后的视野预先算好（变焦中的当前视野会缩回
-    // 屏幕内，不能按它取进出场点）；出场要走出两者并集，转场全程都在屏幕外
+    // 出场的「画面外」基准：揭示后的视野预先算好（变焦中的当前视野会缩回
+    // 屏幕内，不能按它取出场点）；出场要走出两者并集，转场全程都在屏幕外。
+    // 入场基准更宽（揭示视野 ∪ 走位期视野），在 swapScene 走位开始后计算
     const revealView = this.stage.world.previewViewRect(primaryTarget(scene)());
     const exitView = unionRects(this.stage.world.currentViewRect(), revealView);
-    // 一、变焦拉近：不再留任的角色立即走向画面外（世界仍可见），镜头收到
-    // 框住所有场上角色（留任 + 即将进场的站位）的矩形上，世界同时淡入黑场。
+    // 二、确定进出场与目标位置：编制差分一次算清（走位在黑场掩护下执行）
+    const plan = this.stage.planRoster(scene.characters());
+    // 一、旧场景淡出，保留角色：不留任的角色立即走向画面外（观众看着它走出
+    // 屏幕边缘才消失），镜头收到框住所有场上角色的矩形上，世界同时淡入黑场。
     // 平铺时例外：角色一走出所在地图就出了录制帧，会在投影槽边缘被切断——
-    // 退场推迟到黑场盖满、拆回直渲并收拢之后（阶段二），在直渲里走出屏幕边缘
+    // 退场推迟到黑场盖满、拆回直渲并收拢之后（见 swapScene），在直渲里走出屏幕边缘
     const deferRosterExit = this.stage.world.isTiling();
-    if (!deferRosterExit) this.stage.beginRosterExit(scene.characters(), exitView);
+    if (!deferRosterExit) this.stage.startExits(exitView);
     this.stage.world.setCameraTarget(() => this.stage.charactersRect());
     from?.layer.classList.add("hidden");
-    this.stage.world.blackout.set(1, () => {
-      // 二、彻底黑场后换岛：旧岛撤下、新岛就位（交换不可见），留任角色走位
-      // 平铺拆回直渲前捕获各角色在「最终平铺排列」中的实际屏幕位置与等效取景
-      // 框（拆平铺会清掉布局，必须先捕获）；换地形后按等效取景框反投影收拢——
-      // 世界排布镜像槽位布局，主镜头格宽与槽格宽连续，角色跨场景常亮，屏幕
-      // 位置与尺寸严格连续，无跳变（docs/multiview-parabox.md 6.6）
-      const tiling = this.stage.world.isTiling();
-      const collapse = tiling ? this.stage.world.entityScreenPositions(this.stage.charIds()) : null;
-      const cf = tiling ? this.stage.world.collapseFrame() : null;
-      this.stage.world.setTerrains(scene.terrains());
-      this.stage.clearWalls();
-      const specs = scene.characters();
-      // 收拢贴位先于 ensureCharacters/onSwapIn：它不依赖二者，且补发的退场走位
-      // 必须从收拢后的屏幕精确位置起步（否则常亮角色在黑场中 visibly 跳位）
-      if (collapse && collapse.size > 0) {
-        const snapped = new Map<string, Vec2>();
-        if (cf) {
-          // 主镜头立即就位到等效取景框（padding 0 精确复刻槽位格宽与位置），
-          // 角色按同一坐标架反投影——交换瞬间屏幕画面严格连续
-          camera.padding = 0;
-          this.stage.world.setCameraTarget(() => insetRect(cf.frame, 0.5), true);
-          for (const [id, point] of collapse) {
-            snapped.set(id, this.stage.world.screenToWorldFrame(point, cf.frame, cf.scale));
-          }
-          this.stage.snapToPositions(snapped);
-          camera.padding = scene.cameraPadding?.() ?? 1;
-          this.stage.world.setCameraTarget(() => this.stage.charactersRect());
-        } else {
-          const view = this.stage.world.currentViewRect();
-          for (const [id, point] of collapse) {
-            snapped.set(id, this.stage.world.screenToWorld(point, view));
-          }
-          this.stage.snapToPositions(snapped);
-        }
-      }
-      // 平铺时推迟的退场此刻补发（须在 ensureCharacters 前，后者消费其预创建的
-      // 替换角色）：角色已贴到收拢后位置，从直渲画面里正常走出屏幕边缘。退场
-      // 终点须在转场全程的取景之外——收拢等效框（阶段二镜头）不一定被 exitView
-      // 盖住，取并集防止角色在画面内走到终点被移除（可见的凭空消失）
-      if (deferRosterExit) {
-        const walkoutView = cf
-          ? unionRects(exitView, cf.frame)
-          : unionRects(exitView, this.stage.world.currentViewRect());
-        this.stage.beginRosterExit(specs, walkoutView);
-      }
-      this.stage.ensureCharacters(specs);
-      scene.onSwapIn(this.stage);
-      // onSwapIn 的规则同步（world.sync）会把角色补间目标甩到规则出生点——
-      // 黑场走位期间渲染位置必须跟随舞台，重断言拉回（否则常亮的角色在黑场中
-      //  visibly 飞向出生点再被走位拉回，被读作位置跳变）
-      this.stage.reassertRenderPositions();
-      this.stage.setNoWander(scene.noWanderCells?.() ?? []);
-      this.stage.walkToTargets(specs);
-      // 新角色也在黑场中进场：从画面外走进来，揭示前到位（揭示时与新岛一起出现）
-      this.stage.releaseEntrances(exitView);
-      this.stage.whenIdle(() => {
-        // 三、全员到位（旧角色走出画面、新角色到站）：镜头转向新岛取景——
-        // 变焦拉远揭示新岛（运镜），黑场同步淡出，二者并行、不做额外等待
-        this.stage.setBounds(scene.bounds());
-        this.stage.world.setCameraTarget(primaryTarget(scene));
-        camera.motion = { ...DEFAULT_MOTION };
-        scene.layer.classList.remove("hidden");
-        // 布局解冻时机：转场收尾（阶段四）与开平铺（平铺场景）都完成后——
-        // 此后转场期间积压的 resize 一次性重排，槽位平滑滑动到新布局
-        let arrived = false;
-        let opened = !scene.tilingFrame?.();
-        const maybeUnfreeze = () => {
-          if (arrived && opened) this.stage.world.setLayoutFrozen(false);
-        };
-        this.stage.world.blackout.set(0, () => {
-          // 四、黑场褪尽：角色已随揭示就位，有新角色进场则停留片刻亮相
-          const pause = this.stage.consumeEntrance() ? ENTRANCE_REVEAL_MS : 0;
-          this.later(() => {
-            // 收尾：实心格恢复设防（转场全程无墙——走位/绕行不受新岛地形阻挡）
-            this.stage.setStaticWalls(scene.solidCells());
-            this.stage.setTraveling(false);
-            this.stage.setSpeedScale(1);
-            if (scene.gameplay) this.stage.setCharsActive(false);
-            arrived = true;
-            maybeUnfreeze();
-            scene.onArrive();
-            this.current = scene;
-            this.transitioning = false;
-            if (from?.ephemeral) this.unregister(from);
-          }, pause);
-        });
-        if (scene.tilingFrame?.()) {
-          // 平铺场景（关卡）：淡出与运镜在直渲下先行（世界排布镜像槽位
-          // 布局，任意世界位置两种投影一致，网格收尾滑行也连续）；镜头
-          // 就位到等效取景框后再开平铺——该取景下直渲与槽视图逐像素一致，
-          // 模式切换零跳变；槽冷启动直接落在最终布局。持续拖拽窗口时镜头
-          // 可能长期不就位：超时兜底直接开（衔接误差被拖拽本身掩盖）；
-          // 代际校验丢弃过期转场的迟发轮询（否则会在新场景里开错平铺）
-          let waited = 0;
-          const waitOpen = () => {
-            if (seq !== this.transitionSeq) return;
-            waited += 50;
-            if (this.stage.world.cameraSettled() || waited >= OPEN_FALLBACK_MS) {
+    void this.runTransition(scene, from, plan, seq, { deferRosterExit, exitView, revealView });
+  }
+
+  /**
+   * 转场的异步编排（go 的续体；黑场与走位收束都是 await 的，七步线性可读，
+   * 每一步都从上一步的结束状态开始、停在正确的衔接状态）：
+   * 一、旧场景物体消失（go 中已启动淡出与退场）→ 二、角色匹配公共网格
+   * （黑场掩护下锚点重锚）→ 三、进出场差分落地 → 四、新场景布局匹配
+   * 公共网格 → 五、走位收束（退场走出、进场入场、留任逼近到离目标一步）
+   * → 六、最后一步落位进目标网格 → 七、新场景淡入，亮相后恢复交互。
+   */
+  private async runTransition(
+    scene: Scene,
+    from: Scene | null,
+    plan: RosterPlan,
+    seq: number,
+    views: { deferRosterExit: boolean; exitView: Rect; revealView: Rect },
+  ): Promise<void> {
+    try {
+      // 一、旧场景物体消失：黑场盖满（旧岛撤下不可见）
+      await this.blackoutTo(1);
+      // 二~五：换岛重锚、编制落地、布局匹配、走位开始（见 swapScene）
+      this.swapScene(scene, views);
+      // 五、走位收束：旧角色走出画面、新角色入场逼近、留任逼近到离目标一步
+      await this.stageIdle();
+      // 六、最后一步：统一落位进目标多地图的网格位置（揭示前最后一次位置
+      // 变化；目标网格与公共网格的残余对齐误差由这一步吸收）
+      this.stage.completeFinalSteps();
+      await this.stageIdle();
+      // 七、新场景淡入：镜头转向新岛取景——变焦拉远揭示新岛（运镜），
+      // 黑场同步淡出，二者并行、不做额外等待
+      this.revealScene(scene);
+      const revealDone = this.blackoutTo(0);
+      // 揭示装配：平铺场景（关卡）待镜头就位到等效取景框后开张——直渲 →
+      // 平铺也是渲染帧切换，同一套锚点重投影保持角色屏幕位置连续（槽直接
+      // 落在最终布局，docs/multiview-parabox.md 6.6）；菜单类场景无渲染
+      // 模式切换，直接揭示前装配
+      const opened = scene.tilingFrame?.()
+        ? this.waitCameraSettled(seq).then((fresh) => {
+            if (!fresh) return;
+            // 镜头未就位（超时放行）：跳过重锚直接开张——布局冻结保证槽位与
+            // 世界排布同源，角色走位落点本就精确镜像槽位；若按变焦中途的取景
+            // 捕获锚点、再按最终槽投影反算，只会把角色 teleport 到错误位置
+            // （随后规则同步把它长距离拉回正确出生点——可见的跳位与飞回）
+            if (!this.stage.world.cameraSettled()) {
               scene.onReveal?.(this.stage);
-              opened = true;
-              maybeUnfreeze();
-            } else {
-              this.later(waitOpen, 50);
+              return;
             }
-          };
-          waitOpen();
-        } else {
-          // 菜单类场景：无渲染模式切换，直接揭示前装配
-          scene.onReveal?.(this.stage);
+            const openAnchor = this.stage.captureScreenAnchor();
+            scene.onReveal?.(this.stage);
+            this.stage.reanchorToSlots(openAnchor);
+          })
+        : (scene.onReveal?.(this.stage), Promise.resolve(true));
+      await revealDone;
+      // 进场亮相：新角色已随揭示就位，停留片刻再恢复交互
+      if (plan.entrances.length > 0) await this.delay(ENTRANCE_REVEAL_MS);
+      // 收尾：实心格恢复设防（转场全程无墙——走位/绕行不受新岛地形阻挡）
+      this.stage.setStaticWalls(scene.solidCells());
+      this.stage.setTraveling(false);
+      this.stage.setSpeedScale(1);
+      if (scene.gameplay) this.stage.setCharsActive(false);
+      scene.onArrive();
+      this.current = scene;
+      this.transitioning = false;
+      if (from?.ephemeral) this.unregister(from);
+      // 开平铺（平铺场景）完成后转场才算收尾——此后转场期间积压的 resize
+      // 一次性重排，槽位平滑滑动到新布局（解冻在 finally 中统一执行）
+      await opened;
+    } catch (error) {
+      console.error(error);
+    } finally {
+      // 布局解冻：过期转场（seq 已变）不解冻，布局冻结已属下一场转场；
+      // 其余情况（含异常中断）都必须解冻，否则冻结残留会让关卡内的 resize
+      // 永远被吞——槽矩形保持旧画布的归一化值，画面随画布比例变化而拉伸
+      if (seq === this.transitionSeq) this.stage.world.setLayoutFrozen(false);
+    }
+  }
+
+  /**
+   * 黑场掩护下换上新场景（七步之二~四）：角色匹配公共网格（锚点重锚）→
+   * 编制落地 → 新场景布局匹配公共网格 → 走位开始（留任走位 + 进场放行）。
+   */
+  private swapScene(
+    scene: Scene,
+    views: { deferRosterExit: boolean; exitView: Rect; revealView: Rect },
+  ): void {
+    const camera = this.stage.world.rig.primary;
+    // 二、角色匹配同一个网格：换岛前捕获各角色的屏幕位置（衔接点位置数据），
+    // 换岛后按同一基准反投影重锚——屏幕位置是渲染帧切换间唯一不变的事实，
+    // 连续性由构造保证，不依赖「世界排布镜像槽位」不变式。平铺拆回直渲时
+    // 以等效取景框为反投影基准：主镜头格宽与槽格宽连续，角色尺寸不跳变
+    // （docs/multiview-parabox.md 6.6）
+    const tiling = this.stage.world.isTiling();
+    const anchor = this.stage.captureScreenAnchor();
+    const cf = tiling ? this.stage.world.collapseFrame() : null;
+    this.stage.world.setTerrains(scene.terrains());
+    this.stage.clearWalls();
+    const specs = scene.characters();
+    // 重锚先于 startExits/applyRoster/onSwapIn：补发的退场走位必须从重锚后
+    // 的屏幕精确位置起步（否则常亮角色在黑场中 visibly 跳位）
+    this.stage.reanchorToScreenPositions(anchor, cf);
+    if (cf) {
+      // 主镜头就位到等效取景框（padding 0 精确复刻槽位格宽与位置）——交换
+      // 瞬间屏幕画面严格连续；随后镜头继续追踪场上角色
+      camera.padding = 0;
+      this.stage.world.setCameraTarget(() => insetRect(cf.frame, 0.5), true);
+      camera.padding = scene.cameraPadding?.() ?? 1;
+      this.stage.world.setCameraTarget(() => this.stage.charactersRect());
+    }
+    // 平铺时推迟的退场此刻补发（须在 applyRoster 前：applyRoster 以全编制
+    // 覆盖场上角色列表，顺序颠倒会把待进场角色丢掉）：角色已重锚到收拢后
+    // 位置，从直渲画面里正常走出屏幕边缘。退场终点须在转场全程的取景之外
+    // ——收拢等效框（阶段二镜头）不一定被 exitView 盖住，取并集防止角色在
+    // 画面内走到终点被移除（可见的凭空消失）
+    if (views.deferRosterExit) {
+      const walkoutView = cf
+        ? unionRects(views.exitView, cf.frame)
+        : unionRects(views.exitView, this.stage.world.currentViewRect());
+      this.stage.startExits(walkoutView);
+    }
+    // 三、编制落地（进出场差分在 go 中已算清：planRoster）
+    this.stage.applyRoster();
+    // 四、新场景布局匹配公共网格（地形/机关状态换入，多地图镜像槽位排布）
+    scene.onSwapIn(this.stage);
+    // onSwapIn 的规则同步（world.sync）会把角色补间目标甩到规则出生点——
+    // 黑场走位期间渲染位置必须跟随舞台，重断言拉回（否则常亮的角色在黑场中
+    //  visibly 飞向出生点再被走位拉回，被读作位置跳变）
+    this.stage.reassertRenderPositions();
+    this.stage.setNoWander(scene.noWanderCells?.() ?? []);
+    // 五、走位开始：留任走到离目标一步处，新角色从画面外短路入场逼近站位
+    // （不可达时回退为随黑场淡入）。实心格此刻不设防（走位可穿过），但终点
+    // 格不得落在上面——传入做终点验收。
+    // 入场的「屏幕外」基准 = 揭示视野 ∪ 走位期视野：走位期镜头框住所有角色
+    // 与站位（charactersRect），可能比揭示视野大——只按揭示视野取入口，
+    // 角色会在黑场中 visibly 出现在画面内，而不是从屏幕外走进来
+    const solids = scene.solidCells();
+    this.stage.walkToTargets(specs, solids);
+    const enterView = unionRects(
+      unionRects(views.revealView, this.stage.world.previewViewRect(this.stage.charactersRect())),
+      this.stage.world.currentViewRect(),
+    );
+    this.stage.releaseEntrances(enterView, solids);
+  }
+
+  /** 揭示开始（四步之四的镜头部分）：转向新岛取景，黑场淡出与运镜并行。 */
+  private revealScene(scene: Scene): void {
+    const camera = this.stage.world.rig.primary;
+    this.stage.setBounds(scene.bounds());
+    this.stage.world.setCameraTarget(primaryTarget(scene));
+    camera.motion = { ...DEFAULT_MOTION };
+    scene.layer.classList.remove("hidden");
+  }
+
+  /** 黑场渐变（1 = 盖满换岛，0 = 褪尽揭示）。 */
+  private blackoutTo(value: 0 | 1): Promise<void> {
+    return new Promise((resolve) => this.stage.world.blackout.set(value, resolve));
+  }
+
+  /** 舞台全员到位（退场走出画面、进场到站、留任到站位）。 */
+  private stageIdle(): Promise<void> {
+    return new Promise((resolve) => this.stage.whenIdle(resolve));
+  }
+
+  private delay(ms: number): Promise<void> {
+    return new Promise((resolve) => this.later(resolve, ms));
+  }
+
+  /**
+   * 等镜头就位到等效取景框（开平铺的前置）：持续拖拽窗口时镜头可能长期
+   * 不就位，超时直接开（衔接误差被拖拽本身掩盖，且布局冻结保证槽位与世界
+   * 排布同源）；代际校验丢弃过期转场的迟发轮询（resolve false = 已过期，
+   * 否则会在新场景里开错平铺）
+   */
+  private waitCameraSettled(seq: number): Promise<boolean> {
+    return new Promise((resolve) => {
+      let waited = 0;
+      const poll = () => {
+        if (seq !== this.transitionSeq) {
+          resolve(false);
+          return;
         }
-      });
+        waited += 50;
+        if (this.stage.world.cameraSettled() || waited >= OPEN_FALLBACK_MS) resolve(true);
+        else this.later(poll, 50);
+      };
+      poll();
     });
   }
+
 
   /** 按名字切换（常驻场景）。 */
   goTo(name: string): void {
