@@ -304,6 +304,9 @@ export class Stage {
       x: side < 0 ? Math.floor(view.minX) - 3 : Math.ceil(view.maxX) + 3,
       y: char.pos.y,
     };
+    // 退场角色属于旧世界：压到黑场遮罩之下，随世界一起变暗——否则常亮的
+    // 它在黑场里独自赶路，换角色时被读作「新角色出现后又飘出屏幕」
+    this.world.setEntityShaded(char.id, true);
     this.exiting.push({
       id: char.id,
       pos: { ...char.pos },
@@ -770,7 +773,10 @@ export class Stage {
           ...this.characters.filter((c) => c !== char),
           ...this.exiting,
         ];
-        const interval = char.stepInterval * this.speedScale;
+        // 进场提速（与退场同理）：黑场不宜被画面外的长距离入场拖长
+        const interval =
+          (char.offstage ? Math.min(char.stepInterval, 120) : char.stepInterval) *
+          this.speedScale;
         if (char.path.length > 0) {
           if (now - char.lastStep < interval) continue;
           // 不与其他角色重叠：对方正站在下一格就等它走开；
@@ -855,6 +861,11 @@ export class Stage {
         );
       for (let i = this.exiting.length - 1; i >= 0; i--) {
         const exit = this.exiting[i];
+        // 黑场已盖满：看不见的退场直接收尾——替代者立刻从画面外进场，不留
+        // 「旧角色在黑暗里走半天才轮到新角色入场」的空窗
+        if (exit.path.length > 0 && this.world.blackout.value() >= 0.98) {
+          exit.path.length = 0;
+        }
         if (exit.path.length > 0) {
           if (now - exit.lastStep < exit.stepInterval * this.speedScale) continue;
           if (occupiedByOther(exit, exit.path[0])) {

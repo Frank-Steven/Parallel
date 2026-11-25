@@ -1653,6 +1653,17 @@ export class WorldRenderer {
     entry.target = undefined;
   }
 
+  /**
+   * 把角色压到黑场遮罩之下/放回遮罩之上（转场退场用）：角色通常高于黑场
+   * 保持常亮（跨场景的视觉线索），但退场角色属于旧世界——遮罩下它随世界
+   * 一起变暗、黑场盖满后彻底看不见，而不是在黑暗里常亮独走。
+   */
+  setEntityShaded(id: string, shaded: boolean): void {
+    const entry = this.entities.get(id);
+    if (!entry) return;
+    entry.object.position.y = shaded ? LAYER.blackout - 0.005 : LAYER.player;
+  }
+
   /** 实体的所有基础材质（特效层做淡入淡出用）。 */
   entityMaterials(id: string): THREE.MeshBasicMaterial[] {
     const object = this.entities.get(id)?.object;
