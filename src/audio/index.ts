@@ -190,11 +190,6 @@ class AudioSystem {
     this.play("step", { rate: 0.985 + Math.random() * 0.03, cooldown: 0.055 });
   }
 
-  /** 推箱：复用脚步，略低一点；传送带上的被动位移也用它。 */
-  boxPush(): void {
-    this.play("step", { rate: 0.955 + Math.random() * 0.03, gain: 0.8, cooldown: 0.06 });
-  }
-
   /** 灯点亮：按已点亮数量取五声音阶（index 0–4）。 */
   lampOn(index: number): void {
     const n = Math.max(0, Math.min(SOUNDS.lampOn.length - 1, Math.floor(index)));

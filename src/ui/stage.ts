@@ -875,7 +875,6 @@ export class Stage {
           if (char.pushBoxId) {
             this.world.moveEntity(char.pushBoxId, step.box);
             this.boxCells.set(char.pushBoxId, step.box);
-            audio.boxPush();
           }
           if (char.pushSteps.length === 0) {
             char.pushBoxId = null;

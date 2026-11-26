@@ -17,7 +17,7 @@ import { uiScale } from "../scale";
 import type { Rect } from "../../renderer/geometry";
 import { insetRect } from "../../renderer/geometry";
 import type { TerrainSpec } from "../../renderer/map-view";
-import { KEY_COLORS, KEY_SHAPES, LAMP_MULTI_COLOR, MAP_TINTS, SIGNAL_COLORS, makeTerrain, PLAYER_COLORS, PORTAL_COLORS } from "../../renderer/theme";
+import { BOX_COLOR, KEY_COLORS, KEY_SHAPES, LAMP_MULTI_COLOR, MAP_TINTS, SIGNAL_COLORS, makeTerrain, PLAYER_COLORS, PORTAL_COLORS } from "../../renderer/theme";
 import type { KeyShape } from "../../renderer/theme";
 import type { CharacterSpec } from "../character";
 import { Page, kbd } from "../page";
@@ -226,6 +226,8 @@ export class LevelPage extends Page {
   private loopFrames: GameState[] | null = null;
   private loopIndex = 0;
   private loopTimer: number | null = null;
+  /** 循环回放上一帧（用于给玩家的移动补脚步；不回放箱子音） */
+  private loopPrev: GameState | null = null;
   /** 真循环未通关：锁定移动，只允许撤销/重置/返回 */
   private loopLocked = false;
   /** 已弹出通关浮层（真循环在播放前就可能立即结算；防止重复） */
@@ -458,16 +460,21 @@ export class LevelPage extends Page {
         this.conveyorCells.add(`${entity.mapId}:${entity.position.x},${entity.position.y}`);
       }
     }
-    // 箱子配色：紧接角色之后从配色表取，箱子与其目标圆环同色以区分归属
+    // 箱子配色：仍按原顺序从配色表取，有 match 的箱子颜色保持现状；
+    // 没有 match 的箱子统一用中性灰蓝，避免一屏杂色。
     const playerCount = entities.filter((e) => e.type === "player").length;
+    const matchedBoxes = new Set<string>();
+    for (const condition of this.level.conditions) {
+      if (condition.type !== "match") continue;
+      matchedBoxes.add(condition.player);
+      matchedBoxes.add(condition.flag);
+    }
     const boxColors = this.boxColors;
     boxColors.clear();
     for (const entity of entities) {
       if (entity.type !== "box") continue;
-      boxColors.set(
-        entity.id,
-        PLAYER_COLORS[(playerCount + boxColors.size) % PLAYER_COLORS.length],
-      );
+      const color = PLAYER_COLORS[(playerCount + boxColors.size) % PLAYER_COLORS.length];
+      boxColors.set(entity.id, matchedBoxes.has(entity.id) ? color : BOX_COLOR);
     }
     stage.world.setBoxes(
       entities
@@ -1379,8 +1386,7 @@ export class LevelPage extends Page {
         this.updateTiling(state, before, true);
         this.playCuts(before, state);
         this.playTransfers(before, state);
-        if (this.movedPlayers(before, state) > 0) audio.step();
-        else if (this.movedBoxes(before, state) > 0) audio.boxPush();
+        if (this.movedPlayersOffConveyor(before, state) > 0) audio.step();
         this.playDeviceSounds(before, state);
         this.syncConveyor(state);
         this.stage.world.sync(state);
@@ -1393,8 +1399,9 @@ export class LevelPage extends Page {
           this.chaining = false;
           this.playing = this.dive !== null;
           this.finishMove(previous, realLoop, turn);
-          // 真循环：初段帧播完后继续循环回放，直到玩家操作/转场
-          if (realLoop && loopFrom !== undefined && !this.clearShown) {
+          // 真循环：初段帧播完后继续循环回放（获胜时也在结算浮层后面继续转），
+          // 直到玩家操作/转场
+          if (realLoop && loopFrom !== undefined) {
             this.startLoopPresentation(states, loopFrom);
           }
           // 播放结束：执行队列中滞留期内到达的动作
@@ -1492,40 +1499,25 @@ export class LevelPage extends Page {
     document.getElementById("overlay")!.classList.add("show");
   }
 
-  /** 本帧移动了的角色数（跨图也算移动）。 */
-  private movedPlayers(before: GameState, after: GameState): number {
+  /** 本帧移动了的、且不在传送带上的角色数（跨图也算移动）。
+   *  带上的角色被带面音覆盖，不再叠脚步。 */
+  private movedPlayersOffConveyor(before: GameState, after: GameState): number {
     let count = 0;
     for (const entity of after.entities.values()) {
       if (entity.type !== "player") continue;
       const prev = before.entities.get(entity.id);
       if (!prev) continue;
-      if (
+      const moved =
         prev.mapId !== entity.mapId ||
         prev.position.x !== entity.position.x ||
-        prev.position.y !== entity.position.y
-      ) {
-        count++;
-      }
+        prev.position.y !== entity.position.y;
+      if (moved && !this.isOnConveyor(entity.mapId, entity.position)) count++;
     }
     return count;
   }
 
-  /** 本帧移动了的箱子数（推箱/传送带/克隆都算）。 */
-  private movedBoxes(before: GameState, after: GameState): number {
-    let count = 0;
-    for (const entity of after.entities.values()) {
-      if (entity.type !== "box") continue;
-      const prev = before.entities.get(entity.id);
-      if (!prev) continue;
-      if (
-        prev.mapId !== entity.mapId ||
-        prev.position.x !== entity.position.x ||
-        prev.position.y !== entity.position.y
-      ) {
-        count++;
-      }
-    }
-    return count;
+  private isOnConveyor(mapId: string, position: Vec2): boolean {
+    return this.conveyorCells.has(`${mapId}:${position.x},${position.y}`);
   }
 
   /** 传送带循环声：带上有任意可移动物体就起循环，离开后淡出并释放；
@@ -1535,7 +1527,7 @@ export class LevelPage extends Page {
     let occupied = false;
     for (const entity of state.entities.values()) {
       if (entity.type === "conveyor") continue;
-      if (this.conveyorCells.has(`${entity.mapId}:${entity.position.x},${entity.position.y}`)) {
+      if (this.isOnConveyor(entity.mapId, entity.position)) {
         occupied = true;
         break;
       }
@@ -1603,6 +1595,7 @@ export class LevelPage extends Page {
     if (frames.length === 0) return;
     this.loopFrames = frames;
     this.loopIndex = 0;
+    this.loopPrev = this.state;
     const tick = () => {
       const frames = this.loopFrames;
       if (!frames || this.leaving) return;
@@ -1617,6 +1610,7 @@ export class LevelPage extends Page {
   private stopLoopPresentation(): void {
     this.loopFrames = null;
     this.loopIndex = 0;
+    this.loopPrev = null;
     if (this.loopTimer !== null) {
       window.clearTimeout(this.loopTimer);
       this.loopTimer = null;
@@ -1624,6 +1618,10 @@ export class LevelPage extends Page {
   }
 
   private presentLoopFrame(state: GameState): void {
+    const previous = this.loopPrev;
+    this.loopPrev = state;
+    // 循环回放里玩家仍然有声（含站在传送带上被带走）；箱子保持静音
+    if (previous && this.movedPlayersOffConveyor(previous, state) > 0) audio.step();
     this.stage.world.sync(state);
     this.stage.syncCharPositions(this.playerPositionsOf(state));
     this.applyDeviceState(state);
