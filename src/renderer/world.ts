@@ -173,9 +173,6 @@ interface MapRecorder {
 /** 录制内黑场的共享几何（各图一面，缩放/定位随图；材质各自独立调透明度） */
 const BLACKOUT_PLANE = new THREE.PlaneGeometry(1, 1);
 
-/** 随黑场淡入的实体（转场进场角色）的层叠高度基态（黑场褪尽时恢复，
- *  见 fadeEntityWithBlackout） */
-
 /**
  * 常驻世界渲染器：2D 俯视（正交相机 + 平面图形）。整个游戏只有一个世界，
  * 场景切换时地形整组换入换出、实体按需增删；角色与镜头常驻。
@@ -263,9 +260,6 @@ export class WorldRenderer {
   private readonly recordIdle = new Map<string, number>();
   /** 上一帧录制时的黑场值（平铺中黑场变化 → 遮罩透明度变 → 全图重录） */
   private lastRecordBlackout = -1;
-  /** 随黑场淡入的实体及其原层叠高度（转场进场角色；黑场褪尽自动恢复并除名，
-   *  见 fadeEntityWithBlackout） */
-  private readonly blackoutFaded = new Map<string, number>();
   /** layer → 地图反查（传送动画的目标图定位；applyLayers 重建） */
   private layerToMap = new Map<number, string>();
   /** 地图 → three.js layer（录制相机按 layer 只录本图内容；池化回收——
@@ -1122,7 +1116,6 @@ export class WorldRenderer {
     this.facingGroups.delete(id);
     this.playerColors.delete(id);
     this.orientations.delete(id);
-    this.blackoutFaded.delete(id);
   }
 
   /**
@@ -1143,7 +1136,6 @@ export class WorldRenderer {
     rekey(this.orientations);
     rekey(this.playerColors);
     rekey(this.entityMap);
-    rekey(this.blackoutFaded);
   }
 
   /** 实体当前应用的朝向/镜像（未同步过的角色视为不旋转不镜像）。 */
@@ -1772,22 +1764,6 @@ export class WorldRenderer {
     if (object) object.visible = visible;
   }
 
-  /**
-   * 让实体随黑场淡入（转场进场角色的几何回退：全封闭地图无法从画面外走进来）：
-   * 暂时把实体降到黑场遮罩之下——它与整个世界一起被遮罩覆盖、一起亮起，
-   * 而不是自身半透明地浮现（半透明会让身下的目标圆环等地面件透过来，
-   * 读作「目标在角色身上闪一下」；角色本体跨场景常亮的规则只适用于走位
-   * 中的角色，淡入角色是静止的）。黑场褪尽时渲染器自行恢复高度并除名
-   * （animate 中），无需外部配对调用。只动层叠高度，材质保持不透明。
-   */
-  fadeEntityWithBlackout(id: string): void {
-    const entry = this.entities.get(id);
-    if (!entry || this.blackoutFaded.has(id)) return;
-    this.blackoutFaded.set(id, entry.object.position.y);
-    entry.object.position.y = LAYER.blackout - 0.005;
-    this.invalidateRecordings();
-  }
-
   /** 实体的当前渲染位置（经补间后的实际画面位置）。 */
   entityPosition(id: string): Vec2 | undefined {
     return this.entities.get(id)?.pos;
@@ -1853,17 +1829,6 @@ export class WorldRenderer {
     // 平面接管，避免双层叠加）
     const maskOpacity = this.tiling ? this.blackout.value() : 0;
     for (const mask of this.mapBlackouts.values()) mask.material.opacity = maskOpacity;
-    // 随黑场淡入的实体：高度降到遮罩之下，随世界一起被遮罩覆盖/亮起——
-    // 黑场褪尽（factor 回到 1）即恢复高度并除名——自愈：即使调用方遗漏
-    // 配对恢复，沉降态也不会被带进关卡
-    if (this.blackoutFaded.size > 0 && this.blackout.value() <= 0) {
-      for (const [id, baseY] of this.blackoutFaded) {
-        const entry = this.entities.get(id);
-        if (entry) entry.object.position.y = baseY;
-        this.blackoutFaded.delete(id);
-        this.invalidateRecordings();
-      }
-    }
     this.effects.tick(dt);
 
     // 平铺：逐槽方案 → 各图录制（只含地图内容）→ 投影合成（背景 + 槽四边形）；

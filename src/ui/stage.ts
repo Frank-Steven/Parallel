@@ -48,6 +48,20 @@ function occupying(a: Vec2, b: Vec2): boolean {
   return Math.abs(a.x - b.x) < OVERLAP_DIST && Math.abs(a.y - b.y) < OVERLAP_DIST;
 }
 
+/**
+ * 直线兜底入场路径（寻路不可达时）：自视野边缘入口先水平后垂直走到站位，
+ * 整数格、不含起点。转场无墙，直线必通；途中占位由走步循环等待/绕行消化。
+ */
+function directCells(entry: Vec2, spot: Vec2): Vec2[] {
+  const target = { x: Math.round(spot.x), y: Math.round(spot.y) };
+  const cells: Vec2[] = [];
+  const dx = Math.sign(target.x - entry.x);
+  for (let x = entry.x; x !== target.x; x += dx) cells.push({ x: x + dx, y: entry.y });
+  const dy = Math.sign(target.y - entry.y);
+  for (let y = entry.y; y !== target.y; y += dy) cells.push({ x: target.x, y: y + dy });
+  return cells;
+}
+
 /** 衔接点位置数据：各角色的屏幕（client）位置 + 反投影基准（捕获时的取景）。 */
 export interface ScreenAnchor {
   points: ReadonlyMap<string, { x: number; y: number }>;
@@ -295,9 +309,10 @@ export class Stage {
    * 短路入场」——换角色优先从旧角色的出场侧、新角色优先从近侧，自视野边
    * 缘外一格出发常亮走几格短路到站位（一个从这边出去、一个从这边进来；
    * 路短读作上台就位，横跨屏幕的长路才读作掠过）。两侧都没有 ≤
-   * MAX_ENTER_STEPS 的入口时仍取最短可行入口（入场必须从屏幕外走进来）；
-   * 完全不可达才回退：在站位落位、随黑场淡入（揭示时与新岛同步亮起）。
-   * 几何求解（站位选择/入口搜索）见 roster.ts 的纯函数。
+   * MAX_ENTER_STEPS 的入口时仍取最短可行入口；寻路完全不可达（站位被预留
+   * 格围死）时兜底为自视野边缘直线走向站位——任何情况下入场都必须从屏幕
+   * 外一步步走进来，绝不原地落位淡入。几何求解（站位选择/入口搜索）见
+   * roster.ts 的纯函数。
    */
   private startEnter(enter: Entrance, now: number, view: Rect, solids: Vec2[]): void {
     const { char, spec } = enter;
@@ -335,40 +350,35 @@ export class Stage {
       preferredSide: enter.preferredSide ?? nearSide,
       maxSteps: MAX_ENTER_STEPS,
     });
+    // 寻路不可达的兜底入口与路径：自视野边缘（首选侧）直线走向站位——
+    // 转场无墙，途中占位由走步循环的等待/绕行消化，保证任何情况下都走位入场
+    const entry = found?.entry ?? {
+      x: (enter.preferredSide ?? nearSide) < 0 ? Math.floor(view.minX) - 1 : Math.ceil(view.maxX) + 1,
+      y: Math.min(Math.max(Math.round(spot.y), Math.floor(view.minY)), Math.ceil(view.maxY)),
+    };
+    const cells = found?.path ?? directCells(entry, spot);
+    const exact = pointTarget ? { x: spec.target.minX, y: spec.target.minY } : null;
+    // 与留任走位同一套匹配与收束构造（grid-match.planWalk）：入口在公共
+    // 网格的边缘整数格上（偏移 0），终点匹配到新地图的网格
+    const plan = planWalk(cells, matchGrid(entry), exact ? matchGrid(exact) : null);
     char.held = false;
     char.region = spec.region;
     char.lastStep = now;
     char.idleSince = now;
-    if (found) {
-      // offstage 保持 true：走步提速（offstage 角色脚步间隔收紧），镜头按
-      // 站位对焦（charactersRect 取路径终点）；到站时走步循环自行复位
-      const exact = pointTarget ? { x: spec.target.minX, y: spec.target.minY } : null;
-      // 与留任走位同一套匹配与收束构造（grid-match.planWalk）：入口在公共
-      // 网格的边缘整数格上（偏移 0），终点匹配到新地图的网格
-      const plan = planWalk(found.path, matchGrid(found.entry), exact ? matchGrid(exact) : null);
-      char.pos = { ...found.entry };
-      char.offstage = true;
-      char.path = plan.path;
-      char.finalStep = plan.finalStep;
-      this.reserve(plan);
-      this.world.addPlayer(char.id, char.pos, char.color);
-      this.world.teleportEntity(char.id, char.pos);
-      this.world.setOrientation(char.id, enter.orientation);
-      // 平铺开张后角色靠所属图的录制纹理呈现：layer 必须在揭示前就分派好
-      // （规则同步在进场之后才跑，等它分派会在揭示后缺席一段再弹出=闪烁），
-      // 按走位终点（揭示时的所在位置）判定所属图
-      this.world.assignEntityLayerAt(char.id, plan.destination);
-    } else {
-      // 回退：站位落位、随黑场淡入（黑场褪尽渲染器自动恢复材质）
-      char.pos = { ...spot };
-      char.offstage = false;
-      char.path = [];
-      this.world.addPlayer(char.id, char.pos, char.color);
-      this.world.teleportEntity(char.id, char.pos);
-      this.world.setOrientation(char.id, enter.orientation);
-      this.world.assignEntityLayerAt(char.id, spot);
-      this.world.fadeEntityWithBlackout(char.id);
-    }
+    // offstage 保持 true：走步提速（offstage 角色脚步间隔收紧），镜头按
+    // 站位对焦（charactersRect 取路径终点）；到站时走步循环自行复位
+    char.pos = { ...entry };
+    char.offstage = true;
+    char.path = plan.path;
+    char.finalStep = plan.finalStep;
+    this.reserve(plan);
+    this.world.addPlayer(char.id, char.pos, char.color);
+    this.world.teleportEntity(char.id, char.pos);
+    this.world.setOrientation(char.id, enter.orientation);
+    // 平铺开张后角色靠所属图的录制纹理呈现：layer 必须在揭示前就分派好
+    // （规则同步在进场之后才跑，等它分派会在揭示后缺席一段再弹出=闪烁），
+    // 按走位终点（揭示时的所在位置）判定所属图
+    this.world.assignEntityLayerAt(char.id, plan.destination);
   }
 
   /** 立即放置角色（仅启动直落使用，画面尚未呈现，不构成可见瞬移）。 */

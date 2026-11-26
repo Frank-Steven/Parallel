@@ -36,7 +36,7 @@ export interface RosterPlan {
 
 /** 视野边缘短路进场的偏好步数：≤ 它的入口优先（几格短路读作「上台就位」，
  *  横跨屏幕的长路读作「掠过」）。只是偏好而非回退条件——超预算时仍取最短
- *  可行入口（入场必须从屏幕外走进来；只有站位完全不可达才回退原地淡入） */
+ *  可行入口（入场必须从屏幕外走进来；站位完全不可达时由调用方直线兜底） */
 export const MAX_ENTER_STEPS = 6;
 
 /**
@@ -140,8 +140,8 @@ export interface EdgeEntryQuery {
  * 按离站位由近及远，找不被占据、≤maxSteps 步可达站位的入口格；首选侧找
  * 不到试另一侧（仍读作上台就位，好过原地淡入）。两侧都没有 ≤maxSteps 的
  * 入口时取最短可行入口（站位深/走廊被预留挡住时长走进来也比原地淡入好
- * ——入场必须从屏幕外走进来）；完全不可达才返回 null（调用方回退为站位
- * 落位随黑场淡入）。
+ * ——入场必须从屏幕外走进来）；完全不可达才返回 null（调用方回退为自视野
+ * 边缘直线走位，见 Stage.startEnter 的 directCells 兜底）。
  */
 export function findEdgeEntry(query: EdgeEntryQuery): { entry: Vec2; path: Vec2[] } | null {
   const { blocked, view, station, target, taken, others, preferredSide, maxSteps } = query;
