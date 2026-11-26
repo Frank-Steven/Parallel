@@ -284,7 +284,7 @@ export class LevelSelectPage extends Page {
   onKey(event: KeyboardEvent): void {
     const key = event.key.toLowerCase();
     const km = this.settings.keymap;
-    // 返回只用键位定义中的绑定键（备选键只有方向键，见 page.kbNavigate）
+    // 返回只用键位定义中的绑定键（本页所有按键控制都在键位定义里）
     if (key === km.back.toLowerCase()) {
       this.backButton.click();
       return;

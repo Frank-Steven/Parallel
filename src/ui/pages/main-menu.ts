@@ -217,11 +217,7 @@ export class MainMenuPage extends Page {
     // 一段时间无操作后，记住的悬停位置重置为初始位置
     const key = event.key.toLowerCase();
     const km = loadSettings().keymap;
-    const isMove =
-      key === "arrowup" ||
-      key === "arrowdown" ||
-      key === km.up.toLowerCase() ||
-      key === km.down.toLowerCase();
+    const isMove = key === km.up.toLowerCase() || key === km.down.toLowerCase();
     if (isMove && performance.now() - this.lastHoverTime > KEYBOARD_RESET_MS) {
       this.rememberedIndex = null;
     }

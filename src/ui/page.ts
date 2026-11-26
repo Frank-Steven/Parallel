@@ -496,16 +496,16 @@ export abstract class Page implements Scene {
       }
       return true;
     }
-    const dir: Vec2 | null =
-      key === "arrowup" || is("up")
-        ? { x: 0, y: -1 }
-        : key === "arrowdown" || is("down")
-          ? { x: 0, y: 1 }
-          : key === "arrowleft" || is("left")
-            ? { x: -1, y: 0 }
-            : key === "arrowright" || is("right")
-              ? { x: 1, y: 0 }
-              : null;
+    // 方向只认键位定义中的绑定键（方向键要生效需在键位设置里绑定）
+    const dir: Vec2 | null = is("up")
+      ? { x: 0, y: -1 }
+      : is("down")
+        ? { x: 0, y: 1 }
+        : is("left")
+          ? { x: -1, y: 0 }
+          : is("right")
+            ? { x: 1, y: 0 }
+            : null;
     if (dir) {
       event.preventDefault();
       // 左右的调整语义优先（滑条调档、开关切换等定义了 left/right 的项）
@@ -522,7 +522,7 @@ export abstract class Page implements Scene {
     }
     const item = this.currentKbItem();
     if (!item) return false;
-    // 确认只用键位定义中的绑定键（备选键只有方向键，见 store.ts）
+    // 确认只认键位定义中的绑定键（本页所有按键控制都在键位定义里）
     if (is("confirm")) {
       event.preventDefault();
       item.click();

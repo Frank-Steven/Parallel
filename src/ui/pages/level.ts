@@ -42,13 +42,6 @@ import type { KeyAction } from "../store";
  * 只是装置顶住，不提示撤销、不播放循环音）。
  */
 
-const ARROW_TO_DIRECTION: Record<string, Direction> = {
-  arrowup: Direction.North,
-  arrowdown: Direction.South,
-  arrowleft: Direction.West,
-  arrowright: Direction.East,
-};
-
 /** 中间状态的播放间隔（毫秒）：动量循环的每一帧都是一个合法的中间状态，逐帧呈现 */
 const FRAME_MS = 140;
 /** 钻箱变焦时长（毫秒，普通进出）；与 world.ts 动画时长保持一致 */
@@ -1396,13 +1389,12 @@ export class LevelPage extends Page {
     }
     // 真循环未通关：不再接受任何移动键，只能撤销/重置/返回
     if (this.loopLocked) return;
-    let direction: Direction | undefined = ARROW_TO_DIRECTION[key];
-    if (!direction) {
-      for (const action of Object.keys(ACTION_TO_DIRECTION) as KeyAction[]) {
-        if (is(action)) {
-          direction = ACTION_TO_DIRECTION[action];
-          break;
-        }
+    // 移动只认键位定义中的绑定键（方向键要生效需在键位设置里绑定）
+    let direction: Direction | undefined;
+    for (const action of Object.keys(ACTION_TO_DIRECTION) as KeyAction[]) {
+      if (is(action)) {
+        direction = ACTION_TO_DIRECTION[action];
+        break;
       }
     }
     if (direction === undefined) return;
