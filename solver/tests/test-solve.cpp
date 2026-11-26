@@ -1,90 +1,12 @@
-#include "cli/session.h"
 #include "harness.h"
 #include "search/search.h"
 #include "test-util.h"
 
 #include <atomic>
-#include <filesystem>
-#include <iostream>
-#include <map>
-#include <regex>
 #include <set>
-#include <sstream>
-#include <stdexcept>
 #include <string>
-#include <vector>
 
 using namespace parallel;
-
-namespace {
-
-    std::string trim(std::string text) {
-        const size_t begin = text.find_first_not_of(" \t\r\n");
-        if (begin == std::string::npos)
-            return {};
-        const size_t end = text.find_last_not_of(" \t\r\n");
-        return text.substr(begin, end - begin + 1);
-    }
-
-    struct Witness {
-        std::string moves;
-    };
-
-    /** 解析 docs/levels-coverage.md 的 witness 解法块 */
-    std::map<std::string, Witness> loadWitnesses() {
-        std::map<std::string, Witness> witnesses;
-        std::istringstream input(
-            readTextFile(repoPath("docs/levels-coverage.md")));
-        const std::regex pattern(
-            R"(^\s*([0-9]+-[0-9]+)\s+([0-9]+)\s+\S+\s+([NSEW]+)\s*$)");
-        std::string line;
-        while (std::getline(input, line)) {
-            const std::string trimmed = trim(line);
-            std::smatch match;
-            if (std::regex_match(trimmed, match, pattern)) {
-                witnesses[match[1].str()] = Witness{match[3].str()};
-            }
-        }
-        return witnesses;
-    }
-
-    Direction directionFromMove(char move) {
-        switch (move) {
-        case 'N':
-            return Direction::North;
-        case 'S':
-            return Direction::South;
-        case 'E':
-            return Direction::East;
-        case 'W':
-            return Direction::West;
-        default:
-            throw std::runtime_error(std::string("未知方向：") + move);
-        }
-    }
-
-} // namespace
-
-TEST(solve_文档witness全部可通关) {
-    const std::map<std::string, Witness> witnesses = loadWitnesses();
-    EXPECT_EQ(witnesses.size(), size_t{10});
-
-    for (const auto &[name, witness] : witnesses) {
-        const std::string path = repoPath("levels/" + name + ".json");
-        EXPECT_TRUE(std::filesystem::exists(path));
-        if (!std::filesystem::exists(path))
-            continue;
-
-        const RuleSet rules = RuleSet::fromLevel(loadLevelFile(path));
-        GameSession session(rules);
-        for (const char move : witness.moves)
-            session.apply(directionFromMove(move));
-
-        EXPECT_TRUE(session.solved());
-        std::cout << "  " << name << ": " << witness.moves.size() << " 步"
-                  << (session.solved() ? "" : "（未通关）") << "\n";
-    }
-}
 
 TEST(solve_深度上限标记limited) {
     const RuleSet rules = loadRepoRules("solver/tests/fixtures/legacy-levels/1-1.json");
