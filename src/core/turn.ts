@@ -559,6 +559,64 @@ function collectTransfers(
 }
 
 /**
+ * 沿同一方向收集一条推箱链：首个实体先动，后面的实体依次补位。
+ * 链尾必须是空地；任何一格是墙、多于一个实体、或含本轮已在转移的
+ * 实体，整条链失败。
+ */
+function collectPushChain(
+  state: GameState,
+  final: ReadonlyMap<Entity, MovePlan>,
+  moved: ReadonlySet<Entity>,
+  transferEntities: ReadonlySet<Entity>,
+  doors: ReadonlySet<string>,
+  first: Entity,
+  direction: Direction,
+  movingEntity: Entity,
+): [Entity, MovePlan][] | undefined {
+  if (transferEntities.has(first)) return undefined;
+  const chain: Entity[] = [];
+  let current = first;
+  while (true) {
+    if (
+      !canMove(state, current) ||
+      final.get(current)?.type !== "blocked"
+    ) {
+      return undefined;
+    }
+    chain.push(current);
+    const nextCell: Cell = {
+      mapId: current.mapId,
+      position: step(current.position, direction),
+    };
+    if (blocksTerrain(state, nextCell)) return undefined;
+    const occupants = stationaryOccupants(
+      state,
+      final,
+      moved,
+      nextCell,
+      movingEntity,
+      doors,
+    );
+    if (occupants.length > 1) return undefined;
+    if (occupants.length === 0) break;
+    const next = occupants[0];
+    if (transferEntities.has(next)) return undefined;
+    current = next;
+  }
+  return chain.map((entity) => [
+    entity,
+    {
+      cell: {
+        mapId: entity.mapId,
+        position: step(entity.position, direction),
+      },
+      type: "pushed",
+      direction,
+    },
+  ]);
+}
+
+/**
  * 解析一条转移链
  * @description 落点按普通移动处理：空则落；静止容器则继续进入；可推箱子则推一格；转移实体不作为推箱目标；否则失败。
  * 链重复到同一状态时，按重复键的 action 判 epsilon 或 infinity。
@@ -739,22 +797,17 @@ function resolveTransferChain(
       canMove(state, occupant) &&
       (occupant.type === "clone" || !container)
     ) {
-      const pushCell: Cell = {
-        mapId: landing.mapId,
-        position: step(occupant.position, moveDirection),
-      };
-      if (
-        !transferEntities.has(occupant) &&
-        !blocksTerrain(state, pushCell) &&
-        stationaryOccupants(
-          state,
-          final,
-          moved,
-          pushCell,
-          entity,
-          doors,
-        ).length === 0
-      ) {
+      const pushed = collectPushChain(
+        state,
+        final,
+        moved,
+        transferEntities,
+        doors,
+        occupant,
+        moveDirection,
+        entity,
+      );
+      if (pushed) {
         return {
           plan: {
             cell: landing,
@@ -763,16 +816,7 @@ function resolveTransferChain(
             via: "parabox",
             orientation,
           },
-          pushed: [
-            [
-              occupant,
-              {
-                cell: pushCell,
-                type: "pushed",
-                direction: moveDirection,
-              },
-            ],
-          ],
+          pushed,
         };
       }
       if (!container) return undefined;

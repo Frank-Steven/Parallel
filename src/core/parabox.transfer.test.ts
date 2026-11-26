@@ -1619,3 +1619,77 @@ describe("入口落点上的可推实体", () => {
     );
   });
 });
+
+describe("转移落点的推箱链", () => {
+  const loadChain = (tiles: string[], objects: unknown[]) =>
+    load(
+      [{ id: "m", tiles }],
+      [
+        ...objects,
+      ],
+    );
+
+  it("clone 后面有箱子：一起推走，不进入 epsilon", () => {
+    const state = loadChain(
+      ["WWWWWWW", "W.....W", "W.W....", "W.....W", "WWWWWWW"],
+      [
+        { type: "player", id: "A", map: "m", position: { x: 4, y: 2 } },
+        {
+          type: "parabox",
+          id: "p",
+          map: "m",
+          position: { x: 3, y: 2 },
+          target: "m",
+        },
+        { type: "box", id: "O", map: "m", position: { x: 5, y: 2 } },
+        {
+          type: "clone",
+          id: "c",
+          of: "p",
+          map: "m",
+          position: { x: 6, y: 2 },
+        },
+      ],
+    );
+
+    const next = step(state, Direction.West);
+
+    expect(next.entities.get("A")?.mapId).toBe("m");
+    expect(positionOf(next, "A")).toEqual({ x: 6, y: 2 });
+    expect(positionOf(next, "c")).toEqual({ x: 5, y: 2 });
+    expect(positionOf(next, "O")).toEqual({ x: 4, y: 2 });
+    expect(next.entities.get("A")?.mapId).not.toBe(
+      next.rules.oracleOf("m", "epsilon"),
+    );
+  });
+
+  it("箱子后面是墙：链失败，进入 clone 落到 epsilon", () => {
+    const state = loadChain(
+      ["WWWWWWW", "W.....W", "WW..W..", "W.....W", "WWWWWWW"],
+      [
+        { type: "player", id: "A", map: "m", position: { x: 3, y: 2 } },
+        {
+          type: "parabox",
+          id: "p",
+          map: "m",
+          position: { x: 2, y: 2 },
+          target: "m",
+        },
+        { type: "box", id: "O", map: "m", position: { x: 5, y: 2 } },
+        {
+          type: "clone",
+          id: "c",
+          of: "p",
+          map: "m",
+          position: { x: 6, y: 2 },
+        },
+      ],
+    );
+
+    const next = step(state, Direction.West);
+
+    expect(next.entities.get("A")?.mapId).toBe(
+      next.rules.oracleOf("m", "epsilon"),
+    );
+  });
+});

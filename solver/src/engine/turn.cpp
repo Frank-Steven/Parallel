@@ -311,11 +311,70 @@ namespace parallel {
             return key;
         }
 
+        struct PushedPlan {
+            int entity = -1;
+            MovePlan plan;
+        };
+
         struct ChainOutcome {
             MovePlan plan;
-            int pushedEntity = -1;
-            MovePlan pushedPlan;
+            int pushedCount = 0;
+            PushedPlan pushed[kMaxEntities];
         };
+
+        /**
+         * 沿同一方向收集一条推箱链：first 先动，后面的实体依次补位。
+         * 链尾必须是空地；任何一格是墙、多于一个实体、或含本轮已在
+         * 转移的实体，整条链失败。成功时把每一格的 Pushed plan 写入 out。
+         */
+        bool planPushChain(const RuleSet &rules, const World &world,
+                           const TurnScratch &scratch, int first,
+                           Direction direction, int movingEntity, uint64_t doors,
+                           uint64_t transferEntities, ChainOutcome &out) {
+            int chain[kMaxEntities];
+            int count = 0;
+            if (((transferEntities >> first) & 1) != 0)
+                return false;
+            if (!canMove(rules, world, first) ||
+                scratch.final[first].type != MoveType::Blocked) {
+                return false;
+            }
+            chain[count++] = first;
+            Cell cursor = stepCell(world.cell[first], direction);
+            while (true) {
+                if (blocksTerrain(rules, world, cursor))
+                    return false;
+                int occupants[kMaxEntities];
+                const int found = stationaryOccupants(
+                    rules, world, scratch, cursor, movingEntity, doors,
+                    occupants);
+                if (found > 1)
+                    return false;
+                if (found == 0)
+                    break;
+                const int next = occupants[0];
+                if (!canMove(rules, world, next) ||
+                    scratch.final[next].type != MoveType::Blocked) {
+                    return false;
+                }
+                if (((transferEntities >> next) & 1) != 0)
+                    return false;
+                if (count >= kMaxEntities)
+                    return false;
+                chain[count++] = next;
+                cursor = stepCell(world.cell[next], direction);
+            }
+            out.pushedCount = count;
+            for (int i = 0; i < count; ++i) {
+                const int slot = chain[i];
+                out.pushed[i].entity = slot;
+                out.pushed[i].plan =
+                    MovePlan{stepCell(world.cell[slot], direction),
+                             MoveType::Pushed,
+                             static_cast<int8_t>(direction), false, 0, false};
+            }
+            return true;
+        }
 
         /**
          * 生成 Oracle 转移
@@ -342,25 +401,12 @@ namespace parallel {
             if (count > 1)
                 return false;
 
-            out.pushedEntity = -1;
+            out.pushedCount = 0;
             if (count == 1) {
-                const int occupant = occupants[0];
-                if (!canMove(rules, world, occupant))
-                    return false;
-                if (scratch.final[occupant].type != MoveType::Blocked)
-                    return false;
-
-                const Cell pushCell = stepCell(spawn, direction);
-                if (blocksTerrain(rules, world, pushCell))
-                    return false;
-                if (stationaryOccupants(rules, world, scratch, pushCell, entity, doors,
-                                        occupants) > 0) {
+                if (!planPushChain(rules, world, scratch, occupants[0],
+                                   direction, entity, doors, 0, out)) {
                     return false;
                 }
-                out.pushedEntity = occupant;
-                out.pushedPlan = MovePlan{pushCell, MoveType::Pushed,
-                                          static_cast<int8_t>(direction), false, 0,
-                                          false};
             }
 
             out.plan = MovePlan{spawn,
@@ -476,7 +522,7 @@ namespace parallel {
                     out.plan = MovePlan{landing, base,
                                         static_cast<int8_t>(moveDirection), true,
                                         orientation.index, true};
-                    out.pushedEntity = -1;
+                    out.pushedCount = 0;
                     return true;
                 }
 
@@ -493,20 +539,12 @@ namespace parallel {
                     rules.entities[static_cast<size_t>(occupant)];
                 if (blocked && canMove(rules, world, occupant) &&
                     (occupantDef.isClone || !container)) {
-                    const Cell pushCell =
-                        stepCell(world.cell[occupant], moveDirection);
-                    if (((transferEntities >> occupant) & 1) == 0 &&
-                        !blocksTerrain(rules, world, pushCell) &&
-                        stationaryOccupants(rules, world, scratch, pushCell,
-                                            entity, doors, occupants) == 0) {
+                    if (planPushChain(rules, world, scratch, occupant,
+                                      moveDirection, entity, doors,
+                                      transferEntities, out)) {
                         out.plan = MovePlan{landing, base,
                                             static_cast<int8_t>(moveDirection),
                                             true, orientation.index, true};
-                        out.pushedEntity = occupant;
-                        out.pushedPlan =
-                            MovePlan{pushCell, MoveType::Pushed,
-                                     static_cast<int8_t>(moveDirection), false,
-                                     0, false};
                         return true;
                     }
                     if (!container)
@@ -735,9 +773,10 @@ namespace parallel {
                     return 0;
                 }
 
-                if (result.pushedEntity >= 0) {
-                    scratch.final[result.pushedEntity] = result.pushedPlan;
-                    addMoved(scratch, result.pushedEntity);
+                for (int i = 0; i < result.pushedCount; ++i) {
+                    scratch.final[result.pushed[i].entity] =
+                        result.pushed[i].plan;
+                    addMoved(scratch, result.pushed[i].entity);
                 }
                 scratch.final[entity] = result.plan;
                 addMoved(scratch, entity);

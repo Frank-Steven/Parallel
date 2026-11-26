@@ -7,7 +7,7 @@
         "W...WW......W",
         "W...WW......W",
         "W...WW......W",
-        "W............",
+        "W..........W.",
         "W.W..W......W",
         "WW...W......W",
         "W.W..W......W",
@@ -29,7 +29,7 @@
     { "type": "key", "id": "k", "map": "m", "position": { "x": 9, "y": 2 } },
     { "type": "keyhole", "id": "h", "map": "m", "position": { "x": 10, "y": 2 }, "key": "k" },
     { "type": "door", "id": "f", "map": "m", "position": { "x": 11, "y": 2 }, "signals": ["h"] },
-    { "type": "flag", "id": "f3", "map": "m", "position": { "x": 11, "y": 4 } },
+    { "type": "flag", "id": "f3", "map": "m", "position": { "x": 10, "y": 4 } },
     { "type": "flag", "id": "fb", "map": "m", "position": { "x": 11, "y": 2 } }
   ],
   "conditions": [

@@ -460,3 +460,55 @@ TEST(turn_自指父箱外侧是空地时普通离开) {
     EXPECT_EQ(world.cell[slotOf(rules, "A")].x, int16_t{2});
     EXPECT_EQ(world.cell[slotOf(rules, "A")].y, int16_t{2});
 }
+
+TEST(turn_进入容器落到clone上时连推clone与箱子) {
+    const RuleSet rules = parseRules(R"({
+        "maps": [{"id": "m",
+                  "tiles": ["WWWWWWW", "W.....W", "W.W....", "W.....W", "WWWWWWW"]}],
+        "objects": [
+            {"type": "player", "id": "A", "map": "m",
+             "position": {"x": 4, "y": 2}},
+            {"type": "parabox", "id": "p", "map": "m",
+             "position": {"x": 3, "y": 2}, "target": "m"},
+            {"type": "box", "id": "O", "map": "m",
+             "position": {"x": 5, "y": 2}},
+            {"type": "clone", "id": "c", "of": "p", "map": "m",
+             "position": {"x": 6, "y": 2}}
+        ],
+        "conditions": []
+    })");
+    World world = World::initial(rules);
+    TurnScratch scratch;
+    runTurn(rules, world, Direction::West, scratch);
+
+    EXPECT_EQ(world.cell[slotOf(rules, "A")].map, int16_t{0});
+    EXPECT_EQ(world.cell[slotOf(rules, "A")].x, int16_t{6});
+    EXPECT_EQ(world.cell[slotOf(rules, "c")].x, int16_t{5});
+    EXPECT_EQ(world.cell[slotOf(rules, "O")].x, int16_t{4});
+}
+
+TEST(turn_进入容器落到clone上且链被墙挡住时进入epsilon) {
+    const RuleSet rules = parseRules(R"({
+        "maps": [{"id": "m",
+                  "tiles": ["WWWWWWW", "W.....W", "WW..W..", "W.....W", "WWWWWWW"]}],
+        "objects": [
+            {"type": "player", "id": "A", "map": "m",
+             "position": {"x": 3, "y": 2}},
+            {"type": "parabox", "id": "p", "map": "m",
+             "position": {"x": 2, "y": 2}, "target": "m"},
+            {"type": "box", "id": "O", "map": "m",
+             "position": {"x": 5, "y": 2}},
+            {"type": "clone", "id": "c", "of": "p", "map": "m",
+             "position": {"x": 6, "y": 2}}
+        ],
+        "conditions": []
+    })");
+    World world = World::initial(rules);
+    TurnScratch scratch;
+    runTurn(rules, world, Direction::West, scratch);
+
+    const int oracle = rules.oracleOf(0, true);
+    EXPECT_TRUE(oracle >= 0);
+    EXPECT_EQ(world.cell[slotOf(rules, "A")].map,
+              static_cast<int16_t>(oracle));
+}
