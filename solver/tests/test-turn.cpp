@@ -512,3 +512,46 @@ TEST(turn_进入容器落到clone上且链被墙挡住时进入epsilon) {
     EXPECT_EQ(world.cell[slotOf(rules, "A")].map,
               static_cast<int16_t>(oracle));
 }
+
+TEST(turn_自指父箱不在边界时出口落回内部) {
+    const RuleSet rules = parseRules(R"({
+        "maps": [{"id": "a",
+                  "tiles": [".....", ".....", ".....", ".....", "....."]}],
+        "objects": [
+            {"type": "player", "id": "A", "map": "a",
+             "position": {"x": 4, "y": 1}},
+            {"type": "parabox", "id": "pa", "map": "a",
+             "position": {"x": 3, "y": 2}, "target": "a"}
+        ],
+        "conditions": []
+    })");
+    World world = World::initial(rules);
+    TurnScratch scratch;
+    runTurn(rules, world, Direction::East, scratch);
+
+    EXPECT_EQ(world.cell[slotOf(rules, "A")].map, int16_t{0});
+    EXPECT_EQ(world.cell[slotOf(rules, "A")].x, int16_t{4});
+    EXPECT_EQ(world.cell[slotOf(rules, "A")].y, int16_t{2});
+}
+
+TEST(turn_自指父箱在边界时出口进入infinity) {
+    const RuleSet rules = parseRules(R"({
+        "maps": [{"id": "a",
+                  "tiles": [".....", ".....", ".....", ".....", "....."]}],
+        "objects": [
+            {"type": "player", "id": "A", "map": "a",
+             "position": {"x": 4, "y": 1}},
+            {"type": "parabox", "id": "pa", "map": "a",
+             "position": {"x": 4, "y": 2}, "target": "a"}
+        ],
+        "conditions": []
+    })");
+    World world = World::initial(rules);
+    TurnScratch scratch;
+    runTurn(rules, world, Direction::East, scratch);
+
+    const int oracle = rules.oracleOf(0, false);
+    EXPECT_TRUE(oracle >= 0);
+    EXPECT_EQ(world.cell[slotOf(rules, "A")].map,
+              static_cast<int16_t>(oracle));
+}

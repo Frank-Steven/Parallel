@@ -1693,3 +1693,35 @@ describe("转移落点的推箱链", () => {
     );
   });
 });
+
+describe("自指父箱的边界出口", () => {
+  const stateAt = (parent: Vec2) =>
+    load(
+      [{ id: "a", tiles: [".....", ".....", ".....", ".....", "....."] }],
+      [
+        { type: "player", id: "A", map: "a", position: { x: 4, y: 1 } },
+        {
+          type: "parabox",
+          id: "pa",
+          map: "a",
+          position: parent,
+          target: "a",
+        },
+      ],
+    );
+
+  it("父箱不在边界：落回地图内部，不进入 infinity", () => {
+    const next = step(stateAt({ x: 3, y: 2 }), Direction.East);
+
+    expect(next.entities.get("A")?.mapId).toBe("a");
+    expect(positionOf(next, "A")).toEqual({ x: 4, y: 2 });
+  });
+
+  it("父箱在边界：进入 infinity", () => {
+    const next = step(stateAt({ x: 4, y: 2 }), Direction.East);
+
+    expect(next.entities.get("A")?.mapId).toBe(
+      next.rules.oracleOf("a", "infinity"),
+    );
+  });
+});

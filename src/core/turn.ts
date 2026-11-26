@@ -738,10 +738,13 @@ function resolveTransferChain(
               }
               if (exit.kind === "blocked") return undefined;
               orientation = exitOrientation(orientation, parent);
-              direction = landingDirection;
+              direction = exit.landingDirection;
               landing = exit.landing;
               landingDirection = exit.landingDirection;
               targetId = parent.id;
+              // 已经落回地图内部，按普通落点处理；改记为 enter 链，
+              // 避免同一格再次被当成边界出口。
+              action = "enter";
               continue;
             }
             const nextLanding = exitLanding(

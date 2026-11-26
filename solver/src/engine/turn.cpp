@@ -491,10 +491,13 @@ namespace parallel {
                                     return false;
                                 orientation = exitOrientation(
                                     orientation, rules, parent);
-                                direction = landingDirection;
+                                direction = outer;
                                 landing = next;
                                 landingDirection = outer;
                                 targetSlot = parent;
+                                // 已经落回地图内部，按普通落点处理；
+                                // 改记为 enter 链，避免同一格再次被当成出口。
+                                entering = true;
                                 continue;
                             }
                             Cell nextLanding;

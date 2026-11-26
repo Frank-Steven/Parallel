@@ -1,7 +1,7 @@
 # Parallel 新关卡 · 64 关覆盖表
 
 - 8 章 × 8 关 = 64 关；`levels/index.json` 为 8×8。
-- 状态：**64 / 64 可解**；总最短步数 **1657**。
+- 状态：**64 / 64 可解**；总最短步数 **1637**。
 - `L` = 已知最短步数；`A* safe` 为可采纳 A* 证明的最短，`witness` 为已验证见证（不保证最短）。
 - 设计标准：`docs/levels-design.md`。
 
@@ -49,7 +49,7 @@
 | `4-1` | 30 | `match` | BFS |
 | `4-2` | 30 | `match` | witness |
 | `4-3` | 22 | `match` | BFS |
-| `4-4` | 25 | `enter-oracle+lamps off+match` | BFS |
+| `4-4` | 5 | `enter-oracle(infinity)+enter-oracle(epsilon)` | BFS |
 | `4-5` | 17 | `match` | BFS |
 | `4-6` | 27 | `match` | BFS |
 | `4-7` | 22 | `match` | BFS |
