@@ -1,12 +1,61 @@
 {
   "maps": [
-    { "id": "m", "tiles": [".....", ".....", "....W", ".....", "....."] }
+    {
+      "id": "m",
+      "tiles": [
+        ".....",
+        ".....",
+        ".W..W",
+        ".....",
+        "....."
+      ]
+    }
   ],
   "objects": [
-    { "type": "parabox", "id": "p", "map": "m", "position": { "x": 0, "y": 2 }, "target": "m" },
-    { "type": "clone", "id": "c", "of": "p", "map": "m", "position": { "x": 3, "y": 2 } },
-    { "type": "player", "id": "A", "map": "m", "position": { "x": 2, "y": 2 } },
-    { "type": "flag", "id": "a", "map": "oracle:m:epsilon", "position": { "x": 0, "y": 2 } }
+    {
+      "type": "parabox",
+      "id": "p",
+      "map": "m",
+      "position": {
+        "x": 0,
+        "y": 2
+      },
+      "target": "m"
+    },
+    {
+      "type": "clone",
+      "id": "c",
+      "of": "p",
+      "map": "m",
+      "position": {
+        "x": 3,
+        "y": 2
+      }
+    },
+    {
+      "type": "player",
+      "id": "A",
+      "map": "m",
+      "position": {
+        "x": 2,
+        "y": 2
+      }
+    },
+    {
+      "type": "flag",
+      "id": "a",
+      "map": "oracle:m:epsilon",
+      "position": {
+        "x": 0,
+        "y": 2
+      }
+    }
   ],
-  "conditions": [{ "type": "match", "player": "A", "flag": "a" }]
+  "conditions": [
+    {
+      "type": "match",
+      "player": "A",
+      "flag": "a"
+    }
+  ]
 }

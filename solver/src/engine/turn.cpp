@@ -535,13 +535,10 @@ namespace parallel {
                 const bool container =
                     isParaboxLike(rules, world, occupant);
 
-                // 落点上的 clone 优先推走；推不动时才进入它，避免从
-                // 父箱入口落到自己的 clone 上时直接连锁进 epsilon。
-                // 父箱本身仍按原规则进入，自指环依赖这一点。
-                const EntityDef &occupantDef =
-                    rules.entities[static_cast<size_t>(occupant)];
-                if (blocked && canMove(rules, world, occupant) &&
-                    (occupantDef.isClone || !container)) {
+                // 落点上的可移动实体优先推走；推不动时才进入容器。
+                // 这样从容器入口落到 clone 或父箱上时，先传递动量，
+                // 而不是直接连锁进 epsilon。
+                if (blocked && canMove(rules, world, occupant)) {
                     if (planPushChain(rules, world, scratch, occupant,
                                       moveDirection, entity, doors,
                                       transferEntities, out)) {

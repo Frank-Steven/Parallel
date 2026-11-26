@@ -835,69 +835,72 @@ describe("Oracle spawn", () => {
   interface EpsilonCase {
     name: string;
     direction: Direction;
-    tiles: string[];
     player: Vec2;
+    parent: Vec2;
     clone: Vec2;
-    box: Vec2;
+    targetTiles: string[];
     spawn: Vec2;
   }
 
   const EPSILON_CASES: EpsilonCase[] = [
     {
       name: "东",
-      direction: Direction.East,
-      tiles: [".....", ".....", "....W", ".....", "....."],
-      player: { x: 2, y: 2 },
-      clone: { x: 3, y: 2 },
-      box: { x: 0, y: 2 },
-      spawn: { x: 0, y: 2 },
-    },
-    {
-      name: "西",
       direction: Direction.West,
-      tiles: [".....", ".....", "W....", ".....", "....."],
-      player: { x: 2, y: 2 },
-      clone: { x: 1, y: 2 },
-      box: { x: 4, y: 2 },
+      player: { x: 1, y: 2 },
+      parent: { x: 0, y: 2 },
+      clone: { x: 4, y: 2 },
+      targetTiles: [".....", ".....", "...W.", ".....", "....."],
       spawn: { x: 4, y: 2 },
     },
     {
+      name: "西",
+      direction: Direction.East,
+      player: { x: 3, y: 2 },
+      parent: { x: 4, y: 2 },
+      clone: { x: 0, y: 2 },
+      targetTiles: [".....", ".....", ".W...", ".....", "....."],
+      spawn: { x: 0, y: 2 },
+    },
+    {
       name: "北",
-      direction: Direction.North,
-      tiles: [".....", "..W..", ".....", ".....", "....."],
+      direction: Direction.South,
       player: { x: 2, y: 3 },
-      clone: { x: 2, y: 2 },
-      box: { x: 2, y: 4 },
-      spawn: { x: 2, y: 4 },
+      parent: { x: 2, y: 4 },
+      clone: { x: 2, y: 0 },
+      targetTiles: [".....", "..W..", ".....", ".....", "....."],
+      spawn: { x: 2, y: 0 },
     },
     {
       name: "南",
-      direction: Direction.South,
-      tiles: [".....", ".....", ".....", "..W..", "....."],
+      direction: Direction.North,
       player: { x: 2, y: 1 },
-      clone: { x: 2, y: 2 },
-      box: { x: 2, y: 0 },
-      spawn: { x: 2, y: 0 },
+      parent: { x: 2, y: 0 },
+      clone: { x: 2, y: 4 },
+      targetTiles: [".....", ".....", ".....", "..W..", "....."],
+      spawn: { x: 2, y: 4 },
     },
   ];
 
   for (const test of EPSILON_CASES) {
     it(`epsilon：从${test.name}进入`, () => {
       const state = load(
-        [{ id: "m", tiles: test.tiles }],
+        [
+          { id: "m", tiles: [".....", ".....", ".....", ".....", "....."] },
+          { id: "t", tiles: test.targetTiles },
+        ],
         [
           {
             type: "parabox",
             id: "p",
             map: "m",
-            position: test.box,
-            target: "m",
+            position: test.parent,
+            target: "t",
           },
           {
             type: "clone",
             id: "c",
             of: "p",
-            map: "m",
+            map: "t",
             position: test.clone,
           },
           {
@@ -912,7 +915,7 @@ describe("Oracle spawn", () => {
       const next = step(state, test.direction);
 
       expect(next.entities.get("A")?.mapId).toBe(
-        next.rules.oracleOf("m", "epsilon"),
+        next.rules.oracleOf("t", "epsilon"),
       );
       expect(positionOf(next, "A")).toEqual(test.spawn);
     });
@@ -1062,36 +1065,40 @@ describe("Oracle spawn 占格", () => {
 
   it("epsilon 反侧边 spawn 有箱子：向内侧推走", () => {
     const state = load(
-      [{ id: "m", tiles: [".....", ".....", "....W", ".....", "....."] }],
+      [
+        { id: "m", tiles: [".....", ".....", ".....", ".....", "....."] },
+        { id: "t", tiles: [".....", ".....", "...W.", ".....", "....."] },
+      ],
       [
         {
           type: "parabox",
           id: "p",
           map: "m",
           position: { x: 0, y: 2 },
-          target: "m",
+          target: "t",
         },
         {
           type: "clone",
           id: "c",
           of: "p",
-          map: "m",
-          position: { x: 3, y: 2 },
+          map: "t",
+          position: { x: 4, y: 2 },
         },
         { type: "player", id: "A", map: "m", position: { x: 1, y: 2 } },
-        { type: "box", id: "B", map: "m", position: { x: 2, y: 2 } },
+        {
+          type: "box",
+          id: "B",
+          map: "oracle:t:epsilon",
+          position: { x: 4, y: 2 },
+        },
       ],
     );
-    const oracleId = state.rules.oracleOf("m", "epsilon")!;
+    const oracleId = state.rules.oracleOf("t", "epsilon")!;
 
-    const first = step(state, Direction.East);
-    expect(first.entities.get("B")?.mapId).toBe(oracleId);
-    expect(positionOf(first, "B")).toEqual({ x: 0, y: 2 });
-
-    const second = step(first, Direction.East);
-    expect(second.entities.get("A")?.mapId).toBe(oracleId);
-    expect(positionOf(second, "A")).toEqual({ x: 0, y: 2 });
-    expect(positionOf(second, "B")).toEqual({ x: 1, y: 2 });
+    const first = step(state, Direction.West);
+    expect(first.entities.get("A")?.mapId).toBe(oracleId);
+    expect(positionOf(first, "A")).toEqual({ x: 4, y: 2 });
+    expect(positionOf(first, "B")).toEqual({ x: 3, y: 2 });
   });
 });
 
@@ -1723,5 +1730,120 @@ describe("自指父箱的边界出口", () => {
     expect(next.entities.get("A")?.mapId).toBe(
       next.rules.oracleOf("a", "infinity"),
     );
+  });
+});
+
+describe("转移落点上的父箱", () => {
+  const level = (tiles: string[]) =>
+    load(
+      [{ id: "m", tiles }],
+      [
+        {
+          type: "parabox",
+          id: "p",
+          map: "m",
+          position: { x: 2, y: 0 },
+          target: "m",
+        },
+        {
+          type: "clone",
+          id: "c",
+          of: "p",
+          map: "m",
+          position: { x: 2, y: 3 },
+        },
+        { type: "player", id: "B", map: "m", position: { x: 2, y: 2 } },
+      ],
+    );
+
+  it("父箱可推时被推走，不进入 epsilon", () => {
+    const next = step(
+      level([".....", ".....", ".....", ".....", "..W.."]),
+      Direction.South,
+    );
+
+    expect(next.entities.get("B")?.mapId).toBe("m");
+    expect(positionOf(next, "B")).toEqual({ x: 2, y: 0 });
+    expect(positionOf(next, "p")).toEqual({ x: 2, y: 1 });
+    expect(next.entities.get("B")?.mapId).not.toBe(
+      next.rules.oracleOf("m", "epsilon"),
+    );
+  });
+
+  it("父箱下方是墙时进入 epsilon", () => {
+    const next = step(
+      level([".....", "..W..", ".....", ".....", "..W.."]),
+      Direction.South,
+    );
+
+    expect(next.entities.get("B")?.mapId).toBe(
+      next.rules.oracleOf("m", "epsilon"),
+    );
+  });
+});
+
+describe("parabox 动量传递的三个落点", () => {
+  const level = (mTiles: string[], tTiles: string[]) =>
+    load(
+      [
+        { id: "m", tiles: mTiles },
+        { id: "t", tiles: tTiles },
+      ],
+      [
+        { type: "player", id: "A", map: "m", position: { x: 1, y: 2 } },
+        {
+          type: "parabox",
+          id: "1",
+          map: "m",
+          position: { x: 2, y: 2 },
+          target: "t",
+        },
+        { type: "box", id: "O", map: "t", position: { x: 0, y: 2 } },
+      ],
+    );
+
+  it("父箱可推：推父箱，不进入 t", () => {
+    const next = step(
+      level(
+        ["WWWWW", "WWWWW", "WA1.W", "WWWWW", "WWWWW"],
+        ["WWWWW", "WWWWW", ".....", "WWWWW", "WWWWW"],
+      ),
+      Direction.East,
+    );
+
+    expect(next.entities.get("A")?.mapId).toBe("m");
+    expect(positionOf(next, "A")).toEqual({ x: 2, y: 2 });
+    expect(positionOf(next, "1")).toEqual({ x: 3, y: 2 });
+    expect(positionOf(next, "O")).toEqual({ x: 0, y: 2 });
+  });
+
+  it("父箱被墙挡住：进入父箱，推开 t 里的箱子", () => {
+    const next = step(
+      level(
+        ["WWWWW", "WWWWW", "WA1WW", "WWWWW", "WWWWW"],
+        ["WWWWW", "WWWWW", ".....", "WWWWW", "WWWWW"],
+      ),
+      Direction.East,
+    );
+
+    expect(next.entities.get("A")?.mapId).toBe("t");
+    expect(positionOf(next, "A")).toEqual({ x: 0, y: 2 });
+    expect(positionOf(next, "1")).toEqual({ x: 2, y: 2 });
+    expect(positionOf(next, "O")).toEqual({ x: 1, y: 2 });
+  });
+
+  it("父箱和 t 里的箱子都被挡住：全部不动", () => {
+    const next = step(
+      level(
+        ["WWWWW", "WWWWW", "WA1WW", "WWWWW", "WWWWW"],
+        ["WWWWW", "WWWWW", ".W...", "WWWWW", "WWWWW"],
+      ),
+      Direction.East,
+    );
+
+    expect(next.entities.get("A")?.mapId).toBe("m");
+    expect(positionOf(next, "A")).toEqual({ x: 1, y: 2 });
+    expect(positionOf(next, "1")).toEqual({ x: 2, y: 2 });
+    expect(positionOf(next, "O")).toEqual({ x: 0, y: 2 });
   });
 });
