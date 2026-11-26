@@ -1,27 +1,33 @@
 {
   "maps": [
     {
-      "id": "m1",
+      "id": "a",
       "tiles": [
-        "WWWWWWW",
-        "WxW_W.W",
-        "W.....W",
-        "W.....W",
-        "W.....W",
-        "W.....W",
-        "WWWWWWW"
+        ".....",
+        ".....",
+        ".....",
+        ".....",
+        "....."
       ]
     },
     {
-      "id": "m2",
+      "id": "b",
       "tiles": [
-        "WWWWWWW",
-        "WxW.._W",
-        "W.....W",
-        "W.....W",
-        "W..W..W",
-        "W.....W",
-        "WWWWWWW"
+        "WWWWW",
+        "W...W",
+        "WW..W",
+        "W...W",
+        "WWWWW"
+      ]
+    },
+    {
+      "id": "t",
+      "tiles": [
+        "WWWWW",
+        "W...W",
+        "W..W.",
+        "W...W",
+        "WWWWW"
       ]
     }
   ],
@@ -29,110 +35,67 @@
     {
       "type": "player",
       "id": "A",
-      "map": "m1",
-      "position": { "x": 2, "y": 3 }
+      "map": "a",
+      "position": {
+        "x": 1,
+        "y": 2
+      }
+    },
+    {
+      "type": "parabox",
+      "id": "pa",
+      "map": "a",
+      "position": {
+        "x": 2,
+        "y": 2
+      },
+      "target": "a"
     },
     {
       "type": "player",
       "id": "B",
-      "map": "m2",
-      "position": { "x": 2, "y": 4 }
-    },
-    {
-      "type": "key",
-      "id": "k1",
-      "map": "m1",
-      "position": { "x": 3, "y": 3 }
-    },
-    {
-      "type": "key",
-      "id": "k2",
-      "map": "m2",
-      "position": { "x": 3, "y": 3 }
-    },
-    {
-      "type": "portal",
-      "id": "g",
-      "a": {
-        "mapId": "m1",
-        "position": { "x": 6, "y": 3 },
-        "direction": "west"
+      "map": "b",
+      "position": {
+        "x": 3,
+        "y": 2
       },
-      "b": {
-        "mapId": "m2",
-        "position": { "x": 6, "y": 3 },
-        "direction": "west"
+      "orientation": {
+        "mirrored": true
       }
     },
     {
-      "type": "door",
-      "id": "d1b",
-      "map": "m1",
-      "position": { "x": 4, "y": 3 },
-      "signals": ["qb"]
+      "type": "parabox",
+      "id": "pb",
+      "map": "b",
+      "position": {
+        "x": 2,
+        "y": 2
+      },
+      "target": "t"
     },
     {
-      "type": "door",
-      "id": "d1a",
-      "map": "m2",
-      "position": { "x": 4, "y": 3 },
-      "signals": ["qa"]
-    },
-    {
-      "type": "plate",
-      "id": "qa",
-      "map": "m1",
-      "position": { "x": 3, "y": 1 }
-    },
-    {
-      "type": "plate",
-      "id": "qb",
-      "map": "m2",
-      "position": { "x": 5, "y": 1 }
-    },
-    {
-      "type": "keyhole",
-      "id": "h2",
-      "map": "m1",
-      "position": { "x": 5, "y": 3 },
-      "key": "k2"
-    },
-    {
-      "type": "keyhole",
-      "id": "h1",
-      "map": "m2",
-      "position": { "x": 5, "y": 3 },
-      "key": "k1"
-    },
-    {
-      "type": "door",
-      "id": "db",
-      "map": "m1",
-      "position": { "x": 1, "y": 2 },
-      "signals": ["h2"]
-    },
-    {
-      "type": "door",
-      "id": "da",
-      "map": "m2",
-      "position": { "x": 1, "y": 2 },
-      "signals": ["h1"]
-    },
-    {
-      "type": "flag",
-      "id": "fb",
-      "map": "m1",
-      "position": { "x": 1, "y": 1 }
-    },
-    {
-      "type": "flag",
-      "id": "fa",
-      "map": "m2",
-      "position": { "x": 1, "y": 1 }
+      "type": "clone",
+      "id": "cb",
+      "of": "pb",
+      "map": "t",
+      "position": {
+        "x": 4,
+        "y": 2
+      }
     }
   ],
   "conditions": [
-    { "type": "match", "player": "A", "flag": "fa" },
-    { "type": "match", "player": "B", "flag": "fb" }
+    {
+      "type": "enter-oracle",
+      "player": "A",
+      "source": "a",
+      "kind": "infinity"
+    },
+    {
+      "type": "enter-oracle",
+      "player": "B",
+      "source": "t",
+      "kind": "epsilon"
+    }
   ]
 }

@@ -1,33 +1,27 @@
 {
   "maps": [
     {
-      "id": "a",
+      "id": "m",
       "tiles": [
-        ".....",
-        ".....",
-        ".....",
-        ".....",
-        "....."
-      ]
-    },
-    {
-      "id": "b",
-      "tiles": [
-        "WWWWW",
-        "W...W",
-        "WW..W",
-        "W...W",
-        "WWWWW"
+        "WWWWWWWWW",
+        "W....W..W",
+        "W.......W",
+        "W.......W",
+        "W.......W",
+        "W.......W",
+        "WWWWWWWWW"
       ]
     },
     {
       "id": "t",
       "tiles": [
-        "WWWWW",
-        "W...W",
-        "W..W.",
-        "W...W",
-        "WWWWW"
+        "WWW.WWW",
+        "W.....W",
+        "W.....W",
+        ".......",
+        "W.....W",
+        "W.....W",
+        "WWW.WWW"
       ]
     }
   ],
@@ -35,67 +29,106 @@
     {
       "type": "player",
       "id": "A",
-      "map": "a",
+      "map": "m",
       "position": {
-        "x": 1,
-        "y": 2
+        "x": 4,
+        "y": 5
       }
-    },
-    {
-      "type": "parabox",
-      "id": "pa",
-      "map": "a",
-      "position": {
-        "x": 2,
-        "y": 2
-      },
-      "target": "a"
     },
     {
       "type": "player",
       "id": "B",
-      "map": "b",
+      "map": "t",
       "position": {
         "x": 3,
-        "y": 2
-      },
-      "orientation": {
-        "mirrored": true
+        "y": 1
       }
     },
     {
       "type": "parabox",
-      "id": "pb",
-      "map": "b",
+      "id": "p",
+      "map": "m",
       "position": {
-        "x": 2,
-        "y": 2
+        "x": 4,
+        "y": 4
       },
       "target": "t"
     },
     {
-      "type": "clone",
-      "id": "cb",
-      "of": "pb",
+      "type": "box",
+      "id": "tb",
       "map": "t",
       "position": {
-        "x": 4,
+        "x": 2,
+        "y": 3
+      }
+    },
+    {
+      "type": "flag",
+      "id": "ft",
+      "map": "m",
+      "position": {
+        "x": 5,
         "y": 2
+      }
+    },
+    {
+      "type": "flag",
+      "id": "fb",
+      "map": "m",
+      "position": {
+        "x": 3,
+        "y": 1
+      }
+    },
+    {
+      "type": "flag",
+      "id": "fa",
+      "map": "t",
+      "position": {
+        "x": 3,
+        "y": 5
+      }
+    },
+    {
+      "type": "box",
+      "id": "tc",
+      "map": "t",
+      "position": {
+        "x": 5,
+        "y": 3
+      }
+    },
+    {
+      "type": "flag",
+      "id": "fq",
+      "map": "m",
+      "position": {
+        "x": 3,
+        "y": 4
       }
     }
   ],
   "conditions": [
     {
-      "type": "enter-oracle",
-      "player": "A",
-      "source": "a",
-      "kind": "infinity"
+      "type": "match",
+      "player": "tb",
+      "flag": "ft"
     },
     {
-      "type": "enter-oracle",
+      "type": "match",
+      "player": "tc",
+      "flag": "fq"
+    },
+    {
+      "type": "match",
       "player": "B",
-      "source": "t",
-      "kind": "epsilon"
+      "flag": "fb"
+    },
+    {
+      "type": "match",
+      "player": "A",
+      "flag": "fa"
     }
   ]
 }

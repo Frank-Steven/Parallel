@@ -1,183 +1,178 @@
 {
-  "maps": [
-    {
-      "id": "m",
-      "tiles": [
-        "WWWWWWWWWWWWWWWWWWW",
-        "W.......D.........W",
-        "W.................W",
-        "W.................W",
-        "W.................W",
-        "W.................W",
-        "WWWWWWWWWWWWWWWWWWW"
-      ]
-    },
-    {
-      "id": "t",
-      "tiles": [
-        "...W.W...",
-        ".........",
-        ".........",
-        "...WWW...",
-        "W.......W",
-        "....W....",
-        ".........",
-        ".........",
-        "....W...."
-      ]
-    }
-  ],
-  "objects": [
-    {
-      "type": "player",
-      "id": "A",
-      "map": "m",
-      "position": {
-        "x": 1,
-        "y": 1
-      }
-    },
-    {
-      "type": "player",
-      "id": "B",
-      "map": "t",
-      "position": {
-        "x": 4,
-        "y": 0
-      }
-    },
-    {
-      "type": "parabox",
-      "id": "p",
-      "map": "m",
-      "position": {
-        "x": 17,
-        "y": 2
-      },
-      "target": "t"
-    },
-    {
-      "type": "clone",
-      "id": "c1",
-      "map": "m",
-      "position": {
-        "x": 17,
-        "y": 5
-      },
-      "of": "p"
-    },
-    {
-      "type": "clone",
-      "id": "c2",
-      "map": "t",
-      "position": {
-        "x": 4,
-        "y": 4
-      },
-      "of": "p"
-    },
-    {
-      "type": "box",
-      "id": "O1",
-      "map": "t",
-      "position": {
-        "x": 4,
-        "y": 1
-      }
-    },
-    {
-      "type": "plate",
-      "id": "qD",
-      "map": "t",
-      "position": {
-        "x": 4,
-        "y": 0
-      }
-    },
-    {
-      "type": "door",
-      "id": "dA",
-      "map": "m",
-      "position": {
-        "x": 8,
-        "y": 1
-      },
-      "signals": [
-        "qD"
-      ]
-    },
-    {
-      "type": "conveyor",
-      "id": "k1",
-      "map": "t",
-      "position": {
-        "x": 5,
-        "y": 4
-      },
-      "entrance": "west",
-      "exit": "east"
-    },
-    {
-      "type": "conveyor",
-      "id": "k2",
-      "map": "t",
-      "position": {
-        "x": 6,
-        "y": 4
-      },
-      "entrance": "west",
-      "exit": "south"
-    },
-    {
-      "type": "conveyor",
-      "id": "k3",
-      "map": "t",
-      "position": {
-        "x": 6,
-        "y": 5
-      },
-      "entrance": "north",
-      "exit": "west"
-    },
-    {
-      "type": "conveyor",
-      "id": "k4",
-      "map": "t",
-      "position": {
-        "x": 5,
-        "y": 5
-      },
-      "entrance": "east",
-      "exit": "north"
-    },
-    {
-      "type": "flag",
-      "id": "fb",
-      "map": "t",
-      "position": {
-        "x": 4,
-        "y": 4
-      }
-    }
-  ],
-  "conditions": [
-    {
-      "type": "loop"
-    },
-    {
-      "type": "self-contain",
-      "player": "p"
-    },
-    {
-      "type": "enter-oracle",
-      "player": "A",
-      "source": "t",
-      "kind": "epsilon"
-    },
-    {
-      "type": "match",
-      "player": "B",
-      "flag": "fb"
-    }
-  ]
+ "maps": [
+  {
+   "id": "m",
+   "tiles": [
+    "WWWWWWWWWWWWWWWWW",
+    "W.............WWW",
+    "W.............WWW",
+    "W.WWWWWWWWWWW.WWW",
+    "W.WWWWWWWWWWW....",
+    "W.............WWW",
+    "W.......W.....WWW",
+    "WWWWWWWWWWWWWWWWW",
+    "WWWWWWWWWWWWWWWWW"
+   ]
+  },
+  {
+   "id": "t",
+   "tiles": [
+    "...",
+    "...",
+    "..."
+   ]
+  },
+  {
+   "id": "u",
+   "tiles": [
+    "...",
+    "...",
+    "..."
+   ]
+  }
+ ],
+ "objects": [
+  {
+   "type": "player",
+   "id": "A",
+   "map": "m",
+   "position": {
+    "x": 1,
+    "y": 6
+   }
+  },
+  {
+   "type": "player",
+   "id": "B",
+   "map": "m",
+   "position": {
+    "x": 1,
+    "y": 1
+   }
+  },
+  {
+   "type": "parabox",
+   "id": "p",
+   "map": "m",
+   "position": {
+    "x": 4,
+    "y": 6
+   },
+   "target": "t"
+  },
+  {
+   "type": "parabox",
+   "id": "q",
+   "map": "m",
+   "position": {
+    "x": 4,
+    "y": 2
+   },
+   "target": "u"
+  },
+  {
+   "type": "door",
+   "id": "dP",
+   "map": "m",
+   "position": {
+    "x": 7,
+    "y": 6
+   },
+   "signals": [
+    "swP"
+   ]
+  },
+  {
+   "type": "door",
+   "id": "dQ",
+   "map": "m",
+   "position": {
+    "x": 9,
+    "y": 2
+   },
+   "signals": [
+    "swQ"
+   ]
+  },
+  {
+   "type": "door",
+   "id": "dR",
+   "map": "m",
+   "position": {
+    "x": 14,
+    "y": 4
+   },
+   "signals": [
+    "swR"
+   ]
+  },
+  {
+   "type": "switch",
+   "id": "swP",
+   "map": "m",
+   "position": {
+    "x": 16,
+    "y": 4
+   },
+   "active": true
+  },
+  {
+   "type": "switch",
+   "id": "swQ",
+   "map": "m",
+   "position": {
+    "x": 1,
+    "y": 2
+   },
+   "active": true
+  },
+  {
+   "type": "switch",
+   "id": "swR",
+   "map": "u",
+   "position": {
+    "x": 1,
+    "y": 1
+   },
+   "active": true
+  },
+  {
+   "type": "flag",
+   "id": "fa",
+   "map": "m",
+   "position": {
+    "x": 12,
+    "y": 5
+   }
+  },
+  {
+   "type": "flag",
+   "id": "fb",
+   "map": "m",
+   "position": {
+    "x": 1,
+    "y": 5
+   }
+  }
+ ],
+ "conditions": [
+  {
+   "type": "entity-cut",
+   "player": "q"
+  },
+  {
+   "type": "map-cut",
+   "map": "t"
+  },
+  {
+   "type": "match",
+   "player": "A",
+   "flag": "fa"
+  },
+  {
+   "type": "match",
+   "player": "B",
+   "flag": "fb"
+  }
+ ]
 }

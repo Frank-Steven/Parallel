@@ -47,10 +47,10 @@
 | `3-6` | 32 | `map-cut+match` | witness |
 | `3-7` | 23 | `entity-cut+match` | BFS |
 | `3-8` | 41 | `entity-cut+map-cut+match` | witness |
-| `4-1` | 30 | `match` | BFS |
-| `4-2` | 30 | `match` | witness |
-| `4-3` | 22 | `match` | BFS |
-| `4-4` | 5 | `enter-oracle(infinity)+enter-oracle(epsilon)` | BFS |
+| `4-1` | 5 | `enter-oracle(infinity)+enter-oracle(epsilon)` | BFS |
+| `4-2` | 22 | `match` | BFS |
+| `4-3` | 30 | `match` | BFS |
+| `4-4` | 30 | `match` | witness |
 | `4-5` | 17 | `match` | BFS |
 | `4-6` | 27 | `match` | BFS |
 | `4-7` | 22 | `match` | BFS |
@@ -79,30 +79,30 @@
 | `7-6` | 21 | `match+entity-cut` | BFS |
 | `7-7` | 21 | `loop+self-contain+match` | A* reopen |
 | `7-8` | 28 | `self-contain+map-cut+match` | witness |
-| `8-1` | 32 | `match+self-contain+lamps off` | BFS |
-| `8-2` | 45 | `entity-cut+map-cut+match` | BFS |
-| `8-3` | 27 | `loop+self-contain+enter-oracle+match` | BFS |
-| `8-4` | 33 | `map-cut+match+lamps off` | A* safe |
-| `8-5` | 50 | `match+entity-cut` | A* reopen |
-| `8-6` | 32 | `self-contain+map-cut+entity-cut+match` | witness |
-| `8-7` | 20 | `enter-oracle+entity-cut+lamps off+match` | BFS |
+| `8-1` | 20 | `enter-oracle+entity-cut+lamps off+match` | BFS |
+| `8-2` | 32 | `match+self-contain+lamps off` | BFS |
+| `8-3` | 45 | `entity-cut+map-cut+match` | BFS |
+| `8-4` | 27 | `loop+self-contain+enter-oracle+match` | BFS |
+| `8-5` | 33 | `map-cut+match+lamps off` | A* safe |
+| `8-6` | 50 | `match+entity-cut` | A* reopen |
+| `8-7` | 32 | `self-contain+map-cut+entity-cut+match` | witness |
 | `8-8` | 30 | `loop+map-cut+lamps on+match` | A* safe |
 
 ## witness
 
-10 关默认 BFS 在 2M 状态内未收敛；全量 A* reopen 均能找到解，其中 5-8、7-7、8-5 的已知最短解来自 A* reopen。全部 `--verify` 通过；CI 以 `solver/tests/witnesses.txt` 为准逐关回放校验。
+10 关默认 BFS 在 2M 状态内未收敛；全量 A* reopen 均能找到解，其中 5-8、7-7、8-6 的已知最短解来自 A* reopen。全部 `--verify` 通过；CI 以 `solver/tests/witnesses.txt` 为准逐关回放校验。
 
 ```text
 3-6    32 步  NWSSSWSSNENWSWWNEESEEESWSSSWSWWW
 3-8    41 步  NNSWSSSSWSSNESWWWWWWSSSEEEENESEEESSWWWWWW
-4-2    30 步  SWWWSEEEEWNSEENWNSEESWNWNWNNEN
+4-4    30 步  SWWWSEEEEWNSEENWNSEESWNWNWNNEN
 4-8    26 步  NNNESSEENWNWWWWWNNNNESNNWS
 5-8    45 步  WENWWWEESEEENWWWSWSSSSWWWNWWWNNESWSESENESEEES
 6-5    48 步  WNNNWWWWSEEEENESSSWSEEENWWNNNEEENSWWWWNWNESSSEES
 7-7    21 步  EENNEEEEEESSSESSSSEEE
 7-8    28 步  ESSSENNNEENESNSEESSENNENEESS
-8-5    50 步  SEENNEEEENESSESWWWWWWWWESENNEEEESWWWWENWSESWNNNNNS
-8-6    32 步  EWWWSENNWWWSSWSESSESENNNNNNSSSSS
+8-6    50 步  SEENNEEEENESSESWWWWWWWWESENNEEEESWWWWENWSESWNNNNNS
+8-7    32 步  EWWWSENNWWWSSWSESSESENNNNNNSSSSS
 ```
 
 ## 复现
