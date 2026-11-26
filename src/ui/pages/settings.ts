@@ -17,6 +17,7 @@ import { setGameboySuspended, virtualButtonsActive } from "../gameboy";
 import { ButtonBlock, SwitchBlock } from "../blocks/button";
 import { ButtonGroup, SliderGroup } from "../blocks/group";
 import { TextBlock } from "../blocks/text";
+import { audio } from "../../audio";
 
 /**
  * 设置岛：左侧栏走廊与右侧内容区之间是实墙，互不连通——角色 A 住侧栏区、
@@ -499,6 +500,7 @@ export class SettingsPage extends Page {
    */
   private changeSubPage(page: SubPage): void {
     if (page === this.subPage || this.pageBusy) return;
+    audio.play("subpage", { cooldown: 0.1 });
     this.pageBusy = true;
     this.clearPending();
     this.resetControlHovers();
@@ -633,6 +635,7 @@ export class SettingsPage extends Page {
   /** 重置键：恢复该动作的默认绑定；捕获中点击则先取消捕获。 */
   private resetKeyRow(action: KeyAction): void {
     if (!this.active() || this.pageBusy) return;
+    audio.play("keyRebindReset", { cooldown: 0.05 });
     if (this.capturing) this.finishCapture(null);
     this.settings.keymap[action] = DEFAULT_KEYMAP[action];
     saveSettings(this.settings);
@@ -643,6 +646,7 @@ export class SettingsPage extends Page {
 
   private captureKey(action: KeyAction): void {
     if (this.capturing) return;
+    audio.play("keyRebindStart", { cooldown: 0.05 });
     this.capturing = action;
     for (const row of this.keyRows) {
       const active = row.action === action;
@@ -659,6 +663,7 @@ export class SettingsPage extends Page {
     if (action && key) {
       this.settings.keymap[action] = key;
       saveSettings(this.settings);
+      audio.play("keyRebindBound", { cooldown: 0.05 });
     }
     // 结束捕获的按键在松开前抑制其连发（见 onKey）
     if (rawKey !== undefined) this.suppressKey = rawKey.toLowerCase();

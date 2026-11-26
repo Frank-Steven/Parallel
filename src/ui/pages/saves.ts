@@ -11,6 +11,7 @@ import type { Stage } from "../stage";
 import { SAVE_SLOT_COUNT, activeSlot, keyName, loadSaves, loadSettings, recordLevelStarted, setActiveSlot, startNewGame } from "../store";
 import { firstLevelUrl, levelName } from "../levels";
 import { ButtonBlock } from "../blocks/button";
+import { audio } from "../../audio";
 import { ButtonGroup } from "../blocks/group";
 import { TextBlock } from "../blocks/text";
 
@@ -171,6 +172,7 @@ export class SavesPage extends Page {
    * 否则该槽成为活动存档并停留在本页（空槽在此初始化为新游戏）。
    */
   private clickSlot(index: number): void {
+    audio.play("saveConfirm", { cooldown: 0.1 });
     if (this.pickingNewGame) {
       this.pickingNewGame = false;
       startNewGame(index, firstLevelUrl());

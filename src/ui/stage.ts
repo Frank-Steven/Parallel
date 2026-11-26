@@ -15,6 +15,7 @@ import {
 import { findEdgeEntry, pickStation, planRoster, MAX_ENTER_STEPS } from "./roster";
 import type { Entrance, RosterPlan } from "./roster";
 import { matchGrid, planWalk, straightPath, taperPath } from "./grid-match";
+import { audio } from "../audio";
 
 /**
  * 舞台：常驻世界 + 常驻角色们（数量不限，见 character.ts）。
@@ -874,6 +875,7 @@ export class Stage {
           if (char.pushBoxId) {
             this.world.moveEntity(char.pushBoxId, step.box);
             this.boxCells.set(char.pushBoxId, step.box);
+            audio.boxPush();
           }
           if (char.pushSteps.length === 0) {
             char.pushBoxId = null;
@@ -942,6 +944,7 @@ export class Stage {
       const { rect, effect } = this.pendingInteraction;
       this.pendingInteraction = null;
       this.squeezing = true;
+      audio.play("squeeze", { cooldown: 0.05 });
       this.squeezeTowards(rect);
       this.pendingEffect = { atBeat: beat + EFFECT_BEATS, effect };
     }

@@ -7,6 +7,7 @@ import type { Page } from "../page";
 import type { KbItem } from "../page";
 import type { ButtonBlock } from "./button";
 import { Block } from "./block";
+import { audio } from "../../audio";
 
 /**
  * 控件组：一组满足绑定关系的控件——整组共享同一个「目标」，组内任意
@@ -109,6 +110,7 @@ class PlateBlock extends Block {
         if (!page.active() || page.busyState()) return;
         page.mouseTakeover();
         this.hovered = true;
+        audio.play("hover", { cooldown: 0.04 });
         this.refresh();
         page.stage.walkAround(this.rect);
       },
@@ -273,6 +275,7 @@ export class SliderGroup extends ControlGroup<number> {
     if (this.page.manager.locked() || this.page.busyState()) return;
     if (index < 0 || index >= this.def.xs.length) return;
     if (index === (this.target ?? this.def.value())) return;
+    audio.play("select", { cooldown: 0.04 });
     if (this.target !== null) this.plates[this.target].setTargeted(false);
     this.plates[index].setTargeted(true);
     this.request(index);
@@ -359,6 +362,8 @@ export class SliderGroup extends ControlGroup<number> {
     this.page.stage.effects.hideIndicator();
     this.plates[index].setTargeted(false);
     this.def.onChange(index);
+    audio.sliderStep(index);
+    window.setTimeout(() => audio.play("settle", { cooldown: 0.1 }), 60);
     this.refresh();
     this.page.stage.effects.flash(this.plates[index].mats.padMat);
     // 还在键盘调整模式中：圆环回到箱子就位后的档位，继续作为左右移动的起点

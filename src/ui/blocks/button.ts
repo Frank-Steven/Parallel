@@ -7,6 +7,7 @@ import type { Page } from "../page";
 import type { KbItem } from "../page";
 import type { ButtonGroup } from "./group";
 import { Block } from "./block";
+import { audio } from "../../audio";
 
 /**
  * 按钮块：高度一格、宽度任意的控件，块上有文字（显示范围不超过块的范围）。
@@ -105,6 +106,7 @@ export class ButtonBlock extends Block {
     this.hovered = on;
     this.refresh();
     if (on) {
+      audio.play("hover", { cooldown: 0.04 });
       this.page.stage.walkAround(this.rect);
       this.def.onHover?.();
     }
@@ -124,6 +126,7 @@ export class ButtonBlock extends Block {
    */
   click(): void {
     if (this.disabled || !this.page.canTarget()) return;
+    audio.play("select", { cooldown: 0.04 });
     this.setPressed(false);
     this.def.group?.setTarget(this);
     this.setTargeted(true);
@@ -222,6 +225,7 @@ export class SwitchBlock extends Block {
         if (!page.active() || page.busyState()) return;
         page.mouseTakeover();
         this.hovered = true;
+        audio.play("hover", { cooldown: 0.04 });
         this.refreshHover();
         page.stage.walkAround(this.rect);
       },
@@ -240,6 +244,7 @@ export class SwitchBlock extends Block {
 
   click(): void {
     if (!this.page.canTarget()) return;
+    audio.play("select", { cooldown: 0.04 });
     this.setTargeted(true);
     // 开关每次推动都切换：目标态在推动前就确定（动作可能是异步的，如全屏请求），
     // 视觉跟随目标态而非动作完成后的回读
@@ -286,6 +291,7 @@ export class SwitchBlock extends Block {
     return {
       hover: () => {
         this.hovered = true;
+        audio.play("hover", { cooldown: 0.04 });
         this.refreshHover();
         this.page.stage.walkAround(this.rect);
       },

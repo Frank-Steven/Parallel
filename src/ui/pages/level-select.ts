@@ -13,6 +13,7 @@ import { activeSaveLabel, activeSlot, keyName, loadSettings } from "../store";
 import { ButtonBlock } from "../blocks/button";
 import { ButtonGroup } from "../blocks/group";
 import { TextBlock } from "../blocks/text";
+import { audio } from "../../audio";
 
 /**
  * 关卡选择岛（与设置岛同构加高，17×13）：左侧栏是章节列表（角色 A 住侧栏区），
@@ -182,6 +183,7 @@ export class LevelSelectPage extends Page {
   /** 换章节：侧栏点亮与关卡网格内容即时刷新（不涉及地形，不黑场）。 */
   private switchChapter(i: number): void {
     if (i === this.chapter) return;
+    audio.play("chapter", { cooldown: 0.08 });
     this.chapter = i;
     this.refreshContent();
   }
@@ -191,7 +193,7 @@ export class LevelSelectPage extends Page {
     const url = this.slotUrl(i);
     if (!url) return; // 空槽：挤压与闪烁照常，没有后续
     if (!this.slotUnlocked(i)) {
-      this.manager.toast("通关上一章的全部关卡后解锁");
+      this.manager.toast("通关上一章的全部关卡后解锁", "denied");
       return;
     }
     this.later(() => void this.manager.startLevel(url), NAV_DELAY_MS);

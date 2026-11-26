@@ -43,5 +43,5 @@
 ## 技术实现
 
 - 使用 Web Audio API（前端内实现，不依赖 Tauri 后端），音乐分层用增益节点交叉淡化。
-- 所有音效资源为短采样，统一放在 `assets/audio/`，命名与上表事件一一对应。
+- 音效资源为短采样，放在 `src/audio/sfx/`；由 Vite `import.meta.glob` 收集，文件名到事件的映射在 `src/audio/index.ts` 的调音表（见 `src/audio/README.md`）。
 - 音量分组：音乐 / 音效 / UI 三组，在设置界面可分别调节（对应 vision.md 中用游戏机关操作的设置项）。

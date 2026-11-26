@@ -9,6 +9,7 @@ import { unionRects, insetRect } from "../renderer/geometry";
 import type { Stage } from "./stage";
 import type { RosterPlan } from "./roster";
 import { uiScale } from "./scale";
+import { audio } from "../audio";
 import type { CharacterSpec } from "./character";
 import { recordLevelStarted } from "./store";
 
@@ -174,7 +175,8 @@ export class SceneManager {
     this.timeouts.add(id);
   }
 
-  toast(text: string): void {
+  toast(text: string, kind: "info" | "denied" = "info"): void {
+    audio.play(kind === "denied" ? "denied" : "toast", { cooldown: 0.1 });
     const toast = document.createElement("div");
     toast.className = "menu-toast";
     toast.textContent = text;
@@ -230,6 +232,8 @@ export class SceneManager {
   go(scene: Scene): void {
     if (this.transitioning || this.current === scene) return;
     if (!this.scenes.has(scene.name)) this.register(scene);
+    // 进入 gameplay 关卡时不放转场 whoosh（听感反馈：进关太吵）；菜单间保留
+    if (!scene.gameplay) audio.play("transitionOut", { cooldown: 0.2 });
     const from = this.current;
     this.transitioning = true;
     const seq = ++this.transitionSeq;
@@ -414,6 +418,7 @@ export class SceneManager {
 
   /** 揭示开始（四步之四的镜头部分）：转向新岛取景，黑场淡出与运镜并行。 */
   private revealScene(scene: Scene): void {
+    if (!scene.gameplay) audio.play("transitionIn", { cooldown: 0.2 });
     const camera = this.stage.world.rig.primary;
     this.stage.setBounds(scene.bounds());
     this.stage.world.setCameraTarget(primaryTarget(scene));
@@ -480,7 +485,7 @@ export class SceneManager {
       level = await loadLevel(normalized);
     } catch (error) {
       console.error(error);
-      this.toast("关卡加载失败");
+      this.toast("关卡加载失败", "denied");
       return;
     }
     this.go(this.createLevelScene(level, normalized, this.stage, this));

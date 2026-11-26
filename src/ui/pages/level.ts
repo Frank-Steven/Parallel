@@ -6,6 +6,7 @@ import { cellKey, entityCell } from "../../core/cell";
 import { normalizeOrientation } from "../../core/level";
 import type { LevelData, WinCondition } from "../../core/level";
 import { GameState } from "../../core/state";
+import { audio } from "../../audio";
 import { isConveyor } from "../../core/entity";
 import type { Entity } from "../../core/entity";
 import type { ViewportRequest } from "../../renderer/viewport-layout";
@@ -213,6 +214,11 @@ export class LevelPage extends Page {
   private condsEl: HTMLElement | null = null;
   /** 每组条件图标的根元素及其所属条件（lamps 拆成每灯一组，故不与 conditions 同序） */
   private condEls: { el: HTMLElement; condition: WinCondition }[] = [];
+  /** 传送带格（`mapId:x,y`）：判断带上是否有物体，控制循环声 */
+  private readonly conveyorCells = new Set<string>();
+  /** 条件达成态缓存：首次渲染只建缓存、不发声 */
+  private condMet: boolean[] = [];
+  private condsInitialized = false;
   /** 箱子配色（onSwapIn 时按实体重算；HUD 与入场弹窗的条件图标共用） */
   private boxColors = new Map<string, number>();
   /** 进入关卡的通关条件弹窗（打开中为非 null；按任意键/点击关闭） */
@@ -431,6 +437,12 @@ export class LevelPage extends Page {
     if (arrangement) stage.world.arrangeMaps(arrangement.origins);
     this.slotOf.clear();
     const entities = [...this.state.entities.values()];
+    this.conveyorCells.clear();
+    for (const entity of entities) {
+      if (isConveyor(entity)) {
+        this.conveyorCells.add(`${entity.mapId}:${entity.position.x},${entity.position.y}`);
+      }
+    }
     // 箱子配色：紧接角色之后从配色表取，箱子与其目标圆环同色以区分归属
     const playerCount = entities.filter((e) => e.type === "player").length;
     const boxColors = this.boxColors;
@@ -643,8 +655,22 @@ export class LevelPage extends Page {
   /** 对比相邻两帧状态，消失的实体播放切割裂解（连锁切割按顺序错拍）。 */
   private playCuts(before: GameState, after: GameState): void {
     let order = 0;
+    let mapCut = false;
+    for (const mapId of after.cutMaps) {
+      if (!before.cutMaps.has(mapId)) {
+        mapCut = true;
+        break;
+      }
+    }
+    if (mapCut) audio.play("mapCut", { cooldown: 0.2 });
     for (const id of before.entities.keys()) {
-      if (!after.entities.has(id)) this.stage.world.playCut(id, order++ * 0.06);
+      if (after.entities.has(id)) continue;
+      const entity = before.entities.get(id);
+      if (!(mapCut && entity && after.isMapCut(entity.mapId))) {
+        if (entity?.type === "player") audio.play("characterCut", { cooldown: 0.1 });
+        else audio.play("cut", { cooldown: 0.05 });
+      }
+      this.stage.world.playCut(id, order++ * 0.06);
     }
   }
 
@@ -657,6 +683,10 @@ export class LevelPage extends Page {
       const prev = before.entities.get(entity.id);
       if (!prev) continue;
       if (prev.mapId !== entity.mapId) {
+        if (entity.mapId.startsWith("oracle:")) {
+          if (entity.mapId.endsWith(":epsilon")) audio.play("oracleEpsilon", { cooldown: 0.2 });
+          else if (entity.mapId.endsWith(":infinity")) audio.play("oracleInfinity", { cooldown: 0.2 });
+        }
         const box = this.transferBox(prev.mapId, entity.mapId, prev.position);
         const entry = box !== undefined && box.mapId === prev.mapId;
         // 进无穷大（shrink）：角色走出边界原地缩没，不锚定箱格
@@ -678,6 +708,7 @@ export class LevelPage extends Page {
         );
         // 单角色图的钻箱变焦（updateTiling 已登记）：进入从观测窗放大铺满槽，离开缩回
         if (this.dive && this.dive.source === prev.mapId && this.dive.target === entity.mapId) {
+          audio.play("diveZoom", { cooldown: 0.2 });
           this.stage.world.playDive({
             key: this.dive.key,
             boxMap: this.dive.boxMap,
@@ -702,6 +733,7 @@ export class LevelPage extends Page {
         Math.abs(entity.position.y - prev.position.y),
       );
       if (jump >= 2) {
+        audio.play("portal", { cooldown: 0.08 });
         this.stage.world.playTransfer(
           entity.id,
           { position: prev.position, mapId: prev.mapId },
@@ -1067,6 +1099,8 @@ export class LevelPage extends Page {
     if (!this.condsEl) return;
     this.condsEl.replaceChildren();
     this.condEls = [];
+    this.condMet = [];
+    this.condsInitialized = false;
     // 条件组内容变了：HUD 设计空间内容宽缓存失效（layout 下次测量）
     this.hudDesignW = null;
     for (const group of this.condGroups()) {
@@ -1079,9 +1113,18 @@ export class LevelPage extends Page {
 
   /** 按当前状态刷新每组条件的达成态（达成：箭头压绿勾、发光）。 */
   private updateConds(): void {
-    for (const { el, condition } of this.condEls) {
-      el.classList.toggle("met", this.state.isConditionMet(condition));
-    }
+    let newlyMet = false;
+    this.condEls.forEach(({ el, condition }, index) => {
+      const met = this.state.isConditionMet(condition);
+      el.classList.toggle("met", met);
+      if (this.condsInitialized && met && this.condMet[index] === false && !this.state.isSolved()) {
+        newlyMet = true;
+      }
+      this.condMet[index] = met;
+    });
+    this.condMet.length = this.condEls.length;
+    if (!this.condsInitialized) this.condsInitialized = true;
+    if (newlyMet) audio.play("condition", { cooldown: 0.12 });
   }
 
   /** 黑场盖满、走位结束之后：多视角平铺在黑场掩护下开张（槽直接落在
@@ -1097,6 +1140,7 @@ export class LevelPage extends Page {
     this.stage.world.sync(this.state);
     // 平铺成员就位后刷新机关与实体可见性（录制/投影已接管呈现）
     this.applyDeviceState(this.state, true);
+    this.syncConveyor(this.state);
     this.openIntro();
   }
 
@@ -1169,6 +1213,7 @@ export class LevelPage extends Page {
   }
 
   onDepart(): void {
+    audio.setConveyor(false);
     this.hud.style.opacity = "0";
     // 平铺保持渲染到黑场盖满（地图排列在转场期间不变）；退回直渲由
     // WorldRenderer.setTerrains 在黑场掩护下完成（docs/multiview-parabox.md 6.6）
@@ -1239,6 +1284,7 @@ export class LevelPage extends Page {
     const { states, loopFrom, conflicts } = previous.applyMovement(direction);
     if (states.length === 0) {
       // 一步都没动（含被装置顶住的原地循环）：主动操作也要有挤压反馈
+      audio.play("blocked", { cooldown: 0.08 });
       this.nudgeUnmoved(previous, direction);
       return;
     }
@@ -1265,6 +1311,10 @@ export class LevelPage extends Page {
         this.updateTiling(state, before, true);
         this.playCuts(before, state);
         this.playTransfers(before, state);
+        if (this.movedPlayers(before, state) > 0) audio.step();
+        else if (this.movedBoxes(before, state) > 0) audio.boxPush();
+        this.playDeviceSounds(before, state);
+        this.syncConveyor(state);
         this.stage.world.sync(state);
         this.stage.syncCharPositions(this.playerPositions());
         this.applyDeviceState(state);
@@ -1320,10 +1370,14 @@ export class LevelPage extends Page {
   private finishMove(previous: GameState, direction: Direction, looped: boolean): void {
     // 即使移动被挡住，主动操作也要有反馈：朝尝试方向挤一下
     this.nudgeUnmoved(previous, direction);
+    if (this.movedPlayers(previous, this.state) === 0) {
+      audio.play("blocked", { cooldown: 0.08 });
+    }
     // 状态进入无限循环（loopFrom 给出环的起点；「构造无限循环」类通关条件将消费它）：
     // 没有获胜时提示玩家可以撤销
     const undoKey = keyName(loadSettings().keymap.undo);
     if (looped) {
+      audio.play("loop", { cooldown: 0.2 });
       this.manager.toast(
         this.state.isSolved() ? "进入无限循环" : `进入无限循环——可以按 ${undoKey} 撤销`,
       );
@@ -1333,6 +1387,8 @@ export class LevelPage extends Page {
       this.manager.toast(`目标无法达成了——可以按 ${undoKey} 撤销`);
     }
     if (this.state.isSolved()) {
+      audio.play("solve", { cooldown: 0.5 });
+      audio.setConveyor(false);
       // 通关：写入进度并解锁清单中的下一关，结算展示本次尝试的统计。
       // 连跳只限「首次通关（解锁新关）且下一关同章」：重复通关已通关的关、
       // 跨章（或已是最后一关）都返回选关页
@@ -1349,6 +1405,106 @@ export class LevelPage extends Page {
       const overlay = document.getElementById("overlay")!;
       overlay.classList.add("show");
     }
+  }
+
+  /** 本帧移动了的角色数（跨图也算移动）。 */
+  private movedPlayers(before: GameState, after: GameState): number {
+    let count = 0;
+    for (const entity of after.entities.values()) {
+      if (entity.type !== "player") continue;
+      const prev = before.entities.get(entity.id);
+      if (!prev) continue;
+      if (
+        prev.mapId !== entity.mapId ||
+        prev.position.x !== entity.position.x ||
+        prev.position.y !== entity.position.y
+      ) {
+        count++;
+      }
+    }
+    return count;
+  }
+
+  /** 本帧移动了的箱子数（推箱/传送带/克隆都算）。 */
+  private movedBoxes(before: GameState, after: GameState): number {
+    let count = 0;
+    for (const entity of after.entities.values()) {
+      if (entity.type !== "box") continue;
+      const prev = before.entities.get(entity.id);
+      if (!prev) continue;
+      if (
+        prev.mapId !== entity.mapId ||
+        prev.position.x !== entity.position.x ||
+        prev.position.y !== entity.position.y
+      ) {
+        count++;
+      }
+    }
+    return count;
+  }
+
+  /** 传送带循环声：只要带上有任意可移动物体就起循环，离开后淡出并释放。 */
+  private syncConveyor(state: GameState): void {
+    if (this.conveyorCells.size === 0) return;
+    let occupied = false;
+    for (const entity of state.entities.values()) {
+      if (entity.type === "conveyor") continue;
+      if (this.conveyorCells.has(`${entity.mapId}:${entity.position.x},${entity.position.y}`)) {
+        occupied = true;
+        break;
+      }
+    }
+    audio.setConveyor(occupied);
+  }
+
+  /** 对比相邻两帧的关联状态，播放门/压力板/开关/钥匙/灯的音效。
+   *  静止的推导状态不产生声音；门/板/开关被切掉时不补音。 */
+  private playDeviceSounds(before: GameState, after: GameState): void {
+    const beforeSources = activeSignalSources(before);
+    const afterSources = activeSignalSources(after);
+    const beforeDoors = openDoors(before);
+    const afterDoors = openDoors(after);
+    let opened = false;
+    let closed = false;
+    for (const id of afterDoors) {
+      if (!beforeDoors.has(id) && after.entities.has(id)) opened = true;
+    }
+    for (const id of beforeDoors) {
+      if (!afterDoors.has(id) && after.entities.has(id)) closed = true;
+    }
+    if (opened) audio.play("doorOpen", { cooldown: 0.08 });
+    if (closed) audio.play("doorClose", { cooldown: 0.08 });
+
+    for (const entity of after.rules.staticEntities.values()) {
+      if (after.isMapCut(entity.mapId) || !after.entities.has(entity.id)) continue;
+      if (entity.type === "plate") {
+        const was = beforeSources.has(entity.id);
+        const now = afterSources.has(entity.id);
+        if (now && !was) {
+          audio.play("plateDown", { cooldown: 0.06 });
+          this.later(() => audio.play("plateActivate", { cooldown: 0.1 }), 70);
+        } else if (was && !now) {
+          audio.play("plateUp", { cooldown: 0.06 });
+        }
+      } else if (entity.type === "switch") {
+        if (before.switchActive(entity.id) !== after.switchActive(entity.id)) {
+          audio.play("switch", { cooldown: 0.06 });
+        }
+      } else if (entity.type === "keyhole") {
+        if (!before.keyholeActive(entity.id) && after.keyholeActive(entity.id)) {
+          audio.keyInsert();
+        }
+      }
+    }
+
+    const beforeLit = litLamps(before);
+    const afterLit = litLamps(after);
+    let lit = 0;
+    let unlit = 0;
+    for (const id of afterLit) if (!beforeLit.has(id)) lit++;
+    for (const id of beforeLit) if (!afterLit.has(id)) unlit++;
+    if (lit > 0) audio.lampOn(afterLit.size - 1);
+    if (unlit > 0) audio.play("lampOff", { cooldown: 0.08 });
   }
 
   /** 被挡住的玩家朝尝试方向挤一下（对比输入前后的位置）。 */
@@ -1368,6 +1524,7 @@ export class LevelPage extends Page {
     if (this.playing) return;
     const previous = this.history.pop();
     if (!previous) return;
+    audio.play("undo", { cooldown: 0.05 });
     this.undos++;
     const current = this.state;
     this.state = previous;
@@ -1378,10 +1535,12 @@ export class LevelPage extends Page {
     this.stage.syncCharPositions(this.playerPositions());
     this.applyDeviceState(this.state);
     this.updateConds();
+    this.syncConveyor(this.state);
   }
 
   private reset(): void {
     if (this.playing) return;
+    audio.play("reset", { cooldown: 0.1 });
     this.history.push(this.state);
     const current = this.state;
     this.state = GameState.fromLevel(this.level);
@@ -1394,6 +1553,7 @@ export class LevelPage extends Page {
     this.stage.syncCharPositions(this.playerPositions());
     this.applyDeviceState(this.state);
     this.updateConds();
+    this.syncConveyor(this.state);
   }
 
   /** 通关结算后的去向：同章还有下一关则连跳进入（不回选关页），否则返回选关。 */

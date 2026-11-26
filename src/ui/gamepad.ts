@@ -1,5 +1,6 @@
 import { SETTINGS_CHANGED, keyName, loadSettings } from "./store";
 import type { KeyAction } from "./store";
+import { audio } from "../audio";
 
 /**
  * 虚拟按键（gameboy 模式的输入层，布局/取景见 ui/gameboy.ts）：
@@ -137,6 +138,7 @@ export class VirtualPad {
     };
     btn.addEventListener("pointerdown", (event) => {
       event.preventDefault();
+      audio.play("vpad", { cooldown: 0.05 });
       btn.setPointerCapture(event.pointerId);
       release();
       btn.classList.add("held");

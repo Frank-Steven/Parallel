@@ -11,6 +11,7 @@ import type { Stage } from "../stage";
 import { activeSaveLabel, keyName, latestSave, loadSettings, setActiveSlot } from "../store";
 import type { SavesPage } from "./saves";
 import { ButtonBlock } from "../blocks/button";
+import { audio } from "../../audio";
 import { ButtonGroup } from "../blocks/group";
 import { TextBlock } from "../blocks/text";
 
@@ -185,11 +186,12 @@ export class MainMenuPage extends Page {
             void this.manager.startLevel(latest.slot.current);
           }, NAV_DELAY_MS);
         } else {
-          this.manager.toast("暂无存档");
+          this.manager.toast("暂无存档", "denied");
         }
         break;
       }
       case "exit":
+        audio.play("exit", { cooldown: 0.2 });
         this.later(() => {
           // Tauri 环境走原生退出；纯 web（浏览器）只能尝试关闭标签页
           const tauriExit = window.__TAURI__?.app?.exit;

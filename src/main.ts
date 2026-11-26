@@ -1,4 +1,5 @@
 import { WorldRenderer } from "./renderer/world";
+import { audio } from "./audio";
 import { Stage } from "./ui/stage";
 import { SceneManager } from "./ui/scene";
 import { loadLevelIndex } from "./ui/levels";
@@ -32,6 +33,9 @@ async function main(): Promise<void> {
   window.addEventListener("contextmenu", (event) => event.preventDefault());
   // 关卡清单（章节/流程顺序）先就位，选关页与进度链都依赖它
   await loadLevelIndex();
+  audio.init();
+  audio.setVolumes(loadSettings().volumes);
+  window.addEventListener(SETTINGS_CHANGED, () => audio.setVolumes(loadSettings().volumes));
   const container = document.getElementById("app")!;
 
   const world = new WorldRenderer(container);
