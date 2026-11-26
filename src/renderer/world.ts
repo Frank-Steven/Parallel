@@ -36,6 +36,7 @@ import {
   makeKeyhole,
   makeKeyMesh,
   makeLamp,
+  LAMP_MULTI_COLOR,
   makeOracleMark,
   makeParabox,
   makePlate,
@@ -1557,7 +1558,9 @@ export class WorldRenderer {
     }
     for (const lamp of spec.lamps ?? []) {
       const signals = lamp.signals ?? [];
-      const rig = makeLamp(lamp.mode ?? "any", signals.map((s) => s.color));
+      // 灯泡颜色规则：单信号随信号色；多信号聚合（或无信号）用统一暖白
+      const bulbColor = signals.length === 1 ? signals[0].color : LAMP_MULTI_COLOR;
+      const rig = makeLamp(bulbColor, lamp.mode ?? "any", signals.map((s) => s.color));
       rig.group.position.set(lamp.position.x, 0, lamp.position.y);
       this.deviceGroup(this.deviceGroups, lamp.mapId).add(rig.group);
       this.lampRigs.set(lamp.id, { rig, litT: 0, lit: false, mapId: lamp.mapId });
@@ -2144,7 +2147,8 @@ export class WorldRenderer {
     }
     for (const lamp of this.lampRigs.values()) {
       lamp.litT = deviceSettle(lamp.litT, lamp.lit ? 1 : 0, lamp.mapId);
-      lamp.rig.coreMat.color.copy(KNOB_OFF).lerp(ACCENT, lamp.litT);
+      // 灯泡发光：熄灭是大幅压暗的本色，亮起恢复本色并带同色辉光
+      lamp.rig.coreMat.color.copy(lamp.rig.dim).lerp(lamp.rig.color, lamp.litT);
       lamp.rig.glowMat.opacity = lamp.litT * 0.4;
     }
     for (const keyhole of this.keyholeRigs.values()) {

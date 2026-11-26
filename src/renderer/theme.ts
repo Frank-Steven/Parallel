@@ -833,41 +833,65 @@ export function makeDoor(rotation: number, mode: "any" | "all" = "any", signalCo
   };
 }
 
-/** 灯：底座 + 发光芯 + 辉光；亮灭主要靠光表达（见 docs/vision.md）。
- *  绑定信号的灯在底部放条状指示器（见 makeSignalStrip）：且 = 分段串联、
- *  或 = 全长度细带并联，逐段/逐条随对应信号源亮暗。 */
+/** 灯泡发光色：多信号聚合的灯用统一暖白（单信号灯的灯泡随信号色） */
+export const LAMP_MULTI_COLOR = 0xffe3a3;
+
+/** 灯：灯座 + 拧在上面的灯泡。灯座就是与门中缝完全相同的条状信号指示器
+ *  （含灰色长条打底，见 makeSignalStrip）——信号只由灯座表达；灯泡是灯的
+ *  身份与发光体：玻璃球（描边深沿 + 满色盘面 + 左上高光点），熄灭时是大幅
+ *  压暗的本色，亮起时恢复本色并带同色辉光。灯泡颜色规则：单信号随信号色，
+ *  多信号聚合用 LAMP_MULTI_COLOR（见 world.ts 调用处）。 */
 export interface LampRig {
   group: THREE.Group;
+  /** 玻璃球盘面材质（灭=dim、亮=color，亮暗动画在 world 渲染循环） */
   coreMat: THREE.MeshBasicMaterial;
   glowMat: THREE.MeshBasicMaterial;
-  /** 条状指示器（绑定信号时存在，位于灯底） */
+  /** 灯泡的点亮色与熄灭色 */
+  color: THREE.Color;
+  dim: THREE.Color;
+  /** 灯座条状指示器（灰色长条打底；无信号时为纯灰座） */
   strip: SignalStripRig | null;
 }
 
-export function makeLamp(mode: "any" | "all" = "any", signalColors: number[] = []): LampRig {
-  const base = flatMesh(roundedRectGeometry(0.86, 0.86, 0.14), BLOCK_BORDER.clone(), LAYER.border);
-  const body = flatMesh(roundedRectGeometry(0.7, 0.7, 0.1), BLOCK_BG.clone(), LAYER.body);
-  const core = flatMesh(new THREE.CircleGeometry(0.16, 20), KNOB_OFF.clone(), LAYER.device);
+export function makeLamp(color: number, mode: "any" | "all" = "any", signalColors: number[] = []): LampRig {
+  const c = new THREE.Color(color);
+  const dim = c.clone().lerp(new THREE.Color(0x000000), 0.78);
+  // 灯座：与门中缝同款的条状指示器（横放，含灰色矩形打底）
+  const strip = makeSignalStrip(signalColors, mode, true);
+  strip.group.position.z = 0.16;
+  // 玻璃球：深色描边沿 + 满色盘面 + 高光点，拧在灯座上沿
+  const rim = flatMesh(
+    new THREE.RingGeometry(0.185, 0.24, 24),
+    c.clone().lerp(new THREE.Color(0x000000), 0.45),
+    LAYER.device - 0.001,
+  );
+  rim.position.z = -0.16;
+  const core = flatMesh(new THREE.CircleGeometry(0.185, 24), dim.clone(), LAYER.device);
+  core.position.z = -0.16;
+  // 高光点：玻璃球左上的反光（静态微光，拟真感）
+  const highlight = flatMesh(new THREE.CircleGeometry(0.05, 12), new THREE.Color(0xffffff), LAYER.device + 0.001, 0.3);
+  highlight.position.set(-0.07, LAYER.device + 0.001, -0.23);
   const glowMat = new THREE.MeshBasicMaterial({
-    color: ACCENT.clone(),
+    color: c.clone(),
     transparent: true,
     opacity: 0,
     side: THREE.DoubleSide,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
   });
-  const glow = new THREE.Mesh(new THREE.CircleGeometry(0.42, 24), glowMat);
+  const glow = new THREE.Mesh(new THREE.CircleGeometry(0.4, 24), glowMat);
   glow.rotation.x = -Math.PI / 2;
-  glow.position.y = LAYER.device - 0.002;
+  glow.position.set(0, LAYER.device - 0.002, -0.16);
   const group = new THREE.Group();
-  group.add(glow, base, body, core);
-  let strip: SignalStripRig | null = null;
-  if (signalColors.length > 0) {
-    strip = makeSignalStrip(signalColors, mode);
-    strip.group.position.z = 0.31;
-    group.add(strip.group);
-  }
-  return { group, coreMat: core.material as THREE.MeshBasicMaterial, glowMat, strip };
+  group.add(glow, strip.group, rim, core, highlight);
+  return {
+    group,
+    coreMat: core.material as THREE.MeshBasicMaterial,
+    glowMat,
+    color: c,
+    dim,
+    strip,
+  };
 }
 
 /**

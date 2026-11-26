@@ -8,7 +8,7 @@ import type { CharacterSpec } from "../character";
 import { Page, kbd, NAV_DELAY_MS } from "../page";
 import type { SceneManager } from "../scene";
 import type { Stage } from "../stage";
-import { levelIndex, levelName, levelUrl, allLevelUrls } from "../levels";
+import { levelIndex, levelName, levelUrl } from "../levels";
 import { activeSaveLabel, activeSlot, keyName, loadSettings } from "../store";
 import { ButtonBlock } from "../blocks/button";
 import { ButtonGroup } from "../blocks/group";
@@ -152,25 +152,17 @@ export class LevelSelectPage extends Page {
   }
 
   /**
-   * 槽位是否可进入：解锁按章节——本章首关在流程顺序上已到达（或本身就是
-   * 第一章），同章的关即可直接连跳。没有活动槽时仅第一章可进（第一关兜底）。
-   * 「已到达」取存档 unlocked/cleared 中流程最靠后的一关，兼容旧存档。
+   * 槽位是否可进入：解锁按章节——第一章始终解锁；其余章节要求上一章的
+   * 全部关卡都已通关。章节一旦解锁，同章的关即可直接连跳。
    */
   private slotUnlocked(i: number): boolean {
     const url = this.slotUrl(i);
     if (!url) return false;
-    const all = allLevelUrls();
-    const chapter = levelIndex().chapters[this.chapter];
-    const chapterStart = chapter ? all.indexOf(levelUrl(chapter.levels[0])) : -1;
-    if (chapterStart < 0) return false;
-    if (chapterStart === 0) return true;
-    const slot = activeSlot()?.slot;
-    if (!slot) return false;
-    const reached = Math.max(
-      -1,
-      ...[...slot.unlocked, ...slot.cleared].map((u) => all.indexOf(u)),
-    );
-    return reached >= chapterStart;
+    if (this.chapter === 0) return true;
+    const previous = levelIndex().chapters[this.chapter - 1];
+    if (!previous) return false;
+    const cleared = activeSlot()?.slot.cleared ?? [];
+    return previous.levels.every((file) => cleared.includes(levelUrl(file)));
   }
 
   private slotCleared(i: number): boolean {
@@ -199,7 +191,7 @@ export class LevelSelectPage extends Page {
     const url = this.slotUrl(i);
     if (!url) return; // 空槽：挤压与闪烁照常，没有后续
     if (!this.slotUnlocked(i)) {
-      this.manager.toast("先通关前面的关卡");
+      this.manager.toast("通关上一章的全部关卡后解锁");
       return;
     }
     this.later(() => void this.manager.startLevel(url), NAV_DELAY_MS);

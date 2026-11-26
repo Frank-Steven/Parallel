@@ -15,7 +15,7 @@ import { uiScale } from "../scale";
 import type { Rect } from "../../renderer/geometry";
 import { insetRect } from "../../renderer/geometry";
 import type { TerrainSpec } from "../../renderer/map-view";
-import { KEY_COLORS, KEY_SHAPES, MAP_TINTS, SIGNAL_COLORS, makeTerrain, PLAYER_COLORS, PORTAL_COLORS } from "../../renderer/theme";
+import { KEY_COLORS, KEY_SHAPES, LAMP_MULTI_COLOR, MAP_TINTS, SIGNAL_COLORS, makeTerrain, PLAYER_COLORS, PORTAL_COLORS } from "../../renderer/theme";
 import type { KeyShape } from "../../renderer/theme";
 import type { CharacterSpec } from "../character";
 import { Page, kbd } from "../page";
@@ -73,8 +73,6 @@ const ACTION_TO_DIRECTION: Partial<Record<KeyAction, Direction>> = {
 const CROSS_RED = "#f94144";
 const ICON_GRAY = "#7a8199";
 const ICON_DIM = "#e8ecff";
-/** 与 renderer/theme.ts 的 ACCENT 同色：亮灯芯、达成箭头辉光 */
-const ACCENT_HEX = "#ffd166";
 
 function icon(inner: string): string {
   return `<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">${inner}</svg>`;
@@ -144,19 +142,20 @@ function cycleIcon(): string {
   );
 }
 
-/** 灯（身份色 = 第一个信号源的配色，与游戏内条状指示器同源）：描边圆角方块 + 芯点 */
+/** 灯（灯泡剪影即身份：玻璃球描边 + 底部小灯座；颜色区分多盏灯，取第一个
+ *  信号源的配色——与场景内条状指示器同源，但身份由形状表达，不再是方块） */
 function lampIcon(color: string): string {
   return icon(
-    `<rect x="5" y="5" width="14" height="14" rx="3" stroke="${color}" stroke-width="2.5" fill="none"/>` +
-    `<circle cx="12" cy="12" r="2.5" fill="${color}"/>`,
+    `<circle cx="12" cy="10.5" r="6.5" stroke="${color}" stroke-width="2.5" fill="none"/>` +
+    `<rect x="9.5" y="17.5" width="5" height="3" rx="1" fill="${color}"/>`,
   );
 }
 
-/** 灯的目标态：亮（ACCENT 芯）/ 灭（黯淡芯） */
-function lampStateIcon(lit: boolean): string {
+/** 灯的目标态：亮（灯泡本色发光）/ 灭（黯淡球），同为灯泡剪影 */
+function lampStateIcon(lit: boolean, color: string): string {
   return icon(
-    `<rect x="5" y="5" width="14" height="14" rx="3" stroke="${ICON_DIM}" stroke-width="2.5" fill="none" opacity="0.7"/>` +
-    `<circle cx="12" cy="12" r="3.2" fill="${lit ? ACCENT_HEX : ICON_GRAY}"/>`,
+    `<circle cx="12" cy="10.5" r="6.5" fill="${lit ? color : ICON_GRAY}"/>` +
+    `<rect x="9.5" y="17.5" width="5" height="3" rx="1" fill="${ICON_DIM}" opacity="0.7"/>`,
   );
 }
 
@@ -992,18 +991,21 @@ export class LevelPage extends Page {
           });
           break;
         case "lamps": {
-          // on/off 拆成每灯一组：带信号身份色的灯 → 目标态（亮 / 灭）。
-          // 一关多灯时按灯的第一个信号源配色区分（与游戏内条状指示器同源）
+          // on/off 拆成每灯一组：灯泡图标本色 → 目标态（亮 / 灭）。
+          // 灯泡颜色规则与场景一致：单信号随信号色，多信号聚合用统一暖白
           const lampColor = (id: string): string => {
             const lamp = this.level.objects.find((o) => o.id === id && o.type === "lamp");
-            const signal = lamp?.type === "lamp" ? lamp.signals[0] : undefined;
-            return signal ? hex(this.signalColors.get(signal) ?? SIGNAL_COLORS[0]) : ICON_DIM;
+            const colors =
+              lamp?.type === "lamp"
+                ? lamp.signals.map((s) => this.signalColors.get(s) ?? SIGNAL_COLORS[0])
+                : [];
+            return hex(colors.length === 1 ? colors[0] : LAMP_MULTI_COLOR);
           };
           for (const id of condition.on) {
-            groups.push({ left: lampIcon(lampColor(id)), right: lampStateIcon(true), text: "点亮这盏灯", condition });
+            groups.push({ left: lampIcon(lampColor(id)), right: lampStateIcon(true, lampColor(id)), text: "点亮这盏灯", condition });
           }
           for (const id of condition.off) {
-            groups.push({ left: lampIcon(lampColor(id)), right: lampStateIcon(false), text: "熄灭这盏灯", condition });
+            groups.push({ left: lampIcon(lampColor(id)), right: lampStateIcon(false, lampColor(id)), text: "熄灭这盏灯", condition });
           }
           break;
         }
@@ -1142,6 +1144,8 @@ export class LevelPage extends Page {
       { signal: this.abort.signal },
     );
     this.layer.appendChild(overlay);
+    // 弹窗期间隐藏 HUD（关闭后恢复），避免与面板里的同款条件图标重复抢视线
+    this.hud.style.opacity = "0";
     // 淡入：先以透明态挂载，强制重排后放开（transition 从 0 补间）
     void overlay.offsetWidth;
     overlay.classList.add("visible");
@@ -1157,6 +1161,8 @@ export class LevelPage extends Page {
     this.introEl = null;
     this.introPanel = null;
     this.introDesign = null;
+    // 弹窗关闭后恢复 HUD
+    this.hud.style.opacity = "1";
     el.classList.remove("visible");
     el.style.pointerEvents = "none";
     this.later(() => el.remove(), 300);
@@ -1349,7 +1355,9 @@ export class LevelPage extends Page {
   private nudgeUnmoved(previous: GameState, direction: Direction): void {
     for (const entity of previous.entities.values()) {
       if (entity.type !== "player") continue;
-      const after = this.state.entities.get(entity.id)!;
+      const after = this.state.entities.get(entity.id);
+      // 本轮被切掉的玩家不在新状态里：不挤压（否则空指针会中断收尾流程）
+      if (!after) continue;
       if (sameCell(after.position, entity.position)) {
         this.stage.world.nudge(entity.id, applyOrientation(entity.orientation, direction));
       }
