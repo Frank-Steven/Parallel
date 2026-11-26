@@ -20,7 +20,7 @@ import { uiScale } from "../scale";
 import type { Rect } from "../../renderer/geometry";
 import { insetRect } from "../../renderer/geometry";
 import type { TerrainSpec } from "../../renderer/map-view";
-import { BOX_COLOR, KEY_COLORS, KEY_SHAPES, LAMP_MULTI_COLOR, MAP_TINTS, PARABOX_WINDOW, SIGNAL_COLORS, makeTerrain, PLAYER_COLORS, PORTAL_COLORS } from "../../renderer/theme";
+import { assignBoxColors, KEY_COLORS, KEY_SHAPES, LAMP_MULTI_COLOR, MAP_TINTS, PARABOX_WINDOW, SIGNAL_COLORS, makeTerrain, PORTAL_COLORS } from "../../renderer/theme";
 import type { KeyShape } from "../../renderer/theme";
 import type { CharacterSpec } from "../character";
 import { Page, kbd } from "../page";
@@ -473,21 +473,24 @@ export class LevelPage extends Page {
         this.conveyorCells.add(`${entity.mapId}:${entity.position.x},${entity.position.y}`);
       }
     }
-    // 箱子配色：仍按原顺序从配色表取，有 match 的箱子颜色保持现状；
-    // 没有 match 的箱子统一用中性灰蓝，避免一屏杂色。
+    // 箱子配色：被条件引用的箱子（match / entity-cut / enter-oracle）都算唯一，
+    // 保留原顺序取到的颜色；其余箱子统一用中性灰蓝，避免一屏杂色。
     const playerCount = entities.filter((e) => e.type === "player").length;
-    const matchedBoxes = new Set<string>();
+    const uniqueBoxes = new Set<string>();
     for (const condition of this.level.conditions) {
-      if (condition.type !== "match") continue;
-      matchedBoxes.add(condition.player);
-      matchedBoxes.add(condition.flag);
+      if (
+        condition.type === "match" ||
+        condition.type === "entity-cut" ||
+        condition.type === "enter-oracle"
+      ) {
+        uniqueBoxes.add(condition.player);
+      }
     }
     const boxColors = this.boxColors;
     boxColors.clear();
-    for (const entity of entities) {
-      if (entity.type !== "box") continue;
-      const color = PLAYER_COLORS[(playerCount + boxColors.size) % PLAYER_COLORS.length];
-      boxColors.set(entity.id, matchedBoxes.has(entity.id) ? color : BOX_COLOR);
+    const boxIds = entities.filter((entity) => entity.type === "box").map((entity) => entity.id);
+    for (const [id, color] of assignBoxColors(playerCount, boxIds, uniqueBoxes)) {
+      boxColors.set(id, color);
     }
     stage.world.setBoxes(
       entities

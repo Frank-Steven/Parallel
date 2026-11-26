@@ -15,8 +15,63 @@ export const BOX_COLOR = 0x8b93b8;
 export const FLAG_COLOR = 0xf4f1de;
 export const EYE_COLOR = 0xf8f8ff;
 export const PUPIL_COLOR = 0x0b0e1a;
-/** 角色配色：A/B 一对互补色，更多角色依次取色 */
-export const PLAYER_COLORS = [0xffd166, 0x64dfdf, 0xf4a261, 0xa78bfa, 0x90be6d, 0xf94144];
+/** 角色与唯一箱子的身份配色：A/B 一对互补色，其余依次取色。
+ *  新色位只追加，保证既有角色/箱子颜色不变。 */
+export const PLAYER_COLORS = [
+  0xffd166,
+  0x64dfdf,
+  0xf4a261,
+  0xa78bfa,
+  0x90be6d,
+  0xf94144,
+  0xff8fab,
+  0x63e6be,
+  0xffb703,
+  0xd0bfff,
+];
+
+/** 取一个未被占用的身份色；调色板用尽时按黄金角生成，保证不与 used 撞色。 */
+function unusedIdentityColor(used: ReadonlySet<number>): number {
+  for (const color of PLAYER_COLORS) {
+    if (!used.has(color)) return color;
+  }
+  let seed = used.size;
+  for (;;) {
+    const color = new THREE.Color()
+      .setHSL((seed * 0.618033988749895) % 1, 0.55, 0.62)
+      .getHex();
+    seed++;
+    if (!used.has(color)) return color;
+  }
+}
+
+/**
+ * 箱子配色：唯一箱子（match / entity-cut / enter-oracle 引用）使用身份色，
+ * 与玩家角色及其它唯一箱子都不撞色；其余箱子统一 BOX_COLOR 中性灰蓝。
+ * 唯一箱子优先沿用原色位，只有撞色时才取未占用色，保持既有配色不变。
+ */
+export function assignBoxColors(
+  playerCount: number,
+  boxIds: readonly string[],
+  uniqueBoxes: ReadonlySet<string>,
+): Map<string, number> {
+  const colors = new Map<string, number>();
+  const used = new Set<number>();
+  for (let i = 0; i < playerCount; i++) {
+    used.add(PLAYER_COLORS[i % PLAYER_COLORS.length]);
+  }
+  boxIds.forEach((id, index) => {
+    if (!uniqueBoxes.has(id)) {
+      colors.set(id, BOX_COLOR);
+      return;
+    }
+    const legacy = PLAYER_COLORS[(playerCount + index) % PLAYER_COLORS.length];
+    const color = used.has(legacy) ? unusedIdentityColor(used) : legacy;
+    used.add(color);
+    colors.set(id, color);
+  });
+  return colors;
+}
 
 export const BLOCK_BORDER = new THREE.Color(0x2a3052);
 export const BLOCK_BG = new THREE.Color(0x161a2e);
