@@ -385,8 +385,6 @@ export class WorldRenderer {
     // 双 GPU 设备（集显/独显）上请求高性能 GPU：本作的负载（多路离屏录制 +
     // 高分屏 MSAA）值得独占GPU调度，浏览器仍可按策略忽略
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
-    // 门体/门缝指示器滑入墙体的部分用裁剪面隐藏（见 theme.makeDoor）
-    this.renderer.localClippingEnabled = true;
     const cap = Math.min(window.devicePixelRatio, PIXEL_RATIO_CAP);
     this.pixelRatioIndex = PIXEL_RATIO_STEPS.findIndex((r) => r <= cap);
     if (this.pixelRatioIndex < 0) this.pixelRatioIndex = PIXEL_RATIO_STEPS.length - 1;
@@ -2135,13 +2133,9 @@ export class WorldRenderer {
       right.scale.x = w;
       right.position.x = 0.255 + slide / 2;
       // 条状指示器：保持显示，跟随一侧（右）门闸的内缘移动；滑入墙体的部分
-      // 用世界空间裁剪面隐藏（随门组世界矩阵逐帧换算——平铺布局移动时跟随）
+      // 不裁剪（灰色长条打底保持可读，见 theme.makeSignalStrip）
       if (door.rig.strip) {
         door.rig.strip.group.position.x = 0.01 + slide;
-        door.rig.group.updateWorldMatrix(true, false);
-        for (let i = 0; i < 2; i++) {
-          door.rig.clipWorld![i].copy(door.rig.clipLocal![i]).applyMatrix4(door.rig.group.matrixWorld);
-        }
       }
     }
     for (const plate of this.plateRigs.values()) {
@@ -2169,7 +2163,9 @@ export class WorldRenderer {
       strip.rig.bars.forEach((mat, i) => {
         strip.ts[i] = deviceSettle(strip.ts[i] ?? 0, strip.targets[i] ? 1 : 0, strip.mapId);
         mat.color.copy(strip.rig.dims[i]).lerp(strip.rig.colors[i], strip.ts[i]);
-        mat.opacity = 0.45 + 0.55 * strip.ts[i];
+        // 暗淡态也是近实心深条（0.9）：半透明会把暗色洗成与浅灰打底相近的
+        // 中灰，对比度尽失；亮暗差异主要由颜色（压黑 ↔ 本色）表达
+        mat.opacity = 0.9 + 0.1 * strip.ts[i];
       });
     }
 

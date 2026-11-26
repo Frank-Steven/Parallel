@@ -25,16 +25,24 @@ export interface EffectsHost {
 
 export class Effects {
   private readonly fades: Fade[] = [];
-  private readonly flashes: { mat: THREE.MeshBasicMaterial; base: THREE.Color; t: number }[] = [];
+  private readonly flashes: { mat: THREE.MeshBasicMaterial; base: THREE.Color; color: THREE.Color; t: number }[] = [];
   private readonly pulses: { mat: THREE.MeshBasicMaterial; base: THREE.Color; t: number }[] = [];
   private readonly slides: { obj: THREE.Object3D; to: { x?: number; z?: number } }[] = [];
   private indicator: { mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial; t: number } | null = null;
 
   constructor(private readonly host: EffectsHost) {}
 
-  /** 让材质闪一下。 */
-  flash(mat: THREE.MeshBasicMaterial): void {
-    this.flashes.push({ mat, base: mat.color.clone(), t: 0 });
+  /** 让材质闪一下（默认闪白；传 color 可闪别的颜色，如冲突闪红）。
+   *  同一材质同时只有一条闪烁：高频触发时重置进度而非叠加——否则后压入的条目
+   *  会把「已被染红」的中间色当作基色，结束后颜色停在红色褪不掉。 */
+  flash(mat: THREE.MeshBasicMaterial, color: THREE.ColorRepresentation = FLASH_COLOR): void {
+    const existing = this.flashes.find((f) => f.mat === mat);
+    if (existing) {
+      existing.color.set(color);
+      existing.t = 0;
+      return;
+    }
+    this.flashes.push({ mat, base: mat.color.clone(), color: new THREE.Color(color), t: 0 });
   }
 
   /** 取消材质上进行中的闪烁（状态刷新覆盖颜色时调用，避免闪烁结束后把颜色恢复成过期状态）。 */
@@ -205,8 +213,12 @@ export class Effects {
       const flash = this.flashes[i];
       flash.t += dt / 0.4;
       const t = Math.min(flash.t, 1);
-      flash.mat.color.copy(flash.base).lerp(FLASH_COLOR, Math.sin(Math.PI * t));
-      if (flash.t >= 1) this.flashes.splice(i, 1);
+      flash.mat.color.copy(flash.base).lerp(flash.color, Math.sin(Math.PI * t));
+      // 结束时精确还原基色（sin(π) 不严格为 0，且还原必须不依赖插值精度）
+      if (flash.t >= 1) {
+        flash.mat.color.copy(flash.base);
+        this.flashes.splice(i, 1);
+      }
     }
   }
 }

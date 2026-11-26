@@ -15,6 +15,14 @@
   --gb-lift: 0px;
 }
 
+/* 自定义指针：大小两个方块的组合（与游戏的方块语系一致），全局生效——
+   覆盖各控件自己的 cursor（pointer/default），游戏内指针只有一种 */
+*,
+*::before,
+*::after {
+  cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'%3E%3Crect x='2' y='2' width='12' height='12' rx='2' fill='%23e8ecff' stroke='%230b0e1a' stroke-width='2.4'/%3E%3Crect x='12' y='12' width='9' height='9' rx='1.5' fill='%23ffd166' stroke='%230b0e1a' stroke-width='2.4'/%3E%3C/svg%3E") 4 4, auto !important;
+}
+
 .menu-ui {
   position: fixed;
   inset: 0;
@@ -323,7 +331,7 @@ body {
 
 /* 关卡内 HUD：关卡名与通关条件提示。内容（.level-center）按设计空间 2×
    光栅化（字号/图标/间距均为显示的 2 倍），level.ts 逐帧写 transform 缩放
-   = 0.5 × 全局 UI 比例尺（与提示/虚拟按键边缘距同尺，见 ui/scale.ts，比例尺
+   = 0.85 × 全局 UI 比例尺（与提示/虚拟按键边缘距同尺，见 ui/scale.ts，比例尺
    随短边线性增长、大屏文字同步放大）× 超宽收缩 fit（与按键提示同法）——
    合成器缩放不重排/不重光栅，缩放恒为向下采样，小屏平滑收缩（不再需要
    媒体查询断点）。
@@ -382,7 +390,7 @@ body {
 }
 
 /* 一组通关条件：左图标 → 箭头 → 右图标。两端图标恒常显示身份（不随状态
-   变化），达成状态由箭头承载：未达成叠红叉，达成去红叉并发光 */
+   变化），达成状态由箭头承载：达成时压绿勾并发光，未达成不叠标记 */
 .cond {
   display: inline-flex;
   align-items: center;
@@ -420,26 +428,127 @@ body {
     opacity 0.25s;
 }
 
-/* 未达成：箭头上压一把红叉 */
-.cond-cross {
+/* 达成：箭头上压一把绿勾（未达成不叠任何标记） */
+.cond-check {
   position: absolute;
   left: 50%;
   top: 50%;
   transform: translate(-50%, -50%);
-  color: #f94144;
+  color: #4ade80;
   font-size: 16px;
   line-height: 1;
+  display: none;
 }
 
-/* 达成：红叉消失，箭头发光（与游戏内 ACCENT 同色） */
+/* 达成：箭头发光（与游戏内 ACCENT 同色） */
 .cond.met .cond-arrow {
   color: #ffd166;
   opacity: 1;
   text-shadow: 0 0 6px rgba(255, 209, 102, 0.8);
 }
 
-.cond.met .cond-cross {
-  display: none;
+.cond.met .cond-check {
+  display: block;
+}
+
+/* ---- 入场弹窗（进入关卡时展示通关条件，按任意键/点击屏幕关闭） ----
+   无遮罩：只有居中面板（不透明底），背景不压暗不模糊；
+   遮罩层本身不可见但拦截指针（弹窗打开期间点击不穿到游戏）；
+   淡入淡出（挂载时透明，强制重排后加 visible；关闭时摘 visible）；
+   尺寸全部随全局 UI 比例尺缩放（窗口 resize 即时适配）；
+   gameboy 态让开虚拟按键带（见文件末尾的 gameboy 覆盖） */
+.level-intro {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: auto;
+  opacity: 0;
+  transition: opacity 0.25s;
+}
+
+.level-intro.visible {
+  opacity: 1;
+}
+
+/* 入场弹窗面板：与 HUD 同一渲染方案——设计空间固定尺寸排版（max-content，
+   排版不随可用区挤压变化、文字永不折行），最终大小由 level.ts 的 layout
+   测量自然尺寸后写 transform 缩放（UI 比例尺 × 可用区收缩 fit），合成器
+   缩放不重排不重光栅 */
+.level-intro-panel {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 28px;
+  padding: 58px 76px;
+  width: max-content;
+  box-sizing: border-box;
+  background: rgba(22, 26, 46, 0.92);
+  transform-origin: 50% 50%;
+}
+
+.level-intro-title {
+  font-size: 34px;
+  font-weight: 300;
+  letter-spacing: 0.4em;
+  text-indent: 0.2em;
+  white-space: nowrap;
+  opacity: 0.9;
+  margin-bottom: 4px;
+}
+
+/* 弹窗里的条件：每条一行——图标组 + 文字说明，纵向排列 */
+.level-intro-conds {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 18px;
+  padding: 4px 0;
+}
+
+.level-intro-cond {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+}
+
+.level-intro-cond-text {
+  font-size: 24px;
+  letter-spacing: 0.08em;
+  opacity: 0.85;
+  white-space: nowrap;
+}
+
+.level-intro-conds .cond {
+  gap: 14px;
+}
+
+.level-intro-conds .cond-icon {
+  width: 52px;
+  height: 52px;
+}
+
+.level-intro-conds .cond-arrow {
+  font-size: 36px;
+}
+
+.level-intro-conds .cond-check {
+  font-size: 30px;
+}
+
+.level-intro-conds .cond-oracle {
+  font-size: 52px;
+}
+
+.level-intro-hint {
+  font-size: 20px;
+  letter-spacing: 0.3em;
+  text-indent: 0.15em;
+  white-space: nowrap;
+  opacity: 0.5;
+  margin-top: 6px;
 }
 
 /* ---- 虚拟按键（gameboy 模式，见 ui/gamepad.ts / ui/gameboy.ts） ----
@@ -866,6 +975,17 @@ body {
   left: var(--gb-band);
   right: var(--gb-band);
   width: auto;
+}
+
+/* 入场弹窗同样让开虚拟按键带：横屏收进两侧带之间，竖屏抬到底部带之上
+   （按键带不被遮罩覆盖，点按键/点屏幕都能关闭弹窗） */
+.gameboy-portrait .level-intro {
+  bottom: var(--gb-band-h);
+}
+
+.gameboy-landscape .level-intro {
+  left: var(--gb-band);
+  right: var(--gb-band);
 }
 
 /* 小布局的 HUD 适配由 .level-center 的 transform 缩放平滑覆盖（见上方

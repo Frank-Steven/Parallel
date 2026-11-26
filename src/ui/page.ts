@@ -24,6 +24,8 @@ export interface KbItem {
   /** 在岛屿网格上的位置（中心格）：方向键空间导航用，缺省退化为逻辑顺序 */
   pos?: Vec2;
   el?: HTMLElement;
+  /** 禁用态（惰性读取）：导航跳过、不可选中（如无存档时的「继续」「关卡进度」） */
+  disabled?(): boolean;
 }
 
 /** 需要投影到格子的 DOM 元素。 */
@@ -375,8 +377,10 @@ export abstract class Page implements Scene {
 
   private focusKb(): void {
     const item = this.currentKbItem();
-    item?.el?.classList.add("kb-focus");
-    item?.hover();
+    // 禁用项不可选中：不取焦点样式、不触发悬停（停留在它上面时没有任何高亮）
+    if (!item || item.disabled?.()) return;
+    item.el?.classList.add("kb-focus");
+    item.hover();
     this.syncKbdMode();
   }
 
@@ -391,7 +395,13 @@ export abstract class Page implements Scene {
       this.kbIndex = Math.max(0, Math.min(this.kbStartIndex(this.kbContext), items.length - 1));
     } else {
       this.blurKb();
-      this.kbIndex = (this.kbIndex + delta + items.length) % items.length;
+      // 跳过禁用项（不可选中）：最多绕一圈，全禁用（病态）时停回原位
+      let next = this.kbIndex;
+      for (let i = 0; i < items.length; i++) {
+        next = (next + delta + items.length) % items.length;
+        if (!items[next].disabled?.()) break;
+      }
+      this.kbIndex = next;
     }
     this.focusKb();
   }
@@ -441,7 +451,7 @@ export abstract class Page implements Scene {
   ): { context: number; index: number; primary: number; secondary: number }[] {
     const out: { context: number; index: number; primary: number; secondary: number }[] = [];
     (this.kbContexts[context] ?? []).forEach((item, index) => {
-      if (!item.pos) return;
+      if (!item.pos || item.disabled?.()) return;
       if (context === this.kbContext && index === this.kbIndex) return;
       const ox = item.pos.x - from.x;
       const oy = item.pos.y - from.y;

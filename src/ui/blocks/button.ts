@@ -42,6 +42,7 @@ export class ButtonBlock extends Block {
   private readonly detailEl: HTMLElement | null = null;
   private hovered = false;
   private pressed = false;
+  private disabled = false;
 
   constructor(
     page: Page,
@@ -99,6 +100,7 @@ export class ButtonBlock extends Block {
 
   /** 鼠标/键盘统一的悬停：淡高亮 + 角色走到两侧（不挤）。 */
   hover(on: boolean): void {
+    if (on && this.disabled) return; // 禁用项不可选中
     if (this.hovered === on) return;
     this.hovered = on;
     this.refresh();
@@ -121,7 +123,7 @@ export class ButtonBlock extends Block {
    * 待交互阶段点击别处：本按钮的目标被取代（onCancel 平息圆环）。
    */
   click(): void {
-    if (!this.page.canTarget()) return;
+    if (this.disabled || !this.page.canTarget()) return;
     this.setPressed(false);
     this.def.group?.setTarget(this);
     this.setTargeted(true);
@@ -152,6 +154,14 @@ export class ButtonBlock extends Block {
     this.textEl.classList.toggle("dimmed", dimmed);
   }
 
+  /** 禁用态：置灰、不可点击不可选中（无存档时的「继续」「关卡进度」）——
+   *  原生 disabled 抑制鼠标事件，hover/click/键盘导航各有守卫（见 page.ts）。 */
+  setDisabled(disabled: boolean): void {
+    this.disabled = disabled;
+    this.textEl.disabled = disabled;
+    this.setDimmed(disabled);
+  }
+
   /** 状态刷新：点亮（带框）> 按下（高亮）> 悬停（淡高亮）> 普通。 */
   refresh(): void {
     // 状态刷新覆盖颜色：取消进行中的闪烁，否则闪烁结束后会把底色恢复成过期状态
@@ -178,6 +188,7 @@ export class ButtonBlock extends Block {
       click: () => this.click(),
       pos: this.center,
       el: this.textEl,
+      disabled: () => this.disabled,
     };
   }
 }

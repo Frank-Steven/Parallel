@@ -1,6 +1,8 @@
 import { applyOrientation, DIRECTION_BY_NAME, sameCell } from "../../core/direction";
 import { Direction } from "../../core/direction";
 import type { Vec2 } from "../../core/direction";
+import type { Cell } from "../../core/cell";
+import { cellKey, entityCell } from "../../core/cell";
 import { normalizeOrientation } from "../../core/level";
 import type { LevelData, WinCondition } from "../../core/level";
 import { GameState } from "../../core/state";
@@ -66,7 +68,7 @@ const ACTION_TO_DIRECTION: Partial<Record<KeyAction, Direction>> = {
 
 /* ---- 通关条件 HUD 图标（内联 SVG，viewBox 0 0 24 24） ----
  * 每种条件是一个二元关系「主体 → 目标」：两端小图标只标识身份（恒常显示，
- * 不随状态变化）；达成与否由中间的箭头承载——未达成叠红叉，达成发光。
+ * 不随状态变化）；达成时中间箭头发光并压绿勾，未达成不叠任何标记。
  * 切掉类条件的目标态是「不存在」：图标褪灰并压红叉（红叉是身份的一部分）。 */
 const CROSS_RED = "#f94144";
 const ICON_GRAY = "#7a8199";
@@ -201,6 +203,8 @@ export class LevelPage extends Page {
    *  滞留 1s 的动作出队丢弃（入队与出队时惰性清理） */
   private queue: { at: number; run: () => void }[] = [];
   private readonly tiles: string[];
+  /** 关卡名（HUD 与入场弹窗标题共用） */
+  private levelName = "";
   private readonly hud: HTMLElement;
   /** HUD 内容容器（设计空间 2× 光栅化，layout 按可用宽写 transform 缩放） */
   private readonly hudCenter: HTMLElement;
@@ -210,6 +214,13 @@ export class LevelPage extends Page {
   private condsEl: HTMLElement | null = null;
   /** 每组条件图标的根元素及其所属条件（lamps 拆成每灯一组，故不与 conditions 同序） */
   private condEls: { el: HTMLElement; condition: WinCondition }[] = [];
+  /** 箱子配色（onSwapIn 时按实体重算；HUD 与入场弹窗的条件图标共用） */
+  private boxColors = new Map<string, number>();
+  /** 进入关卡的通关条件弹窗（打开中为非 null；按任意键/点击关闭） */
+  private introEl: HTMLElement | null = null;
+  /** 弹窗面板（transform 缩放目标）与设计空间自然尺寸（测量缓存，关闭即失效） */
+  private introPanel: HTMLElement | null = null;
+  private introDesign: { w: number; h: number } | null = null;
 
   constructor(
     private readonly level: LevelData,
@@ -230,7 +241,8 @@ export class LevelPage extends Page {
     center.className = "level-center";
     const name = document.createElement("span");
     name.className = "level-name";
-    name.textContent = decodeURIComponent(url.split("/").pop() ?? url).replace(/\.json$/, "");
+    this.levelName = decodeURIComponent(url.split("/").pop() ?? url).replace(/\.json$/, "");
+    name.textContent = this.levelName;
     center.appendChild(name);
     if (level.conditions.length > 0) {
       const conds = document.createElement("span");
@@ -330,18 +342,41 @@ export class LevelPage extends Page {
   }
 
   /** HUD 内容在设计空间 2× 光栅化（见 ui.css 的 .level-hud 注释），这里
-   *  逐帧写 transform 缩放 = 0.5 × 全局 UI 比例尺 × 超宽收缩 fit（与底部
-   *  按键提示同法，见 page.ts 的 fitOf）：可用宽 = HUD 盒宽 − 两侧内边距
-   *  （gameboy 横屏时盒已收进两侧按键带之间），内容宽取设计空间自然宽
-   *  （测量缓存，重建条件图标后失效重测）——任何屏宽下 HUD 都完整显示
-   *  在可用区内，不溢出、不压虚拟按键 */
+   *  逐帧写 transform 缩放 = 0.85 × 全局 UI 比例尺 × 超宽收缩 fit（与底部
+   *  按键提示的视觉大小看齐：提示显示字号 = 19px × 比例尺，见 page.ts 的
+   *  fitOf）：可用宽 = HUD 盒宽 − 两侧内边距（gameboy 横屏时盒已收进两侧
+   *  按键带之间），内容宽取设计空间自然宽（测量缓存，重建条件图标后失效
+   *  重测）——任何屏宽下 HUD 都完整显示在可用区内，不溢出、不压虚拟按键 */
   layout(): void {
     super.layout();
-    const base = 0.5 * uiScale();
+    const base = 0.85 * uiScale();
     this.hudDesignW ??= this.hudCenter.offsetWidth;
     const avail = this.hud.clientWidth - 32;
     const fit = Math.min(1, avail / Math.max(this.hudDesignW * base, 1e-4));
     this.hudCenter.style.transform = `scale(${base * fit})`;
+    // 入场弹窗：与 HUD 同一渲染方案——面板设计空间自然尺寸 ×（UI 比例尺 ×
+    // 可用区收缩 fit），排版永不挤压（文字不折行），超界整体平滑收缩；
+    // 可用区即遮罩盒（gameboy 态已让开虚拟按键带，见 ui.css）
+    if (this.introEl && this.introPanel) {
+      this.introDesign ??= { w: this.introPanel.offsetWidth, h: this.introPanel.offsetHeight };
+      const introBase = uiScale();
+      const fitW = (this.introEl.clientWidth - 32) / Math.max(this.introDesign.w * introBase, 1e-4);
+      const fitH = (this.introEl.clientHeight - 32) / Math.max(this.introDesign.h * introBase, 1e-4);
+      this.introPanel.style.transform = `scale(${introBase * Math.min(1, fitW, fitH)})`;
+    }
+    // 通关浮层：与 HUD/入场弹窗同一渲染方案——文字行不折行（CSS nowrap），
+    // 逐帧测量自然排版宽（scrollWidth 不受 transform 影响）写 transform 收缩，
+    // 窗口尺寸/虚拟按键带变化即时适配；基础缩放 = 0.5 × UI 比例尺（与
+    // index.html 的默认缩放一致，设计空间 2× 光栅化）
+    const clearOverlay = document.getElementById("overlay")!;
+    if (clearOverlay.classList.contains("show")) {
+      const clearBase = 0.5 * uiScale();
+      const availW = clearOverlay.clientWidth - 32;
+      for (const div of clearOverlay.querySelectorAll<HTMLElement>(":scope > div")) {
+        const fit = Math.min(1, availW / Math.max(div.scrollWidth * clearBase, 1));
+        div.style.transform = `scale(${clearBase * fit})`;
+      }
+    }
   }
 
   /** 关卡玩家编制：出生点即转场站位（单格范围，世界坐标——排布镜像槽位
@@ -399,7 +434,8 @@ export class LevelPage extends Page {
     const entities = [...this.state.entities.values()];
     // 箱子配色：紧接角色之后从配色表取，箱子与其目标圆环同色以区分归属
     const playerCount = entities.filter((e) => e.type === "player").length;
-    const boxColors = new Map<string, number>();
+    const boxColors = this.boxColors;
+    boxColors.clear();
     for (const entity of entities) {
       if (entity.type !== "box") continue;
       boxColors.set(
@@ -477,7 +513,7 @@ export class LevelPage extends Page {
         .map((e) => ({
           id: e.id,
           position: e.position,
-          rotation: e.orientation.rotation,
+          rotation: this.doorRotation(e.mapId, e.position, e.orientation.rotation),
           mode: e.type === "door" ? e.signalMode : undefined,
           signals: e.type === "door" ? signalSpec(e.signals) : [],
           mapId: e.mapId,
@@ -517,8 +553,25 @@ export class LevelPage extends Page {
     // 机关开合/激活与实体可见性在黑场掩护下立即就位
     this.applyDeviceState(this.state, true);
     // HUD 随揭示就位（黑场掩护下淡入，不等角色进场走完——否则揭示后长时间没有关卡名）
-    this.renderConds(stage, boxColors);
+    this.renderConds();
     this.hud.style.opacity = "1";
+  }
+
+  /**
+   * 门的方向自适应：门总是置于两堵相对的墙与两格相对的空气之间，门闸总是
+   * 朝有墙的两侧滑开。按门格左右/上下邻居是否墙体判定开合轴向（左右是墙 →
+   * 沿 x 对开 = rotation 0；上下是墙 → rotation 1）；两个轴向看不出唯一答案
+   * 时（都不是墙/都是墙）退回关卡声明的朝向。
+   */
+  private doorRotation(mapId: string, position: Vec2, declared: number): number {
+    const tiles = this.level.maps.find((m) => m.id === mapId)?.tiles;
+    const fallback = ((declared % 2) + 2) % 2;
+    if (!tiles) return fallback;
+    const isWall = (x: number, y: number) => tiles[y]?.[x] === "W";
+    const horizontal = isWall(position.x - 1, position.y) && isWall(position.x + 1, position.y);
+    const vertical = isWall(position.x, position.y - 1) && isWall(position.x, position.y + 1);
+    if (horizontal !== vertical) return horizontal ? 0 : 1;
+    return fallback;
   }
 
   /** 各钥匙的配对形状与配色：按关卡中钥匙的声明顺序从形状表/配色表取。 */
@@ -899,16 +952,12 @@ export class LevelPage extends Page {
     this.flushQueue();
   }
 
-  /** 通关条件图标：每组「左图标 → 箭头 → 右图标」，图标恒常显示身份，
-   *  达成状态由箭头承载（未达成叠红叉、达成发光；见文件头部的图标约定）。 */
-  private renderConds(stage: Stage, boxColors: Map<string, number>): void {
-    if (!this.condsEl) return;
-    this.condsEl.replaceChildren();
-    this.condEls = [];
-    // 条件组内容变了：HUD 设计空间内容宽缓存失效（layout 下次测量）
-    this.hudDesignW = null;
+  /** 通关条件图标组的内容（左/右图标 HTML + 文字说明）：图标 HUD 与入场
+   *  弹窗共用，文字说明只在弹窗展示；配色取 onSwapIn 算好的 boxColors/signalColors。 */
+  private condGroups(): { left: string; right: string; text: string; condition: WinCondition }[] {
+    const stage = this.stage;
     const hex = (color: number) => `#${color.toString(16).padStart(6, "0")}`;
-    const entityColor = (id: string) => hex(boxColors.get(id) ?? stage.charColor(id));
+    const entityColor = (id: string) => hex(this.boxColors.get(id) ?? stage.charColor(id));
     const entityType = (id: string) =>
       this.level.objects.find((object) => object.id === id)?.type;
     /** 绑定实体小图形：角色=带眼睛的圆角方块，其余=方块（查静态声明而非
@@ -923,13 +972,14 @@ export class LevelPage extends Page {
       );
       return parabox?.type === "parabox" ? mapColor(parabox.target) : ICON_DIM;
     };
-    const groups: { left: string; right: string; condition: WinCondition }[] = [];
+    const groups: { left: string; right: string; text: string; condition: WinCondition }[] = [];
     for (const condition of this.level.conditions) {
       switch (condition.type) {
         case "match":
           groups.push({
             left: entityIcon(condition.player),
             right: icon(flagShape(entityColor(condition.player))),
+            text: "抵达同色旗帜",
             condition,
           });
           break;
@@ -937,6 +987,7 @@ export class LevelPage extends Page {
           groups.push({
             left: entityIcon(condition.player),
             right: `<span class="cond-oracle">${condition.kind === "infinity" ? "∞" : "ε"}</span>`,
+            text: condition.kind === "infinity" ? "进入无穷空间" : "进入无穷小空间",
             condition,
           });
           break;
@@ -949,10 +1000,10 @@ export class LevelPage extends Page {
             return signal ? hex(this.signalColors.get(signal) ?? SIGNAL_COLORS[0]) : ICON_DIM;
           };
           for (const id of condition.on) {
-            groups.push({ left: lampIcon(lampColor(id)), right: lampStateIcon(true), condition });
+            groups.push({ left: lampIcon(lampColor(id)), right: lampStateIcon(true), text: "点亮这盏灯", condition });
           }
           for (const id of condition.off) {
-            groups.push({ left: lampIcon(lampColor(id)), right: lampStateIcon(false), condition });
+            groups.push({ left: lampIcon(lampColor(id)), right: lampStateIcon(false), text: "熄灭这盏灯", condition });
           }
           break;
         }
@@ -960,6 +1011,7 @@ export class LevelPage extends Page {
           groups.push({
             left: icon(mapShape(mapColor(condition.map))),
             right: crossedIcon(mapShape(ICON_GRAY)),
+            text: "让这张地图被切掉",
             condition,
           });
           break;
@@ -968,44 +1020,62 @@ export class LevelPage extends Page {
           groups.push({
             left: entityIcon(condition.player),
             right: crossedIcon(shape(ICON_GRAY)),
+            text: entityType(condition.player) === "player" ? "让这个角色被切掉" : "让这个物体被切掉",
             condition,
           });
           break;
         }
         case "self-contain": {
           const color = selfContainColor(condition.player);
-          groups.push({ left: twoBoxesIcon(color), right: nestedIcon(color), condition });
+          groups.push({ left: twoBoxesIcon(color), right: nestedIcon(color), text: "让空间套住它自己", condition });
           break;
         }
         case "loop":
-          groups.push({ left: parallelArrowsIcon(), right: cycleIcon(), condition });
+          groups.push({ left: parallelArrowsIcon(), right: cycleIcon(), text: "制造无限循环", condition });
           break;
       }
     }
-    for (const { left, right, condition } of groups) {
-      const group = document.createElement("span");
-      group.className = "cond";
-      const leftEl = document.createElement("span");
-      leftEl.className = "cond-icon";
-      leftEl.innerHTML = left;
-      const arrow = document.createElement("span");
-      arrow.className = "cond-arrow";
-      arrow.textContent = "→";
-      const cross = document.createElement("span");
-      cross.className = "cond-cross";
-      cross.textContent = "✕";
-      arrow.appendChild(cross);
-      const rightEl = document.createElement("span");
-      rightEl.className = "cond-icon";
-      rightEl.innerHTML = right;
-      group.append(leftEl, arrow, rightEl);
-      this.condsEl.append(group);
-      this.condEls.push({ el: group, condition });
+    return groups;
+  }
+
+  /** 一组条件的 DOM：左图标 → 箭头 → 右图标（达成时箭头上压绿勾，
+   *  见文件头部的图标约定）。HUD 与入场弹窗共用。 */
+  private buildCondGroup({ left, right }: { left: string; right: string }): HTMLElement {
+    const group = document.createElement("span");
+    group.className = "cond";
+    const leftEl = document.createElement("span");
+    leftEl.className = "cond-icon";
+    leftEl.innerHTML = left;
+    const arrow = document.createElement("span");
+    arrow.className = "cond-arrow";
+    arrow.textContent = "→";
+    const check = document.createElement("span");
+    check.className = "cond-check";
+    check.textContent = "✓";
+    arrow.appendChild(check);
+    const rightEl = document.createElement("span");
+    rightEl.className = "cond-icon";
+    rightEl.innerHTML = right;
+    group.append(leftEl, arrow, rightEl);
+    return group;
+  }
+
+  /** HUD 通关条件图标：重建每组「左图标 → 箭头 → 右图标」。 */
+  private renderConds(): void {
+    if (!this.condsEl) return;
+    this.condsEl.replaceChildren();
+    this.condEls = [];
+    // 条件组内容变了：HUD 设计空间内容宽缓存失效（layout 下次测量）
+    this.hudDesignW = null;
+    for (const group of this.condGroups()) {
+      const el = this.buildCondGroup(group);
+      this.condsEl.append(el);
+      this.condEls.push({ el, condition: group.condition });
     }
     this.updateConds();
   }
 
-  /** 按当前状态刷新每组条件的箭头状态（达成：去红叉、发光）。 */
+  /** 按当前状态刷新每组条件的达成态（达成：箭头压绿勾、发光）。 */
   private updateConds(): void {
     for (const { el, condition } of this.condEls) {
       el.classList.toggle("met", this.state.isConditionMet(condition));
@@ -1025,6 +1095,71 @@ export class LevelPage extends Page {
     this.stage.world.sync(this.state);
     // 平铺成员就位后刷新机关与实体可见性（录制/投影已接管呈现）
     this.applyDeviceState(this.state, true);
+    this.openIntro();
+  }
+
+  /**
+   * 进入关卡的通关条件弹窗：半透明遮罩 + 居中面板（与 HUD 同组图形、更大
+   *  的图标），淡入呈现；按任意键或点击屏幕任意处关闭——关闭的那次按键
+   *  被消费，不触发关卡操作。弹窗让开虚拟按键带（见 ui.css 的 gameboy 态
+   *  覆盖），尺寸随全局 UI 比例尺与可用区变化（窗口 resize 即时适配）。
+   */
+  private openIntro(): void {
+    if (this.level.conditions.length === 0 || this.introEl) return;
+    const overlay = document.createElement("div");
+    overlay.className = "level-intro";
+    const panel = document.createElement("div");
+    panel.className = "level-intro-panel";
+    const title = document.createElement("div");
+    title.className = "level-intro-title";
+    title.textContent = this.levelName;
+    panel.appendChild(title);
+    const conds = document.createElement("div");
+    conds.className = "level-intro-conds";
+    for (const group of this.condGroups()) {
+      const row = document.createElement("div");
+      row.className = "level-intro-cond";
+      const el = this.buildCondGroup(group);
+      el.classList.toggle("met", this.state.isConditionMet(group.condition));
+      const text = document.createElement("span");
+      text.className = "level-intro-cond-text";
+      text.textContent = group.text;
+      row.append(el, text);
+      conds.appendChild(row);
+    }
+    panel.appendChild(conds);
+    const hint = document.createElement("div");
+    hint.className = "level-intro-hint";
+    hint.textContent = "按任意键继续";
+    panel.appendChild(hint);
+    overlay.appendChild(panel);
+    // 点击屏幕任意处关闭：遮罩没盖住虚拟按键带，点击要全局监听
+    window.addEventListener(
+      "click",
+      () => {
+        if (this.manager.isActive(this)) this.closeIntro();
+      },
+      { signal: this.abort.signal },
+    );
+    this.layer.appendChild(overlay);
+    // 淡入：先以透明态挂载，强制重排后放开（transition 从 0 补间）
+    void overlay.offsetWidth;
+    overlay.classList.add("visible");
+    this.introEl = overlay;
+    this.introPanel = panel;
+    this.introDesign = null;
+  }
+
+  /** 关闭入场弹窗（淡出后移除；关闭即恢复操作，不等淡出结束）。 */
+  private closeIntro(): void {
+    const el = this.introEl;
+    if (!el) return;
+    this.introEl = null;
+    this.introPanel = null;
+    this.introDesign = null;
+    el.classList.remove("visible");
+    el.style.pointerEvents = "none";
+    this.later(() => el.remove(), 300);
   }
 
   onDepart(): void {
@@ -1049,6 +1184,12 @@ export class LevelPage extends Page {
 
   onKey(event: KeyboardEvent): void {
     if (!this.manager.isActive(this)) return;
+    // 入场弹窗打开中：任意键关闭弹窗（消费该键，不触发关卡操作）
+    if (this.introEl) {
+      event.preventDefault();
+      this.closeIntro();
+      return;
+    }
     // 通关后按任意键继续：同章连跳下一关（跨章或没有下一关则返回选关）
     if (this.state.isSolved()) {
       this.proceedAfterClear();
@@ -1089,7 +1230,7 @@ export class LevelPage extends Page {
     // 中间状态播放中：不能介入操作（动量循环的每帧都是合法中间状态，必须呈现完）
     if (this.playing) return;
     const previous = this.state;
-    const { states, loopFrom } = previous.applyMovement(direction);
+    const { states, loopFrom, conflicts } = previous.applyMovement(direction);
     if (states.length === 0) {
       // 一步都没动（含被装置顶住的原地循环）：主动操作也要有挤压反馈
       this.nudgeUnmoved(previous, direction);
@@ -1097,7 +1238,7 @@ export class LevelPage extends Page {
     }
     this.history.push(previous);
     this.steps++;
-    this.playStates(states, previous, direction, loopFrom !== undefined);
+    this.playStates(states, previous, direction, loopFrom !== undefined, conflicts);
   }
 
   /** 逐帧播放中间状态，最后一帧落定后做反馈与通关判定。 */
@@ -1106,6 +1247,7 @@ export class LevelPage extends Page {
     previous: GameState,
     direction: Direction,
     looped: boolean,
+    conflicts: Cell[][],
   ): void {
     this.playing = true;
     this.chaining = true;
@@ -1121,6 +1263,7 @@ export class LevelPage extends Page {
         this.stage.syncCharPositions(this.playerPositions());
         this.applyDeviceState(state);
         this.updateConds();
+        this.flashConflicts(before, state, conflicts[index] ?? []);
         if (index === states.length - 1) {
           // 钻箱变焦期间保持锁定：变焦结束（endDive）才恢复输入
           this.chaining = false;
@@ -1133,11 +1276,56 @@ export class LevelPage extends Page {
     });
   }
 
+  /** 冲突闪红：本轮触发落点仲裁的格子上，相关的角色/箱子闪一下红。
+   *  仲裁把输家退回原位（落点上通常只剩赢家），所以新旧两帧都查。 */
+  private flashConflicts(before: GameState, state: GameState, cells: Cell[]): void {
+    if (cells.length === 0) return;
+    const keys = new Set(cells.map(cellKey));
+    const involved = new Set<string>();
+    for (const frame of [state, before]) {
+      for (const entity of frame.entities.values()) {
+        if (entity.type !== "player" && entity.type !== "box") continue;
+        if (keys.has(cellKey(entityCell(entity)))) involved.add(entity.id);
+      }
+    }
+    for (const id of involved) {
+      for (const mat of this.stage.world.entityMaterials(id)) {
+        this.stage.effects.flash(mat, CROSS_RED);
+      }
+    }
+  }
+
+  /** 显然无法达成：有未达成的条件，其必需的角色/目标已不存在
+   *  （如 match 的角色或旗帜被切掉）。用于提示玩家可以撤销。 */
+  private conditionsFeasible(state: GameState): boolean {
+    return this.level.conditions.every((condition) => {
+      if (state.isConditionMet(condition)) return true;
+      switch (condition.type) {
+        case "match":
+          return state.entities.has(condition.player) && state.entities.has(condition.flag);
+        case "enter-oracle":
+          return state.entities.has(condition.player);
+        default:
+          return true;
+      }
+    });
+  }
+
   private finishMove(previous: GameState, direction: Direction, looped: boolean): void {
     // 即使移动被挡住，主动操作也要有反馈：朝尝试方向挤一下
     this.nudgeUnmoved(previous, direction);
-    // 状态进入无限循环（loopFrom 给出环的起点；「构造无限循环」类通关条件将消费它）
-    if (looped) this.manager.toast("进入无限循环");
+    // 状态进入无限循环（loopFrom 给出环的起点；「构造无限循环」类通关条件将消费它）：
+    // 没有获胜时提示玩家可以撤销
+    const undoKey = keyName(loadSettings().keymap.undo);
+    if (looped) {
+      this.manager.toast(
+        this.state.isSolved() ? "进入无限循环" : `进入无限循环——可以按 ${undoKey} 撤销`,
+      );
+    }
+    // 显然无法达成（如目标物被切掉）：可行→不可行的跃变时提示可以撤销
+    if (!this.state.isSolved() && this.conditionsFeasible(previous) && !this.conditionsFeasible(this.state)) {
+      this.manager.toast(`目标无法达成了——可以按 ${undoKey} 撤销`);
+    }
     if (this.state.isSolved()) {
       // 通关：写入进度并解锁清单中的下一关，结算展示本次尝试的统计。
       // 连跳只限「首次通关（解锁新关）且下一关同章」：重复通关已通关的关、
@@ -1154,15 +1342,6 @@ export class LevelPage extends Page {
       }
       const overlay = document.getElementById("overlay")!;
       overlay.classList.add("show");
-      // 避让虚拟按键区后浮层变窄（横屏 gameboy 两侧带）：文字行超宽时整体
-      // 收缩（合成器缩放），始终完整显示在有效区内；scrollWidth 为缩放前的
-      // 排版宽，基础缩放 = 0.5 × UI 比例尺（与 index.html 的默认缩放一致）
-      const availW = overlay.clientWidth - 32;
-      for (const div of overlay.querySelectorAll<HTMLElement>(":scope > div")) {
-        const base = 0.5 * uiScale();
-        const fit = Math.min(1, availW / Math.max(div.scrollWidth * base, 1));
-        div.style.transform = `scale(${base * fit})`;
-      }
     }
   }
 

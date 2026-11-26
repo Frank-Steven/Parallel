@@ -28,6 +28,8 @@ import "./ui/ui.css";
  * #level:/1-1.json 直达关卡（经同一套转场进入）。
  */
 async function main(): Promise<void> {
+  // 游戏窗口不提供系统右键菜单（画布与控件都没有上下文操作）
+  window.addEventListener("contextmenu", (event) => event.preventDefault());
   // 关卡清单（章节/流程顺序）先就位，选关页与进度链都依赖它
   await loadLevelIndex();
   const container = document.getElementById("app")!;

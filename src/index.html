@@ -40,8 +40,10 @@
       #overlay.show {
         display: flex;
       }
-      /* 文字行绕各自中心缩放；行间距不随 transform 缩放，直接按 UI 比例尺写 */
+      /* 文字行永不折行：自然排版宽由 level.ts 的 layout 逐帧测量后写
+         transform 收缩适配（与 HUD/入场弹窗同一渲染方案），绕各自中心缩放 */
       #overlay > div {
+        white-space: nowrap;
         transform: scale(calc(0.5 * var(--ui-scale, 1)));
       }
       /* 通关统计（步数 · 撤销次数）与去向提示 */
@@ -59,7 +61,7 @@
       }
       /* gameboy 模式下浮层收进取景有效区（不压虚拟按键专属区，--gb-band 见
          src/ui/gameboy.ts）：横屏让开两侧按键带，竖屏让开顶部预留区与底部
-         按键带；避让后变窄时标题由 level.ts 收缩适配 */
+         按键带；避让后变窄时文字行由 level.ts 的 layout 逐帧收缩适配 */
       #app.gameboy-landscape ~ #overlay {
         left: var(--gb-band, 0);
         right: var(--gb-band, 0);

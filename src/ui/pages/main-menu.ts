@@ -19,7 +19,7 @@ import { TextBlock } from "../blocks/text";
  * 底行显示当前存档（槽位 · 进行到的关卡，每次换入刷新）。
  * 悬停（或键盘导航）时角色走到块的两侧但不挤；点击时角色到位后往中间
  * 挤一下 → 块闪一下 → 生效（转场/进关卡/提示）。「继续」进最近更新的
- * 存档，没有存档时挤压照常、生效时提示「暂无存档」。
+ * 存档；没有存档时「继续」「关卡进度」禁用（置灰、不可点击不可选中）。
  */
 
 type MenuAction = "new" | "continue" | "levels" | "load" | "settings" | "exit";
@@ -136,7 +136,13 @@ export class MainMenuPage extends Page {
     stage.world.setConveyors([]);
     stage.world.setFlags([]);
     // 黑场掩护下刷新当前存档（可能刚在存档页换过槽）：揭示时文字已就位
+    const noSave = !latestSave();
     this.saveLabel.setText(activeSaveLabel() ?? "无存档");
+    // 无存档时「继续」「关卡进度」禁用（置灰、不可点击不可选中）
+    this.buttons.forEach((button, i) => {
+      const action = OPTIONS[i].action;
+      button.setDisabled(noSave && (action === "continue" || action === "levels"));
+    });
   }
 
   onArrive(): void {
@@ -171,7 +177,7 @@ export class MainMenuPage extends Page {
         }, NAV_DELAY_MS);
         break;
       case "continue": {
-        // 进最近更新的存档；无存档时挤压照常，生效时提示
+        // 进最近更新的存档（无存档时按钮禁用，这里的提示只是兜底）
         const latest = latestSave();
         if (latest) {
           this.later(() => {

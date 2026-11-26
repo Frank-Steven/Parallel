@@ -465,8 +465,9 @@ export const KEY_SHAPES: KeyShape[] = ["circle", "triangle", "square", "star", "
 /** 钥匙配色：与角色/箱子用色错开的点缀色，按声明顺序取 */
 export const KEY_COLORS = [0xff5d8f, 0x4cc9f0, 0xc77dff, 0x80ed99, 0xff9f1c];
 
-/** 信号源配色：每个被引用的信号源一个唯一颜色（身份标识），按关卡声明顺序取 */
-export const SIGNAL_COLORS = [0xff6b6b, 0x4ecdc4, 0xffe066, 0xb388eb, 0x6bcb77, 0xff9f1c, 0x56cfe1, 0xf15bb5];
+/** 信号源配色：每个被引用的信号源一个唯一颜色（身份标识），按关卡声明顺序取。
+ *  高饱和高明度、色相等距拉开——暗淡态（大幅压黑）下仍可辨认色相 */
+export const SIGNAL_COLORS = [0xff3b3b, 0x00e0e0, 0xffd60a, 0xb04dff, 0x3ddc5a, 0xff7a1a, 0x3b8bff, 0xff4dd8];
 
 /** 钥匙体尺寸（格）：等面积归一化后的等效圆半径（见 keyShapeScale） */
 const KEY_SIZE = 0.22;
@@ -685,7 +686,9 @@ export const STRIP_LENGTH = 0.7;
  *  且（all）= 分段的条状灯带「串联」——沿带长一段一个颜色，各自亮起/黯淡；
  *  或（any）= 多条全长度细灯带「并联」——沿带宽逐条堆叠，各自亮起/黯淡。
  *  每段/每条对应一个信号源（与 colors 同序），亮暗动画在 world 渲染循环。
- *  沿局部 x 轴排布（长度方向），调用方按装置朝向旋转/平移。 */
+ *  沿局部 x 轴排布（长度方向），调用方按装置朝向旋转/平移。
+ *  backing = true 时在灯带下垫一条灰色长条矩形（门缝指示器用：开门滑入
+ *  墙体的部分不再裁剪，打底保持在墙上可读）。 */
 export interface SignalStripRig {
   group: THREE.Group;
   /** 各段/各条的材质（与信号源同序） */
@@ -695,23 +698,28 @@ export interface SignalStripRig {
   dims: THREE.Color[];
 }
 
-export function makeSignalStrip(colors: number[], mode: "any" | "all"): SignalStripRig {
+export function makeSignalStrip(colors: number[], mode: "any" | "all", backing = false): SignalStripRig {
   const group = new THREE.Group();
   const bars: THREE.MeshBasicMaterial[] = [];
   const cols = colors.map((c) => new THREE.Color(c));
-  const dims = cols.map((c) => c.clone().lerp(BLOCK_BG, 0.72));
+  // 暗淡色：大幅压黑（保留色相）。灯条垫在浅灰打底下，暗淡态必须是实心深条
+  // 才与打底形成高对比——压黑不足或透明度太低都会被打底洗成中灰难以辨认
+  const dims = cols.map((c) => c.clone().lerp(new THREE.Color(0x000000), 0.85));
   const n = Math.max(colors.length, 1);
+  // 打底的宽度（局部 z：覆盖灯带的排布宽度加余量）
+  let backingWidth = 0;
   if (mode === "all") {
+    backingWidth = 0.1;
     // 串联：分段灯带，一段一色
     const seg = STRIP_LENGTH / n;
     for (let i = 0; i < n; i++) {
       const mat = new THREE.MeshBasicMaterial({
         color: dims[i].clone(),
         transparent: true,
-        opacity: 0.55,
+        opacity: 0.9,
         side: THREE.DoubleSide,
       });
-      const bar = new THREE.Mesh(new THREE.PlaneGeometry(Math.max(seg - 0.05, 0.03), 0.07), mat);
+      const bar = new THREE.Mesh(new THREE.PlaneGeometry(Math.max(seg - 0.05, 0.03), 0.1), mat);
       bar.rotation.x = -Math.PI / 2;
       bar.position.set(-STRIP_LENGTH / 2 + seg * (i + 0.5), LAYER.device + 0.004, 0);
       group.add(bar);
@@ -719,23 +727,33 @@ export function makeSignalStrip(colors: number[], mode: "any" | "all"): SignalSt
     }
   } else {
     // 并联：多条全长度细灯带，逐条堆叠
-    const pitch = Math.min(0.06, 0.24 / Math.max(n - 1, 1));
+    const pitch = Math.min(0.07, 0.26 / Math.max(n - 1, 1));
+    const barWidth = Math.min(0.055, pitch * 0.75);
+    backingWidth = (n - 1) * pitch + barWidth;
     for (let i = 0; i < n; i++) {
       const mat = new THREE.MeshBasicMaterial({
         color: dims[i].clone(),
         transparent: true,
-        opacity: 0.55,
+        opacity: 0.9,
         side: THREE.DoubleSide,
       });
-      const bar = new THREE.Mesh(
-        new THREE.PlaneGeometry(STRIP_LENGTH, Math.min(0.04, pitch * 0.7)),
-        mat,
-      );
+      const bar = new THREE.Mesh(new THREE.PlaneGeometry(STRIP_LENGTH, barWidth), mat);
       bar.rotation.x = -Math.PI / 2;
       bar.position.set(0, LAYER.device + 0.004, (i - (n - 1) / 2) * pitch);
       group.add(bar);
       bars.push(mat);
     }
+  }
+  if (backing) {
+    // 灰色长条打底：垫在灯带之下（覆盖排布宽度加余量），滑入墙体也可读
+    const mat = new THREE.MeshBasicMaterial({ color: 0x7a8199, side: THREE.DoubleSide });
+    const base = new THREE.Mesh(
+      new THREE.PlaneGeometry(STRIP_LENGTH + 0.08, backingWidth + 0.06),
+      mat,
+    );
+    base.rotation.x = -Math.PI / 2;
+    base.position.y = LAYER.device + 0.002;
+    group.add(base);
   }
   return { group, bars, colors: cols, dims };
 }
@@ -744,21 +762,19 @@ export function makeSignalStrip(colors: number[], mode: "any" | "all"): SignalSt
  *  沿门体方向剖开——rotation 为偶数时门闸沿 x 对开，奇数时整组旋转 90°。
  *  门闸是纯色平面：滑入墙体（超出格界 x=±0.5）的部分由渲染循环按格界收拢
  *  缩放呈现（纯色平面缩放与裁剪视觉等价），不做淡入淡出。
+ *  门闸下垫整格灰色门洞底色：开门后门闸收回，底色留在原地标识「这里有门」。
  *  绑定信号的门在中缝放条状指示器（见 makeSignalStrip）：且 = 分段串联、
  *  或 = 全长度细带并联，逐段/逐条随对应信号源亮暗；开门时指示器保持显示、
- *  跟随一侧门闸移动，滑入墙体的部分被裁剪面（clipWorld，渲染循环按门组
- *  世界矩阵逐帧换算）隐藏；未绑定信号的门（常开）留一道中性细缝作识别。 */
+ *  跟随一侧门闸移动——滑入墙体的部分不裁剪，由灯带下的灰色长条打底保持
+ *  可读；未绑定信号的门（常开）留一道中性细缝作识别。 */
 export interface DoorRig {
   group: THREE.Group;
   halves: [THREE.Mesh, THREE.Mesh];
   mats: [THREE.MeshBasicMaterial, THREE.MeshBasicMaterial];
   /** 未绑定信号的门的中性中缝（有信号指示器时为 null） */
   seamMat: THREE.MeshBasicMaterial | null;
-  /** 条状指示器（绑定信号时存在，位于门缝，跟随一侧门闸移动） */
+  /** 条状指示器（绑定信号时存在，位于门缝，跟随一侧门闸移动，灰色长条打底） */
   strip: SignalStripRig | null;
-  /** 指示器的格界裁剪面：局部空间（x=±0.5）与世界空间（渲染循环逐帧换算） */
-  clipLocal: [THREE.Plane, THREE.Plane] | null;
-  clipWorld: [THREE.Plane, THREE.Plane] | null;
 }
 
 export function makeDoor(rotation: number, mode: "any" | "all" = "any", signalColors: number[] = []): DoorRig {
@@ -777,23 +793,25 @@ export function makeDoor(rotation: number, mode: "any" | "all" = "any", signalCo
     mats.push(mat);
   }
   const group = new THREE.Group();
-  group.add(halves[0], halves[1]);
+  // 门洞底色：整格中性灰垫板，门闸之下——开门后门闸滑入墙体，垫板留在原地
+  // 标识「这里有门」（灰调与地板的深蓝、门闸的蓝紫都拉开色差的通行口）
+  const sill = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.94, 0.94),
+    new THREE.MeshBasicMaterial({
+      color: 0x4a4f5c,
+      side: THREE.DoubleSide,
+    }),
+  );
+  sill.rotation.x = -Math.PI / 2;
+  sill.position.y = LAYER.body;
+  group.add(sill, halves[0], halves[1]);
   let seamMat: THREE.MeshBasicMaterial | null = null;
   let strip: SignalStripRig | null = null;
-  let clipLocal: [THREE.Plane, THREE.Plane] | null = null;
-  let clipWorld: [THREE.Plane, THREE.Plane] | null = null;
   if (signalColors.length > 0) {
-    strip = makeSignalStrip(signalColors, mode);
+    strip = makeSignalStrip(signalColors, mode, true);
     // 指示器沿带长排布在门缝上（门缝沿局部 z 轴）
     strip.group.rotation.y = Math.PI / 2;
     group.add(strip.group);
-    // 格界裁剪：指示器跟随门闸滑入墙体的部分不显示（法线朝格内）
-    clipLocal = [
-      new THREE.Plane(new THREE.Vector3(1, 0, 0), 0.5),
-      new THREE.Plane(new THREE.Vector3(-1, 0, 0), 0.5),
-    ];
-    clipWorld = [clipLocal[0].clone(), clipLocal[1].clone()];
-    for (const mat of strip.bars) mat.clippingPlanes = clipWorld;
   } else {
     seamMat = new THREE.MeshBasicMaterial({
       color: RING_DIM.clone(),
@@ -812,8 +830,6 @@ export function makeDoor(rotation: number, mode: "any" | "all" = "any", signalCo
     mats: [mats[0], mats[1]],
     seamMat,
     strip,
-    clipLocal,
-    clipWorld,
   };
 }
 
