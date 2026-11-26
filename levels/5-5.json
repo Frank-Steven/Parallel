@@ -1,199 +1,50 @@
 {
- "maps": [
-  {
-   "id": "m",
-   "tiles": [
-    "WWWWWWWWWWWWW",
-    "W.W..W......W",
-    "W...........W",
-    "W....W......W",
-    "W...........W",
-    "W....W......W",
-    "WWWWWWWWWWWWW"
-   ]
-  },
-  {
-   "id": "t",
-   "tiles": [
-    ".....",
-    ".....",
-    ".....",
-    ".....",
-    "....."
-   ]
-  }
- ],
- "objects": [
-  {
-   "type": "player",
-   "id": "A",
-   "position": {
-    "x": 1,
-    "y": 3
-   },
-   "map": "m"
-  },
-  {
-   "type": "player",
-   "id": "B",
-   "position": {
-    "x": 2,
-    "y": 4
-   },
-   "map": "m"
-  },
-  {
-   "type": "parabox",
-   "id": "p",
-   "position": {
-    "x": 8,
-    "y": 1
-   },
-   "map": "m",
-   "target": "t"
-  },
-  {
-   "type": "clone",
-   "id": "c",
-   "position": {
-    "x": 4,
-    "y": 4
-   },
-   "map": "m",
-   "of": "p"
-  },
-  {
-   "type": "door",
-   "id": "d",
-   "position": {
-    "x": 5,
-    "y": 4
-   },
-   "map": "m",
-   "signals": [
-    "q"
-   ]
-  },
-  {
-   "type": "plate",
-   "id": "q",
-   "position": {
-    "x": 1,
-    "y": 1
-   },
-   "map": "m"
-  },
-  {
-   "type": "flag",
-   "id": "fa",
-   "position": {
-    "x": 1,
-    "y": 1
-   },
-   "map": "m"
-  },
-  {
-   "type": "flag",
-   "id": "fb",
-   "position": {
-    "x": 5,
-    "y": 4
-   },
-   "map": "m"
-  },
-  {
-   "type": "flag",
-   "id": "fp",
-   "position": {
-    "x": 11,
-    "y": 1
-   },
-   "map": "m"
-  },
-  {
-   "type": "door",
-   "id": "d1",
-   "position": {
-    "x": 5,
-    "y": 2
-   },
-   "map": "m",
-   "signals": [
-    "q2"
-   ]
-  },
-  {
-   "type": "plate",
-   "id": "q2",
-   "position": {
-    "x": 1,
-    "y": 5
-   },
-   "map": "m"
-  },
-  {
-   "type": "conveyor",
-   "id": "k1",
-   "position": {
-    "x": 6,
-    "y": 4
-   },
-   "map": "m",
-   "entrance": "west",
-   "exit": "east"
-  },
-  {
-   "type": "conveyor",
-   "id": "k2",
-   "position": {
-    "x": 7,
-    "y": 4
-   },
-   "map": "m",
-   "entrance": "west",
-   "exit": "south"
-  },
-  {
-   "type": "conveyor",
-   "id": "k3",
-   "position": {
-    "x": 7,
-    "y": 5
-   },
-   "map": "m",
-   "entrance": "north",
-   "exit": "west"
-  },
-  {
-   "type": "conveyor",
-   "id": "k4",
-   "position": {
-    "x": 6,
-    "y": 5
-   },
-   "map": "m",
-   "entrance": "east",
-   "exit": "north"
-  }
- ],
- "conditions": [
-  {
-   "type": "loop"
-  },
-  {
-   "type": "match",
-   "player": "A",
-   "flag": "fa"
-  },
-  {
-   "type": "match",
-   "player": "p",
-   "flag": "fp"
-  },
-  {
-   "type": "match",
-   "player": "B",
-   "flag": "fb"
-  }
- ]
+  "maps": [
+    {
+      "id": "m",
+      "tiles": [
+        "WWWWWWWWWWW",
+        "W.........W",
+        "W.....D...W",
+        "W.....pcW.W",
+        "W.....a...W",
+        "W.....W...W",
+        "W.........W",
+        "W.......D.W",
+        "WWWWWWWWWWW"
+      ]
+    },
+    {
+      "id": "t",
+      "tiles": [
+        "WWW.WWW",
+        "W.....W",
+        "W.....W",
+        ".W....W",
+        "WWWDWWW",
+        "W.....W",
+        "WWWWWWW"
+      ]
+    }
+  ],
+  "objects": [
+    {"type":"player","id":"B","map":"m","position":{"x":1,"y":3}},
+    {"type":"parabox","id":"p","map":"m","position":{"x":6,"y":3},"target":"t"},
+    {"type":"clone","id":"cin","of":"p","map":"m","position":{"x":6,"y":4}},
+    {"type":"clone","id":"c1","of":"p","map":"m","position":{"x":7,"y":3}},
+    {"type":"door","id":"d2","map":"m","position":{"x":6,"y":2},"signals":["qa"]},
+    {"type":"door","id":"d4","map":"m","position":{"x":8,"y":7},"signals":["pq"]},
+    {"type":"flag","id":"fb","map":"m","position":{"x":9,"y":7}},
+    {"type":"player","id":"A","map":"t","position":{"x":4,"y":5}},
+    {"type":"box","id":"b","map":"t","position":{"x":2,"y":5}},
+    {"type":"plate","id":"qa","map":"t","position":{"x":1,"y":5}},
+    {"type":"plate","id":"pq","map":"t","position":{"x":3,"y":0}},
+    {"type":"door","id":"d3","map":"t","position":{"x":3,"y":4},"signals":["pq"]},
+    {"type":"flag","id":"fa","map":"t","position":{"x":5,"y":1}}
+  ],
+  "conditions": [
+    {"type":"self-contain","player":"p"},
+    {"type":"match","player":"A","flag":"fa"},
+    {"type":"match","player":"B","flag":"fb"}
+  ]
 }

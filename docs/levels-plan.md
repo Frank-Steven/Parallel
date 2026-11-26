@@ -1,7 +1,7 @@
 # Parallel 新关卡 · 当前计划（8 章 × 8 关 = 64 关）
 
-- 状态：**64 / 64 可解**；52 关默认 BFS，3 关 `A* safe` 证明最短，9 关 witness。
-- 总最短步数：**1637**。
+- 状态：**64 / 64 可解**；51 关默认 BFS，3 关 `A* safe` 证明最短，10 关 witness。
+- 总最短步数：**1634**。
 - 逐关 L / 条件 / witness：`levels-coverage.md`。
 - 总览 / 试玩：[README.md](../README.md)。
 - 设计标准：`docs/levels-design.md`。
@@ -14,8 +14,8 @@
 | 1 | 同行 | 共享输入、镜像、墙锚、身体障碍 | `match` |
 | 2 | 信号 | 板 / 门 / 开关 / 灯 | `match` + `lamps` |
 | 3 | 切割 | 钥匙、切箱、切图、牺牲 | `match` + `entity-cut` + `map-cut` |
-| 4 | 容器 | 传送门、parabox、clone、oracle | `match` + `enter-oracle` |
-| 5 | 悖论 | loop、self-contain、map-cut | `loop` + `self-contain` + `map-cut` |
+| 4 | 悖论 | 传送门、parabox、clone、oracle | `match` + `enter-oracle` |
+| 5 | 循环 | loop、self-contain、map-cut | `loop` + `self-contain` + `map-cut` |
 | 6 | 合流 | 混合条件 | 多条件汇合 |
 | 7 | 回响 | clone / parabox 回响、自含、互指 | `self-contain` + `loop` + `map-cut` |
 | 8 | 试炼 | 高难混合，4–6 条件 / 关 | 全部条件 |
@@ -34,13 +34,13 @@
 
 `3-1` 交叉钥匙；`3-2` 切箱清路；`3-3` 切父箱切图（保留现状）；`3-4` 一刀两命；`3-5` 切钥匙 / 箱子；`3-6` 先救内容再切图；`3-7` 两个牺牲选一个；`3-8` 章末，双切 + 两个玩家目标。
 
-### 第 4 章 · 容器（8）
+### 第 4 章 · 悖论（8）
 
-`4-1..3` 跨图交换、父箱位置 = 出口、口袋；`4-4` 是 infinity/epsilon 双神谕教学：A 在 `a` 里先把自指 parabox 推到边界再走出去落 infinity，B 在 `b` 里进入自己的 clone 落 epsilon。`4-5` clone / Mobius 绕行；`4-6` 父箱决定 clone 出口；`4-7` 挪门：A 在密封口袋里把父箱推三格，第三推才把 B 的出口从墙变成走廊；`4-8` 环门：clone 同时是开竖井的钥匙和神谕入口，离板的一刻竖井永久封死。
+`4-1..3` 跨图交换、父箱位置 = 出口、口袋；`4-4` 是 infinity/epsilon 双神谕教学：A 在 `a` 里先把自指 parabox 推到边界再走出去落 infinity，B 在 `b` 里进入自己的 clone 落 epsilon。`4-5` clone / Mobius 绕行；`4-6` 父箱决定 clone 出口；`4-7` 挪门：A 在密封口袋里把父箱推三格，第三推才把 B 的出口从墙变成走廊；`4-8` 环门：B 推箱上板开 d1；玩家进 Q 的 u 房把 ub 推上 qu 开 dA；A 把 p 从中间推到北边界，穿过两道门出北边界落 infinity；A 在 infinity 把 q 推离 qin，关闭 dN/dQ 并切 Q/u；dN 挡住 p，B 进 clone 落 epsilon。
 
-### 第 5 章 · 悖论（8）
+### 第 5 章 · 循环（8）
 
-`5-1` loop relay（50 步 witness）；`5-2` 4box + 双板；`5-3` self-contain via clone；`5-4` 反锁：把 parabox 推进传送门让它自含，同时堵死传送门；`5-5` loop 机器；`5-6` 两个 clone 成环；`5-7` 连锁：切 clone → 松板 → 关门 → 切父箱 → 切图；`5-8` 章末，loop + 传送门自含 + 切图，A 必须跟进自己的箱子把 p 推上板。
+`5-1` loop 教学：B 先把箱子推进洞里站定，A 再把箱子推上环（4 步，唯一最短解）；`5-2` 连锁：切 clone → 松板 → 关门 → 切父箱 → 切图（20 步）；`5-3` loop 机器（23 步）；`5-4` 反锁：把 parabox 推进传送门让它自含，同时堵死传送门（25 步）；`5-5` self-contain via clone（26 步）；`5-6` 4box + 双板（28 步）；`5-7` 章末，loop + 传送门自含 + 切图（30 步）；`5-8` loop relay，全章峰值（50 步 witness）。
 
 ### 第 6 章 · 合流（8）
 

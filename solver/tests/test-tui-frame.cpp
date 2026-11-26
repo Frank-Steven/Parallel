@@ -129,6 +129,114 @@ TEST(tui_帧宽格模式) {
         text += line + "\n";
     EXPECT_TRUE(has(frame.lines[0], "[wide]"));
     EXPECT_TRUE(has(text, "+-^-+"));
+    // 宽格放得下时不收窄侧栏：地图区保留默认的 83 列
+    EXPECT_EQ(frame.lines[1].find(" | details"), size_t{83});
+}
+
+TEST(tui_宽格放不下时先收窄侧栏) {
+    const RuleSet rules = parseRules(R"({
+        "maps": [
+            {"id": "m0", "tiles": ["WWWWW", "W...W", "W...W", "W...W", "WWWWW"]},
+            {"id": "m1", "tiles": ["WWWWW", "W...W", "W...W", "W...W", "WWWWW"]},
+            {"id": "m2", "tiles": ["WWWWW", "W...W", "W...W", "W...W", "WWWWW"]},
+            {"id": "m3", "tiles": ["WWWWW", "W...W", "W...W", "W...W", "WWWWW"]},
+            {"id": "m4", "tiles": ["WWWWW", "W...W", "W...W", "W...W", "WWWWW"]}
+        ],
+        "objects": [
+            {"type": "player", "id": "A", "position": {"x": 2, "y": 2},
+             "map": "m0"}
+        ],
+        "conditions": []
+    })");
+    const World world = World::initial(rules);
+    ViewState state = asciiView();
+    state.wide = true;
+    // 110 列下默认侧栏 34 列只给地图区留 73 列，5 张宽格地图放不下；
+    // 侧栏收到 28 列（地图区 79 列）后可以排成 3+2 两行
+    const Frame frame = composeFrame(rules, world, state, 110, 40);
+    expectFrameShape(frame, 110, 40);
+    EXPECT_TRUE(has(frame.lines[0], "[wide]"));
+    EXPECT_EQ(frame.lines[1].find(" | details"), size_t{79});
+    std::string text;
+    for (const std::string &line : frame.lines)
+        text += line + "\n";
+    EXPECT_TRUE(has(text, "|[A]|"));
+    for (int i = 0; i < 5; ++i)
+        EXPECT_TRUE(has(text, "[map m" + std::to_string(i) + " 5x5]"));
+    // 宽格仍然生效，不需要提示退回
+    EXPECT_FALSE(has(text, "showing compact"));
+}
+
+TEST(tui_宽格侧栏挤没后不再显示侧栏) {
+    const RuleSet rules = parseRules(R"({
+        "maps": [
+            {"id": "m0", "tiles": ["WWWWWWW", "W.....W", "W.....W", "W.....W",
+                                   "W.....W", "W.....W", "WWWWWWW"]},
+            {"id": "m1", "tiles": ["WWWWWWW", "W.....W", "W.....W", "W.....W",
+                                   "W.....W", "W.....W", "WWWWWWW"]},
+            {"id": "m2", "tiles": ["WWWWWWW", "W.....W", "W.....W", "W.....W",
+                                   "W.....W", "W.....W", "WWWWWWW"]}
+        ],
+        "objects": [
+            {"type": "player", "id": "A", "position": {"x": 1, "y": 1},
+             "map": "m0"}
+        ],
+        "conditions": []
+    })");
+    const World world = World::initial(rules);
+    ViewState state = asciiView();
+    state.wide = true;
+    // 三张宽格地图并排需要 109 列，默认侧栏收窄到 1 列也只有 106 列；
+    // 侧栏完全让出（地图区 110 列）后宽格仍然优先，侧栏被挤到隐藏
+    const Frame frame = composeFrame(rules, world, state, 110, 40);
+    expectFrameShape(frame, 110, 40);
+    EXPECT_TRUE(has(frame.lines[0], "[wide]"));
+    std::string text;
+    for (const std::string &line : frame.lines)
+        text += line + "\n";
+    EXPECT_FALSE(has(text, " | details"));
+    EXPECT_TRUE(has(text, "|[A]|"));
+    EXPECT_TRUE(has(text, "[map m0 7x7]"));
+    EXPECT_TRUE(has(text, "[map m1 7x7]"));
+    EXPECT_TRUE(has(text, "[map m2 7x7]"));
+}
+
+TEST(tui_宽格挤占侧栏仍放不下时退回紧凑并恢复侧栏) {
+    const RuleSet rules = parseRules(R"({
+        "maps": [
+            {"id": "m0", "tiles": ["WWWWWWW", "W.....W", "W.....W", "W.....W",
+                                   "W.....W", "W.....W", "WWWWWWW"]},
+            {"id": "m1", "tiles": ["WWWWWWW", "W.....W", "W.....W", "W.....W",
+                                   "W.....W", "W.....W", "WWWWWWW"]},
+            {"id": "m2", "tiles": ["WWWWWWW", "W.....W", "W.....W", "W.....W",
+                                   "W.....W", "W.....W", "WWWWWWW"]},
+            {"id": "m3", "tiles": ["WWWWWWW", "W.....W", "W.....W", "W.....W",
+                                   "W.....W", "W.....W", "WWWWWWW"]}
+        ],
+        "objects": [
+            {"type": "player", "id": "A", "position": {"x": 3, "y": 3},
+             "map": "m0"}
+        ],
+        "conditions": []
+    })");
+    const World world = World::initial(rules);
+    ViewState state = asciiView();
+    state.wide = true;
+    // 4 张 7×7 宽格地图占满 110 列也要两行（44 行），高于正文的 37 行；
+    // 退回紧凑模式后恢复 34 列侧栏，地图区回到 73 列
+    const Frame frame = composeFrame(rules, world, state, 110, 40);
+    expectFrameShape(frame, 110, 40);
+    EXPECT_TRUE(has(frame.lines[0], "[compact]"));
+    EXPECT_EQ(frame.lines[1].find(" | details"), size_t{73});
+    std::string text;
+    for (const std::string &line : frame.lines)
+        text += line + "\n";
+    EXPECT_FALSE(has(text, "|[A]|"));
+    EXPECT_FALSE(has(text, "+-^-+"));
+    for (int i = 0; i < 4; ++i)
+        EXPECT_TRUE(has(text, "[map m" + std::to_string(i) + " 7x7]"));
+    // 宽格请求失败，底栏明确提示退回紧凑
+    EXPECT_TRUE(has(frame.lines.back(), "wide doesn't fit; showing compact"));
 }
 
 TEST(tui_帧过小窗口) {

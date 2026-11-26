@@ -31,7 +31,11 @@ export const PRESS_BG = BLOCK_BG.clone().lerp(ACCENT, 0.3);
 export const PLATE_PAD_HOVER = PLATE_PAD.clone().lerp(ACCENT, 0.2);
 export const PLATE_PAD_PRESS = PLATE_PAD.clone().lerp(ACCENT, 0.42);
 /** 传送门配色：相连通的一组传送门同色，按组的出现顺序取色（与角色/钥匙用色错开） */
-export const PORTAL_COLORS = [0x56cfe1, 0xb388eb, 0xf6bd60, 0x99e2b4, 0xf15bb5];
+/**
+ * 传送门配色：与角色/有 match 箱子的 PLAYER_COLORS 拉开（黄/青/橙/紫/绿/红），
+ * 取色相空档或低饱和白灰族：品红、宝蓝、冰白、青柠、银灰。
+ */
+export const PORTAL_COLORS = [0xff4fd8, 0x4d7dff, 0xe8f4ff, 0xb6ff4d, 0xc7d2e8];
 /**
  * 地图配色（低饱和）：平铺多图时按图序给地板/墙染一层轻色，逐图可辨；
  * parabox 观测窗显示目标图的实时纹理，自然与目标图同色（见

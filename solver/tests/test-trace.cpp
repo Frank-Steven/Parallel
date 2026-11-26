@@ -26,7 +26,7 @@ namespace {
     };
 
     RuleSet loadTraceLevel(const std::string &name) {
-        const std::string inLevels = repoPath("solver/tests/fixtures/legacy-levels/" + name);
+        const std::string inLevels = repoPath("levels/" + name);
         if (std::filesystem::exists(inLevels)) {
             return RuleSet::fromLevel(loadLevelFile(inLevels));
         }
@@ -53,8 +53,7 @@ TEST(trace_逐节点对拍) {
                 "未生成 golden trace；请先运行 solver-trace.test.ts");
         }
         std::cout << "  [跳过] 未生成 golden trace，生成命令：\n"
-                  << "    SOLVER_TRACE=1 SOLVER_TRACE_SOLVE=1 "
-                     "SOLVER_TRACE_DEPTH=7 yarn test "
+                  << "    SOLVER_TRACE=1 SOLVER_TRACE_DEPTH=7 yarn test "
                      "src/core/solver-trace.test.ts\n";
         return;
     }

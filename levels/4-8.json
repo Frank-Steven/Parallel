@@ -3,15 +3,25 @@
     {
       "id": "m",
       "tiles": [
-        "WWWWW.WWWWW",
-        "W...W.W...W",
-        "W...W.W...W",
-        "W...W.W...W",
-        "W...W.....W",
-        "W....WWW..W",
+        "W.WWW.WWWWW",
+        "W.W.W.W....",
+        "W.W.W.W....",
+        "W.W.W.W....",
         "W.........W",
-        "W.........W",
-        "WWWWWWWWWWW"
+        "W.W..WWW...",
+        "W.W.WW.....",
+        "W.WW...W...",
+        "W.WW..WW..."
+      ]
+    },
+    {
+      "id": "u",
+      "tiles": [
+        ".....",
+        ".....",
+        ".....",
+        ".....",
+        "....."
       ]
     }
   ],
@@ -21,7 +31,7 @@
       "id": "A",
       "map": "m",
       "position": {
-        "x": 5,
+        "x": 1,
         "y": 6
       }
     },
@@ -30,8 +40,8 @@
       "id": "B",
       "map": "m",
       "position": {
-        "x": 7,
-        "y": 6
+        "x": 8,
+        "y": 7
       }
     },
     {
@@ -45,18 +55,39 @@
       "target": "m"
     },
     {
+      "type": "door",
+      "id": "dN",
+      "map": "m",
+      "position": {
+        "x": 5,
+        "y": 1
+      },
+      "signals": [
+        "qin"
+      ]
+    },
+    {
       "type": "clone",
       "id": "c",
       "of": "p",
       "map": "m",
       "position": {
-        "x": 6,
-        "y": 6
+        "x": 4,
+        "y": 8
       }
     },
     {
       "type": "plate",
-      "id": "q",
+      "id": "q1",
+      "map": "m",
+      "position": {
+        "x": 8,
+        "y": 5
+      }
+    },
+    {
+      "type": "box",
+      "id": "k",
       "map": "m",
       "position": {
         "x": 8,
@@ -65,37 +96,103 @@
     },
     {
       "type": "door",
-      "id": "d",
-      "map": "m",
-      "position": {
-        "x": 6,
-        "y": 4
-      },
-      "signals": [
-        "q"
-      ]
-    },
-    {
-      "type": "flag",
-      "id": "fa",
+      "id": "d1",
       "map": "m",
       "position": {
         "x": 2,
-        "y": 7
+        "y": 4
+      },
+      "signals": [
+        "q1"
+      ]
+    },
+    {
+      "type": "parabox",
+      "id": "Q",
+      "map": "m",
+      "position": {
+        "x": 9,
+        "y": 4
+      },
+      "target": "u"
+    },
+    {
+      "type": "door",
+      "id": "dQ",
+      "map": "m",
+      "position": {
+        "x": 9,
+        "y": 4
+      },
+      "signals": [
+        "qin"
+      ]
+    },
+    {
+      "type": "door",
+      "id": "dA",
+      "map": "m",
+      "position": {
+        "x": 1,
+        "y": 2
+      },
+      "signals": [
+        "qu"
+      ]
+    },
+    {
+      "type": "box",
+      "id": "ub",
+      "map": "u",
+      "position": {
+        "x": 2,
+        "y": 3
+      }
+    },
+    {
+      "type": "plate",
+      "id": "qu",
+      "map": "u",
+      "position": {
+        "x": 2,
+        "y": 2
+      }
+    },
+    {
+      "type": "box",
+      "id": "q",
+      "map": "oracle:m:infinity",
+      "position": {
+        "x": 3,
+        "y": 2
+      }
+    },
+    {
+      "type": "plate",
+      "id": "qin",
+      "map": "oracle:m:infinity",
+      "position": {
+        "x": 3,
+        "y": 2
       }
     }
   ],
   "conditions": [
     {
-      "type": "match",
+      "type": "enter-oracle",
       "player": "A",
-      "flag": "fa"
+      "source": "m",
+      "kind": "infinity"
     },
     {
       "type": "enter-oracle",
       "player": "B",
       "source": "m",
       "kind": "epsilon"
+    },
+    {
+      "type": "map-cut",
+      "map": "u"
     }
   ]
 }

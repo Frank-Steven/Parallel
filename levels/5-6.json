@@ -1,92 +1,200 @@
 {
-  "maps": [
-    {
-      "id": "m",
-      "tiles": [
-        "WWWWWWWWWWWWW",
-        "W...........W",
-        "W...........W",
-        "W...W.W.....W",
-        "W......W....W",
-        "W.....W.....W",
-        "W...........W",
-        "W...........W",
-        "WWWWWWWWWWWWW"
-      ]
-    },
-    {
-      "id": "t",
-      "tiles": [
-        ".....",
-        ".....",
-        ".....",
-        ".....",
-        "....."
-      ]
-    }
-  ],
-  "objects": [
-    {
-      "type": "player",
-      "id": "A",
-      "map": "m",
-      "position": { "x": 3, "y": 4 }
-    },
-    {
-      "type": "player",
-      "id": "B",
-      "map": "m",
-      "position": { "x": 9, "y": 5 }
-    },
-    {
-      "type": "parabox",
-      "id": "p",
-      "map": "m",
-      "position": { "x": 4, "y": 4 },
-      "target": "t"
-    },
-    {
-      "type": "clone",
-      "id": "c1",
-      "of": "p",
-      "map": "m",
-      "position": { "x": 3, "y": 3 }
-    },
-    {
-      "type": "clone",
-      "id": "c2",
-      "of": "p",
-      "map": "m",
-      "position": { "x": 3, "y": 6 }
-    },
-    {
-      "type": "box",
-      "id": "w",
-      "map": "m",
-      "position": { "x": 8, "y": 5 }
-    },
-    {
-      "type": "flag",
-      "id": "fa",
-      "map": "m",
-      "position": { "x": 6, "y": 4 }
-    },
-    {
-      "type": "flag",
-      "id": "fb",
-      "map": "m",
-      "position": { "x": 8, "y": 5 }
-    },
-    {
-      "type": "flag",
-      "id": "fw",
-      "map": "m",
-      "position": { "x": 7, "y": 5 }
-    }
-  ],
-  "conditions": [
-    { "type": "match", "player": "A", "flag": "fa" },
-    { "type": "match", "player": "B", "flag": "fb" },
-    { "type": "match", "player": "w", "flag": "fw" }
-  ]
+ "maps": [
+  {
+   "id": "band",
+   "tiles": [
+    "WWWWWWWWWWW",
+    "W.......WWW",
+    "WWW...W.WWW",
+    "WWW...W.WWW",
+    "WWW.....WWW",
+    "WWW.....WWW",
+    "WWWWWWWWWWW",
+    "WWWWWW.WWWW",
+    "WWWWWW.WWWW",
+    "W......WWWW",
+    "WWWWWWWWWWW"
+   ]
+  }
+ ],
+ "objects": [
+  {
+   "type": "player",
+   "id": "A",
+   "position": {
+    "x": 1,
+    "y": 1
+   }
+  },
+  {
+   "type": "player",
+   "id": "B",
+   "position": {
+    "x": 2,
+    "y": 9
+   }
+  },
+  {
+   "type": "box",
+   "id": "b1",
+   "position": {
+    "x": 3,
+    "y": 2
+   }
+  },
+  {
+   "type": "box",
+   "id": "b2",
+   "position": {
+    "x": 4,
+    "y": 2
+   }
+  },
+  {
+   "type": "box",
+   "id": "b3",
+   "position": {
+    "x": 5,
+    "y": 2
+   }
+  },
+  {
+   "type": "box",
+   "id": "b4",
+   "position": {
+    "x": 7,
+    "y": 3
+   }
+  },
+  {
+   "type": "flag",
+   "id": "fa",
+   "position": {
+    "x": 1,
+    "y": 1
+   }
+  },
+  {
+   "type": "flag",
+   "id": "fb",
+   "position": {
+    "x": 6,
+    "y": 9
+   }
+  },
+  {
+   "type": "plate",
+   "id": "pb",
+   "position": {
+    "x": 6,
+    "y": 9
+   }
+  },
+  {
+   "type": "door",
+   "id": "gate",
+   "position": {
+    "x": 4,
+    "y": 5
+   },
+   "signals": [
+    "pb",
+    "pa"
+   ],
+   "signalMode": "all"
+  },
+  {
+   "type": "conveyor",
+   "id": "cb0",
+   "position": {
+    "x": 3,
+    "y": 4
+   },
+   "entrance": "south",
+   "exit": "east"
+  },
+  {
+   "type": "conveyor",
+   "id": "cb1",
+   "position": {
+    "x": 4,
+    "y": 4
+   },
+   "entrance": "west",
+   "exit": "east"
+  },
+  {
+   "type": "conveyor",
+   "id": "cb2",
+   "position": {
+    "x": 5,
+    "y": 4
+   },
+   "entrance": "west",
+   "exit": "east"
+  },
+  {
+   "type": "conveyor",
+   "id": "cb3",
+   "position": {
+    "x": 6,
+    "y": 4
+   },
+   "entrance": "west",
+   "exit": "east"
+  },
+  {
+   "type": "conveyor",
+   "id": "cb4",
+   "position": {
+    "x": 7,
+    "y": 4
+   },
+   "entrance": "west",
+   "exit": "south"
+  },
+  {
+   "type": "conveyor",
+   "id": "cb5",
+   "position": {
+    "x": 7,
+    "y": 5
+   },
+   "entrance": "north",
+   "exit": "west"
+  },
+  {
+   "type": "conveyor",
+   "id": "cb6",
+   "position": {
+    "x": 3,
+    "y": 5
+   },
+   "entrance": "east",
+   "exit": "north"
+  },
+  {
+   "type": "plate",
+   "id": "pa",
+   "position": {
+    "x": 1,
+    "y": 1
+   }
+  }
+ ],
+ "conditions": [
+  {
+   "type": "match",
+   "player": "A",
+   "flag": "fa"
+  },
+  {
+   "type": "match",
+   "player": "B",
+   "flag": "fb"
+  },
+  {
+   "type": "loop"
+  }
+ ]
 }

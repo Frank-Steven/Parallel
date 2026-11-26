@@ -792,14 +792,10 @@ function resolveTransferChain(
     const blocked = final.get(occupant)?.type === "blocked";
     const container = isParaboxLike(state, occupant);
 
-    // 落点上的 clone 优先推走；推不动时才进入它。这样从父箱入口
-    // 落到自己的 clone 上，会先把 clone 顶开，而不是直接连锁进
-    // epsilon。父箱本身仍按原规则进入，自指环依赖这一点。
-    if (
-      blocked &&
-      canMove(state, occupant) &&
-      (occupant.type === "clone" || !container)
-    ) {
+    // 落点上的可移动实体优先推走；推不动时才进入容器。这样从
+    // 容器入口落到 clone 或父箱上时，先传递动量，而不是直接
+    // 连锁进 epsilon。
+    if (blocked && canMove(state, occupant)) {
       const pushed = collectPushChain(
         state,
         final,

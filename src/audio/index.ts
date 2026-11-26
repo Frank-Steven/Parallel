@@ -39,7 +39,6 @@ export type SoundKey =
   | "solve"
   | "undo"
   | "reset"
-  | "loop"
   | "condition"
   | "toast"
   | "hover"
@@ -97,7 +96,6 @@ const SOUNDS = {
   solve: ["solve-shimmer__freesound-880767__01.wav"],
   undo: ["undo-fast__synth-v1__01.wav"],
   reset: ["reset__synth-revthud__01.wav"],
-  loop: ["loop__synth-tapeslip__01.wav"],
   condition: ["condition__synth-confirm-a__01.wav"],
   toast: ["toast__synth-tick-b__02.wav"],
   hover: ["hover__synth-tick__01.wav"],
@@ -164,6 +162,7 @@ class AudioSystem {
   private active = 0;
   private readonly lastPlayed = new Map<string, number>();
   private conveyor: { source: AudioBufferSourceNode; gain: GainNode } | null = null;
+  private conveyorDucked = false;
   private unlockInstalled = false;
 
   /** 启动：创建（或准备）AudioContext，装好首次手势解锁；重复调用安全。 */
@@ -189,11 +188,6 @@ class AudioSystem {
   /** 角色脚步：A/B 共用同一音色；同帧多角色由调用方合并成一次。 */
   step(): void {
     this.play("step", { rate: 0.985 + Math.random() * 0.03, cooldown: 0.055 });
-  }
-
-  /** 推箱：复用脚步，略低一点；传送带上的被动位移也用它。 */
-  boxPush(): void {
-    this.play("step", { rate: 0.955 + Math.random() * 0.03, gain: 0.8, cooldown: 0.06 });
   }
 
   /** 灯点亮：按已点亮数量取五声音阶（index 0–4）。 */
@@ -230,7 +224,7 @@ class AudioSystem {
       source.loop = true;
       const gain = ctx.createGain();
       gain.gain.setValueAtTime(0.0001, now);
-      gain.gain.exponentialRampToValueAtTime(0.16, now + 0.18);
+      gain.gain.exponentialRampToValueAtTime(this.conveyorDucked ? 0.06 : 0.14, now + 0.25);
       source.connect(gain).connect(buses.sfx);
       source.start(now);
       this.conveyor = { source, gain };
@@ -239,11 +233,25 @@ class AudioSystem {
     if (!this.conveyor) return;
     const { source, gain } = this.conveyor;
     this.conveyor = null;
+    this.conveyorDucked = false;
     gain.gain.cancelScheduledValues(now);
     gain.gain.setValueAtTime(Math.max(gain.gain.value, 0.0001), now);
     gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.12);
     source.stop(now + 0.16);
     this.play("conveyorRelease", { gain: 0.45, cooldown: 0.2 });
+  }
+
+  /** 通关后把传送带循环压低一点；撤销/重置/离开时恢复。 */
+  setConveyorDucked(ducked: boolean): void {
+    this.conveyorDucked = ducked;
+    const ctx = this.ctx;
+    if (!ctx || !this.conveyor) return;
+    const now = ctx.currentTime;
+    const gain = this.conveyor.gain;
+    const target = ducked ? 0.06 : 0.14;
+    gain.gain.cancelScheduledValues(now);
+    gain.gain.setValueAtTime(Math.max(gain.gain.value, 0.0001), now);
+    gain.gain.exponentialRampToValueAtTime(target, now + 0.4);
   }
 
   private playFile(key: SoundKey, file: string, opts: PlayOptions): void {

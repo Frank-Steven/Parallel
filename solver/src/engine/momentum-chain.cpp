@@ -335,7 +335,7 @@ namespace parallel {
             Momentum &momentum = momentums[slot];
             momentum.reset();
             const EntityDef &def = rules.entities[static_cast<size_t>(slot)];
-            if (def.isPlayer) {
+            if (def.isPlayer && world.visible(rules, slot)) {
                 momentum.given = static_cast<int8_t>(applyOrientation(
                     Orientation{world.orient[slot]}, input));
             }

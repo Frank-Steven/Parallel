@@ -11,16 +11,14 @@ import { stateHash } from "./turn";
 /**
  * 生成 C++ 求解器的 golden trace：对每关做限定深度 BFS，记录每个节点的
  * 本源状态哈希与四个方向的后继（帧数 + 后继哈希）。默认跳过，改动规则后
- * 用下面的命令重新生成（当前提交的 fixture 深度为 7）：
+ * 用下面的命令重新生成（深度 7）：
  *
- *   SOLVER_TRACE=1 SOLVER_TRACE_SOLVE=1 SOLVER_TRACE_DEPTH=7 \
- *     yarn test src/core/solver-trace.test.ts
+ *   SOLVER_TRACE=1 SOLVER_TRACE_DEPTH=7 yarn test src/core/solver-trace.test.ts
  */
 
 const ENABLED = Boolean(process.env.SOLVER_TRACE);
 const DEPTH = Number(process.env.SOLVER_TRACE_DEPTH ?? 5);
 const NODE_CAP = Number(process.env.SOLVER_TRACE_NODES ?? 200000);
-const SOLVE = process.env.SOLVER_TRACE_SOLVE === "1";
 
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
 const TRACE_DIR = join(ROOT, "solver/tests/traces");
@@ -32,13 +30,6 @@ const DIRECTIONS = [
   Direction.East,
   Direction.West,
 ];
-
-const MOVE_NAMES: Record<Direction, string> = {
-  [Direction.North]: "N",
-  [Direction.South]: "S",
-  [Direction.East]: "E",
-  [Direction.West]: "W",
-};
 
 const FNV_OFFSET = 0xcbf29ce484222325n;
 const FNV_PRIME = 0x100000001b3n;
@@ -107,41 +98,9 @@ function buildTrace(
   return { root: digest(stateHash(initial)), nodes, truncated };
 }
 
-/** 与 level-solve.test.ts 相同的 BFS：返回最短解 */
-function solveLevel(
-  level: LevelData,
-  maxDepth = 40,
-): { moves: string; length: number } | null {
-  const initial = GameState.fromLevel(level);
-  if (initial.isSolved()) return { moves: "", length: 0 };
-  const queue: { state: GameState; path: string }[] = [
-    { state: initial, path: "" },
-  ];
-  const visited = new Set([stateHash(initial)]);
-  while (queue.length > 0) {
-    const { state, path: prefix } = queue.shift()!;
-    if (prefix.length >= maxDepth) continue;
-    for (const direction of DIRECTIONS) {
-      const result = state.applyMovement(direction);
-      if (result.states.length === 0) continue;
-      const next = result.states[result.states.length - 1];
-      const nextPath = prefix + MOVE_NAMES[direction];
-      if (next.isSolved(result)) {
-        return { moves: nextPath, length: nextPath.length };
-      }
-      const hash = stateHash(next);
-      if (visited.has(hash)) continue;
-      visited.add(hash);
-      queue.push({ state: next, path: nextPath });
-    }
-  }
-  return null;
-}
-
 interface Case {
   name: string;
   file: string;
-  real: boolean;
 }
 
 function cases(): Case[] {
@@ -151,7 +110,7 @@ function cases(): Case[] {
   const result: Case[] = [];
   for (const chapter of index.chapters) {
     for (const file of chapter.levels) {
-      result.push({ name: file, file: join(ROOT, "levels", file), real: true });
+      result.push({ name: file, file: join(ROOT, "levels", file) });
     }
   }
   if (existsSync(SYNTHETIC_DIR)) {
@@ -159,11 +118,7 @@ function cases(): Case[] {
       .filter((file) => file.endsWith(".json"))
       .sort();
     for (const file of files) {
-      result.push({
-        name: file,
-        file: join(SYNTHETIC_DIR, file),
-        real: false,
-      });
+      result.push({ name: file, file: join(SYNTHETIC_DIR, file) });
     }
   }
   return result;
@@ -188,22 +143,12 @@ describe.skipIf(!ENABLED)("solver golden trace", () => {
         };
         if (trace.truncated) payload.truncated = true;
 
-        let summary = `${trace.nodes.length} nodes`;
-        if (SOLVE && testCase.real) {
-          const solution = solveLevel(level);
-          if (solution === null) {
-            throw new Error(`${testCase.name} 未找到解`);
-          }
-          payload.solution = solution;
-          summary += `, ${solution.length} 步`;
-        }
-
         mkdirSync(TRACE_DIR, { recursive: true });
         writeFileSync(
           join(TRACE_DIR, testCase.name),
           JSON.stringify(payload),
         );
-        console.log(`${testCase.name}: ${summary}`);
+        console.log(`${testCase.name}: ${trace.nodes.length} nodes`);
       },
       600000,
     );
