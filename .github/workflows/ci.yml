@@ -26,7 +26,7 @@ jobs:
         run: yarn test
 
       - name: 构建前端产物
-        run: yarn build
+        run: node node_modules/vite/bin/vite.js build
 
   rust:
     runs-on: macos-latest
