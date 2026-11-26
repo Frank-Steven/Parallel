@@ -1,6 +1,5 @@
 import type { Vec2 } from "../core/direction";
 import type { ViewportRect } from "./camera";
-import { devWarn } from "./dev-warn";
 
 /**
  * 平铺布局器（ViewportLayout）：把「哪些地图需要视口」求解为「每个视口
@@ -47,13 +46,15 @@ export interface SlotPlan {
 
 /** 槽矩形/透明度的趋近速度（指数趋近系数） */
 const LAYOUT_SPEED = 6;
-/** 槽间距（px） */
-const GAP_PX = 12;
-/** 布局外边距：有效区短边的比例与上下限（px）——槽不顶到屏幕边缘，
- *  底部也避开按键提示区 */
+/**
+ * 布局求解尺度不变：外边距与槽间距都是「有效区短边」的比例量，求解在
+ * 归一化空间进行——同一有效区长宽比下，无论绝对尺寸多少，排列方案
+ * （树形、相对位置与相对尺寸）都相同，只随比例变化。
+ */
+/** 槽间距（有效区短边比例） */
+const GAP_RATIO = 0.02;
+/** 布局外边距（有效区短边比例）——槽不顶到屏幕边缘，底部也避开按键提示区 */
 const MARGIN_RATIO = 0.05;
-const MARGIN_MIN_PX = 14;
-const MARGIN_MAX_PX = 72;
 /** 滞回阈值：成员没变时，新树形 s* 提升不足该比例就保持原树形（docs 6.3） */
 const HYSTERESIS = 1.08;
 /** 每个叶子子集保留的非支配候选上限（N ≤ 6 时远用不到，防御性截断） */
@@ -106,19 +107,21 @@ export class ViewportLayout {
     // 焦点槽优先：与 retarget 的枚举顺序一致（keys[0] 优先排在左/上）
     const sorted = [...entries].sort((a, b) => Number(b.focus ?? false) - Number(a.focus ?? false));
     if (sorted.length === 0) return null;
-    const margin = Math.min(
-      Math.max(Math.min(area.w, area.h) * MARGIN_RATIO, MARGIN_MIN_PX),
-      MARGIN_MAX_PX,
-    );
+    // 外边距是有效区短边的比例量；求解在归一化空间（短边 = 1）进行——
+    // 尺度不变：同一长宽比下排列方案与绝对尺寸无关
+    const margin = Math.min(area.w, area.h) * MARGIN_RATIO;
     const innerW = Math.max(area.w - margin * 2, 1);
     const innerH = Math.max(area.h - margin * 2, 1);
+    const unit = Math.max(Math.min(innerW, innerH), 1e-4);
     const keys = sorted.map((entry) => entry.key);
     const cellsOf = new Map(sorted.map((entry) => [entry.key, entry.cells]));
-    const best = solve(keys, cellsOf, innerW, innerH, GAP_PX);
+    const best = solve(keys, cellsOf, innerW / unit, innerH / unit, GAP_RATIO);
     if (!best) return null;
+    const s = best.s * unit;
+    const gap = best.gap * unit;
     const rects = new Map<string, { x: number; y: number; w: number; h: number }>();
-    place(best.tree, cellsOf, area.x + margin, area.y + margin, innerW, innerH, best.s, best.gap, rects);
-    return { scale: best.s, rects };
+    place(best.tree, cellsOf, area.x + margin, area.y + margin, innerW, innerH, s, gap, rects);
+    return { scale: s, rects };
   }
 
   private slots = new Map<string, SlotState>();
@@ -248,24 +251,23 @@ export class ViewportLayout {
       .sort((a, b) => Number(b.focus) - Number(a.focus));
     if (visible.length === 0) return;
     const { area } = this;
-    // 外边距：槽群整体内缩，不顶到屏幕边缘（底部顺带避开按键提示区）
-    const margin = Math.min(
-      Math.max(Math.min(area.w, area.h) * MARGIN_RATIO, MARGIN_MIN_PX),
-      MARGIN_MAX_PX,
-    );
+    // 外边距是有效区短边的比例量；求解在归一化空间（短边 = 1）进行——
+    // 尺度不变：同一有效区长宽比下排列方案与绝对尺寸无关
+    const margin = Math.min(area.w, area.h) * MARGIN_RATIO;
     const innerW = Math.max(area.w - margin * 2, 1);
     const innerH = Math.max(area.h - margin * 2, 1);
+    const unit = Math.max(Math.min(innerW, innerH), 1e-4);
 
     const keys = visible.map((slot) => slot.key);
     const cellsOf = new Map(visible.map((slot) => [slot.key, slot.cells]));
-    const best = solve(keys, cellsOf, innerW, innerH, GAP_PX);
+    const best = solve(keys, cellsOf, innerW / unit, innerH / unit, GAP_RATIO);
     if (!best) return;
 
     // 滞回：成员没变且新树形提升不足阈值时保持原树形（s* 随 resize 连续重算）
     const members = subsetId(keys);
     let chosen = best;
     if (this.tree && members === this.treeMembers) {
-      const kept = evalTree(this.tree, cellsOf, innerW, innerH, best.gap);
+      const kept = evalTree(this.tree, cellsOf, innerW / unit, innerH / unit, best.gap);
       if (kept !== null && best.s < kept * HYSTERESIS) {
         chosen = { tree: this.tree, s: kept, gap: best.gap };
       }
@@ -274,8 +276,10 @@ export class ViewportLayout {
     this.treeMembers = members;
 
     // 自顶向下按 s* 与需求比例分配；槽内多余留白居中
+    const s = chosen.s * unit;
+    const gap = chosen.gap * unit;
     const rects = new Map<string, { x: number; y: number; w: number; h: number }>();
-    place(chosen.tree, cellsOf, area.x + margin, area.y + margin, innerW, innerH, chosen.s, chosen.gap, rects);
+    place(chosen.tree, cellsOf, area.x + margin, area.y + margin, innerW, innerH, s, gap, rects);
     for (const slot of visible) {
       const rect = rects.get(slot.key)!;
       slot.target = {
@@ -284,7 +288,7 @@ export class ViewportLayout {
         w: rect.w / this.canvasW,
         h: rect.h / this.canvasH,
       };
-      slot.targetScale = chosen.s;
+      slot.targetScale = s;
     }
 
     // 退出槽：向最近的屏幕边缘滑出（目标矩形保持自身尺寸、移出画布）
@@ -410,8 +414,8 @@ function evalTree(
 }
 
 /** 切分树求解：枚举全部树形，取统一格宽 s* 最大者（平局取总占用面积大的）。
- *  返回实际使用的间距——极小区域下间距让位（间距是观感优化不是硬约束：
- *  标准间距无解时缩到 0 重解，gap=0 且可用区 ≥1px 时 evalTree 恒可解）。 */
+ *  输入输出都在调用方的归一化空间（短边 = 1）：间距是比例量、格宽可以
+ *  任意缩小，因此恒可解（求解尺度不变，见 GAP_RATIO 注释）。 */
 function solve(
   keys: string[],
   cellsOf: Map<string, { w: number; h: number }>,
@@ -419,24 +423,6 @@ function solve(
   h: number,
   gap: number,
 ): { tree: Tree; s: number; gap: number } | null {
-  for (const g of gap > 0 ? [gap, 0] : [gap]) {
-    const best = solveWithGap(keys, cellsOf, w, h, g);
-    if (best) {
-      devWarn(g < gap, `切分树在 ${Math.round(w)}×${Math.round(h)} 内按间距 ${gap}px 无解，间距让位为 ${g}px`);
-      return { ...best, gap: g };
-    }
-  }
-  return null;
-}
-
-/** 按给定间距求解（不可行为 null）。 */
-function solveWithGap(
-  keys: string[],
-  cellsOf: Map<string, { w: number; h: number }>,
-  w: number,
-  h: number,
-  gap: number,
-): { tree: Tree; s: number } | null {
   const candidates = enumerate(keys, cellsOf, new Map());
   const leafCells = keys.reduce((sum, key) => {
     const cells = cellsOf.get(key)!;
@@ -455,7 +441,7 @@ function solveWithGap(
       best = { tree: candidate.tree, s, waste };
     }
   }
-  return best;
+  return best ? { ...best, gap } : null;
 }
 
 /** 子树需求尺寸（自底向上；求解后每节点都会用到，直接重算，规模 ≤6 叶子）。 */

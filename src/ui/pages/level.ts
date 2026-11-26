@@ -212,8 +212,9 @@ export class LevelPage extends Page {
   private hudDesignW: number | null = null;
   /** 通关条件图标容器（onSwapIn 时按当前配色重建） */
   private condsEl: HTMLElement | null = null;
-  /** 每组条件图标的根元素及其所属条件（lamps 拆成每灯一组，故不与 conditions 同序） */
-  private condEls: { el: HTMLElement; condition: WinCondition }[] = [];
+  /** 每组条件图标的根元素及其逐行达成判定（lamps 拆成每灯一组，整条件判定
+   *  对单行不适用——一行的达成只看那盏灯自己的亮灭） */
+  private condEls: { el: HTMLElement; met: (state: GameState) => boolean }[] = [];
   /** 传送带格（`mapId:x,y`）：判断带上是否有物体，控制循环声 */
   private readonly conveyorCells = new Set<string>();
   /** 条件达成态缓存：首次渲染只建缓存、不发声 */
@@ -983,9 +984,14 @@ export class LevelPage extends Page {
     this.flushQueue();
   }
 
-  /** 通关条件图标组的内容（左/右图标 HTML + 文字说明）：图标 HUD 与入场
-   *  弹窗共用，文字说明只在弹窗展示；配色取 onSwapIn 算好的 boxColors/signalColors。 */
-  private condGroups(): { left: string; right: string; text: string; condition: WinCondition }[] {
+  /** 一组条件的内容：左/右图标 HTML、文字说明与逐行达成判定。 */
+  private condGroups(): {
+    left: string;
+    right: string;
+    text: string;
+    condition: WinCondition;
+    met: (state: GameState) => boolean;
+  }[] {
     const stage = this.stage;
     const hex = (color: number) => `#${color.toString(16).padStart(6, "0")}`;
     const entityColor = (id: string) => hex(this.boxColors.get(id) ?? stage.charColor(id));
@@ -1003,7 +1009,13 @@ export class LevelPage extends Page {
       );
       return parabox?.type === "parabox" ? mapColor(parabox.target) : ICON_DIM;
     };
-    const groups: { left: string; right: string; text: string; condition: WinCondition }[] = [];
+    const groups: {
+      left: string;
+      right: string;
+      text: string;
+      condition: WinCondition;
+      met?: (state: GameState) => boolean;
+    }[] = [];
     for (const condition of this.level.conditions) {
       switch (condition.type) {
         case "match":
@@ -1034,10 +1046,24 @@ export class LevelPage extends Page {
             return hex(colors.length === 1 ? colors[0] : LAMP_MULTI_COLOR);
           };
           for (const id of condition.on) {
-            groups.push({ left: lampIcon(lampColor(id)), right: lampStateIcon(true, lampColor(id)), text: "点亮这盏灯", condition });
+            groups.push({
+              left: lampIcon(lampColor(id)),
+              right: lampStateIcon(true, lampColor(id)),
+              text: "点亮这盏灯",
+              condition,
+              // 逐行判定：这一行的达成只看这盏灯自己的亮灭（整条件判定是
+              // 全部灯齐备，对单行不适用）
+              met: (state) => state.entities.has(id) && litLamps(state).has(id),
+            });
           }
           for (const id of condition.off) {
-            groups.push({ left: lampIcon(lampColor(id)), right: lampStateIcon(false, lampColor(id)), text: "熄灭这盏灯", condition });
+            groups.push({
+              left: lampIcon(lampColor(id)),
+              right: lampStateIcon(false, lampColor(id)),
+              text: "熄灭这盏灯",
+              condition,
+              met: (state) => !state.entities.has(id) || !litLamps(state).has(id),
+            });
           }
           break;
         }
@@ -1069,7 +1095,11 @@ export class LevelPage extends Page {
           break;
       }
     }
-    return groups;
+    // 默认逐行判定 = 整条件判定（lamps 等拆行的条件已在构建时给出自己的判定）
+    return groups.map((group) => ({
+      ...group,
+      met: group.met ?? ((state: GameState) => state.isConditionMet(group.condition)),
+    }));
   }
 
   /** 一组条件的 DOM：左图标 → 箭头 → 右图标（达成时箭头上压绿勾，
@@ -1106,7 +1136,7 @@ export class LevelPage extends Page {
     for (const group of this.condGroups()) {
       const el = this.buildCondGroup(group);
       this.condsEl.append(el);
-      this.condEls.push({ el, condition: group.condition });
+      this.condEls.push({ el, met: group.met });
     }
     this.updateConds();
   }
@@ -1114,13 +1144,13 @@ export class LevelPage extends Page {
   /** 按当前状态刷新每组条件的达成态（达成：箭头压绿勾、发光）。 */
   private updateConds(): void {
     let newlyMet = false;
-    this.condEls.forEach(({ el, condition }, index) => {
-      const met = this.state.isConditionMet(condition);
-      el.classList.toggle("met", met);
-      if (this.condsInitialized && met && this.condMet[index] === false && !this.state.isSolved()) {
+    this.condEls.forEach(({ el, met }, index) => {
+      const metNow = met(this.state);
+      el.classList.toggle("met", metNow);
+      if (this.condsInitialized && metNow && this.condMet[index] === false && !this.state.isSolved()) {
         newlyMet = true;
       }
-      this.condMet[index] = met;
+      this.condMet[index] = metNow;
     });
     this.condMet.length = this.condEls.length;
     if (!this.condsInitialized) this.condsInitialized = true;
@@ -1166,7 +1196,7 @@ export class LevelPage extends Page {
       const row = document.createElement("div");
       row.className = "level-intro-cond";
       const el = this.buildCondGroup(group);
-      el.classList.toggle("met", this.state.isConditionMet(group.condition));
+      el.classList.toggle("met", group.met(this.state));
       const text = document.createElement("span");
       text.className = "level-intro-cond-text";
       text.textContent = group.text;

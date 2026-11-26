@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { ViewportLayout, subsetId } from "./viewport-layout";
 import type { ViewportRequest } from "./viewport-layout";
 
@@ -66,22 +66,37 @@ describe("ViewportLayout.solve（静态求解）", () => {
     expect(b.x < a.x || b.y < a.y).toBe(true);
   });
 
-  it("极小区域：标准间距无解时间距让位，仍给出可行布局（不静默失败）", () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    try {
-      const solved = ViewportLayout.solve(
-        [
-          { key: "a", cells: { w: 5, h: 5 } },
-          { key: "b", cells: { w: 5, h: 5 } },
-        ],
-        { x: 0, y: 0, w: 10, h: 10 },
-      );
-      expect(solved).not.toBeNull();
-      expect(solved!.scale).toBeGreaterThan(0);
-      expect(warn).toHaveBeenCalled();
-    } finally {
-      warn.mockRestore();
+  it("尺度不变：同一长宽比下排列方案（相对位置与相对尺寸）相同", () => {
+    const entries = [
+      { key: "a", cells: { w: 5, h: 5 } },
+      { key: "b", cells: { w: 8, h: 3 } },
+      { key: "c", cells: { w: 4, h: 6 }, focus: true },
+    ];
+    const big = ViewportLayout.solve(entries, { x: 0, y: 0, w: 1200, h: 600 })!;
+    const small = ViewportLayout.solve(entries, { x: 0, y: 0, w: 400, h: 200 })!;
+    for (const { key } of entries) {
+      const rb = big.rects.get(key)!;
+      const rs = small.rects.get(key)!;
+      // 归一化到各自区域后，相对位置与尺寸逐槽一致
+      expect(rs.x / 400).toBeCloseTo(rb.x / 1200, 6);
+      expect(rs.y / 200).toBeCloseTo(rb.y / 600, 6);
+      expect(rs.w / 400).toBeCloseTo(rb.w / 1200, 6);
+      expect(rs.h / 200).toBeCloseTo(rb.h / 600, 6);
     }
+    // 统一格宽随区域短边等比缩放（180 / 540 = 1/3）
+    expect(small.scale / big.scale).toBeCloseTo(1 / 3, 6);
+  });
+
+  it("极小区域仍给出可行布局（不静默失败）", () => {
+    const solved = ViewportLayout.solve(
+      [
+        { key: "a", cells: { w: 5, h: 5 } },
+        { key: "b", cells: { w: 5, h: 5 } },
+      ],
+      { x: 0, y: 0, w: 10, h: 10 },
+    );
+    expect(solved).not.toBeNull();
+    expect(solved!.scale).toBeGreaterThan(0);
   });
 });
 
