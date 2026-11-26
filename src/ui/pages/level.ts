@@ -167,8 +167,6 @@ export class LevelPage extends Page {
   readonly ephemeral = true;
 
   private state: GameState;
-  /** 产生当前 state 的最近一次回合（loop 条件需要它；undo/reset 后清空） */
-  private lastTurn: MovementResult | undefined;
   private history: GameState[] = [];
   /** 中间状态播放中（逐帧呈现动量循环）；播放期间不介入操作 */
   private playing = false;
@@ -228,6 +226,12 @@ export class LevelPage extends Page {
   private loopFrames: GameState[] | null = null;
   private loopIndex = 0;
   private loopTimer: number | null = null;
+  /** 真循环未通关：锁定移动，只允许撤销/重置/返回 */
+  private loopLocked = false;
+  /** 已弹出通关浮层（真循环在播放前就可能立即结算；防止重复） */
+  private clearShown = false;
+  /** 正在离开本关（通关连跳/返回选关）：丢弃尚未触发的逐帧播放 */
+  private leaving = false;
   /** 箱子配色（onSwapIn 时按实体重算；HUD 与入场弹窗的条件图标共用） */
   private boxColors = new Map<string, number>();
   /** 进入关卡的通关条件弹窗（打开中为非 null；按任意键/点击关闭） */
@@ -292,7 +296,9 @@ export class LevelPage extends Page {
     window.addEventListener(
       "click",
       () => {
-        if (this.manager.isActive(this) && this.state.isSolved(this.lastTurn)) this.proceedAfterClear();
+        if (this.manager.isActive(this) && this.clearShown) {
+          this.proceedAfterClear();
+        }
       },
       { signal: this.abort.signal },
     );
@@ -970,7 +976,7 @@ export class LevelPage extends Page {
   /** 播放结束的收尾点调用：依次出队执行滞留期内的动作；执行起新播放
    *  （或已通关）即停，剩余动作留待下次收尾（通关后队列整体作废）。 */
   private flushQueue(): void {
-    if (this.state.isSolved(this.lastTurn)) {
+    if (this.clearShown) {
       this.queue = [];
       return;
     }
@@ -1251,8 +1257,10 @@ export class LevelPage extends Page {
   }
 
   onDepart(): void {
+    this.leaving = true;
     this.stopLoopPresentation();
-    this.lastTurn = undefined;
+    this.loopLocked = false;
+    this.clearShown = false;
     audio.setConveyor(false);
     this.hud.style.opacity = "0";
     // 平铺保持渲染到黑场盖满（地图排列在转场期间不变）；退回直渲由
@@ -1286,7 +1294,7 @@ export class LevelPage extends Page {
       return;
     }
     // 通关后按任意键继续：同章连跳下一关（跨章或没有下一关则返回选关）
-    if (this.state.isSolved(this.lastTurn)) {
+    if (this.clearShown) {
       this.proceedAfterClear();
       return;
     }
@@ -1307,6 +1315,8 @@ export class LevelPage extends Page {
       this.exit();
       return;
     }
+    // 真循环未通关：不再接受任何移动键，只能撤销/重置/返回
+    if (this.loopLocked) return;
     let direction: Direction | undefined = ARROW_TO_DIRECTION[key];
     if (!direction) {
       for (const action of Object.keys(ACTION_TO_DIRECTION) as KeyAction[]) {
@@ -1322,27 +1332,30 @@ export class LevelPage extends Page {
   }
 
   private move(direction: Direction): void {
-    // 中间状态播放中：不能介入操作（动量循环的每帧都是合法中间状态，必须呈现完）
-    if (this.playing) return;
+    // 中间状态播放中不能介入；真循环未通关时锁定移动（与 TUI 一致）
+    if (this.playing || this.loopLocked) return;
     this.stopLoopPresentation();
     const previous = this.state;
     const result = previous.applyMovement(direction);
     const { states, loopFrom, conflicts } = result;
     if (states.length === 0) {
       // 一步都没动（含被装置顶住的原地循环）：主动操作也要有挤压反馈
-      this.lastTurn = undefined;
-      audio.play("blocked", { cooldown: 0.08 });
+        audio.play("blocked", { cooldown: 0.08 });
       this.nudgeUnmoved(previous, previous, direction);
       return;
     }
-    this.lastTurn = result;
     this.history.push(previous);
     this.steps++;
+    // 单帧自环（loopFrom === states.length - 1）是装置把物体顶住，不是真正的
+    // 无限循环：只保留被挡反馈，不提示撤销
+    const realLoop = loopFrom !== undefined && loopFrom < states.length - 1;
+    if (realLoop && loopFrom !== undefined) {
+      // 在动画播放前先判断胜负：TUI 同款，循环内所有帧都满足条件才算胜
+      if (this.loopSolved(states, loopFrom, result)) this.showClear();
+      else this.announceLoop();
+    }
     // 挤压/被挡反馈在帧播放前先起，让「角色挤一下」发生在开关点亮/循环开始之前
     this.nudgeUnmoved(previous, states[0], direction);
-    // 单帧自环（loopFrom === states.length - 1）是装置把物体顶住，不是真正的
-    // 无限循环：只保留被挡反馈，不提示撤销，也不播放循环音
-    const realLoop = loopFrom !== undefined && loopFrom < states.length - 1;
     this.playStates(states, previous, realLoop, loopFrom, result, conflicts);
   }
 
@@ -1359,6 +1372,7 @@ export class LevelPage extends Page {
     this.chaining = true;
     states.forEach((state, index) => {
       this.later(() => {
+        if (this.leaving) return;
         const before = index === 0 ? previous : states[index - 1];
         this.state = state;
         // 先更新平铺成员（必要时补建 Oracle 地形、登记钻箱变焦），传送动画与同步都需要视框就位
@@ -1380,7 +1394,9 @@ export class LevelPage extends Page {
           this.playing = this.dive !== null;
           this.finishMove(previous, realLoop, turn);
           // 真循环：初段帧播完后继续循环回放，直到玩家操作/转场
-          if (realLoop && loopFrom !== undefined) this.startLoopPresentation(states, loopFrom);
+          if (realLoop && loopFrom !== undefined && !this.clearShown) {
+            this.startLoopPresentation(states, loopFrom);
+          }
           // 播放结束：执行队列中滞留期内到达的动作
           this.flushQueue();
         }
@@ -1423,39 +1439,57 @@ export class LevelPage extends Page {
     });
   }
 
+  /** 真循环胜利判定：循环内每一帧都要满足全部条件（与 TUI/求解器一致）。 */
+  private loopSolved(states: GameState[], loopFrom: number, turn: MovementResult): boolean {
+    for (let i = loopFrom; i < states.length; i++) {
+      if (!states[i].isSolved(turn)) return false;
+    }
+    return true;
+  }
+
   private finishMove(previous: GameState, realLoop: boolean, turn: MovementResult): void {
+    // 真循环的提示与结算已在帧播放前完成（见 move）
+    if (realLoop) return;
     const solved = this.state.isSolved(turn);
-    // 真正的无限循环（不是单帧自环）才提示撤销并播放循环音；
-    // 「构造无限循环」类通关条件由带回合的 isSolved 消费
-    const undoKey = keyName(loadSettings().keymap.undo);
-    if (realLoop) {
-      this.manager.toast(
-        solved ? "进入无限循环" : `进入无限循环——可以按 ${undoKey} 撤销`,
-      );
+    if (solved) {
+      this.showClear();
+      return;
     }
     // 显然无法达成（如目标物被切掉）：可行→不可行的跃变时提示可以撤销
-    if (!solved && this.conditionsFeasible(previous) && !this.conditionsFeasible(this.state)) {
+    const undoKey = keyName(loadSettings().keymap.undo);
+    if (this.conditionsFeasible(previous) && !this.conditionsFeasible(this.state)) {
       this.manager.toast(`目标无法达成了——可以按 ${undoKey} 撤销`);
     }
-    if (solved) {
-      audio.play("solve", { cooldown: 0.5 });
-      audio.setConveyorDucked(true);
-      // 通关：写入进度并解锁清单中的下一关，结算展示本次尝试的统计。
-      // 连跳只限「首次通关（解锁新关）且下一关同章」：重复通关已通关的关、
-      // 跨章（或已是最后一关）都返回选关页
-      const firstClear = !(activeSlot()?.slot.cleared.includes(this.url) ?? false);
-      const next = nextLevel(this.url);
-      recordLevelCleared(this.url, next);
-      this.clearedNext = firstClear && next && sameChapter(this.url, next) ? next : null;
-      const stats = document.getElementById("overlay-stats");
-      if (stats) stats.textContent = `${this.steps} 步 · ${this.undos} 次撤销`;
-      const hint = document.getElementById("overlay-hint");
-      if (hint) {
-        hint.textContent = this.clearedNext ? "点击或按任意键进入下一关" : "点击或按任意键返回选关";
-      }
-      const overlay = document.getElementById("overlay")!;
-      overlay.classList.add("show");
+  }
+
+  /** 真循环未通关：立即提示并锁定移动；撤销/重置后解锁。 */
+  private announceLoop(): void {
+    this.loopLocked = true;
+    const undoKey = keyName(loadSettings().keymap.undo);
+    this.manager.toast(`进入无限循环，按 ${undoKey} 撤销`);
+  }
+
+  /** 立即结算通关（真循环可早于动画播放）：写进度、压传送带、弹浮层。 */
+  private showClear(): void {
+    if (this.clearShown) return;
+    this.clearShown = true;
+    this.loopLocked = false;
+    audio.play("solve", { cooldown: 0.5 });
+    audio.setConveyorDucked(true);
+    // 通关：写入进度并解锁清单中的下一关，结算展示本次尝试的统计。
+    // 连跳只限「首次通关（解锁新关）且下一关同章」：重复通关已通关的关、
+    // 跨章（或已是最后一关）都返回选关页
+    const firstClear = !(activeSlot()?.slot.cleared.includes(this.url) ?? false);
+    const next = nextLevel(this.url);
+    recordLevelCleared(this.url, next);
+    this.clearedNext = firstClear && next && sameChapter(this.url, next) ? next : null;
+    const stats = document.getElementById("overlay-stats");
+    if (stats) stats.textContent = `${this.steps} 步 · ${this.undos} 次撤销`;
+    const hint = document.getElementById("overlay-hint");
+    if (hint) {
+      hint.textContent = this.clearedNext ? "点击或按任意键进入下一关" : "点击或按任意键返回选关";
     }
+    document.getElementById("overlay")!.classList.add("show");
   }
 
   /** 本帧移动了的角色数（跨图也算移动）。 */
@@ -1571,7 +1605,7 @@ export class LevelPage extends Page {
     this.loopIndex = 0;
     const tick = () => {
       const frames = this.loopFrames;
-      if (!frames) return;
+      if (!frames || this.leaving) return;
       const frame = frames[this.loopIndex];
       this.loopIndex = (this.loopIndex + 1) % frames.length;
       this.presentLoopFrame(frame);
@@ -1612,7 +1646,8 @@ export class LevelPage extends Page {
   private undo(): void {
     if (this.playing) return;
     this.stopLoopPresentation();
-    this.lastTurn = undefined;
+    this.loopLocked = false;
+    this.clearShown = false;
     const previous = this.history.pop();
     if (!previous) return;
     audio.play("undo", { cooldown: 0.05 });
@@ -1633,7 +1668,8 @@ export class LevelPage extends Page {
   private reset(): void {
     if (this.playing) return;
     this.stopLoopPresentation();
-    this.lastTurn = undefined;
+    this.loopLocked = false;
+    this.clearShown = false;
     audio.play("reset", { cooldown: 0.1 });
     this.history.push(this.state);
     const current = this.state;
@@ -1653,12 +1689,16 @@ export class LevelPage extends Page {
 
   /** 通关结算后的去向：同章还有下一关则连跳进入（不回选关页），否则返回选关。 */
   private proceedAfterClear(): void {
+    this.leaving = true;
+    this.stopLoopPresentation();
     if (this.clearedNext) void this.manager.startLevel(this.clearedNext);
     else this.exit();
   }
 
   /** 退出关卡回选关：与菜单切换完全同一套转场（黑场 → 换岛 → 走位 → 亮起）。 */
   private exit(): void {
+    this.leaving = true;
+    this.stopLoopPresentation();
     this.manager.goTo("levels");
   }
 }
