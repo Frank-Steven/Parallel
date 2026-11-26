@@ -15,41 +15,80 @@ export type KeyAction =
 
 export type Keymap = Record<KeyAction, string>;
 
-/** 键位的显示名（内部存储用 event.key；特殊键用图标表示）。 */
-export function keyName(key: string): string {
-  const special: Record<string, string> = {
-    " ": "␣",
-    spacebar: "␣",
-    escape: "⎋",
-    esc: "⎋",
-    enter: "↵",
-    backspace: "⌫",
-    delete: "⌦",
-    tab: "⇥",
-    shift: "⇧",
-    control: "⌃",
-    alt: "⌥",
-    meta: "⌘",
-    capslock: "⇪",
-    numlock: "⇭",
-    scrolllock: "⤓",
-    insert: "⎀",
-    printscreen: "⎙",
-    pause: "⎉",
-    home: "⇱",
-    end: "⇲",
-    pageup: "⇞",
-    pagedown: "⇟",
-    contextmenu: "☰",
-    arrowup: "↑",
-    arrowdown: "↓",
-    arrowleft: "←",
-    arrowright: "→",
-  };
-  const named = special[key.toLowerCase()];
+/** 键名显示平台：Mac/移动端用图标，Windows/Linux 用文字。 */
+export type KeyPlatform = "mac" | "windows" | "linux" | "mobile" | "other";
+
+function detectKeyPlatform(): KeyPlatform {
+  if (typeof navigator === "undefined") return "mac";
+  const ua = navigator.userAgent ?? "";
+  const platform = navigator.platform ?? "";
+  // iPadOS 13+ 会把 platform 报成 MacIntel，用触摸点数区分平板与 Mac
+  const touchMac = platform === "MacIntel" && (navigator.maxTouchPoints ?? 0) > 1;
+  if (/Android|iPhone|iPad|iPod|Mobile/i.test(ua) || touchMac) return "mobile";
+  if (/Mac/i.test(platform) || /Mac OS X/i.test(ua)) return "mac";
+  if (/Win/i.test(platform) || /Windows/i.test(ua)) return "windows";
+  if (/Linux/i.test(platform) || /Linux/i.test(ua)) return "linux";
+  return "other";
+}
+
+const KEY_PLATFORM = detectKeyPlatform();
+
+/** 其余特殊键的图标；Mac/移动端与 Windows/Linux 共用。 */
+const SPECIAL_KEYS: Record<string, string> = {
+  " ": "␣",
+  spacebar: "␣",
+  escape: "⎋",
+  esc: "⎋",
+  enter: "↵",
+  backspace: "⌫",
+  delete: "⌦",
+  tab: "⇥",
+  shift: "⇧",
+  control: "⌃",
+  alt: "⌥",
+  meta: "⌘",
+  capslock: "⇪",
+  numlock: "⇭",
+  scrolllock: "⤓",
+  insert: "⎀",
+  printscreen: "⎙",
+  pause: "⎉",
+  home: "⇱",
+  end: "⇲",
+  pageup: "⇞",
+  pagedown: "⇟",
+  contextmenu: "☰",
+  arrowup: "↑",
+  arrowdown: "↓",
+  arrowleft: "←",
+  arrowright: "→",
+};
+
+/** 按平台取键名：Mac/移动端保留图标，Windows/Linux 的五个修饰键改文字。 */
+export function keyNameForPlatform(key: string, platform: KeyPlatform): string {
+  const lower = key.toLowerCase();
+  const icons = platform === "mac" || platform === "mobile";
+  if (!icons) {
+    const text: Record<string, string> = {
+      escape: "ESC",
+      esc: "ESC",
+      shift: "SHIFT",
+      control: "CTRL",
+      alt: "ALT",
+      meta: platform === "windows" ? "WIN" : platform === "linux" ? "SUPER" : "META",
+    };
+    const namedText = text[lower];
+    if (namedText) return namedText;
+  }
+  const named = SPECIAL_KEYS[lower];
   if (named) return named;
   if (/^f\d{1,2}$/i.test(key)) return key.toUpperCase();
   return key.length === 1 ? key.toUpperCase() : key;
+}
+
+/** 键位的显示名（内部存储用 event.key；特殊键按平台显示图标或文字）。 */
+export function keyName(key: string): string {
+  return keyNameForPlatform(key, KEY_PLATFORM);
 }
 
 export const KEY_ACTION_LABELS: Record<KeyAction, string> = {

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { loadSaves, recordLevelCleared } from "./store";
+import { keyNameForPlatform, loadSaves, recordLevelCleared } from "./store";
 
 /**
  * 存档迁移回归：改名映射只在版本升级时跑一次。
@@ -72,5 +72,33 @@ describe("存档迁移", () => {
     expect(slot?.current).toBe("/4-1.json");
     expect(slot?.unlocked).toContain("/4-1.json");
     expect(slot?.cleared).toContain("/3-8.json");
+  });
+});
+
+describe("键名显示平台", () => {
+  it("Mac 与移动端保留图标", () => {
+    for (const platform of ["mac", "mobile"] as const) {
+      expect(keyNameForPlatform("Escape", platform)).toBe("⎋");
+      expect(keyNameForPlatform("Shift", platform)).toBe("⇧");
+      expect(keyNameForPlatform("Meta", platform)).toBe("⌘");
+      expect(keyNameForPlatform("Alt", platform)).toBe("⌥");
+      expect(keyNameForPlatform("Control", platform)).toBe("⌃");
+    }
+  });
+
+  it("Windows 与 Linux 的修饰键改文字", () => {
+    expect(keyNameForPlatform("Escape", "windows")).toBe("ESC");
+    expect(keyNameForPlatform("Shift", "windows")).toBe("SHIFT");
+    expect(keyNameForPlatform("Control", "windows")).toBe("CTRL");
+    expect(keyNameForPlatform("Alt", "windows")).toBe("ALT");
+    expect(keyNameForPlatform("Meta", "windows")).toBe("WIN");
+    expect(keyNameForPlatform("Meta", "linux")).toBe("SUPER");
+    expect(keyNameForPlatform("Escape", "linux")).toBe("ESC");
+  });
+
+  it("其他键不受平台影响", () => {
+    expect(keyNameForPlatform("Enter", "windows")).toBe("↵");
+    expect(keyNameForPlatform("F5", "linux")).toBe("F5");
+    expect(keyNameForPlatform("a", "windows")).toBe("A");
   });
 });
