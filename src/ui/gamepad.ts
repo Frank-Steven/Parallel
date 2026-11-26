@@ -78,7 +78,7 @@ export class VirtualPad {
     window.addEventListener(SETTINGS_CHANGED, () => this.refreshLabels());
   }
 
-  /** 键面文字 = 键位设置中绑定的键（特殊键用图标表示，见 store.keyName）。 */
+  /** 键面文字 = 键位设置中绑定的键（特殊键按平台显示图标或文字，见 store.keyName）。 */
   private refreshLabels(): void {
     const keymap = loadSettings().keymap;
     for (const { action, label } of this.buttons) label.textContent = keyName(keymap[action]);
