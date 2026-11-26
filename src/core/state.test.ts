@@ -254,6 +254,52 @@ describe("阻塞", () => {
   });
 });
 
+describe("冲突格", () => {
+  it("两个物体的末位置重合时记下该格", () => {
+    const state = make(
+      ["WWWWW", "W...W", "W...W", "WWWWW"],
+      [
+        { id: "A", x: 1, y: 1 },
+        { id: "B", x: 2, y: 2, orientation: { rotation: 3, mirrored: false } },
+      ],
+    );
+
+    const { states, conflicts } = state.applyMovement(Direction.East);
+
+    expect(conflicts).toHaveLength(states.length);
+    expect(conflicts).toEqual([[{ mapId: "1", position: { x: 2, y: 1 } }]]);
+  });
+
+  it("推箱抵墙时按仲裁顺序记下所有被撞的格子", () => {
+    const state = make(
+      ["WWWWWW", "W...WW", "WWWWWW"],
+      [
+        { id: "A", x: 1, y: 1 },
+        { id: "c1", x: 2, y: 1, type: "box" },
+        { id: "c2", x: 3, y: 1, type: "box" },
+      ],
+    );
+
+    const { conflicts } = state.applyMovement(Direction.East);
+
+    expect(conflicts).toEqual([
+      [
+        { mapId: "1", position: { x: 3, y: 1 } },
+        { mapId: "1", position: { x: 2, y: 1 } },
+      ],
+    ]);
+  });
+
+  it("没有竞争时逐帧返回空列表", () => {
+    const state = make(["WWWW", "W..W", "WWWW"], [{ id: "A", x: 1, y: 1 }]);
+
+    const { states, conflicts } = state.applyMovement(Direction.East);
+
+    expect(conflicts).toHaveLength(states.length);
+    expect(conflicts).toEqual([[]]);
+  });
+});
+
 describe("抵消", () => {
   it("两名角色迎面互推，都不动", () => {
     const state = step(

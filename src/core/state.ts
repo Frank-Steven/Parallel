@@ -1,3 +1,4 @@
+import type { Cell } from "./cell";
 import { Direction, sameCell } from "./direction";
 import type { Entity } from "./entity";
 import {
@@ -56,6 +57,14 @@ export interface MovementResult {
    * 是否算无限循环由消费方判断
    */
   loopFrom: number | undefined;
+  /**
+   * 与 `states` 逐帧对应的冲突格
+   * @description `conflicts[i]` 是产生 `states[i]` 的那一轮里，两个及以上占格
+   * 实体的落点重合、且至少一方会移动的格子；同一帧内按首次触发的顺序去重。
+   * 关门切开等不经过仲裁的帧为空数组。仲裁把输家退回原位，所以最终帧上通常
+   * 只剩一个占格实体；进入容器等转移会改写落点，但触发了仲裁的格子仍会保留。
+   */
+  conflicts: Cell[][];
 }
 
 export class GameState {
@@ -350,7 +359,8 @@ export class GameState {
    * @param direction - 玩家输入方向
    * @returns `states`：每轮循环后的帧，不含起始帧，也不含「回到旧状态」的那一帧；
    * `loopFrom`：出现循环时，环在 `states` 里的起始下标（`states[loopFrom..]` 首尾相接），
-   * 没有循环则为 `undefined`；单帧自环同样返回下标，由消费方判断是否为无限循环。
+   * 没有循环则为 `undefined`；单帧自环同样返回下标，由消费方判断是否为无限循环；
+   * `conflicts`：与 `states` 等长、逐帧对应的冲突格。
    */
   applyMovement(direction: Direction): MovementResult {
     return runTurn(this, direction);

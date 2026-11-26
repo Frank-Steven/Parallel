@@ -95,7 +95,7 @@ parallel/
 
 ## 核心循环与代码的对应
 
-profile.md 中的动量处理循环在 `core/turn.ts` 的 `runTurn` 中实现，`GameState.applyMovement(direction)` 是对外入口，委托它执行一次玩家输入，按文档的四个阶段反复推进直到稳定，返回 `{ states, loopFrom }`——`states` 是每轮循环后的帧（不含起始帧，也不含回到旧状态的那一帧），`loopFrom` 指向环在 `states` 里的起点，没有循环时为 `undefined`：
+profile.md 中的动量处理循环在 `core/turn.ts` 的 `runTurn` 中实现，`GameState.applyMovement(direction)` 是对外入口，委托它执行一次玩家输入，按文档的四个阶段反复推进直到稳定，返回 `{ states, loopFrom, conflicts }`——`states` 是每轮循环后的帧（不含起始帧，也不含回到旧状态的那一帧），`loopFrom` 指向环在 `states` 里的起点，没有循环时为 `undefined`；`conflicts` 与 `states` 等长，第 i 项是产生 `states[i]` 的那一轮里触发过落点仲裁的格子（两个及以上占格实体的末位置重合，且至少一方会移动），帧内按首次触发顺序去重：
 
 1. **预处理**：从初动量源铺出动量链，下一跳沿接触格或传送门表面延伸；
 2. **抵消和仲裁**：多条链在同一实体汇合时反向抵消、主动量取舍；仲裁清空的方向从该实体断链，只影响下游；

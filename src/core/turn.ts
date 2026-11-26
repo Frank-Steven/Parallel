@@ -34,6 +34,9 @@ import type { GameState, MovementResult } from "./state";
 
 type Momentums = Map<Entity, Momentum>;
 
+/** 一轮仲裁里触发过冲突的格子，按格去重并保留首次出现顺序 */
+type ConflictSink = Map<string, Cell>;
+
 interface MovePlan {
   cell: Cell;
   type: MoveType;
@@ -202,16 +205,49 @@ function planMoves(state: GameState, momentums: Momentums): PlannedTurn {
   return { final, moved };
 }
 
+/** 同一落点上的一个占格实体 */
+interface Arrival {
+  entity: Entity;
+  type: MoveType;
+  via?: MoveVia;
+}
+
+/**
+ * 记下本趟仲裁里多个占格实体竞争同一落点的格子
+ * @description 同一格在多趟仲裁中重复出现时只记一次，保留首次出现的顺序。
+ * 至少一方本趟会移动才算竞争：两个静止实体叠在一起不会触发仲裁。
+ * @param arrivals - 按落点分组的占格实体
+ * @param moved - 本趟开始时会移动的实体
+ * @param conflicts - 冲突格累积表
+ */
+function recordConflicts(
+  arrivals: ReadonlyMap<
+    string,
+    { cell: Cell; candidates: readonly Arrival[] }
+  >,
+  moved: ReadonlySet<Entity>,
+  conflicts: ConflictSink,
+): void {
+  for (const [key, { cell, candidates }] of arrivals) {
+    if (conflicts.has(key)) continue;
+    if (candidates.length < 2) continue;
+    if (!candidates.some((candidate) => moved.has(candidate.entity))) continue;
+    conflicts.set(key, cell);
+  }
+}
+
 /**
  * 对末位置仲裁：落点按移动类型的赢面竞争，落点撞地形、没有唯一赢家
  * 或输掉竞争的实体退回原位。仲裁可能让其他实体的落点重新变得合法，
  * 所以循环到不再变化为止
+ * @param conflicts - 多实体争同一落点的格子会累积到这里
  */
 function arbitrateArrivals(
   state: GameState,
   final: Map<Entity, MovePlan>,
   moved: Set<Entity>,
   doors: ReadonlySet<string>,
+  conflicts: ConflictSink,
 ): void {
   const occupies = (entity: Entity): boolean =>
     isDoor(entity) ? !doors.has(entity.id) : blocksCell(state, entity);
@@ -222,20 +258,22 @@ function arbitrateArrivals(
 
     const arrivals = new Map<
       string,
-      { entity: Entity; type: MoveType; via?: MoveVia }[]
+      { cell: Cell; candidates: Arrival[] }
     >();
 
     for (const [entity, { cell, type, via }] of final) {
       if (!occupies(entity)) continue;
       const key = cellKey(cell);
-      const list = arrivals.get(key);
-      if (list) list.push({ entity, type, via });
-      else arrivals.set(key, [{ entity, type, via }]);
+      const group = arrivals.get(key);
+      if (group) group.candidates.push({ entity, type, via });
+      else arrivals.set(key, { cell, candidates: [{ entity, type, via }] });
     }
+
+    recordConflicts(arrivals, moved, conflicts);
 
     for (const entity of [...moved]) {
       const { cell } = final.get(entity)!;
-      const candidates = arrivals.get(cellKey(cell)) ?? [];
+      const candidates = arrivals.get(cellKey(cell))?.candidates ?? [];
 
       const top = candidates.reduce((max, candidate) =>
         compareArrivalKey(candidate, max) > 0 ? candidate : max,
@@ -772,6 +810,7 @@ function resolveTransferChain(
  * @param final - 本轮末位置计划
  * @param moved - 本轮会移动的实体
  * @param doors - 当前开着的门
+ * @param conflicts - 多实体争同一落点的格子会累积到这里
  */
 function retryBlockedMoves(
   state: GameState,
@@ -779,6 +818,7 @@ function retryBlockedMoves(
   final: Map<Entity, MovePlan>,
   moved: Set<Entity>,
   doors: ReadonlySet<string>,
+  conflicts: ConflictSink,
 ): void {
   const tried = new Set<Entity>();
   let changed = true;
@@ -809,7 +849,7 @@ function retryBlockedMoves(
     if (!changed) break;
 
     const before = new Set(moved);
-    arbitrateArrivals(state, final, moved, doors);
+    arbitrateArrivals(state, final, moved, doors, conflicts);
     for (const entity of before) {
       if (!moved.has(entity)) tried.add(entity);
     }
@@ -1028,14 +1068,21 @@ export function hasRealCycle(result: MovementResult): boolean {
  * @returns `states`：每轮循环后的帧，不含起始帧，也不含「回到旧状态」的那一帧；
  * `loopFrom`：出现循环时，环在 `states` 里的起始下标（`states[loopFrom..]` 首尾相接），
  * 没有循环则为 `undefined`；单帧自环（`loopFrom === states.length - 1`）表示装置顶住物体，
- * 是否算无限循环由消费方判断。
+ * 是否算无限循环由消费方判断；`conflicts[i]`：产生 `states[i]` 的那一轮里触发过
+ * 落点仲裁的格子，帧内按首次触发顺序去重。关门切开等不经过仲裁的帧为空数组。
  * @internal 仅供 `GameState.applyMovement` 使用
  */
 export function runTurn(start: GameState, direction: Direction): MovementResult {
   let state = start;
   let momentums = seedMomentums(state.statefulEntities().values(), direction);
   const states: GameState[] = [];
+  const conflicts: Cell[][] = [];
   const seen = new Map<string, number>();
+  const finish = (loopFrom: number | undefined): MovementResult => ({
+    states,
+    loopFrom,
+    conflicts,
+  });
 
   while (true) {
     const settled = settleClosedDoors(state, momentums);
@@ -1043,8 +1090,9 @@ export function runTurn(start: GameState, direction: Direction): MovementResult 
     for (const frame of settled.frames) {
       const hash = stateHash(frame);
       const loopFrom = seen.get(hash);
-      if (loopFrom !== undefined) return { states, loopFrom };
+      if (loopFrom !== undefined) return finish(loopFrom);
       states.push(frame);
+      conflicts.push([]);
       seen.set(hash, states.length - 1);
     }
 
@@ -1052,7 +1100,7 @@ export function runTurn(start: GameState, direction: Direction): MovementResult 
 
     // 新动量产生与预处理：从初动量源铺出动量链，仲裁后再决定传递到哪
     resolveMomentumChains(state, momentums);
-    if (!hasMomentum(momentums)) return { states, loopFrom: undefined };
+    if (!hasMomentum(momentums)) return finish(undefined);
 
     // 开关状态：仲裁前计算，本轮提交后应用
     const switchToggles = collectSwitchToggles(state, momentums);
@@ -1060,25 +1108,34 @@ export function runTurn(start: GameState, direction: Direction): MovementResult 
     // 应用动量：求出末位置并处理落点冲突
     const { final, moved } = planMoves(state, momentums);
     const attempted = new Map(final);
-    arbitrateArrivals(state, final, moved, doors);
+    const frameConflicts: ConflictSink = new Map();
+    arbitrateArrivals(state, final, moved, doors, frameConflicts);
 
     // 只对最终 blocked 的容器处理进/出
     const transfers = collectTransfers(state, attempted, final, moved);
     applyTransfers(state, attempted, final, moved, doors, transfers);
 
     // 转移落点可能与普通移动或其它转移抢格；用同一套颜色规则再仲裁一次
-    arbitrateArrivals(state, final, moved, doors);
+    arbitrateArrivals(state, final, moved, doors, frameConflicts);
 
     // 转移后统一重试被挡的 attempted 移动
-    retryBlockedMoves(state, attempted, final, moved, doors);
+    retryBlockedMoves(
+      state,
+      attempted,
+      final,
+      moved,
+      doors,
+      frameConflicts,
+    );
 
     let next = commit(state, final, moved);
     next = applySwitchToggles(next, switchToggles);
     const hash = stateHash(next);
     const loopFrom = seen.get(hash);
-    if (loopFrom !== undefined) return { states, loopFrom };
+    if (loopFrom !== undefined) return finish(loopFrom);
 
     states.push(next);
+    conflicts.push([...frameConflicts.values()]);
     seen.set(hash, states.length - 1);
     state = next;
     momentums = resetMomentums(state.statefulEntities().values());
