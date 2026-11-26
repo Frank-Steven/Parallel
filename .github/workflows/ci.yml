@@ -33,6 +33,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: yarn
+
+      - name: 安装依赖
+        run: yarn install --frozen-lockfile
+
+      - name: 生成图标
+        run: yarn icon:desktop
+
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
