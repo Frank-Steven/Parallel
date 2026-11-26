@@ -70,8 +70,8 @@ jobs:
       - name: CLI smoke
         run: |
           ./solver/build/parallel_solver levels/1-1.json
-          ./solver/build/parallel_solver levels
-          ./solver/build/parallel_solver levels --astar-safe
+          ./solver/build/parallel_solver solver/tests/levels
+          ./solver/build/parallel_solver solver/tests/levels --astar-safe
 
       - name: 求解器测试
         env:
