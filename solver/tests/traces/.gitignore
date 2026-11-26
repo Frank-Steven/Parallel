@@ -1,6 +1,6 @@
 # golden trace 由 src/core/solver-trace.test.ts 生成，属于派生产物，不入库。
 # 生成命令：
-#   SOLVER_TRACE=1 SOLVER_TRACE_SOLVE=1 SOLVER_TRACE_DEPTH=7 \
+#   SOLVER_TRACE=1 SOLVER_TRACE_DEPTH=7 \
 #     yarn test src/core/solver-trace.test.ts
 *
 !.gitignore
