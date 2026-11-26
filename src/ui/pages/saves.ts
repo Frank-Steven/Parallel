@@ -12,6 +12,7 @@ import { SAVE_SLOT_COUNT, activeSlot, keyName, loadSaves, loadSettings, recordLe
 import { firstLevelUrl, levelName } from "../levels";
 import { ButtonBlock } from "../blocks/button";
 import { audio } from "../../audio";
+import type { MusicKey } from "../../audio/music";
 import { ButtonGroup } from "../blocks/group";
 import { TextBlock } from "../blocks/text";
 
@@ -57,6 +58,7 @@ function formatTime(ts: number): string {
 }
 
 export class SavesPage extends Page {
+  readonly music: MusicKey = "p001";
   private readonly tiles: string[];
   private readonly slotButtons: ButtonBlock[];
   private readonly backButton: ButtonBlock;

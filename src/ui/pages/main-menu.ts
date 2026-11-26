@@ -12,6 +12,7 @@ import { activeSaveLabel, keyName, latestSave, loadSettings, setActiveSlot } fro
 import type { SavesPage } from "./saves";
 import { ButtonBlock } from "../blocks/button";
 import { audio } from "../../audio";
+import type { MusicKey } from "../../audio/music";
 import { ButtonGroup } from "../blocks/group";
 import { TextBlock } from "../blocks/text";
 
@@ -57,6 +58,7 @@ const SPECS: CharacterSpec[] = [
 ];
 
 export class MainMenuPage extends Page {
+  readonly music: MusicKey = "p001";
   private readonly tiles: string[];
   private readonly saveLabel: TextBlock;
   private readonly buttons: ButtonBlock[];

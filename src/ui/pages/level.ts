@@ -8,6 +8,7 @@ import type { LevelData, WinCondition } from "../../core/level";
 import { GameState } from "../../core/state";
 import type { MovementResult } from "../../core/state";
 import { audio } from "../../audio";
+import { musicForLevel, type MusicKey } from "../../audio/music";
 import { isConveyor } from "../../core/entity";
 import type { Entity } from "../../core/entity";
 import type { ViewportRequest } from "../../renderer/viewport-layout";
@@ -167,6 +168,7 @@ function lampStateIcon(lit: boolean, color: string): string {
 export class LevelPage extends Page {
   readonly gameplay = true;
   readonly ephemeral = true;
+  readonly music: MusicKey;
 
   private state: GameState;
   private history: GameState[] = [];
@@ -264,6 +266,7 @@ export class LevelPage extends Page {
     manager: SceneManager,
   ) {
     super(stage, manager, `level:${url}`);
+    this.music = musicForLevel(url);
     this.tiles = level.maps[0].tiles;
     this.state = GameState.fromLevel(level);
     this.focusMap = level.maps[0].id;

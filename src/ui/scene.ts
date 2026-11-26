@@ -10,6 +10,7 @@ import type { Stage } from "./stage";
 import type { RosterPlan } from "./roster";
 import { uiScale } from "./scale";
 import { audio } from "../audio";
+import type { MusicKey } from "../audio/music";
 import type { CharacterSpec } from "./character";
 import { recordLevelStarted } from "./store";
 
@@ -65,6 +66,8 @@ export interface Scene {
   terrains(): TerrainSpec[];
   /** 玩法场景（关卡）：到达后角色由游戏规则驱动，舞台游走/交互停摆 */
   readonly gameplay?: boolean;
+  /** 背景音乐：场景换入时交叉淡化到该曲目（缺省保持当前曲目） */
+  readonly music?: MusicKey;
   /** 临时场景（关卡）：离开后销毁 */
   readonly ephemeral?: boolean;
   /** 转场开始（黑场开始淡入）时收尾：清悬停、丢排队请求等 */
@@ -219,6 +222,7 @@ export class SceneManager {
     scene.layer.classList.remove("hidden");
     scene.onReveal?.(this.stage);
     scene.onArrive();
+    audio.playMusic(scene.music ?? null);
     this.current = scene;
   }
 
@@ -295,6 +299,8 @@ export class SceneManager {
       await this.blackoutTo(1);
       // 二~五：换岛重锚、编制落地、布局匹配、走位开始（见 swapScene）
       this.swapScene(scene, views);
+      // 音乐在黑场下切换：角色走位结束时新曲目已淡入，揭示时听感已就位
+      audio.playMusic(scene.music ?? null);
       // 五、走位收束：旧角色走出画面、新角色入场逼近、留任逼近到离目标一步
       await this.stageIdle();
       // 六、最后一步：统一落位进目标多地图的网格位置（揭示前最后一次位置

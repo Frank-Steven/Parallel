@@ -14,6 +14,7 @@ import { ButtonBlock } from "../blocks/button";
 import { ButtonGroup } from "../blocks/group";
 import { TextBlock } from "../blocks/text";
 import { audio } from "../../audio";
+import type { MusicKey } from "../../audio/music";
 
 /**
  * 关卡选择岛（与设置岛同构加高，17×13）：左侧栏是章节列表（角色 A 住侧栏区），
@@ -53,6 +54,7 @@ const SPECS: CharacterSpec[] = [
 ];
 
 export class LevelSelectPage extends Page {
+  readonly music: MusicKey = "p001";
   private readonly tiles: string[];
   private readonly saveLabel: TextBlock;
   private readonly chapterTitle: TextBlock;

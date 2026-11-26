@@ -1,17 +1,25 @@
 /**
- * Web Audio 音效系统。
+ * Web Audio 音频系统：音效 + 背景音乐。
  *
  * 设计约束（见 docs/audio.md）：
  * - 三组总线：music / sfx / ui（音量取自设置，0–100）；
  * - 音效是短采样，按事件名播放；同帧多角色只发一个脚步；
  * - 高频、密集的事件（脚步 / 悬停 / 被挡）有冷却与声部上限，避免叠成噪音；
- * - 菜单闲置游走不发声，只有交互反馈走 ui 总线。
+ * - 菜单闲置游走不发声，只有交互反馈走 ui 总线；
+ * - 音乐按场景切换，交叉淡化；曲目按需加载，整段无缝循环。
  *
- * 资源由 `assets.ts` 的 glob 收集，打包器负责产物 URL；第一次用户手势
- * 解锁 AudioContext（浏览器自动播放策略）。
+ * 资源由 `assets.ts` / `music-assets.ts` 的 glob 收集，打包器负责产物 URL；
+ * 第一次用户手势解锁 AudioContext（浏览器自动播放策略）。
  */
 
 import { SFX_URLS } from "./assets";
+import { MUSIC_URLS } from "./music-assets";
+import { MUSIC_FILES, MUSIC_GAIN, type MusicKey } from "./music";
+
+interface MusicOptions {
+  /** 交叉淡化时长（秒） */
+  fade?: number;
+}
 
 export type SoundKey =
   | "step"
@@ -165,6 +173,17 @@ class AudioSystem {
   private conveyorDucked = false;
   private unlockInstalled = false;
 
+  /** 背景音乐：按需解码缓存、当前声部与待启动曲目（自动播放策略） */
+  private readonly musicBuffers = new Map<string, AudioBuffer>();
+  private readonly musicLoading = new Map<string, Promise<AudioBuffer | null>>();
+  private musicSource: AudioBufferSourceNode | null = null;
+  private musicGain: GainNode | null = null;
+  private musicKey: MusicKey | null = null;
+  private wantedMusic: MusicKey | null = null;
+  /** 曲目请求代际：切歌时丢弃迟到的解码结果 */
+  private musicSeq = 0;
+  private pendingMusic: { key: MusicKey; fade: number } | null = null;
+
   /** 启动：创建（或准备）AudioContext，装好首次手势解锁；重复调用安全。 */
   init(): void {
     if (typeof window === "undefined") return;
@@ -176,6 +195,119 @@ class AudioSystem {
   setVolumes(volumes: { music: number; sfx: number; ui: number }): void {
     this.volumes = { ...volumes };
     this.applyVolumes();
+  }
+
+  /**
+   * 切换背景音乐（整段循环，交叉淡化）。
+   * `null` = 淡出停止；同一首曲目重复调用不会重头播放。
+   * 首次用户手势前调用会挂起，解锁 AudioContext 后自动接上。
+   */
+  playMusic(key: MusicKey | null, opts: MusicOptions = {}): void {
+    const fade = opts.fade ?? 1.8;
+    this.wantedMusic = key;
+    if (key === null) {
+      this.pendingMusic = null;
+      this.fadeOutMusic(fade);
+      return;
+    }
+    if (this.ctx && this.ctx.state === "running") {
+      this.startMusic(key, fade);
+      return;
+    }
+    this.pendingMusic = { key, fade };
+    this.installUnlock();
+    void this.ensure();
+  }
+
+  /** 停止背景音乐（淡出）。 */
+  stopMusic(fade = 1.2): void {
+    this.wantedMusic = null;
+    this.pendingMusic = null;
+    this.fadeOutMusic(fade);
+  }
+
+  private startMusic(key: MusicKey, fade: number): void {
+    if (this.musicKey === key && this.musicSource) return;
+    const token = ++this.musicSeq;
+    void this.loadMusic(key).then((buffer) => {
+      if (!buffer || token !== this.musicSeq || this.wantedMusic !== key) return;
+      const ctx = this.ctx;
+      const bus = this.buses?.music;
+      if (!ctx || !bus || ctx.state !== "running") return;
+      const now = ctx.currentTime;
+      const source = ctx.createBufferSource();
+      source.buffer = buffer;
+      source.loop = true;
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(MUSIC_GAIN[key], now + fade);
+      source.connect(gain).connect(bus);
+      source.start(now);
+      const oldSource = this.musicSource;
+      const oldGain = this.musicGain;
+      this.musicSource = source;
+      this.musicGain = gain;
+      this.musicKey = key;
+      if (oldSource && oldGain) this.fadeOutNode(oldSource, oldGain, fade);
+    });
+  }
+
+  private flushPendingMusic(): void {
+    const pending = this.pendingMusic;
+    const ctx = this.ctx;
+    if (!pending || !ctx || ctx.state !== "running") return;
+    this.pendingMusic = null;
+    this.startMusic(pending.key, pending.fade);
+  }
+
+  private fadeOutMusic(fade: number): void {
+    const source = this.musicSource;
+    const gain = this.musicGain;
+    this.musicSource = null;
+    this.musicGain = null;
+    this.musicKey = null;
+    if (source && gain) this.fadeOutNode(source, gain, fade);
+  }
+
+  private fadeOutNode(source: AudioBufferSourceNode, gain: GainNode, fade: number): void {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    gain.gain.cancelScheduledValues(now);
+    gain.gain.setValueAtTime(Math.max(gain.gain.value, 0.0001), now);
+    gain.gain.linearRampToValueAtTime(0.0001, now + fade);
+    try {
+      source.stop(now + fade + 0.05);
+    } catch {
+      // 已经停止：忽略
+    }
+  }
+
+  private loadMusic(key: MusicKey): Promise<AudioBuffer | null> {
+    const file = MUSIC_FILES[key];
+    const cached = this.musicBuffers.get(file);
+    if (cached) return Promise.resolve(cached);
+    const inFlight = this.musicLoading.get(file);
+    if (inFlight) return inFlight;
+    const ctx = this.ctx;
+    const url = MUSIC_URLS[file];
+    if (!ctx || !url) return Promise.resolve(null);
+    const task = (async () => {
+      try {
+        const response = await fetch(url);
+        const data = await response.arrayBuffer();
+        const buffer = await ctx.decodeAudioData(data);
+        this.musicBuffers.set(file, buffer);
+        return buffer;
+      } catch (error) {
+        console.warn(`[audio] failed to load music ${file}`, error);
+        return null;
+      } finally {
+        this.musicLoading.delete(file);
+      }
+    })();
+    this.musicLoading.set(file, task);
+    return task;
   }
 
   /** 一次性音效。`cooldown` 以秒计，用于脚步/悬停/被挡等高频事件。 */
@@ -305,7 +437,12 @@ class AudioSystem {
       this.build();
       this.loadPromise = this.loadAll();
     }
-    if (this.ctx.state === "suspended") void this.ctx.resume().catch(() => {});
+    if (this.ctx.state === "suspended") {
+      void this.ctx
+        .resume()
+        .then(() => this.flushPendingMusic())
+        .catch(() => {});
+    }
     return this.loadPromise ?? Promise.resolve();
   }
 

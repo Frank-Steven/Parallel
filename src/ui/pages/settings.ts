@@ -18,6 +18,7 @@ import { ButtonBlock, SwitchBlock } from "../blocks/button";
 import { ButtonGroup, SliderGroup } from "../blocks/group";
 import { TextBlock } from "../blocks/text";
 import { audio } from "../../audio";
+import type { MusicKey } from "../../audio/music";
 
 /**
  * 设置岛：左侧栏走廊与右侧内容区之间是实墙，互不连通——角色 A 住侧栏区、
@@ -85,6 +86,7 @@ const SPECS: CharacterSpec[] = [
 ];
 
 export class SettingsPage extends Page {
+  readonly music: MusicKey = "p002";
   private readonly tiles: string[];
   private readonly sidebar: { block: ButtonBlock; page: SubPage | "back" }[];
   private readonly sidebarGroup = new ButtonGroup(this);
