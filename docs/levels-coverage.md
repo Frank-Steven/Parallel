@@ -1,7 +1,7 @@
 # Parallel 新关卡 · 64 关覆盖表
 
 - 8 章 × 8 关 = 64 关；`levels/index.json` 为 8×8。
-- 状态：**64 / 64 可解**；总最短步数 **1637**。
+- 状态：**64 / 64 可解**；总最短步数 **1634**。
 - `L` = 已知最短步数；`A* safe` 为可采纳 A* 证明的最短，`witness` 为已验证见证（不保证最短）。
 - 设计标准：`docs/levels-design.md`。
 
@@ -12,8 +12,8 @@
 | 1 | 同行 | `1-1..8` | `match` |
 | 2 | 信号 | `2-1..8` | `match` + `lamps` |
 | 3 | 切割 | `3-1..8` | `match` + `entity-cut` + `map-cut` |
-| 4 | 容器 | `4-1..8` | `match` + `enter-oracle` |
-| 5 | 悖论 | `5-1..8` | `loop` + `self-contain` + `map-cut` |
+| 4 | 悖论 | `4-1..8` | `match` + `enter-oracle` |
+| 5 | 循环 | `5-1..8` | `loop` + `self-contain` + `map-cut` |
 | 6 | 合流 | `6-1..8` | 混合条件 |
 | 7 | 回响 | `7-1..8` | clone/parabox 回响、自含、互指 |
 | 8 | 试炼 | `8-1..8` | 高难混合 6 条件 |
@@ -53,15 +53,15 @@
 | `4-5` | 17 | `match` | BFS |
 | `4-6` | 27 | `match` | BFS |
 | `4-7` | 22 | `match` | BFS |
-| `4-8` | 23 | `match+enter-oracle` | BFS |
-| `5-1` | 50 | `match+loop` | witness |
-| `5-2` | 28 | `match+loop` | BFS |
-| `5-3` | 26 | `self-contain+match` | BFS |
+| `4-8` | 26 | `enter-oracle(infinity)+enter-oracle(epsilon)+map-cut` | witness |
+| `5-1` | 4 | `loop+match` | BFS |
+| `5-2` | 20 | `map-cut+match` | BFS |
+| `5-3` | 23 | `loop+match` | BFS |
 | `5-4` | 25 | `map-cut+self-contain+match` | BFS |
-| `5-5` | 23 | `loop+match` | BFS |
-| `5-6` | 11 | `match` | BFS |
-| `5-7` | 20 | `map-cut+match` | BFS |
-| `5-8` | 30 | `loop+self-contain+map-cut+match` | BFS |
+| `5-5` | 26 | `self-contain+match` | BFS |
+| `5-6` | 28 | `match+loop` | BFS |
+| `5-7` | 30 | `loop+self-contain+map-cut+match` | BFS |
+| `5-8` | 50 | `match+loop` | witness |
 | `6-1` | 20 | `match` | BFS |
 | `6-2` | 23 | `match+lamps off` | BFS |
 | `6-3` | 22 | `map-cut+match` | BFS |
@@ -80,27 +80,28 @@
 | `7-8` | 28 | `self-contain+map-cut+match` | witness |
 | `8-1` | 32 | `match+self-contain+lamps off` | BFS |
 | `8-2` | 45 | `entity-cut+map-cut+match` | BFS |
-| `8-3` | 28 | `loop+self-contain+enter-oracle+match` | BFS |
+| `8-3` | 27 | `loop+self-contain+enter-oracle+match` | BFS |
 | `8-4` | 33 | `map-cut+match+lamps off` | A* safe |
 | `8-5` | 52 | `match+entity-cut` | witness |
-| `8-6` | 30 | `self-contain+map-cut+entity-cut+match` | witness |
+| `8-6` | 32 | `self-contain+map-cut+entity-cut+match` | witness |
 | `8-7` | 20 | `enter-oracle+entity-cut+lamps off+match` | BFS |
 | `8-8` | 30 | `loop+map-cut+lamps on+match` | A* safe |
 
 ## witness
 
-9 关需要见证（默认 BFS 在 2M 状态内未收敛）。全部 `--verify` 通过：
+10 关需要见证（默认 BFS 在 2M 状态内未收敛）。全部 `--verify` 通过：
 
 ```text
 3-6    32 步  NWSSSWSSNENWSWWNEESEEESWSSSWSWWW
 3-8    43 步  NNSWSSSSWSSNESWWWWWWSSSEEEENESEEESSWWWWWW
 4-2    30 步  SWWWSEEEEWNSEENWNSEESWNWNWNNEN
-5-1    50 步  WENWWWESWSSSSWEESEENWWWSSSSSWWWWNWNNEWSESSEENSEEES
+4-8    26 步  NNNESSEENWNWWWWWNNNNESNNWS
+5-8    50 步  WENWWWESWSSSSWEESEENWWWSSSSSWWWWNWNNEWSESSEENSEEES
 6-5    48 步  WNNNWWWWSEEEENESSSWSEEENWWNNNEEENSWWWWNWNESSSEES
 7-7    24 步  ENESNSESWWWNNNESSSESEEEE
 7-8    28 步  ESSSENNNEENESNSEESSENNENEESS
 8-5    52 步  SENENNEEEENESSESWWWWWWWWWWEEEEEEESENNWWNWSESWWNNNNNS
-8-6    30 步  ENWSWSSSSSNNNESSESENNNNNNSSSSS
+8-6    32 步  EWWWSENNWWWSSWSESSESENNNNNNSSSSS
 ```
 
 ## 复现
