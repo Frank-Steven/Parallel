@@ -75,11 +75,10 @@ jobs:
 
       - name: 校验 witness 解
         run: |
-          witnesses=$(grep -E '^[0-9]+-[0-9]+[[:space:]]+[0-9]+[[:space:]]+步[[:space:]]+[NSEW]+$' docs/levels-coverage.md)
-          test "$(printf '%s\n' "$witnesses" | wc -l | tr -d ' ')" -eq 10
-          printf '%s\n' "$witnesses" | while read -r level _ _ moves; do
-            ./solver/build/parallel_solver "levels/$level.json" --verify "$moves"
-          done
+          test "$(grep -c . solver/tests/witnesses.txt)" -eq 64
+          while IFS=: read -r level moves; do
+            ./solver/build/parallel_solver "levels/$level" --verify "$moves"
+          done < solver/tests/witnesses.txt
 
       - name: 求解器测试
         env:

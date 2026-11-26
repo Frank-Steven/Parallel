@@ -89,7 +89,7 @@
 
 ## witness
 
-10 关需要见证（默认 BFS 在 2M 状态内未收敛）。全部 `--verify` 通过；CI 会解析下方每行并回放校验，新增或修改时保持现有行格式。
+10 关需要见证（默认 BFS 在 2M 状态内未收敛）。全部 `--verify` 通过；CI 以 `solver/tests/witnesses.txt` 为准逐关回放校验，下方保留设计时的见证解。
 
 ```text
 3-6    32 步  NWSSSWSSNENWSWWNEESEEESWSSSWSWWW
