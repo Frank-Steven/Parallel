@@ -244,7 +244,18 @@ export class LevelSelectPage extends Page {
     stage.world.setFlags([]);
     // 黑场掩护下刷新进度文字（可能刚打完一关回来）：揭示时内容已就位，
     // 不能等亮起后再刷——那会让按钮在揭示后空窗一拍才出字
+    this.chapter = this.chapterOfCurrent();
     this.refreshContent();
+  }
+
+  /** 当前进行到的关卡所在章节（无存档或无进行中关卡时保持现章节）。 */
+  private chapterOfCurrent(): number {
+    const current = activeSlot()?.slot.current;
+    if (!current) return this.chapter;
+    const i = levelIndex().chapters.findIndex((chapter) =>
+      chapter.levels.some((file) => levelUrl(file) === current),
+    );
+    return i >= 0 ? i : this.chapter;
   }
 
   onArrive(): void {
