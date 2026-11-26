@@ -160,7 +160,9 @@ interface MapView extends MapFrame {
 
 - **输入**：有效屏幕区 W×H（px；gameboy 模式下先扣除虚拟按键
   保留区，即 `framing` 的其余部分）；参与平铺的图集合
-  `{ mapId, w_i, h_i }`（格数）；槽间距 gap（px）。
+  `{ mapId, w_i, h_i }`（格数）；槽间距 gap 与外边距 margin
+  （均为有效区短边的比例量——求解在归一化空间进行，尺度不变：
+  同一有效区长宽比下排列方案与绝对尺寸无关）。
 - **约束**：
   1. 每图一个矩形槽（有效框），**互不重叠**；
   2. 各槽内**方格单元尺寸统一**为 s（px/格）——多图同框时
@@ -474,9 +476,10 @@ interface MapView extends MapFrame {
 > `MapView`/`TerrainSpec`（renderer/map-view.ts）、`ViewportLayout`
 > 切分树求解已实现（renderer/viewport-layout.ts）：统一 s* 最大化、
 > 二叉切分树枚举 + 子树需求尺寸记忆化 + 支配剪枝
-> （CANDIDATE_CAP=64）、HYSTERESIS=1.08 滞回、GAP_PX=12、
-> 屏幕外边距 MARGIN_RATIO=0.05（钳制 14~72px，求解在内缩
-> 后的区域内进行，槽不顶边、避开底部按键提示）、
+> （CANDIDATE_CAP=64）、HYSTERESIS=1.08 滞回、尺度不变求解
+> （外边距 MARGIN_RATIO=0.05 与槽间距 GAP_RATIO=0.02 均为有效区
+> 短边的比例量，求解在短边=1 的归一化空间进行——同一长宽比下
+> 排列方案与绝对尺寸无关，槽不顶边、避开底部按键提示）、
 > LAYOUT_SPEED=6 指数趋近补间、新槽从最近的屏幕边缘滑入、
 > 消失槽向最近边缘滑出到位后移除（6.5/6.6 的「箱格长出/向焦点
 > 合并」未采用，见该两处注记）、冷启动新槽（关卡揭示）直接落
