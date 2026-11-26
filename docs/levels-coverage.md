@@ -1,8 +1,9 @@
 # Parallel 新关卡 · 64 关覆盖表
 
 - 8 章 × 8 关 = 64 关；`levels/index.json` 为 8×8。
-- 状态：**64 / 64 可解**；总最短步数 **1634**。
-- `L` = 已知最短步数；`A* safe` 为可采纳 A* 证明的最短，`witness` 为已验证见证（不保证最短）。
+- 状态：**64 / 64 可解**；总最短步数 **1622**。
+- `L` = 已知最短步数；`A* safe` 为可采纳 A* 证明的最短，`A* reopen` 为加权 A* 找到的最短已知解，`witness` 为已验证见证（不保证最短）。
+- 全量 A* reopen（60 步 / 60M 状态）64/64 有解：expanded 12,769,781，visited 16,531,152，73.3s。
 - 设计标准：`docs/levels-design.md`。
 
 ## 章节
@@ -45,7 +46,7 @@
 | `3-5` | 29 | `entity-cut+match` | BFS |
 | `3-6` | 32 | `map-cut+match` | witness |
 | `3-7` | 23 | `entity-cut+match` | BFS |
-| `3-8` | 43 | `entity-cut+map-cut+match` | witness |
+| `3-8` | 41 | `entity-cut+map-cut+match` | witness |
 | `4-1` | 30 | `match` | BFS |
 | `4-2` | 30 | `match` | witness |
 | `4-3` | 22 | `match` | BFS |
@@ -61,7 +62,7 @@
 | `5-5` | 26 | `self-contain+match` | BFS |
 | `5-6` | 28 | `match+loop` | BFS |
 | `5-7` | 30 | `loop+self-contain+map-cut+match` | BFS |
-| `5-8` | 50 | `match+loop` | witness |
+| `5-8` | 45 | `match+loop` | A* reopen |
 | `6-1` | 20 | `match` | BFS |
 | `6-2` | 23 | `match+lamps off` | BFS |
 | `6-3` | 22 | `map-cut+match` | BFS |
@@ -76,31 +77,31 @@
 | `7-4` | 17 | `self-contain+match` | BFS |
 | `7-5` | 37 | `map-cut+entity-cut+match` | BFS |
 | `7-6` | 21 | `match+entity-cut` | BFS |
-| `7-7` | 24 | `loop+self-contain+match` | witness |
+| `7-7` | 21 | `loop+self-contain+match` | A* reopen |
 | `7-8` | 28 | `self-contain+map-cut+match` | witness |
 | `8-1` | 32 | `match+self-contain+lamps off` | BFS |
 | `8-2` | 45 | `entity-cut+map-cut+match` | BFS |
 | `8-3` | 27 | `loop+self-contain+enter-oracle+match` | BFS |
 | `8-4` | 33 | `map-cut+match+lamps off` | A* safe |
-| `8-5` | 52 | `match+entity-cut` | witness |
+| `8-5` | 50 | `match+entity-cut` | A* reopen |
 | `8-6` | 32 | `self-contain+map-cut+entity-cut+match` | witness |
 | `8-7` | 20 | `enter-oracle+entity-cut+lamps off+match` | BFS |
 | `8-8` | 30 | `loop+map-cut+lamps on+match` | A* safe |
 
 ## witness
 
-10 关需要见证（默认 BFS 在 2M 状态内未收敛）。全部 `--verify` 通过；CI 以 `solver/tests/witnesses.txt` 为准逐关回放校验，下方保留设计时的见证解。
+10 关默认 BFS 在 2M 状态内未收敛；全量 A* reopen 均能找到解，其中 5-8、7-7、8-5 的已知最短解来自 A* reopen。全部 `--verify` 通过；CI 以 `solver/tests/witnesses.txt` 为准逐关回放校验。
 
 ```text
 3-6    32 步  NWSSSWSSNENWSWWNEESEEESWSSSWSWWW
 3-8    41 步  NNSWSSSSWSSNESWWWWWWSSSEEEENESEEESSWWWWWW
 4-2    30 步  SWWWSEEEEWNSEENWNSEESWNWNWNNEN
 4-8    26 步  NNNESSEENWNWWWWWNNNNESNNWS
-5-8    50 步  WENWWWESWSSSSWEESEENWWWSSSSSWWWWNWNNEWSESSEENSEEES
+5-8    45 步  WENWWWEESEEENWWWSWSSSSWWWNWWWNNESWSESENESEEES
 6-5    48 步  WNNNWWWWSEEEENESSSWSEEENWWNNNEEENSWWWWNWNESSSEES
-7-7    24 步  ENESNSESWWWNNNESSSESEEEE
+7-7    21 步  EENNEEEEEESSSESSSSEEE
 7-8    28 步  ESSSENNNEENESNSEESSENNENEESS
-8-5    52 步  SENENNEEEENESSESWWWWWWWWWWEEEEEEESENNWWNWSESWWNNNNNS
+8-5    50 步  SEENNEEEENESSESWWWWWWWWESENNEEEESWWWWENWSESWNNNNNS
 8-6    32 步  EWWWSENNWWWSSWSESSESENNNNNNSSSSS
 ```
 
@@ -111,6 +112,10 @@ cd <repo>
 for f in levels/[0-9]*.json; do
   nice -n 19 solver/build/parallel_solver "$f" --json --max-depth 60
 done
+
+# 全量兜底：A* reopen，60 步 / 60M 状态
+solver/build/parallel_solver levels --wide --notation vim --astar-reopen \
+  --bench --max-depth 60 --max-states 60000000
 ```
 
 重关用更高状态上限或 `--astar-safe`；loop 关以 `--verify` 为准。
