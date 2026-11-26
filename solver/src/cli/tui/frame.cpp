@@ -15,7 +15,11 @@ namespace parallel::tui {
         constexpr int kMinCols = 60;
         constexpr int kMinRows = 20;
         constexpr int kSidebarMinCols = 110;
+        /** 侧栏默认宽度的下限；宽格挤占时可继续收窄到 0 */
+        constexpr int kSidebarMinWidth = 26;
         constexpr int kSidebarMaxWidth = 34;
+        /** 地图区与侧栏之间的 ` | ` 分隔宽度 */
+        constexpr int kSidebarGap = 3;
 
         struct Codepoint {
             char32_t value = 0;
@@ -510,15 +514,15 @@ namespace parallel::tui {
             return body;
         }
 
-        std::string buildHeader(const ViewState &state) {
+        std::string buildHeader(const ViewState &state, bool wide) {
             std::string line = " parallel  " + state.levelName;
             line += tr(state.ascii, "  步 ", "  step ") +
                     std::to_string(state.steps);
             line += tr(state.ascii, "  撤销 ", "  undo ") +
                     std::to_string(state.undoCount);
             line += tr(state.ascii, "  提示: ", "  hint: ") + state.hint;
-            line += state.wide ? tr(state.ascii, "  [宽格]", "  [wide]")
-                               : tr(state.ascii, "  [紧凑]", "  [compact]");
+            line += wide ? tr(state.ascii, "  [宽格]", "  [wide]")
+                         : tr(state.ascii, "  [紧凑]", "  [compact]");
             if (!state.mapLabel.empty())
                 line += tr(state.ascii, "  地图: ", "  map: ") +
                         state.mapLabel;
@@ -736,22 +740,17 @@ namespace parallel::tui {
 
         const bool overlay = state.showDetails || state.showHelp ||
                              state.showLog || state.showConditions;
-        const bool withSidebar = !overlay && cols >= kSidebarMinCols;
-        const int sidebarWidth =
-            withSidebar ? std::clamp(cols / 3, 26, kSidebarMaxWidth) : 0;
-        const int mapWidth =
-            cols - (withSidebar ? sidebarWidth + 3 : 0);
+        const bool sidebarEligible = !overlay && cols >= kSidebarMinCols;
+        const int preferredSidebarWidth =
+            sidebarEligible
+                ? std::clamp(cols / 3, kSidebarMinWidth, kSidebarMaxWidth)
+                : 0;
         const int bodyHeight = rows - 3;
 
-        std::vector<int> maps = visibleMapIndices(rules, world);
-        std::vector<MapBlock> blocks =
-            buildBlocks(rules, world, maps, state, state.wide);
-        PackResult packed = pack(blocks, mapWidth, bodyHeight, false);
-        if (!packed.allPlaced && state.wide) {
-            blocks = buildBlocks(rules, world, maps, state, false);
-            packed = pack(blocks, mapWidth, bodyHeight, false);
-        }
-
+        int sidebarWidth = preferredSidebarWidth;
+        int mapWidth = cols - (sidebarWidth > 0 ? sidebarWidth + kSidebarGap
+                                                : 0);
+        bool effectiveWide = state.wide;
         int hidden = 0;
         std::vector<std::string> body;
         if (overlay) {
@@ -764,6 +763,38 @@ namespace parallel::tui {
                                 : tr(state.ascii, "帮助", "help");
             body = renderOverlay(title, state.overlayLines, cols, bodyHeight);
         } else {
+            std::vector<int> maps = visibleMapIndices(rules, world);
+            std::vector<MapBlock> blocks =
+                buildBlocks(rules, world, maps, state, state.wide);
+            PackResult packed = pack(blocks, mapWidth, bodyHeight, false);
+            if (!packed.allPlaced && state.wide) {
+                // 宽格放不下时先挤占详情栏：从默认宽度逐列收窄，
+                // 取能放下的最宽侧栏
+                for (int candidate = sidebarWidth - 1; candidate >= 0;
+                     --candidate) {
+                    const int candidateWidth =
+                        cols - (candidate > 0 ? candidate + kSidebarGap : 0);
+                    PackResult trial =
+                        pack(blocks, candidateWidth, bodyHeight, false);
+                    if (!trial.allPlaced)
+                        continue;
+                    sidebarWidth = candidate;
+                    mapWidth = candidateWidth;
+                    packed = trial;
+                    break;
+                }
+                if (!packed.allPlaced) {
+                    // 详情栏挤到消失仍放不下：退回紧凑模式并恢复详情栏
+                    sidebarWidth = preferredSidebarWidth;
+                    mapWidth =
+                        cols - (sidebarWidth > 0
+                                    ? sidebarWidth + kSidebarGap
+                                    : 0);
+                    effectiveWide = false;
+                    blocks = buildBlocks(rules, world, maps, state, false);
+                    packed = pack(blocks, mapWidth, bodyHeight, false);
+                }
+            }
             if (!packed.allPlaced) {
                 const std::vector<int> order =
                     partialOrder(blocks, state.focusMap);
@@ -773,7 +804,7 @@ namespace parallel::tui {
                          static_cast<int>(packed.placements.size());
             }
             body = composeBody(blocks, packed, mapWidth, bodyHeight);
-            if (withSidebar) {
+            if (sidebarWidth > 0) {
                 const std::vector<std::string> side =
                     sidebarLines(rules, world, state, sidebarWidth);
                 for (int row = 0; row < bodyHeight; ++row) {
@@ -804,12 +835,24 @@ namespace parallel::tui {
         std::string commandLine;
         if (state.promptActive) {
             commandLine = ":" + state.command;
-        } else if (!state.message.empty()) {
-            commandLine = " " + state.message;
+        } else {
+            if (!state.message.empty())
+                commandLine = " " + state.message;
+            if (state.wide && !effectiveWide) {
+                // 宽格请求失败：明确告诉玩家已退回紧凑模式
+                if (!commandLine.empty())
+                    commandLine += "   ";
+                else
+                    commandLine = " ";
+                commandLine +=
+                    tr(state.ascii, "宽格放不下，已退回紧凑",
+                       "wide doesn't fit; showing compact");
+            }
         }
 
         frame.lines.reserve(static_cast<size_t>(rows));
-        frame.lines.push_back(fitLine(buildHeader(state), cols));
+        frame.lines.push_back(
+            fitLine(buildHeader(state, effectiveWide), cols));
         for (const std::string &line : body) {
             if (static_cast<int>(frame.lines.size()) >= rows - 2)
                 break;

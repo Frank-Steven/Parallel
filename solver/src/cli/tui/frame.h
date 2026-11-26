@@ -85,8 +85,9 @@ namespace parallel::tui {
     /**
      * 合成整屏
      * @description 返回恰好 `rows` 行、每行恰好 `cols` 显示宽度的帧；
-     *              过小窗口显示最小尺寸提示。地图优先全部显示，放不下时先退
-     *              compact，再退化为焦点地图 + `+N more`。
+     *              过小窗口显示最小尺寸提示。地图优先全部显示；宽格放不下时
+     *              先收窄详情栏，挤到消失仍放不下才退回 compact 并恢复详情栏；
+     *              仍放不下时退化为焦点地图 + `+N more`。
      */
     Frame composeFrame(const RuleSet &rules, const World &world,
                        const ViewState &state, int cols, int rows);
