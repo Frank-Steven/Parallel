@@ -1,9 +1,12 @@
 import { entityCell, isBlockedByTerrain } from "./cell";
 import type { Cell } from "./cell";
-import { sameCell } from "./direction";
+import { Direction, sameCell, step } from "./direction";
+import type { Vec2 } from "./direction";
+import { exitLanding, exitSide, sameMapExit } from "./parabox";
 import {
   isClone,
   isConveyor,
+  isDoor,
   isKey,
   isMovableEntity,
   isParabox,
@@ -135,4 +138,109 @@ export function paraboxAt(
  */
 export function blocksTerrain(state: GameState, cell: Cell): boolean {
   return state.isMapCut(cell.mapId) || isBlockedByTerrain(state.rules.maps, cell);
+}
+
+/** 边缘警戒线的四边（固定枚举顺序） */
+const EDGE_DIRECTIONS = [
+  Direction.North,
+  Direction.East,
+  Direction.South,
+  Direction.West,
+] as const;
+
+/** 地图某一边的全部边缘格 */
+function edgeCells(
+  map: { width: number; height: number },
+  direction: Direction,
+): Vec2[] {
+  const cells: Vec2[] = [];
+  if (direction === Direction.North || direction === Direction.South) {
+    const y = direction === Direction.North ? 0 : map.height - 1;
+    for (let x = 0; x < map.width; x++) cells.push({ x, y });
+  } else {
+    const x = direction === Direction.West ? 0 : map.width - 1;
+    for (let y = 0; y < map.height; y++) cells.push({ x, y });
+  }
+  return cells;
+}
+
+/**
+ * 转移落点能否真正落位（与 resolveTransferChain 的「落点按普通移动处理」一致）：
+ * 空则落；有静止容器则进入（同样离开了本图）；恰有一个可推物体则推一格——
+ * 推格越界或被占则出不去；被静态机关/关着的门/推不动的物体占据即阻挡。
+ */
+function landingOpen(
+  state: GameState,
+  landing: Cell,
+  landingDirection: Direction,
+): boolean {
+  const doors = state.openDoors();
+  const blocking = (cell: Cell): Entity[] =>
+    getEntityAt(state, cell).filter(
+      (entity) =>
+        isDoor(entity) ? !doors.has(entity.id) : blocksCell(state, entity),
+    );
+  const occupants = blocking(landing);
+  if (occupants.length === 0) return true;
+  if (occupants.some((entity) => isParaboxLike(state, entity))) return true;
+  if (occupants.length !== 1 || !canMove(state, occupants[0])) return false;
+  const pushTo: Cell = {
+    mapId: landing.mapId,
+    position: step(landing.position, landingDirection),
+  };
+  if (blocksTerrain(state, pushTo)) return false;
+  return blocking(pushTo).length === 0;
+}
+
+/**
+ * parabox 内图需要拉警戒线的边（边缘有开口、但沿该边向外走无法离开目标空间）
+ * @description 能不能走出去是动态状态（父箱位置、落点占据、被切）的函数，需按
+ * 状态逐帧求值：
+ * - 没有父箱（不是 parabox 内图）返回 `undefined`；
+ * - 父箱缺失/退化：四边全部封闭；
+ * - 父箱外侧落点是墙、所在地图被切或地图缺失：该边封闭（自指父箱越界进
+ *   infinity 视为可离开，不封闭）；
+ * - 落点被占据且无法腾挪（静态装置、关着的门、推格被堵或不可推的物体）：
+ *   该边封闭；落点是静止容器（进入它同样离开了本图）或可推走的物体则不封闭；
+ * - 边缘整排是墙（没有可站立的开口）的边不报告——墙上不需要警戒线。
+ * @param state - 当前状态
+ * @param mapId - 待判断的地图
+ * @returns 封闭边列表；不是 parabox 内图时为 `undefined`
+ */
+export function sealedEdges(state: GameState, mapId: string): Direction[] | undefined {
+  const parentId = state.rules.parentOfMap(mapId);
+  if (parentId === undefined) return undefined;
+  const map = state.rules.maps.get(mapId);
+  if (!map) return undefined;
+  const parent = state.entities.get(parentId);
+  const sealed: Direction[] = [];
+  for (const direction of EDGE_DIRECTIONS) {
+    const open = edgeCells(map, direction).some(
+      (position) => !isBlockedByTerrain(state.rules.maps, { mapId, position }),
+    );
+    if (!open) continue;
+    if (parent === undefined || !isParaboxLike(state, parent)) {
+      sealed.push(direction);
+      continue;
+    }
+    if (parent.mapId === mapId) {
+      const exit = sameMapExit(state.rules, state.cutMaps, parent, direction);
+      if (
+        exit.kind === "blocked" ||
+        (exit.kind === "landing" &&
+          !landingOpen(state, exit.landing, exit.landingDirection))
+      ) {
+        sealed.push(direction);
+      }
+    } else {
+      const landing = exitLanding(state.rules, state.cutMaps, parent, direction);
+      if (
+        landing === undefined ||
+        !landingOpen(state, landing, exitSide(parent, direction))
+      ) {
+        sealed.push(direction);
+      }
+    }
+  }
+  return sealed;
 }

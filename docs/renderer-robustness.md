@@ -156,7 +156,8 @@ interface EntityRecord {
 `Camera.fit/previewRect` 是纯数学，均不依赖 WebGL：
 
 - `viewport-layout.test.ts`：统一格宽约束（所有槽同 s*）、槽不重叠、
-  焦点槽在左/上、成员键含 `:` 不碰撞、滞回阈值内不换树、冷启动落位、
+  次序小的槽在左/上、排列与请求到达顺序无关（同一成员集同一比例恒同
+  布局）、成员键含 `:` 不碰撞、滞回阈值内不换树、冷启动落位、
   offscreen 选最近边缘；
 - `camera.test.ts`：fit 的留白/最小追踪范围/framing 偏移、previewRect
   与 fit 一致、settled 阈值行为。

@@ -10,13 +10,15 @@ import { audio } from "../../audio";
 import { isConveyor } from "../../core/entity";
 import type { Entity } from "../../core/entity";
 import type { ViewportRequest } from "../../renderer/viewport-layout";
+import { TRANSFER_DURATION } from "../../renderer/world";
 import { activeSignalSources, litLamps, openDoors } from "../../core/signals";
+import { sealedEdges } from "../../core/queries";
 import { boundsOfTiles, solidCellsOfTiles } from "../tiles";
 import { uiScale } from "../scale";
 import type { Rect } from "../../renderer/geometry";
 import { insetRect } from "../../renderer/geometry";
 import type { TerrainSpec } from "../../renderer/map-view";
-import { KEY_COLORS, KEY_SHAPES, LAMP_MULTI_COLOR, MAP_TINTS, SIGNAL_COLORS, makeTerrain, PLAYER_COLORS, PORTAL_COLORS } from "../../renderer/theme";
+import { KEY_COLORS, KEY_SHAPES, LAMP_MULTI_COLOR, MAP_TINTS, PARABOX_WINDOW, SIGNAL_COLORS, makeTerrain, PLAYER_COLORS, PORTAL_COLORS } from "../../renderer/theme";
 import type { KeyShape } from "../../renderer/theme";
 import type { CharacterSpec } from "../character";
 import { Page, kbd } from "../page";
@@ -170,10 +172,14 @@ export class LevelPage extends Page {
   private playing = false;
   /** 动量循环播放链进行中（与钻箱变焦共同决定 playing 锁） */
   private chaining = false;
-  /** 焦点图：最近一次有角色跨图移动的目标图，初始为出生图（docs/multiview-parabox.md 5.2） */
+  /** 焦点图：最近一次有角色跨图移动的目标图，初始为出生图（docs/multiview-parabox.md 5.2）。
+   *  焦点只决定成员资格（无角色时保留一图），不再影响排列——排列锚在 mapOrder */
   private focusMap: string;
   /** 槽分配：mapId → slotKey（「同一槽换图」沿用 slotKey 实现钻箱变焦，docs 7.3） */
   private slotOf = new Map<string, string>();
+  /** 各图的布局次序（声明顺序；运行时 Oracle map 按首次出现追加）：平铺排列
+   *  的稳定锚——同一成员集、同一有效区长宽比下排列方案与游玩历史无关 */
+  private readonly mapOrder = new Map<string, number>();
   /** 进行中的钻箱变焦（docs/multiview-parabox.md 7.3/7.8）：hold 时槽留在来源图
    *  直到变焦完成（同一槽换图）；否则槽立即按正常逻辑换图 */
   private dive: {
@@ -189,6 +195,15 @@ export class LevelPage extends Page {
     /** shrink 专用：收缩终点（源图内坐标，角色出界前所在格） */
     exit?: Vec2;
   } | null = null;
+  /** parabox 进出闸门：钻箱变焦在播（crossingDive）或跨图转移动画在播
+   *  （crossingTransfer > 0）时，操作（移动/撤销/重置）照常入队但不出队，
+   *  闸门结束由 flushQueue 依次放行（见 enqueueOrRun/flushQueue） */
+  private crossingDive = false;
+  private crossingTransfer = 0;
+  /** parabox 进出动画在播（钻箱变焦/跨图转移）。 */
+  private get crossing(): boolean {
+    return this.crossingDive || this.crossingTransfer > 0;
+  }
   /** 地图配色：按分配顺序从 MAP_TINTS 取色（低饱和，逐图可辨；parabox 观测窗与目标图同色） */
   private tints = new Map<string, number>();
   /** 信号源配色：被门/灯引用的信号源按声明顺序取唯一颜色（机关小灯/条状指示器
@@ -238,7 +253,10 @@ export class LevelPage extends Page {
     this.tiles = level.maps[0].tiles;
     this.state = GameState.fromLevel(level);
     this.focusMap = level.maps[0].id;
-    level.maps.forEach((map, index) => this.tints.set(map.id, MAP_TINTS[index % MAP_TINTS.length]));
+    level.maps.forEach((map, index) => {
+      this.tints.set(map.id, MAP_TINTS[index % MAP_TINTS.length]);
+      this.mapOrder.set(map.id, index);
+    });
 
     // HUD：关卡名 + 通关条件提示
     const hud = document.createElement("div");
@@ -297,22 +315,21 @@ export class LevelPage extends Page {
   private arrangement: { frame: Rect; scale: number; origins: Map<string, Vec2> } | null | undefined;
 
   /** 初始视口请求：与揭示时 updateTiling 的首次调用产出完全一致
-   *  （成员 = 有角色的图 ∪ 出生焦点图；槽键/焦点/排序同规则）。 */
+   *  （成员 = 有角色的图 ∪ 出生焦点图；槽键/次序/排序同规则）。 */
   private initialRequests(): ViewportRequest[] {
     const withPlayers = new Set<string>();
     for (const entity of this.state.entities.values()) {
       if (entity.type === "player") withPlayers.add(entity.mapId);
     }
-    const focus = this.focusMap;
-    const membership = new Set([...withPlayers, focus]);
+    const membership = new Set([...withPlayers, this.focusMap]);
     const requests: ViewportRequest[] = [...membership].map((mapId) => ({
       slotKey: `slot:${mapId}`,
       mapId,
       cells: this.mapCells(mapId),
-      focus: mapId === focus,
+      order: this.orderOf(mapId),
     }));
-    // 焦点槽排最前：切分树布局上优先落在左/上（与 updateTiling 一致）
-    requests.sort((a, b) => Number(b.focus ?? false) - Number(a.focus ?? false));
+    // 布局次序小的排最前：切分树布局上优先落在左/上（与 updateTiling 一致）
+    requests.sort((a, b) => a.order - b.order);
     return requests;
   }
 
@@ -622,6 +639,12 @@ export class LevelPage extends Page {
   private applyDeviceState(state: GameState, snap = false): void {
     const sources = activeSignalSources(state);
     const statics = [...state.rules.staticEntities.values()];
+    // parabox 内图边缘警戒线：开口但出不去的边（随父箱位置/被切动态变化）
+    const sealed = new Map<string, Set<Direction>>();
+    for (const map of this.level.maps) {
+      const sides = sealedEdges(state, map.id);
+      if (sides && sides.length > 0) sealed.set(map.id, new Set(sides));
+    }
     this.stage.world.updateDevices(
       {
         doorsOpen: openDoors(state),
@@ -632,6 +655,7 @@ export class LevelPage extends Page {
           statics.filter((e) => e.type === "keyhole" && state.keyholeActive(e.id)).map((e) => e.id),
         ),
         sourcesActive: sources,
+        sealedEdges: sealed,
       },
       snap,
     );
@@ -677,8 +701,9 @@ export class LevelPage extends Page {
 
   /** 传送（传送门/容器进出）：两帧间位置跳变超过一格或跨图的实体播钻入/钻出动画。
    *  普通移动/传送带每帧至多走一格，跳变只会来自传送。
-   *  跨图转移（parabox 进出）锚定到箱格、移动与缩放同时进行：进入时原体移动到
-   *  箱格缩没，离开时分身从箱格长出走到落点；单角色图另有钻箱变焦（docs 7.3）。 */
+   *  跨图转移（parabox 进出）锚定到观测窗内与内图坐标对应的映射点、移动与缩放
+   *  同时进行：进入时原体移动到窗内落点的映射处缩没，离开时分身从窗内原位置的
+   *  映射处长出走到落点；单角色图另有钻箱变焦（docs 7.3）。 */
   private playTransfers(before: GameState, after: GameState): void {
     for (const entity of after.entities.values()) {
       const prev = before.entities.get(entity.id);
@@ -689,6 +714,16 @@ export class LevelPage extends Page {
           else if (entity.mapId.endsWith(":infinity")) audio.play("oracleInfinity", { cooldown: 0.2 });
         }
         const box = this.transferBox(prev.mapId, entity.mapId, prev.position);
+        if (box) {
+          // 进出闸门：parabox 跨图转移在播期间操作只入队不出队
+          // （时长与渲染层动画一致；钻箱变焦另有 crossingDive 覆盖），
+          // 闸门释放时 flushQueue 放行滞留动作
+          this.crossingTransfer++;
+          this.later(() => {
+            this.crossingTransfer--;
+            this.flushQueue();
+          }, TRANSFER_DURATION * 1000);
+        }
         const entry = box !== undefined && box.mapId === prev.mapId;
         // 进无穷大（shrink）：角色走出边界原地缩没，不锚定箱格
         const shrink =
@@ -699,12 +734,18 @@ export class LevelPage extends Page {
           { position: entity.position, mapId: entity.mapId },
           box && !shrink
             ? entry
-              ? { mesh: { position: box.position, mapId: prev.mapId } }
-              : { ghost: { position: box.position, mapId: entity.mapId } }
+              ? { mesh: { position: this.windowPoint(box.position, entity.mapId, entity.position), mapId: prev.mapId } }
+              : { ghost: { position: this.windowPoint(box.position, prev.mapId, prev.position), mapId: entity.mapId } }
             : undefined,
-          // 本体/克隆是同一个箱子：同族箱格上同步复制呈现同一段动画（纯视觉）
+          // 本体/克隆是同一个箱子：同族箱格上同步复制呈现同一段动画（纯视觉），
+          // 回声锚点同样是各箱格观测窗内的对应映射点
           box && !shrink
-            ? this.echoBoxes(box, entry ? prev.mapId : entity.mapId)
+            ? this.echoBoxes(box, entry ? prev.mapId : entity.mapId).map((echo) => ({
+                position: entry
+                  ? this.windowPoint(echo.position, entity.mapId, entity.position)
+                  : this.windowPoint(echo.position, prev.mapId, prev.position),
+                mapId: echo.mapId,
+              }))
             : undefined,
         );
         // 单角色图的钻箱变焦（updateTiling 已登记）：进入从观测窗放大铺满槽，离开缩回
@@ -790,6 +831,17 @@ export class LevelPage extends Page {
     return echoes;
   }
 
+  /** 内图坐标映射到观测窗内的点：观测窗把目标图录制纹理按轴向拉伸贴到
+   *  边长 PARABOX_WINDOW 的正方形窗，因此内图格子 innerPos 落在箱图内的
+   *  箱格 + ((innerPos+0.5)/图尺寸 − 0.5)·PARABOX_WINDOW（x/y 分别按图宽/高）。 */
+  private windowPoint(boxPos: Vec2, innerMapId: string, innerPos: Vec2): Vec2 {
+    const cells = this.mapCells(innerMapId);
+    return {
+      x: boxPos.x + ((innerPos.x + 0.5) / cells.w - 0.5) * PARABOX_WINDOW,
+      y: boxPos.y + ((innerPos.y + 0.5) / cells.h - 0.5) * PARABOX_WINDOW,
+    };
+  }
+
   /** 地图尺寸（格数；含运行时生成的 Oracle map）。 */
   private mapCells(mapId: string): { w: number; h: number } {
     const tiles = this.state.rules.maps.get(mapId)?.tiles ?? [""];
@@ -804,6 +856,16 @@ export class LevelPage extends Page {
       this.tints.set(mapId, tint);
     }
     return tint;
+  }
+
+  /** 地图的布局次序（声明顺序；运行时 Oracle map 按首次出现追加，逐图稳定）。 */
+  private orderOf(mapId: string): number {
+    let order = this.mapOrder.get(mapId);
+    if (order === undefined) {
+      order = this.mapOrder.size;
+      this.mapOrder.set(mapId, order);
+    }
+    return order;
   }
 
   /**
@@ -863,6 +925,8 @@ export class LevelPage extends Page {
               // 变焦期间槽留在来源图；结束时目标图承接同一槽（同一槽换图）
               this.slotOf.set(entity.mapId, key);
             }
+            // 进出闸门：变焦动画在播期间阻塞一切操作流入后端（endDive 开闸）
+            this.crossingDive = true;
             this.later(() => this.endDive(), kind === "normal" ? DIVE_MS : ORACLE_DIVE_MS);
           }
         }
@@ -887,7 +951,7 @@ export class LevelPage extends Page {
           slotKey: this.dive.key,
           mapId: this.dive.source,
           cells: this.mapCells(this.dive.source),
-          focus: true,
+          order: this.orderOf(this.dive.source),
         },
       ]);
       return;
@@ -931,15 +995,16 @@ export class LevelPage extends Page {
         slotKey,
         mapId,
         cells: this.mapCells(mapId),
-        focus: mapId === this.focusMap,
+        order: this.orderOf(mapId),
       });
     }
     // 离席图的槽若未被承接，回收登记（槽本身由布局器向屏幕边缘滑出回收）
     for (const [mapId, key] of [...this.slotOf]) {
       if (!membership.has(mapId) && !taken.has(key)) this.slotOf.delete(mapId);
     }
-    // 焦点槽排最前：切分树布局上优先落在左/上
-    requests.sort((a, b) => Number(b.focus ?? false) - Number(a.focus ?? false));
+    // 布局次序小的排最前：切分树布局上优先落在左/上——次序与游玩历史无关，
+    // 同一成员集同一有效区比例下排列方案恒定
+    requests.sort((a, b) => a.order - b.order);
     this.stage.world.setViewportRequests(requests);
   }
 
@@ -947,9 +1012,11 @@ export class LevelPage extends Page {
    * 动作队列：当前动作（中间状态播放/钻箱变焦）未结束时，操作入队等待
    * （至多 QUEUE_MAX 个，满了不入队）；播放结束由 flushQueue 依次出队执行。
    * 滞留 QUEUE_TTL 的动作出队丢弃（入队时也惰性清理过期动作，空出位置）。
+   * parabox 进出动画在播（crossing）时照常入队，但 flushQueue 不出队——
+   * 闸门挡在出队侧，闸门结束后滞留动作依次放行。
    */
   private enqueueOrRun(run: () => void): void {
-    if (!this.playing) {
+    if (!this.playing && !this.crossing) {
       run();
       return;
     }
@@ -960,14 +1027,15 @@ export class LevelPage extends Page {
   }
 
   /** 播放结束的收尾点调用：依次出队执行滞留期内的动作；执行起新播放
-   *  （或已通关）即停，剩余动作留待下次收尾（通关后队列整体作废）。 */
+   *  （或已通关）即停，剩余动作留待下次收尾（通关后队列整体作废）。
+   *  parabox 进出闸门未开（crossing）时不出队。 */
   private flushQueue(): void {
     if (this.state.isSolved()) {
       this.queue = [];
       return;
     }
     const now = performance.now();
-    while (!this.playing && this.queue.length > 0) {
+    while (!this.playing && !this.crossing && this.queue.length > 0) {
       const entry = this.queue.shift()!;
       if (now - entry.at >= QUEUE_TTL) continue; // 滞留超时，出队丢弃
       entry.run();
@@ -978,6 +1046,7 @@ export class LevelPage extends Page {
   private endDive(): void {
     if (!this.dive) return;
     this.dive = null;
+    this.crossingDive = false;
     this.updateTiling(this.state);
     // 动量循环播放链可能仍在进行：锁只释放到它结束
     this.playing = this.chaining;
@@ -1308,8 +1377,9 @@ export class LevelPage extends Page {
   }
 
   private move(direction: Direction): void {
-    // 中间状态播放中：不能介入操作（动量循环的每帧都是合法中间状态，必须呈现完）
-    if (this.playing) return;
+    // 中间状态播放中：不能介入操作（动量循环的每帧都是合法中间状态，必须呈现完）；
+    // parabox 进出动画在播同样不得介入（闸门挡在出队侧，这里兜底）
+    if (this.playing || this.crossing) return;
     const previous = this.state;
     const { states, loopFrom, conflicts } = previous.applyMovement(direction);
     if (states.length === 0) {
@@ -1551,7 +1621,7 @@ export class LevelPage extends Page {
   }
 
   private undo(): void {
-    if (this.playing) return;
+    if (this.playing || this.crossing) return;
     const previous = this.history.pop();
     if (!previous) return;
     audio.play("undo", { cooldown: 0.05 });
@@ -1569,7 +1639,7 @@ export class LevelPage extends Page {
   }
 
   private reset(): void {
-    if (this.playing) return;
+    if (this.playing || this.crossing) return;
     audio.play("reset", { cooldown: 0.1 });
     this.history.push(this.state);
     const current = this.state;

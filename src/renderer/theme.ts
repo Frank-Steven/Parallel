@@ -962,6 +962,61 @@ export function makePortalFace(color: number): { group: THREE.Group; glowMat: TH
   return { group, glowMat };
 }
 
+/**
+ * 边缘警戒线（parabox 内图「开口但无法退出」的边，数据见 core/queries.sealedEdges）：
+ * 贴在地图边缘线内侧的一条黄暗相间条纹带——条纹相位对齐格子（每格 4 段），
+ * 相邻格条纹连续交替、直接相接成带，转角两边在角格边缘自然交叠相连；整条
+ * 带不超出地图边界。四边各一组、默认隐藏；能不能走出去是动态状态（父箱
+ * 位置/落点占据/被切），由 WorldRenderer 按状态逐边显隐。
+ */
+export function makeEdgeCordons(w: number, h: number): {
+  group: THREE.Group;
+  sides: Map<Direction, THREE.Object3D>;
+} {
+  const group = new THREE.Group();
+  const sides = new Map<Direction, THREE.Object3D>();
+  const mats = [
+    new THREE.MeshBasicMaterial({ color: ACCENT.clone(), side: THREE.DoubleSide }),
+    new THREE.MeshBasicMaterial({ color: BLOCK_BORDER.clone(), side: THREE.DoubleSide }),
+  ];
+  /** 条纹沿带长的边距（每格 4 段，相位对齐格子） */
+  const PITCH = 0.25;
+  const PER_CELL = 4;
+  const addSide = (
+    direction: Direction,
+    cells: number,
+    place: (i: number) => { x: number; z: number },
+    alongX: boolean,
+  ): void => {
+    const geos: THREE.BufferGeometry[][] = [[], []];
+    for (let i = 0; i < cells * PER_CELL; i++) {
+      const { x, z } = place(i);
+      const geo = new THREE.PlaneGeometry(alongX ? PITCH : 0.1, alongX ? 0.1 : PITCH);
+      geo.rotateX(-Math.PI / 2);
+      geo.translate(x, LAYER.device, z);
+      geos[i % 2].push(geo);
+    }
+    const side = new THREE.Group();
+    geos.forEach((list, index) => {
+      if (list.length === 0) return;
+      const merged = mergeGeometries(list);
+      for (const geo of list) geo.dispose();
+      if (merged) side.add(new THREE.Mesh(merged, mats[index]));
+    });
+    side.visible = false;
+    group.add(side);
+    sides.set(direction, side);
+  };
+  // 带中心收在边缘线内侧（0.45 ± 0.05，不超出地图边界）；条纹中心对齐格相
+  const edge = 0.45;
+  const stripe = (i: number) => -0.5 + (i + 0.5) * PITCH;
+  addSide(Direction.North, w, (i) => ({ x: stripe(i), z: -edge }), true);
+  addSide(Direction.South, w, (i) => ({ x: stripe(i), z: h - 1 + edge }), true);
+  addSide(Direction.West, h, (i) => ({ x: -edge, z: stripe(i) }), false);
+  addSide(Direction.East, h, (i) => ({ x: w - 1 + edge, z: stripe(i) }), false);
+  return { group, sides };
+}
+
 /** 观测窗尺寸（格）：parabox 箱面即屏幕（与普通箱子等大、无边框），
  *  箱面内微缩绘制目标地图的正方形窗口边长 */
 export const PARABOX_WINDOW = 0.66;

@@ -25,8 +25,10 @@ export interface ViewportRequest {
   mapId: string;
   /** 地图尺寸（格数） */
   cells: { w: number; h: number };
-  /** 焦点槽：滞回与降级取舍的锚；布局上优先排在左/上 */
-  focus?: boolean;
+  /** 布局次序：小的优先排在左/上——与游玩历史无关的稳定次序（关卡声明
+   *  顺序），保证同一成员集、同一有效区长宽比下排列方案（相对位置与
+   *  相对尺寸）恒定 */
+  order: number;
 }
 
 /** 一个槽的呈现方案：有效框 + 定向取景（投影位置；录制由 WorldRenderer 按图负责）。 */
@@ -77,7 +79,7 @@ interface SlotState {
   key: string;
   mapId: string;
   cells: { w: number; h: number };
-  focus: boolean;
+  order: number;
   rect: ViewportRect;
   target: ViewportRect;
   scale: number;
@@ -101,11 +103,12 @@ export class ViewportLayout {
    *  同源（外边距/切分树/槽位分配——冷启动无滞回，树形必为最优解），
    *  供「把将平铺的关卡预先按最终槽位排布到世界里」用（docs 6.6）。 */
   static solve(
-    entries: { key: string; cells: { w: number; h: number }; focus?: boolean }[],
+    entries: { key: string; cells: { w: number; h: number }; order: number }[],
     area: Area,
   ): { scale: number; rects: Map<string, { x: number; y: number; w: number; h: number }> } | null {
-    // 焦点槽优先：与 retarget 的枚举顺序一致（keys[0] 优先排在左/上）
-    const sorted = [...entries].sort((a, b) => Number(b.focus ?? false) - Number(a.focus ?? false));
+    // 布局次序小的优先：与 retarget 的枚举顺序一致（keys[0] 优先排在左/上）——
+    // 次序与游玩历史无关，同一成员集同一长宽比下排列方案恒定
+    const sorted = [...entries].sort((a, b) => a.order - b.order);
     if (sorted.length === 0) return null;
     // 外边距是有效区短边的比例量；求解在归一化空间（短边 = 1）进行——
     // 尺度不变：同一长宽比下排列方案与绝对尺寸无关
@@ -145,14 +148,14 @@ export class ViewportLayout {
       if (existing) {
         existing.mapId = request.mapId;
         existing.cells = request.cells;
-        existing.focus = request.focus ?? false;
+        existing.order = request.order;
         existing.targetAlpha = 1;
       } else {
         const slot: SlotState = {
           key: request.slotKey,
           mapId: request.mapId,
           cells: request.cells,
-          focus: request.focus ?? false,
+          order: request.order,
           rect: { x: 0, y: 0, w: 0, h: 0 },
           target: { x: 0, y: 0, w: 0, h: 0 },
           scale: 0,
@@ -244,11 +247,12 @@ export class ViewportLayout {
 
   /** 目标分配：切分树求解（统一格宽 s* 最大化 + 滞回），消失槽向焦点槽合并。 */
   private retarget(): void {
-    // 焦点槽优先：同级候选树形取 keys[0] 在左/上者（见 enumerate 的去重），
-    // 因此枚举顺序必须焦点在前（slots 的插入顺序只反映先来后到）
+    // 布局次序小的优先：同级候选树形取 keys[0] 在左/上者（见 enumerate 的
+    // 去重）；次序是稳定输入（关卡声明顺序），同一成员集同一长宽比下排列
+    // 方案与到达顺序/游玩历史无关
     const visible = [...this.slots.values()]
       .filter((slot) => slot.targetAlpha > 0)
-      .sort((a, b) => Number(b.focus) - Number(a.focus));
+      .sort((a, b) => a.order - b.order);
     if (visible.length === 0) return;
     const { area } = this;
     // 外边距是有效区短边的比例量；求解在归一化空间（短边 = 1）进行——

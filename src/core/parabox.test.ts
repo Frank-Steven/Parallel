@@ -4,7 +4,7 @@ import { isMovableEntity, occupiesCell } from "./entity";
 import { parseLevel } from "./level";
 import type { LevelData } from "./level";
 import { compareArrivalKey } from "./momentum";
-import { canMove, isParaboxLike } from "./queries";
+import { canMove, isParaboxLike, sealedEdges } from "./queries";
 import { cutClosedDoors } from "./signals";
 import { GameState } from "./state";
 
@@ -906,5 +906,112 @@ describe("被切掉的地图", () => {
     expect(cut.entities.get("p")).toBeDefined();
     expect(cut.isMapCut("t")).toBe(true);
     expect(cut.entities.size).toBeLessThan(state.entities.size);
+  });
+});
+
+describe("sealedEdges 边缘警戒线", () => {
+  it("不是 parabox 内图：返回 undefined", () => {
+    expect(sealedEdges(exitState(), "m")).toBeUndefined();
+  });
+
+  it("四边开口且父箱外侧可落：没有封闭边", () => {
+    expect(sealedEdges(exitState(), "t")).toEqual([]);
+  });
+
+  it("父箱外侧是墙的边封闭", () => {
+    // entryState 的 m = WALL_EAST（(3,2) 是墙），父箱在 (2,2)：东侧出不去
+    expect(sealedEdges(entryState(), "t")).toEqual([Direction.East]);
+  });
+
+  it("边缘整排是墙的边不报告（没有可站立的开口）", () => {
+    // behaviorLevel 的 t = ROOM（四边全围墙）
+    expect(sealedEdges(GameState.fromLevel(behaviorLevel()), "t")).toEqual([]);
+  });
+
+  it("自指父箱外侧越界进 infinity：不算封闭", () => {
+    const state = GameState.fromLevel(
+      parseLevel(
+        rawLevel(
+          [
+            { type: "parabox", id: "p", map: "m", position: { x: 0, y: 2 }, target: "m" },
+            { type: "player", id: "A", map: "m", position: { x: 2, y: 2 } },
+          ],
+          [{ id: "m", tiles: OPEN }],
+        ),
+      ),
+    );
+    expect(sealedEdges(state, "m")).toEqual([]);
+  });
+
+  it("自指父箱外侧是墙：该边封闭", () => {
+    const state = GameState.fromLevel(
+      parseLevel(
+        rawLevel(
+          [
+            { type: "parabox", id: "p", map: "m", position: { x: 1, y: 2 }, target: "m" },
+            { type: "player", id: "A", map: "m", position: { x: 3, y: 2 } },
+          ],
+          [{ id: "m", tiles: [".....", ".....", "W....", ".....", "....."] }],
+        ),
+      ),
+    );
+    expect(sealedEdges(state, "m")).toEqual([Direction.West]);
+  });
+
+  it("落点被箱子占据且推格被墙堵住：该边封闭", () => {
+    const state = GameState.fromLevel(
+      parseLevel(
+        rawLevel(
+          [
+            { type: "parabox", id: "p", map: "m", position: { x: 2, y: 2 }, target: "t" },
+            { type: "box", id: "b", map: "m", position: { x: 3, y: 2 } },
+            { type: "player", id: "A", map: "t", position: { x: 2, y: 2 } },
+          ],
+          [
+            { id: "m", tiles: [".....", ".....", "....W", ".....", "....."] },
+            { id: "t", tiles: OPEN },
+          ],
+        ),
+      ),
+    );
+    expect(sealedEdges(state, "t")).toEqual([Direction.East]);
+  });
+
+  it("落点被箱子占据但推得动：不封闭", () => {
+    const state = GameState.fromLevel(
+      parseLevel(
+        rawLevel(
+          [
+            { type: "parabox", id: "p", map: "m", position: { x: 2, y: 2 }, target: "t" },
+            { type: "box", id: "b", map: "m", position: { x: 3, y: 2 } },
+            { type: "player", id: "A", map: "t", position: { x: 2, y: 2 } },
+          ],
+          [
+            { id: "m", tiles: OPEN },
+            { id: "t", tiles: OPEN },
+          ],
+        ),
+      ),
+    );
+    expect(sealedEdges(state, "t")).toEqual([]);
+  });
+
+  it("落点被静态装置（不可推动）占据：该边封闭", () => {
+    const state = GameState.fromLevel(
+      parseLevel(
+        rawLevel(
+          [
+            { type: "parabox", id: "p", map: "m", position: { x: 2, y: 2 }, target: "t" },
+            { type: "switch", id: "l", map: "m", position: { x: 3, y: 2 } },
+            { type: "player", id: "A", map: "t", position: { x: 2, y: 2 } },
+          ],
+          [
+            { id: "m", tiles: OPEN },
+            { id: "t", tiles: OPEN },
+          ],
+        ),
+      ),
+    );
+    expect(sealedEdges(state, "t")).toEqual([Direction.East]);
   });
 });

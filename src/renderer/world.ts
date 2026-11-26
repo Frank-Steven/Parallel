@@ -33,6 +33,7 @@ import {
   conveyorArcPose,
   makeConveyor,
   makeDoor,
+  makeEdgeCordons,
   makeKeyhole,
   makeKeyMesh,
   makeLamp,
@@ -75,7 +76,8 @@ const PIXEL_RATIO_STEPS = [2, 1];
 const FRAME_BUDGET_MS = 26; // 帧耗 EMA 持续超过 → 降一档
 const FRAME_HEADROOM_MS = 13; // 帧耗 EMA 持续低于 → 升一档
 const ADJUST_INTERVAL_S = 1.5; // 两次调整的最小间隔（秒）
-const TRANSFER_DURATION = 0.36; // 传送钻入/钻出动画时长（秒）
+/** 传送钻入/钻出动画时长（秒）；关卡页据此阻塞进出 parabox 期间的操作 */
+export const TRANSFER_DURATION = 0.36;
 const TRANSFER_SINK = 0.32; // 钻入/钻出时向传送门内/外沉降的距离（格）
 const DIVE_THROUGH = 3; // 进无穷小：录制相机推过观测窗的倍率（加速深入直到看不清）
 const GLANCE_FORWARD_CHANCE = 0.35; // 闲置瞥视时正视前方（眼睛回中）的概率
@@ -268,6 +270,9 @@ export class WorldRenderer {
   /** 地图尺寸（格数，地形放置时记录）与清屏色（染色的地板色） */
   private readonly mapCells = new Map<string, { w: number; h: number }>();
   private readonly mapColors = new Map<string, THREE.Color>();
+  /** 各地图的边缘警戒线（parabox 内图「开口但无法退出」的边；逐边显隐，
+   *  见 updateDevices 的 sealedEdges） */
+  private readonly mapCordons = new Map<string, Map<Direction, THREE.Object3D>>();
   /** 地形/机关内容变化后置位：下一帧重刷各图视框下内容的 layer */
   private layersDirty = false;
   /** 投影合成：屏幕空间场景（背景 → 各槽地图纹理四边形），相机逐帧对齐画布像素 */
@@ -316,6 +321,7 @@ export class WorldRenderer {
       ghostFrom: Vec2;
       ghostTo: Vec2;
       t: number;
+      fromLayer: number;
       toLayer: number;
     }
   >();
@@ -518,6 +524,7 @@ export class WorldRenderer {
     this.switchRigs.clear();
     this.lampRigs.clear();
     this.keyholeRigs.clear();
+    this.mapCordons.clear();
     this.defaultMapId = terrains[0]?.mapId ?? MAIN_MAP_ID;
     this.stripCursor = 0;
     // 录制器按地图存续：撤下的图连同其纹理/layer 记录一起回收
@@ -563,11 +570,16 @@ export class WorldRenderer {
     this.scene.add(view.group);
     this.stripCursor += width + MAP_STRIP_GAP;
     this.mapLayers.acquire(mapId);
-    this.mapCells.set(mapId, {
+    const cells = {
       w: Math.max(Math.round(width), 1),
       h: Math.max(Math.round(bounds.max.z - bounds.min.z), 1),
-    });
+    };
+    this.mapCells.set(mapId, cells);
     this.mapColors.set(mapId, tintedFloor(spec.tint));
+    // 边缘警戒线（parabox 内图用，默认隐藏；显隐由 updateDevices 按状态驱动）
+    const cordons = makeEdgeCordons(cells.w, cells.h);
+    view.group.add(cordons.group);
+    this.mapCordons.set(mapId, cordons.sides);
     // 神谕空间（无穷大/无穷小）：地面中央画一个巨大的 ∞/ε 水印
     if (mapId.startsWith("oracle:")) {
       view.group.add(
@@ -685,7 +697,7 @@ export class WorldRenderer {
       requests.map((request) => ({
         key: request.slotKey,
         cells: request.cells,
-        focus: request.focus,
+        order: request.order,
       })),
       area,
     );
@@ -1313,19 +1325,20 @@ export class WorldRenderer {
    *  分身同时从 ghostFrom（缺省出口标记点外侧）移向 to 边长大——移动与缩放
    *  同时进行（钻进去同时钻出来），结束后原体在 to 就位。
    *  from/to 为图内坐标 + mapId（传送前后的位置）；parabox 进出经 anchor 锚定
-   *  箱格：进入时原体移动到箱格缩没，离开时分身从箱格长出走到落点（docs 7.3）。
+   *  观测窗内的映射点（内图坐标 → 箱图内窗面位置，由调用方换算）：进入时原体
+   *  移动到窗内落点映射处缩没，离开时分身从窗内原位置映射处长出走到落点（docs 7.3）。
    *  跨图时原体与分身同时挂两端地图的 layer（两份录制里都能看到钻入/钻出）。
-   *  echo：本体/克隆同族的其余箱格——同一段动画在那些箱格上同步复制呈现
-   * （本体/克隆是同一个箱子，动画同步；纯视觉，不影响状态）。
+   *  echo：本体/克隆同族的其余箱格——同一段动画在那些箱格的窗内对应映射点上
+   *  同步复制呈现（本体/克隆是同一个箱子，动画同步；纯视觉，不影响状态）。
    */
   playTransfer(
     id: string,
     from: { position: Vec2; mapId?: string },
     to: { position: Vec2; mapId?: string },
     anchor?: {
-      /** 原体缩没的移动终点（parabox 进入：箱格）；缺省 = from + 传送门方向沉降 */
+      /** 原体缩没的移动终点（parabox 进入：观测窗内落点映射处）；缺省 = from + 传送门方向沉降 */
       mesh?: { position: Vec2; mapId?: string };
-      /** 分身钻出的起点（parabox 离开：箱格）；缺省 = to − 出口方向沉降 */
+      /** 分身钻出的起点（parabox 离开：观测窗内原位置映射处）；缺省 = to − 出口方向沉降 */
       ghost?: { position: Vec2; mapId?: string };
     },
     echo?: { position: Vec2; mapId?: string }[],
@@ -1365,7 +1378,8 @@ export class WorldRenderer {
     }
     entry.target = { x: toW.x, y: toW.y };
     const toLayer = this.layerOf(to.mapId);
-    const mask = (1 << this.layerOf(from.mapId)) | (1 << toLayer);
+    const fromLayer = this.layerOf(from.mapId);
+    const mask = (1 << fromLayer) | (1 << toLayer);
     mesh.traverse((obj) => (obj.layers.mask = mask));
     ghost.traverse((obj) => (obj.layers.mask = mask));
     this.transferAnims.set(id, {
@@ -1376,6 +1390,7 @@ export class WorldRenderer {
       ghostFrom,
       ghostTo: toW,
       t: 0,
+      fromLayer,
       toLayer,
     });
   }
@@ -1591,6 +1606,9 @@ export class WorldRenderer {
       keyholesActive?: ReadonlySet<string>;
       /** 当前激活的信号源 id（信号源小灯与条状指示器的亮暗） */
       sourcesActive?: ReadonlySet<string>;
+      /** parabox 内图「开口但无法退出」的边（core/queries.sealedEdges；
+       *  边缘警戒线逐边显隐；未提供的地图全部隐藏） */
+      sealedEdges?: ReadonlyMap<string, ReadonlySet<Direction>>;
     },
     snap = false,
   ): void {
@@ -1630,6 +1648,13 @@ export class WorldRenderer {
         if (active !== undefined) strip.targets[i] = active;
       });
       if (snap) strip.ts = strip.targets.map((t) => (t ? 1 : 0));
+    }
+    // 边缘警戒线：开口但出不去的边亮起（随父箱位置/被切动态变化）
+    for (const [mapId, sides] of this.mapCordons) {
+      const sealed = state.sealedEdges?.get(mapId);
+      for (const [direction, side] of sides) {
+        side.visible = sealed?.has(direction) ?? false;
+      }
     }
   }
 
@@ -2031,8 +2056,10 @@ export class WorldRenderer {
 
     // 传送钻入/钻出：原体移向缩没点边移动边缩没，分身从钻出点边移动边长大（见 playTransfer）
     for (const [id, anim] of [...this.transferAnims]) {
-      // 动画跨图：源图与目标图都保持录制活跃
+      // 动画跨图：源图与目标图都保持录制活跃（漏标源图 = 观测窗内原体缩没
+      // 动画冻结，结束时突兀消失）
       this.markMapActive(this.entityMap.get(id));
+      this.markMapActive(this.layerToMap.get(anim.fromLayer));
       this.markMapActive(this.layerToMap.get(anim.toLayer));
       anim.t += dt / TRANSFER_DURATION;
       const k = Math.min(anim.t, 1);

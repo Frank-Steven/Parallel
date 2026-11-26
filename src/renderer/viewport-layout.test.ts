@@ -2,11 +2,11 @@ import { describe, expect, it } from "vitest";
 import { ViewportLayout, subsetId } from "./viewport-layout";
 import type { ViewportRequest } from "./viewport-layout";
 
-const req = (slotKey: string, w: number, h: number, focus = false): ViewportRequest => ({
+const req = (slotKey: string, w: number, h: number, order = 0): ViewportRequest => ({
   slotKey,
   mapId: slotKey,
   cells: { w, h },
-  focus,
+  order,
 });
 
 describe("ViewportLayout.solve（静态求解）", () => {
@@ -15,8 +15,8 @@ describe("ViewportLayout.solve（静态求解）", () => {
   it("所有槽统一格宽：槽矩形尺寸 = 地图格数 × s*", () => {
     const solved = ViewportLayout.solve(
       [
-        { key: "a", cells: { w: 5, h: 5 } },
-        { key: "b", cells: { w: 8, h: 3 } },
+        { key: "a", cells: { w: 5, h: 5 }, order: 0 },
+        { key: "b", cells: { w: 8, h: 3 }, order: 1 },
       ],
       area,
     )!;
@@ -34,9 +34,9 @@ describe("ViewportLayout.solve（静态求解）", () => {
   it("槽矩形互不重叠（含间距）", () => {
     const solved = ViewportLayout.solve(
       [
-        { key: "a", cells: { w: 5, h: 5 } },
-        { key: "b", cells: { w: 5, h: 5 } },
-        { key: "c", cells: { w: 4, h: 6 } },
+        { key: "a", cells: { w: 5, h: 5 }, order: 0 },
+        { key: "b", cells: { w: 5, h: 5 }, order: 1 },
+        { key: "c", cells: { w: 4, h: 6 }, order: 2 },
       ],
       area,
     )!;
@@ -52,25 +52,49 @@ describe("ViewportLayout.solve（静态求解）", () => {
     }
   });
 
-  it("焦点槽优先排在左/上", () => {
+  it("布局次序小的槽优先排在左/上", () => {
     const solved = ViewportLayout.solve(
       [
-        { key: "a", cells: { w: 5, h: 5 } },
-        { key: "b", cells: { w: 5, h: 5 }, focus: true },
+        { key: "a", cells: { w: 5, h: 5 }, order: 1 },
+        { key: "b", cells: { w: 5, h: 5 }, order: 0 },
       ],
       area,
     )!;
     const a = solved.rects.get("a")!;
     const b = solved.rects.get("b")!;
-    // 横排时焦点在左，竖排时焦点在上，二者必居其一
+    // 横排时次序小的在左，竖排时次序小的在上，二者必居其一
     expect(b.x < a.x || b.y < a.y).toBe(true);
+  });
+
+  it("排列方案与请求的到达顺序无关（同一成员集同一比例恒同布局）", () => {
+    // 3-6 回归：焦点随跨图移动翻转曾让悖论图换边（从左侧重新滑入）——
+    // 次序锚定声明顺序后，到达顺序不同排列也相同
+    const forward = ViewportLayout.solve(
+      [
+        { key: "m", cells: { w: 11, h: 9 }, order: 0 },
+        { key: "t", cells: { w: 5, h: 5 }, order: 1 },
+      ],
+      area,
+    )!;
+    const reversed = ViewportLayout.solve(
+      [
+        { key: "t", cells: { w: 5, h: 5 }, order: 1 },
+        { key: "m", cells: { w: 11, h: 9 }, order: 0 },
+      ],
+      area,
+    )!;
+    for (const key of ["m", "t"]) {
+      expect(reversed.rects.get(key)).toEqual(forward.rects.get(key));
+    }
+    // 次序小的 m 恒在左，t 恒在右
+    expect(forward.rects.get("t")!.x).toBeGreaterThan(forward.rects.get("m")!.x);
   });
 
   it("尺度不变：同一长宽比下排列方案（相对位置与相对尺寸）相同", () => {
     const entries = [
-      { key: "a", cells: { w: 5, h: 5 } },
-      { key: "b", cells: { w: 8, h: 3 } },
-      { key: "c", cells: { w: 4, h: 6 }, focus: true },
+      { key: "a", cells: { w: 5, h: 5 }, order: 0 },
+      { key: "b", cells: { w: 8, h: 3 }, order: 1 },
+      { key: "c", cells: { w: 4, h: 6 }, order: 2 },
     ];
     const big = ViewportLayout.solve(entries, { x: 0, y: 0, w: 1200, h: 600 })!;
     const small = ViewportLayout.solve(entries, { x: 0, y: 0, w: 400, h: 200 })!;
@@ -90,8 +114,8 @@ describe("ViewportLayout.solve（静态求解）", () => {
   it("极小区域仍给出可行布局（不静默失败）", () => {
     const solved = ViewportLayout.solve(
       [
-        { key: "a", cells: { w: 5, h: 5 } },
-        { key: "b", cells: { w: 5, h: 5 } },
+        { key: "a", cells: { w: 5, h: 5 }, order: 0 },
+        { key: "b", cells: { w: 5, h: 5 }, order: 1 },
       ],
       { x: 0, y: 0, w: 10, h: 10 },
     );
