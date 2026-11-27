@@ -10,7 +10,7 @@ import { BACKGROUND_COLOR } from "./theme";
  *   还在视野上缓缓漂移（每颗星有各自的漂移方向与速度，漂出边界后从
  *   另一侧绕回）；星星只出现在岛屿之外的虚空里（地板不透明，盖住处
  *   自然隐藏）；
- * - black：纯黑（预留，尚无任何触发入口）。
+ * - black：纯黑（开场动画的黑屏，见 ui/opening.ts）。
  * 全局只有一个背景，由 WorldRenderer 持有；切换走 setKind。
  * 星空是单个 THREE.Points（一次绘制调用）：每颗星的漂移与闪烁都在
  * 着色器里按时间推进，逐帧只更新几个 uniform，CPU 与绘制开销恒定。

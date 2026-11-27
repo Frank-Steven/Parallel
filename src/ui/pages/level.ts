@@ -2,7 +2,6 @@ import { applyOrientation, DIRECTION_BY_NAME, sameCell } from "../../core/direct
 import { Direction } from "../../core/direction";
 import type { Vec2 } from "../../core/direction";
 import type { Cell } from "../../core/cell";
-import { cellKey, entityCell } from "../../core/cell";
 import { normalizeOrientation } from "../../core/level";
 import type { LevelData, WinCondition } from "../../core/level";
 import { GameState } from "../../core/state";
@@ -32,7 +31,7 @@ import { uiScale, uiSpace } from "../scale";
 import type { Rect } from "../../renderer/geometry";
 import { insetRect } from "../../renderer/geometry";
 import type { TerrainSpec } from "../../renderer/map-view";
-import { assignBoxColors, CONFLICT_RED, CONFLICT_RED_CSS, KEY_COLORS, KEY_SHAPES, LAMP_MULTI_COLOR, MAP_TINTS, PARABOX_WINDOW, SIGNAL_COLORS, makeTerrain, PORTAL_COLORS } from "../../renderer/theme";
+import { assignBoxColors, CONFLICT_RED_CSS, KEY_COLORS, KEY_SHAPES, LAMP_MULTI_COLOR, MAP_TINTS, PARABOX_WINDOW, SIGNAL_COLORS, makeTerrain, PORTAL_COLORS } from "../../renderer/theme";
 import type { KeyShape } from "../../renderer/theme";
 import type { CharacterSpec } from "../character";
 import { Page, kbd } from "../page";
@@ -1910,7 +1909,7 @@ export class LevelPage extends Page {
         this.stage.syncCharPositions(this.playerPositions());
         this.applyDeviceState(state);
         this.updateConds(index === states.length - 1 ? turn : undefined);
-        this.flashConflicts(before, state, conflicts[index] ?? []);
+        this.flashConflicts(state, conflicts[index] ?? []);
         if (index === states.length - 1) {
           // 钻箱变焦期间保持锁定：变焦结束（endDive）才恢复输入
           this.chaining = false;
@@ -1928,27 +1927,13 @@ export class LevelPage extends Page {
     });
   }
 
-  /** 冲突闪红：本轮触发落点仲裁的格子上，角色/箱子闪一下红；空格才压红叉。
-   *  仲裁把输家退回原位（落点上通常只剩赢家，空地则无人可闪），所以新旧两帧
-   *  都查；开着的门按空位处理，其余实体（开关/踏板/目标环/箱子/角色等）占格
+  /** 冲突格红叉：本轮触发落点仲裁的格子上，空格才压红叉。
+   *  开着的门按空位处理，其余实体（开关/踏板/目标环/箱子/角色等）占格
    *  时不画叉。 */
-  private flashConflicts(before: GameState, state: GameState, cells: Cell[]): void {
+  private flashConflicts(state: GameState, cells: Cell[]): void {
     if (cells.length === 0) return;
     const emptyCells = emptyConflictCells(state, cells);
     if (emptyCells.length > 0) this.stage.effects.markConflicts(emptyCells);
-    const keys = new Set(cells.map(cellKey));
-    const involved = new Set<string>();
-    for (const frame of [state, before]) {
-      for (const entity of frame.entities.values()) {
-        if (entity.type !== "player" && entity.type !== "box") continue;
-        if (keys.has(cellKey(entityCell(entity)))) involved.add(entity.id);
-      }
-    }
-    for (const id of involved) {
-      for (const mat of this.stage.world.entityMaterials(id)) {
-        this.stage.effects.flash(mat, CONFLICT_RED);
-      }
-    }
   }
 
   /** 显然无法达成：有未达成的条件，其必需的角色/目标已不存在

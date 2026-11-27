@@ -11,6 +11,7 @@ import {
   installVpadVars,
 } from "./ui/gameboy";
 import { VirtualPad } from "./ui/gamepad";
+import { playOpening } from "./ui/opening";
 import { installUiScale } from "./ui/scale";
 import { SETTINGS_CHANGED, loadSettings } from "./ui/store";
 import { MainMenuPage } from "./ui/pages/main-menu";
@@ -25,6 +26,8 @@ import "./ui/ui.css";
  * （Stage：角色们全程连续存在）+ 场景管理器（SceneManager：主菜单/设置/
  * 存档/选关/关卡都是场景——一座岛 + 一层 DOM，任何 tiles 变化的切换统一走
  * 同一套黑场转场，见 ui/scene.ts）。
+ * 正常启动先播开场动画（黑屏睁眼 → 黄角色亮相 → 拉远右走），再套用转场
+ * 后半段进入主菜单（见 ui/opening.ts）。
  * 开发深链：#settings / #saves / #levels 直达对应界面（启动直落，无转场）；
  * #level:/1-1.json 直达关卡（经同一套转场进入）。
  */
@@ -130,7 +133,14 @@ async function main(): Promise<void> {
     return;
   }
   const start = hash === "load" ? "saves" : hash;
-  manager.start(start === "settings" || start === "saves" || start === "levels" ? start : "menu");
+  if (start === "settings" || start === "saves" || start === "levels") {
+    // 开发深链：直达对应界面（启动直落，无转场、无开场动画）
+    manager.start(start);
+    return;
+  }
+  // 正常启动：开场动画（黑屏睁眼 → 黄角色亮相 → 拉远右走），随后套用
+  // 转场后半段流程进入主菜单（见 ui/opening.ts）
+  playOpening(stage, manager);
 }
 
 void main();

@@ -170,6 +170,7 @@ function setFacing(group: THREE.Group, orientation: Orientation): void {
 interface PlayerRig {
   squash: THREE.Group;
   facing: THREE.Group;
+  body: THREE.Mesh;
   eyes: THREE.Group;
   eyeWhites: THREE.Mesh[];
   pupils: THREE.Mesh[];
@@ -187,6 +188,11 @@ interface PlayerRig {
   nextBlink: number;
   /** 眨眼相位，-1 表示不在眨眼 */
   blinkT: number;
+  /** 眼睛开合覆盖（开场「睁眼」）：接管眼白纵向缩放、暂停日常眨眼 */
+  eyeOverride: boolean;
+  /** 覆盖下的当前开度与目标开度（0 = 闭合，1 = 全开；趋近动画在 tick 中推进） */
+  eyeOpen: number;
+  eyeOpenTarget: number;
 }
 
 /** 实体登记项：网格与它的逻辑位置/补间目标。位置协议的类型化收口——
@@ -1493,6 +1499,7 @@ export class WorldRenderer {
     this.playerRigs.set(id, {
       squash,
       facing,
+      body,
       eyes,
       eyeWhites,
       pupils,
@@ -1505,8 +1512,67 @@ export class WorldRenderer {
       squeeze: null,
       nextBlink: 1.5 + Math.random() * 3,
       blinkT: -1,
+      eyeOverride: false,
+      eyeOpen: 1,
+      eyeOpenTarget: 1,
     });
     this.scene.add(root);
+  }
+
+  /**
+   * 眼睛开合覆盖（开场「睁眼」，见 ui/opening.ts）：0 = 闭合，1 = 全开，
+   * 开度在 tick 中平滑趋近；传 null 交还日常眨眼。immediate 立即就位
+   * （启动直落用：首帧前闭合并 stay，避免可见的闭眼动作）。
+   */
+  setEyeOpen(id: string, open: number | null, immediate = false): void {
+    const rig = this.playerRigs.get(id);
+    if (!rig) return;
+    if (open === null) {
+      rig.eyeOverride = false;
+      rig.eyeOpen = rig.eyeOpenTarget = 1;
+      for (const white of rig.eyeWhites) white.scale.y = 1;
+      return;
+    }
+    rig.eyeOverride = true;
+    rig.eyeOpenTarget = open;
+    if (immediate) {
+      rig.eyeOpen = open;
+      for (const white of rig.eyeWhites) white.scale.y = Math.max(open, 0.02);
+    }
+  }
+
+  /**
+   * 角色身体（眼睛除外）的显隐（开场：眼睛先在黑暗中睁开，身体随后亮起）。
+   * 显示时身体从透明 0 待命——淡入由调用方经 effects.fade(playerBody) 驱动。
+   */
+  setPlayerBodyHidden(id: string, hidden: boolean): void {
+    const rig = this.playerRigs.get(id);
+    if (!rig) return;
+    const mat = rig.body.material as THREE.MeshBasicMaterial;
+    if (hidden) {
+      rig.body.visible = false;
+    } else {
+      mat.transparent = true;
+      mat.opacity = 0;
+      rig.body.visible = true;
+    }
+  }
+
+  /** 角色身体网格（开场身体淡入的目标，见 ui/opening.ts）。 */
+  playerBody(id: string): THREE.Object3D | undefined {
+    return this.playerRigs.get(id)?.body;
+  }
+
+  /**
+   * 脚本化注视方向（开场「张望」，见 ui/opening.ts）：方向内部归一化，
+   * 零向量回中（正视前方）。注视缓动与日常同一套（tilt 系：x 东、y 北）。
+   */
+  lookToward(id: string, dx: number, dy: number): void {
+    const rig = this.playerRigs.get(id);
+    if (!rig) return;
+    if (Math.hypot(dx, dy) < 1e-6) rig.lookTarget = { x: 0, y: 0 };
+    else this.setLook(rig, dx, dy);
+    rig.lastLookSet = this.clock.elapsedTime;
   }
 
   /** 移除不在保留列表中的角色（启动直落就位用，画面尚未呈现）。 */
@@ -2412,8 +2478,8 @@ export class WorldRenderer {
         pupil.position.y = lookY * PUPIL_LOOK_OFFSET;
       }
 
-      // 眨眼
-      if (now >= rig.nextBlink) {
+      // 眨眼（眼睛开合被覆盖时暂停：开场「睁眼」由覆盖值驱动）
+      if (!rig.eyeOverride && now >= rig.nextBlink) {
         rig.blinkT = 0;
         rig.nextBlink = now + 2 + Math.random() * 4;
       }
@@ -2427,6 +2493,13 @@ export class WorldRenderer {
           scaleY = 1 - 0.85 * Math.sin(Math.PI * rig.blinkT);
         }
         for (const white of rig.eyeWhites) white.scale.y = scaleY;
+      }
+      // 眼睛开合覆盖：趋近目标开度（0 = 闭合，1 = 全开）
+      if (rig.eyeOverride) {
+        this.markMapActive(this.entityMap.get(id));
+        rig.eyeOpen += (rig.eyeOpenTarget - rig.eyeOpen) * (1 - Math.exp(-6 * dt));
+        if (Math.abs(rig.eyeOpenTarget - rig.eyeOpen) < 0.01) rig.eyeOpen = rig.eyeOpenTarget;
+        for (const white of rig.eyeWhites) white.scale.y = Math.max(rig.eyeOpen, 0.02);
       }
 
       // 镜像反光：纵向亮条缓慢水平扫过；反光是地图特效而非角色本体——

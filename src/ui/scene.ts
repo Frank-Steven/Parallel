@@ -1,6 +1,7 @@
 import type { Vec2 } from "../core/direction";
 import type { LevelData } from "../core/level";
 import { loadLevel } from "../core/level";
+import type { BackgroundKind } from "../renderer/background";
 import { TRAVEL_MOTION, DEFAULT_MOTION } from "../renderer/camera";
 import type { TrackTarget } from "../renderer/camera";
 import type { Rect } from "../renderer/geometry";
@@ -70,6 +71,9 @@ export interface Scene {
   readonly gameplay?: boolean;
   /** 背景音乐：场景换入时交叉淡化到该曲目（缺省保持当前曲目） */
   readonly music?: MusicKey;
+  /** 全局背景（缺省 "starfield"）：换岛（黑场掩护）与启动直落时应用——
+   *  开场动画用纯黑背景启动，进主菜单时由这里切回（见 ui/opening.ts） */
+  readonly background?: BackgroundKind;
   /** 临时场景（关卡）：离开后销毁 */
   readonly ephemeral?: boolean;
   /** 转场开始（黑场开始淡入）时收尾：清悬停、丢排队请求等 */
@@ -215,6 +219,7 @@ export class SceneManager {
     this.stage.clearWalls();
     this.stage.setStaticWalls(scene.solidCells());
     this.stage.placeCharacters(specs);
+    this.stage.world.setBackground(scene.background ?? "starfield");
     this.stage.world.setTerrains(scene.terrains());
     this.stage.world.setCameraTarget(primaryTarget(scene), true);
     this.stage.world.rig.primary.padding = scene.cameraPadding?.() ?? 1;
@@ -387,6 +392,7 @@ export class SceneManager {
     const tiling = this.stage.world.isTiling();
     const anchor = this.stage.captureScreenAnchor();
     const cf = tiling ? this.stage.world.collapseFrame() : null;
+    this.stage.world.setBackground(scene.background ?? "starfield");
     this.stage.world.setTerrains(scene.terrains());
     this.stage.clearWalls();
     const specs = scene.characters();
