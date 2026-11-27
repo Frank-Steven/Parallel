@@ -151,6 +151,65 @@ describe("ViewportLayout（实例行为）", () => {
     expect(outside).toBe(true);
   });
 
+  it("同一成员集/有效区不因历史不同而停在别的布局", () => {
+    const a = new ViewportLayout();
+    a.resize(800, 600);
+    a.setRequests([req("a", 5, 5), req("b", 8, 3), req("c", 5, 5)]);
+    for (let i = 0; i < 200; i++) a.tick(0.016);
+    a.setRequests([req("a", 5, 5), req("b", 8, 3)]);
+    for (let i = 0; i < 600; i++) a.tick(0.016);
+
+    const b = new ViewportLayout();
+    b.resize(800, 600);
+    b.setRequests([req("a", 5, 5), req("b", 8, 3)]);
+    for (let i = 0; i < 600; i++) b.tick(0.016);
+
+    const rects = (layout: ViewportLayout) =>
+      new Map(layout.tick(0).map((plan) => [plan.key, plan.rect]));
+    const ra = rects(a);
+    const rb = rects(b);
+    for (const key of ["a", "b"]) {
+      expect(ra.get(key)!.x).toBeCloseTo(rb.get(key)!.x, 6);
+      expect(ra.get(key)!.y).toBeCloseTo(rb.get(key)!.y, 6);
+      expect(ra.get(key)!.w).toBeCloseTo(rb.get(key)!.w, 6);
+      expect(ra.get(key)!.h).toBeCloseTo(rb.get(key)!.h, 6);
+    }
+  });
+
+  it("指定进入矩形时主槽从该矩形展开", () => {
+    const layout = new ViewportLayout();
+    layout.resize(800, 600);
+    layout.setRequests([req("a", 5, 5)]);
+    layout.tick(0.016);
+    const enter = { x: 0.6, y: 0.55, w: 0.2, h: 0.2 };
+    layout.setRequests([
+      req("a", 5, 5),
+      { ...req("b", 5, 5, 1), enterRect: enter },
+    ]);
+    const b = layout.tick(0).find((plan) => plan.key === "b")!;
+    expect(b.rect).toEqual(enter);
+  });
+
+  it("指定退出矩形时主槽收向该矩形后移除", () => {
+    const layout = new ViewportLayout();
+    layout.resize(800, 600);
+    layout.setRequests([req("a", 5, 5), req("b", 5, 5, 1)]);
+    for (let i = 0; i < 300; i++) layout.tick(0.016);
+    const exit = { x: 0.7, y: 0.1, w: 0.15, h: 0.15 };
+    layout.setRequests([req("a", 5, 5)], new Map([["b", exit]]));
+    let last = layout.tick(0).find((plan) => plan.key === "b")!;
+    for (let i = 0; i < 600; i++) {
+      const plans = layout.tick(0.016);
+      const b = plans.find((plan) => plan.key === "b");
+      if (!b) break;
+      last = b;
+    }
+    expect(last.rect.x).toBeCloseTo(exit.x, 1);
+    expect(last.rect.y).toBeCloseTo(exit.y, 1);
+    expect(last.rect.w).toBeCloseTo(exit.w, 1);
+    expect(last.rect.h).toBeCloseTo(exit.h, 1);
+  });
+
   it("退出槽滑出屏幕后被移除", () => {
     const layout = new ViewportLayout();
     layout.resize(800, 600);

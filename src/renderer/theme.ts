@@ -1121,7 +1121,7 @@ export interface ParaboxRig {
   windowMesh: THREE.Mesh;
 }
 
-export function makeParabox(clone = false): ParaboxRig {
+export function makeParabox(clone = false, color?: number): ParaboxRig {
   const backingColor = new THREE.Color(FLOOR_COLOR).lerp(new THREE.Color(0x000000), 0.45);
   const backing = flatMesh(
     new THREE.PlaneGeometry(0.7, 0.7),
@@ -1134,6 +1134,15 @@ export function makeParabox(clone = false): ParaboxRig {
   windowMesh.position.y = LAYER.movable + 0.001;
   windowMesh.visible = false; // 贴上录制纹理后才显示
   const group = new THREE.Group();
+  if (color !== undefined) {
+    // 唯一 parabox/clone 的身份色：窗面盖住大部分箱体，用外圈底板露出颜色
+    const rim = flatMesh(
+      new THREE.PlaneGeometry(0.78, 0.78),
+      new THREE.Color(color),
+      LAYER.movable - 0.001,
+    );
+    group.add(rim);
+  }
   group.add(backing, windowMesh);
   if (clone) {
     // 整体发白：窗面盖一层低透明白色（录制纹理之上），背板已提亮

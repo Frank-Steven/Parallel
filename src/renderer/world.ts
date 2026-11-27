@@ -6,7 +6,7 @@ import { Background } from "./background";
 import type { BackgroundKind } from "./background";
 import { Blackout } from "./blackout";
 import { CameraRig } from "./camera";
-import type { FramingRect } from "./camera";
+import type { FramingRect, ViewportRect } from "./camera";
 import { devWarn } from "./dev-warn";
 import { Effects } from "./effects";
 import type { Rect } from "./geometry";
@@ -98,6 +98,44 @@ const MAP_STRIP_GAP = 3; // 世界排布中相邻地图的间隔（格）
  *  也扫不到；录制相机按视框原点取景，停放不影响录制 */
 const PARK_ORIGIN_X = 100000;
 const PARK_ORIGIN_GAP = 1000;
+
+/** 顶部缩略条的一项：一张图的整图实时纹理 + 屏幕矩形（归一化，y 自底向上）。 */
+export interface ThumbnailPlan {
+  mapId: string;
+  rect: ViewportRect;
+  /** 卡片边框色（地图 tint）；缺省用该图的地板色。 */
+  tint?: number;
+  /** 是否绘制；主/缩略交接期间保留卡位但隐藏卡片 */
+  visible?: boolean;
+}
+
+/** 缩略卡在合成层的四边形（地图纹理 + 边框底板）。 */
+interface ThumbnailQuad {
+  map: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>;
+  frame: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>;
+  mapId: string;
+  /** 当前呈现矩形（归一化，向 target 补间；横/竖布局切换时卡片滑动） */
+  rect: ViewportRect;
+  target: ViewportRect;
+  visible: boolean;
+}
+
+/** 缩略卡矩形/布局切换的趋近速度（指数趋近，与槽位补间同量级） */
+const THUMBNAIL_TWEEN_SPEED = 9;
+
+/** 缩略卡被切：左右两半分离 + 红色切线，屏幕空间效果 */
+interface ThumbnailCutAnim {
+  mapId: string;
+  t: number;
+  duration: number;
+  slash: { mesh: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>; mat: THREE.MeshBasicMaterial };
+  pieces: {
+    mesh: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>;
+    mat: THREE.MeshBasicMaterial;
+    vx: number;
+    base: number;
+  }[];
+}
 
 const PLAYER_BODY_GEOMETRY = roundedRectGeometry(0.72, 0.72, 0.12);
 const EYE_GEOMETRY = new THREE.CircleGeometry(0.085, 20);
@@ -280,6 +318,14 @@ export class WorldRenderer {
   private readonly compositeCamera = new THREE.OrthographicCamera();
   private readonly compositeBg: Background;
   private readonly quads = new Map<string, THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>>();
+  /** 顶部缩略条：当前要显示的整图卡片（屏幕空间，LevelPage 驱动） */
+  private thumbnailPlans: readonly ThumbnailPlan[] = [];
+  private readonly thumbnailQuads = new Map<string, ThumbnailQuad>();
+  /** 正在播缩略卡切割的图：正常卡先隐藏，碎片/切线在 composite 上播 */
+  private readonly thumbnailCutting = new Set<string>();
+  private readonly thumbnailCuts: ThumbnailCutAnim[] = [];
+  /** 关卡顶部保留带（px）：主图取景从这条带下方开始 */
+  private contentInsetTop = 0;
   /** 各图录制内的黑场遮罩（平铺时主场景黑场不入镜）：高于地形/机关、低于角色，
    *  角色跨场景常亮（docs/multiview-parabox.md 6.6）；合成层背景由 compositeBg.setDim 匹配 */
   private readonly mapBlackouts = new Map<
@@ -446,9 +492,70 @@ export class WorldRenderer {
   /** 取景有效区：对焦目标被约束在视口的该区域内（虚拟按键模式见 ui/gameboy.ts）。
    *  平铺布局的空间分配也在其内部求解。 */
   setFraming(framing: FramingRect | null): void {
-    this.rig.setFraming(framing);
     this.framing = framing;
+    this.updateCameraFraming();
     this.updateLayoutArea();
+  }
+
+  /**
+   * 关卡顶部保留带（屏幕 px）：HUD/缩略条占用的高度。主图的平铺有效区与
+   * 直渲镜头取景都从其下方开始；与 gameboy framing 叠加。
+   * 在转场黑场盖满后由 LevelPage 设置，使揭示时的平铺与初始排列同源。
+   */
+  setContentInset(top: number): void {
+    const next = Math.max(0, top);
+    if (Math.abs(next - this.contentInsetTop) < 0.01) return;
+    this.contentInsetTop = next;
+    this.updateCameraFraming();
+    if (this.layoutFrozen) {
+      // 新场景在黑场中换入：冻结的旧布局也按新顶部带重算，揭示后不再跳。
+      // 旧场景此时已被黑场盖住，重排不可见。
+      const w = this.container.clientWidth || 1;
+      const h = this.container.clientHeight || 1;
+      this.frozenArea = this.computeLayoutArea();
+      this.layout.resize(w, h, this.frozenArea);
+    } else {
+      this.updateLayoutArea();
+    }
+  }
+
+  /** 不受布局冻结影响的当前有效区（含顶部保留带）：关卡初始槽位排列预求解用。 */
+  contentArea(): { x: number; y: number; w: number; h: number } {
+    return this.computeLayoutArea();
+  }
+
+  /** 指定顶部保留带时的有效区（不改变当前场景状态）：初始排列在换场前
+   *  先按新关卡的 HUD/缩略条高度求解，避免揭示后再跳。 */
+  contentAreaWithInset(top: number): { x: number; y: number; w: number; h: number } {
+    const w = this.container.clientWidth || 1;
+    const h = this.container.clientHeight || 1;
+    return this.layoutAreaWithInset(top, w, h);
+  }
+
+  /** 把顶部保留带叠加到基础 framing 上，供 CameraRig 使用（归一化，y 自顶向下）。 */
+  private updateCameraFraming(): void {
+    const w = this.container.clientWidth || 1;
+    const h = this.container.clientHeight || 1;
+    const area = this.layoutAreaWithInset(this.contentInsetTop, w, h);
+    this.rig.setFraming({ x: area.x / w, y: area.y / h, w: area.w / w, h: area.h / h });
+  }
+
+  private layoutAreaWithInset(
+    top: number,
+    w: number,
+    h: number,
+  ): { x: number; y: number; w: number; h: number } {
+    const f = this.framing;
+    const base = f
+      ? { x: f.x * w, y: f.y * h, w: f.w * w, h: f.h * h }
+      : { x: 0, y: 0, w, h };
+    const inset = Math.max(0, Math.min(top, Math.max(base.h - 1, 0)));
+    return {
+      x: base.x,
+      y: base.y + inset,
+      w: Math.max(base.w, 1),
+      h: Math.max(base.h - inset, 1),
+    };
   }
 
   /** 转场期间冻结平铺布局（ui/scene.ts）：resize/framing 变化暂不重排，
@@ -494,8 +601,7 @@ export class WorldRenderer {
   private computeLayoutArea(): { x: number; y: number; w: number; h: number } {
     const w = this.container.clientWidth || 1;
     const h = this.container.clientHeight || 1;
-    const f = this.framing;
-    return f ? { x: f.x * w, y: f.y * h, w: f.w * w, h: f.h * h } : { x: 0, y: 0, w, h };
+    return this.layoutAreaWithInset(this.contentInsetTop, w, h);
   }
 
   /** 整组换入各地图的地形（黑场掩护下调用）：旧视框连同其上的机关整组销毁。
@@ -656,7 +762,10 @@ export class WorldRenderer {
   /** 多视角平铺：驱动各槽的有效框与取景（null 退回单镜头追踪模式）。
    *  冷启动（直渲 → 平铺，关卡揭示）槽直接落在最终布局——开张在黑场
    *  掩护下进行，地图亮出时已排在最终位置。 */
-  setViewportRequests(requests: ViewportRequest[] | null): void {
+  setViewportRequests(
+    requests: ViewportRequest[] | null,
+    exits?: ReadonlyMap<string, ViewportRect>,
+  ): void {
     this.invalidateRecordings();
     if (requests === null) {
       this.endTiling();
@@ -667,7 +776,112 @@ export class WorldRenderer {
       "镜头未就位时开张平铺（非转场冻结期）——模式切换可能跳变",
     );
     this.tiling = true;
-    this.layout.setRequests(requests);
+    this.layout.setRequests(requests, exits);
+  }
+
+  /** 顶部缩略条：LevelPage 传入当前卡片（屏幕矩形；空数组/ null 隐藏）。 */
+  setThumbnailPlans(plans: readonly ThumbnailPlan[] | null): void {
+    this.thumbnailPlans = plans ? [...plans] : [];
+  }
+
+  /**
+   * 缩略卡被切：在卡片旧位置播放左右两半分离 + 红色切线，随后淡出。
+   * 正常缩略卡先隐藏；效果在 composite 层，不占布局槽位。
+   */
+  playThumbnailCut(mapId: string, rect: ViewportRect, tint?: number): void {
+    if (this.thumbnailCutting.has(mapId)) return;
+    this.thumbnailCutting.add(mapId);
+    const normal = this.thumbnailQuads.get(mapId);
+    if (normal) {
+      normal.map.visible = false;
+      normal.frame.visible = false;
+    }
+    const w = this.container.clientWidth || 1;
+    const h = this.container.clientHeight || 1;
+    const cardW = rect.w * w;
+    const cardH = rect.h * h;
+    if (cardW < 1 || cardH < 1) {
+      this.thumbnailCutting.delete(mapId);
+      return;
+    }
+    const cx = (rect.x + rect.w / 2) * w;
+    const cy = (rect.y + rect.h / 2) * h;
+    const texture = this.recorders.get(mapId)?.target.texture ?? null;
+    const color = new THREE.Color(tint ?? this.mapColors.get(mapId)?.getHex() ?? 0x8b93b8);
+    const pieces: ThumbnailCutAnim["pieces"] = [];
+    for (const side of [-1, 1] as const) {
+      const geometry = new THREE.PlaneGeometry(1, 1);
+      const uv = geometry.attributes.uv as THREE.BufferAttribute;
+      for (let i = 0; i < uv.count; i++) {
+        const u = uv.getX(i);
+        uv.setX(i, side < 0 ? u * 0.5 : 0.5 + u * 0.5);
+      }
+      uv.needsUpdate = true;
+      const mat = new THREE.MeshBasicMaterial({
+        map: texture ?? undefined,
+        color: texture ? 0xffffff : color,
+        transparent: true,
+        side: THREE.DoubleSide,
+      });
+      const mesh = new THREE.Mesh(geometry, mat);
+      mesh.position.set(cx + (side * cardW) / 4, cy, 0.06);
+      mesh.scale.set(cardW / 2, cardH, 1);
+      this.compositeScene.add(mesh);
+      pieces.push({ mesh, mat, vx: side * cardW * 1.4, base: 1 });
+    }
+    const slashMat = new THREE.MeshBasicMaterial({
+      color: 0xf94144,
+      transparent: true,
+      opacity: 0.95,
+      side: THREE.DoubleSide,
+    });
+    const slash = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), slashMat);
+    slash.position.set(cx, cy, 0.07);
+    slash.scale.set(Math.max(2, cardW * 0.035), cardH * 1.02, 1);
+    this.compositeScene.add(slash);
+    this.thumbnailCuts.push({
+      mapId,
+      t: 0,
+      duration: 0.45,
+      slash: { mesh: slash, mat: slashMat },
+      pieces,
+    });
+  }
+
+  private tickThumbnailCuts(dt: number): void {
+    for (let i = this.thumbnailCuts.length - 1; i >= 0; i--) {
+      const anim = this.thumbnailCuts[i];
+      anim.t += dt;
+      const p = Math.min(anim.t / anim.duration, 1);
+      for (const piece of anim.pieces) {
+        piece.mesh.position.x += piece.vx * dt;
+        piece.mat.opacity = piece.base * (1 - p * p);
+      }
+      anim.slash.mat.opacity = Math.max(0, 0.95 * (1 - p * 4));
+      if (p >= 1) {
+        for (const piece of anim.pieces) {
+          piece.mesh.removeFromParent();
+          piece.mesh.geometry.dispose();
+          piece.mat.dispose();
+        }
+        anim.slash.mesh.removeFromParent();
+        anim.slash.mesh.geometry.dispose();
+        anim.slash.mat.dispose();
+        this.thumbnailCutting.delete(anim.mapId);
+        this.thumbnailCuts.splice(i, 1);
+      }
+    }
+  }
+
+  /** 某图当前是否仍有主区槽（含正在退出、尚未移除的槽）。缩略卡在交接
+   *  期间据此让位，避免同一张图短暂出现两次。 */
+  hasViewportSlot(mapId: string): boolean {
+    return this.lastPlans.some((plan) => plan.mapId === mapId);
+  }
+
+  /** 某图当前主区槽的矩形（归一化；无槽时 undefined），交接动画取起点/终点用。 */
+  viewportSlotRect(mapId: string): ViewportRect | undefined {
+    return this.lastPlans.find((plan) => plan.mapId === mapId)?.rect;
   }
 
   /** 平铺是否开张中（转场在黑场掩护下拆/装平铺时需要知道）。 */
@@ -692,8 +906,9 @@ export class WorldRenderer {
    */
   solveTiling(
     requests: ViewportRequest[],
+    areaOverride?: { x: number; y: number; w: number; h: number },
   ): { frame: Rect; scale: number; origins: Map<string, Vec2> } | null {
-    const area = this.layoutArea();
+    const area = areaOverride ?? this.layoutArea();
     const solved = ViewportLayout.solve(
       requests.map((request) => ({
         key: request.slotKey,
@@ -1487,12 +1702,19 @@ export class WorldRenderer {
    *  实时呈现）；克隆整体发白以示区分。与箱子共用实体表（sync 驱动位移、
    *  removeBoxesExcept 清理）。 */
   setParaboxes(
-    boxes: { id: string; position: Vec2; target: string; clone?: boolean; mapId?: string }[],
+    boxes: {
+      id: string;
+      position: Vec2;
+      target: string;
+      clone?: boolean;
+      color?: number;
+      mapId?: string;
+    }[],
   ): void {
     this.invalidateRecordings();
     for (const box of boxes) {
       if (this.entities.has(box.id)) continue;
-      const rig = makeParabox(box.clone ?? false);
+      const rig = makeParabox(box.clone ?? false, box.color);
       const position = this.worldPos(box.position, box.mapId);
       rig.group.position.set(position.x, 0, position.y);
       this.entities.set(box.id, { object: rig.group, pos: { x: position.x, y: position.y } });
@@ -1866,6 +2088,7 @@ export class WorldRenderer {
     const maskOpacity = this.tiling ? this.blackout.value() : 0;
     for (const mask of this.mapBlackouts.values()) mask.material.opacity = maskOpacity;
     this.effects.tick(dt);
+    this.tickThumbnailCuts(dt);
 
     // 平铺：逐槽方案 → 各图录制（只含地图内容）→ 投影合成（背景 + 槽四边形）；
     // 直渲：主场景背景随镜头视野推进
@@ -2254,11 +2477,25 @@ export class WorldRenderer {
       if (plan) wanted.set(anim.overlayMap, plan.scale * pixelRatio);
     }
     const needed = new Set(plans.map((plan) => plan.mapId));
+    const thumbnailTexel = new Map<string, number>();
+    for (const plan of this.thumbnailPlans) {
+      if (plan.visible === false) continue;
+      const cells = this.mapCells.get(plan.mapId);
+      const mapHeightCells = Math.max(cells?.h ?? 1, 1);
+      thumbnailTexel.set(
+        plan.mapId,
+        (plan.rect.h * h * pixelRatio) / mapHeightCells,
+      );
+      needed.add(plan.mapId);
+    }
     for (const parabox of this.paraboxRigs.values()) needed.add(parabox.target);
     this.applyDives(dt);
-    this.recordMaps(needed, (mapId) => wanted.get(mapId) ?? 32);
+    this.recordMaps(needed, (mapId) =>
+      Math.max(wanted.get(mapId) ?? 0, thumbnailTexel.get(mapId) ?? 0, 32),
+    );
 
     this.syncQuads(plans, w, h);
+    this.syncThumbnailQuads(w, h, dt);
     this.renderDiveOverlays(plans, w, h);
     // 合成层黑场：地图纹理经录制内的透明度打孔随黑场淡出（星空从地图
     // 区域透出，角色保持常亮），这里只淡化合成层背景（星空）与全局黑场
@@ -2578,6 +2815,95 @@ export class WorldRenderer {
       quad.material.opacity = opacity;
       quad.position.set((rect.x + rect.w / 2) * w, (rect.y + rect.h / 2) * h, 0.2);
       quad.scale.set(rect.w * w, rect.h * h, 1);
+    }
+  }
+
+  /** 顶部缩略条：每张卡一面贴本图录制纹理的屏幕空间四边形，外加一圈地图
+   *  tint 边框。卡片位置由 LevelPage 计算（弱版本重排），这里只做呈现。 */
+  private syncThumbnailQuads(w: number, h: number, dt: number): void {
+    const seen = new Set<string>();
+    const border = 2;
+    const k = 1 - Math.exp(-THUMBNAIL_TWEEN_SPEED * dt);
+    for (const plan of this.thumbnailPlans) {
+      if (seen.has(plan.mapId)) continue;
+      // 正在切割的卡交给 playThumbnailCut 的屏幕碎片，正常卡让位
+      if (this.thumbnailCutting.has(plan.mapId)) continue;
+      seen.add(plan.mapId);
+      let quad = this.thumbnailQuads.get(plan.mapId);
+      const wasNew = !quad;
+      if (!quad) {
+        const map = new THREE.Mesh(
+          new THREE.PlaneGeometry(1, 1),
+          new THREE.MeshBasicMaterial({ transparent: true }),
+        );
+        const frame = new THREE.Mesh(
+          new THREE.PlaneGeometry(1, 1),
+          new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.85 }),
+        );
+        this.compositeScene.add(frame, map);
+        quad = {
+          map,
+          frame,
+          mapId: plan.mapId,
+          rect: { ...plan.rect },
+          target: { ...plan.rect },
+          visible: true,
+        };
+        this.thumbnailQuads.set(plan.mapId, quad);
+      }
+      const visible = plan.visible !== false;
+      const wasVisible = quad.visible;
+      quad.visible = visible;
+      quad.target = { ...plan.rect };
+      // 新建/重新出现/隐藏中的卡不做形变：直接落在目标；可见卡向新目标补间
+      if (wasNew || !wasVisible || !visible) {
+        quad.rect = { ...quad.target };
+      } else {
+        const rect = quad.rect;
+        const target = quad.target;
+        rect.x += (target.x - rect.x) * k;
+        rect.y += (target.y - rect.y) * k;
+        rect.w += (target.w - rect.w) * k;
+        rect.h += (target.h - rect.h) * k;
+      }
+      quad.map.visible = visible;
+      quad.frame.visible = visible;
+      if (!visible) continue;
+      const rec = this.recorders.get(plan.mapId);
+      const rect = quad.rect;
+      const pxW = rect.w * w;
+      const pxH = rect.h * h;
+      const cx = (rect.x + rect.w / 2) * w;
+      const cy = (rect.y + rect.h / 2) * h;
+      quad.frame.position.set(cx, cy, 0.04);
+      quad.frame.scale.set(pxW + border * 2, pxH + border * 2, 1);
+      quad.frame.material.color.copy(
+        plan.tint !== undefined
+          ? new THREE.Color(plan.tint)
+          : (this.mapColors.get(plan.mapId)?.clone() ?? new THREE.Color(0x161a2e)).lerp(
+              new THREE.Color(0xffffff),
+              0.22,
+            ),
+      );
+      quad.map.visible = rec !== undefined;
+      if (rec) {
+        quad.map.position.set(cx, cy, 0.05);
+        quad.map.scale.set(Math.max(pxW, 1), Math.max(pxH, 1), 1);
+        if (quad.map.material.map !== rec.target.texture) {
+          quad.map.material.map = rec.target.texture;
+          quad.map.material.needsUpdate = true;
+        }
+      }
+    }
+    for (const [mapId, quad] of [...this.thumbnailQuads]) {
+      if (seen.has(mapId)) continue;
+      quad.map.removeFromParent();
+      quad.frame.removeFromParent();
+      quad.map.geometry.dispose();
+      quad.map.material.dispose();
+      quad.frame.geometry.dispose();
+      quad.frame.material.dispose();
+      this.thumbnailQuads.delete(mapId);
     }
   }
 

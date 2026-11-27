@@ -353,6 +353,51 @@ body {
     top 0.3s ease;
 }
 
+/* 宽屏首行：关卡名 + 固定宽度的缩略条槽位，作为一组居中。
+   缩略条槽位是透明布局盒，卡片画面由 WorldRenderer 在 canvas 合成层绘制，
+   这里只负责占位与测量。 */
+.level-top {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: calc(12px * var(--ui-scale, 1));
+}
+
+.level-strip {
+  flex: none;
+  pointer-events: none;
+  background: transparent;
+}
+
+/* 宽屏固定条区：宽度不随卡片数量变化，标题位置稳定 */
+.level-strip-wide {
+  width: 360px;
+  height: 76px;
+}
+
+/* 竖屏第三行：占有效宽，宽度由 level.ts 按有效区写入 */
+.level-strip-tall {
+  display: none;
+  height: 96px;
+}
+
+.level-hud.mode-stacked .level-strip-wide {
+  display: none;
+}
+
+.level-hud.mode-stacked .level-strip-tall {
+  display: block;
+}
+
+.level-hud.mode-wide .level-strip-tall {
+  display: none;
+}
+
+/* 没有可缩略的图：条不存在，标题/条件回到居中 */
+.level-hud:not(.has-strip) .level-strip {
+  display: none;
+}
+
 .level-name {
   font-size: 30px;
   font-weight: 300;

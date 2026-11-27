@@ -1,0 +1,183 @@
+import { describe, expect, it } from "vitest";
+import { parseLevel } from "../core/level";
+import { GameState } from "../core/state";
+import {
+  displayMaps,
+  emptyConflictCells,
+  hudModeFor,
+  isEmptyOracle,
+  layoutThumbnailCards,
+  mainMaps,
+  thumbMaps,
+} from "./level-views";
+
+const TILES = ["WWWWW", "W...W", "W...W", "W...W", "WWWWW"];
+
+function stateOf(objects: unknown[] = []): GameState {
+  return GameState.fromLevel(
+    parseLevel({
+      maps: [{ id: "m", tiles: TILES }],
+      objects,
+      conditions: [],
+    }),
+  );
+}
+
+describe("关卡视图集合", () => {
+  it("空 Oracle 隐藏，非空 Oracle 与普通图保留", () => {
+    const state = stateOf([
+      { type: "player", id: "A", position: { x: 1, y: 1 } },
+      { type: "flag", id: "f", map: "oracle:m:infinity", position: { x: 1, y: 1 } },
+    ]);
+    const maps = displayMaps(state.rules, state);
+    expect(maps).toContain("m");
+    expect(maps).toContain("oracle:m:infinity");
+    expect(maps).not.toContain("oracle:m:epsilon");
+  });
+
+  it("Oracle 里有 portal 端点也算有内容", () => {
+    const state = stateOf([
+      { type: "player", id: "A", position: { x: 1, y: 1 } },
+      {
+        type: "portal",
+        id: "p",
+        a: { mapId: "m", position: { x: 0, y: 2 }, direction: "east" },
+        b: { mapId: "oracle:m:epsilon", position: { x: 2, y: 2 }, direction: "east" },
+      },
+    ]);
+    const map = state.rules.maps.get("oracle:m:epsilon")!;
+    expect(isEmptyOracle(map, state, state.rules)).toBe(false);
+  });
+
+  it("被切掉的地图不显示", () => {
+    const state = stateOf([{ type: "player", id: "A", position: { x: 1, y: 1 } }]);
+    const cut = state.withCutMaps(new Set(["m"]));
+    expect(displayMaps(cut.rules, cut)).not.toContain("m");
+  });
+
+  it("主区 = 有角色的图 ∪ 焦点图，缩略图按固定顺序", () => {
+    const state = stateOf([]);
+    const order = new Map(
+      [...state.rules.maps.keys()].map((mapId, index) => [mapId, index]),
+    );
+    const display = ["m", "oracle:m:epsilon", "oracle:m:infinity"].filter((mapId) =>
+      state.rules.maps.has(mapId),
+    );
+    const main = ["m"];
+    const thumbs = thumbMaps(display, main, order);
+    expect(thumbs).toEqual(["oracle:m:epsilon", "oracle:m:infinity"]);
+  });
+
+  it("有角色/焦点的图都进主区", () => {
+    const state = stateOf([
+      { type: "player", id: "A", position: { x: 1, y: 1 } },
+      { type: "player", id: "B", map: "oracle:m:infinity", position: { x: 1, y: 1 } },
+    ]);
+    expect(new Set(mainMaps(state, "m", state.rules))).toEqual(
+      new Set(["m", "oracle:m:infinity"]),
+    );
+  });
+});
+
+describe("冲突格红叉的落点", () => {
+  const cell = (x: number, y: number) => ({ mapId: "m", position: { x, y } });
+  const level = (withBox: boolean) =>
+    parseLevel({
+      maps: [{ id: "m", tiles: TILES }],
+      objects: [
+        { type: "switch", id: "sw", position: { x: 2, y: 1 } },
+        { type: "flag", id: "fl", position: { x: 1, y: 2 } },
+        { type: "plate", id: "pl", position: { x: 1, y: 1 } },
+        {
+          type: "door",
+          id: "dr",
+          position: { x: 3, y: 1 },
+          signals: ["pl"],
+        },
+        ...(withBox ? [{ type: "box", id: "bx", position: { x: 1, y: 1 } }] : []),
+      ],
+      conditions: [],
+    });
+
+  it("实体占格不画叉：开关、目标环、箱子", () => {
+    const state = GameState.fromLevel(level(true));
+    expect(emptyConflictCells(state, [cell(2, 1)])).toEqual([]);
+    expect(emptyConflictCells(state, [cell(1, 2)])).toEqual([]);
+    expect(emptyConflictCells(state, [cell(1, 1)])).toEqual([]);
+  });
+
+  it("开着的门按空位处理，关着的门不画叉", () => {
+    const open = GameState.fromLevel(level(true));
+    expect(open.openDoors().has("dr")).toBe(true);
+    expect(emptyConflictCells(open, [cell(3, 1)])).toEqual([cell(3, 1)]);
+
+    const closed = GameState.fromLevel(level(false));
+    expect(closed.openDoors().has("dr")).toBe(false);
+    expect(emptyConflictCells(closed, [cell(3, 1)])).toEqual([]);
+  });
+
+  it("真空地保留红叉", () => {
+    const state = GameState.fromLevel(level(false));
+    expect(emptyConflictCells(state, [cell(2, 2)])).toEqual([cell(2, 2)]);
+  });
+});
+
+describe("缩略卡布局", () => {
+  const cells = (w: number, h: number) => ({ w, h });
+
+  it("统一卡高、按宽高比取宽、整体居中", () => {
+    const cards = layoutThumbnailCards(
+      [
+        { mapId: "a", cells: cells(10, 10) },
+        { mapId: "b", cells: cells(20, 10) },
+      ],
+      { x: 0, y: 0, w: 400, h: 100 },
+      { padding: 0, gap: 0 },
+    );
+    expect(cards.map((card) => card.mapId)).toEqual(["a", "b"]);
+    expect(cards[0].rect).toEqual({ x: 50, y: 0, w: 100, h: 100 });
+    expect(cards[1].rect).toEqual({ x: 150, y: 0, w: 200, h: 100 });
+  });
+
+  it("溢出时整组等比缩小，所有卡仍完整可见", () => {
+    const cards = layoutThumbnailCards(
+      [
+        { mapId: "a", cells: cells(10, 10) },
+        { mapId: "b", cells: cells(10, 10) },
+      ],
+      { x: 0, y: 0, w: 200, h: 100 },
+      { padding: 0, gap: 10 },
+    );
+    expect(cards[0].rect.h).toBeCloseTo(95, 6);
+    expect(cards[0].rect.w).toBeCloseTo(95, 6);
+    expect(cards[1].rect.x).toBeCloseTo(105, 6);
+    expect(cards[1].rect.x + cards[1].rect.w).toBeCloseTo(200, 6);
+    expect(cards.every((card) => card.rect.y === 2.5)).toBe(true);
+  });
+
+  it("内边距与居中对齐", () => {
+    const cards = layoutThumbnailCards(
+      [{ mapId: "a", cells: cells(10, 10) }],
+      { x: 10, y: 20, w: 100, h: 80 },
+      { padding: 5, gap: 0 },
+    );
+    expect(cards[0].rect).toEqual({ x: 25, y: 25, w: 70, h: 70 });
+  });
+
+  it("没有图或没有可用区域时返回空", () => {
+    expect(layoutThumbnailCards([], { x: 0, y: 0, w: 100, h: 100 })).toEqual([]);
+    expect(
+      layoutThumbnailCards([{ mapId: "a", cells: cells(5, 5) }], {
+        x: 0,
+        y: 0,
+        w: 4,
+        h: 100,
+      }),
+    ).toEqual([]);
+  });
+
+  it("宽屏/竖屏模式按有效区比例切换", () => {
+    expect(hudModeFor(1280, 720)).toBe("wide");
+    expect(hudModeFor(390, 844)).toBe("stacked");
+  });
+});

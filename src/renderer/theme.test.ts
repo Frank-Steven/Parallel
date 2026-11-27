@@ -26,6 +26,14 @@ describe("箱子身份配色", () => {
     expect(colors.get("b2")).toBe(BOX_COLOR);
   });
 
+  it("条件引用的 parabox/clone 也参与唯一箱子配色", () => {
+    const colors = assignBoxColors(2, ["p", "c", "O1"], new Set(["p", "c"]));
+    expect(colors.get("p")).not.toBe(BOX_COLOR);
+    expect(colors.get("c")).not.toBe(BOX_COLOR);
+    expect(colors.get("p")).not.toBe(colors.get("c"));
+    expect(colors.get("O1")).toBe(BOX_COLOR);
+  });
+
   it("色位绕回时退回未占用色，仍不撞色", () => {
     const boxes = Array.from({ length: 9 }, (_, i) => `b${i}`);
     const colors = assignBoxColors(2, boxes, new Set(boxes));

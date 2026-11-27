@@ -13,10 +13,22 @@ import { isConveyor } from "../../core/entity";
 import type { Entity } from "../../core/entity";
 import type { ViewportRequest } from "../../renderer/viewport-layout";
 import { TRANSFER_DURATION } from "../../renderer/world";
+import type { ThumbnailPlan } from "../../renderer/world";
+import {
+  displayMaps,
+  emptyConflictCells,
+  hudModeFor,
+  isBoxLike,
+  layoutThumbnailCards,
+  mainMaps,
+  thumbMaps,
+} from "../level-views";
+import type { HudMode, PxRect, ThumbnailCard } from "../level-views";
+import type { ViewportRect } from "../../renderer/camera";
 import { activeSignalSources, litLamps, openDoors } from "../../core/signals";
 import { sealedEdges } from "../../core/queries";
 import { boundsOfTiles, solidCellsOfTiles } from "../tiles";
-import { uiScale } from "../scale";
+import { uiScale, uiSpace } from "../scale";
 import type { Rect } from "../../renderer/geometry";
 import { insetRect } from "../../renderer/geometry";
 import type { TerrainSpec } from "../../renderer/map-view";
@@ -173,9 +185,23 @@ export class LevelPage extends Page {
   private focusMap: string;
   /** 槽分配：mapId → slotKey（「同一槽换图」沿用 slotKey 实现钻箱变焦，docs 7.3） */
   private slotOf = new Map<string, string>();
-  /** 各图的布局次序（声明顺序；运行时 Oracle map 按首次出现追加）：平铺排列
-   *  的稳定锚——同一成员集、同一有效区长宽比下排列方案与游玩历史无关 */
+  /** 各图的布局次序（构造时按 rules.maps 固定写入，含 Oracle）：主区与
+   *  缩略条共用的稳定锚——同一集合下排列与游玩历史无关 */
   private readonly mapOrder = new Map<string, number>();
+  /** 顶部缩略条的显示集合（按固定顺序）；弱版本重排 */
+  private thumbs: string[] = [];
+  /** 顶部 HUD 模式（宽屏一行 / 竖屏三行） */
+  private hudMode: HudMode = "wide";
+  /** 顶部保留带（px，相对基础 framing 顶缘）：主图从 HUD/缩略条下方开始 */
+  private topInset = 0;
+  /** 入场弹窗/离场时隐藏缩略卡（缩略条占位仍在） */
+  private thumbnailsHidden = false;
+  /** 上次写入 HUD 的模式/条宽/条存在组合，避免逐帧改 CSS */
+  private viewLayoutSignature = "";
+  /** 上次写入 WorldRenderer 的缩略计划签名 */
+  private thumbPlanSignature = "";
+  /** 最近一次布局的缩略卡屏幕矩形：主/缩略交接取旧卡位用 */
+  private thumbCardRects = new Map<string, PxRect>();
   /** 进行中的钻箱变焦（docs/multiview-parabox.md 7.3/7.8）：hold 时槽留在来源图
    *  直到变焦完成（同一槽换图）；否则槽立即按正常逻辑换图 */
   private dive: {
@@ -219,6 +245,15 @@ export class LevelPage extends Page {
   private readonly hud: HTMLElement;
   /** HUD 内容容器（设计空间 2× 光栅化，layout 按可用宽写 transform 缩放） */
   private readonly hudCenter: HTMLElement;
+  /** 宽屏顶部「标题 + 缩略条」行里的条槽位（固定设计宽度） */
+  private readonly hudStripWide: HTMLElement;
+  /** 竖屏第三行的条槽位（占有效宽，宽度由 layout 写入） */
+  private readonly hudStripTall: HTMLElement;
+  /** 关卡名元素（HUD 横/竖切换时做 FLIP 滑动） */
+  private readonly hudName: HTMLElement;
+  /** HUD 布局切换前标题/条件行的屏幕矩形（FLIP 起点） */
+  private hudFlipFrom: { title: DOMRect; conds: DOMRect | null } | null = null;
+  private hudFlipTimer: number | null = null;
   /** HUD 设计空间内容宽（测量缓存；重建条件图标后失效重测） */
   private hudDesignW: number | null = null;
   /** 通关条件图标容器（onSwapIn 时按当前配色重建） */
@@ -262,27 +297,42 @@ export class LevelPage extends Page {
     this.tiles = level.maps[0].tiles;
     this.state = GameState.fromLevel(level);
     this.focusMap = level.maps[0].id;
-    level.maps.forEach((map, index) => {
-      this.tints.set(map.id, MAP_TINTS[index % MAP_TINTS.length]);
-      this.mapOrder.set(map.id, index);
-    });
+    // 固定次序/配色锚定 rules.maps 的插入顺序（声明地图在前，每张源图的
+    // ε/∞ Oracle 依次在后）：缩略条与主区共用，和访问历史无关
+    let mapIndex = 0;
+    for (const mapId of this.state.rules.maps.keys()) {
+      this.mapOrder.set(mapId, mapIndex++);
+      this.tints.set(mapId, MAP_TINTS[this.tints.size % MAP_TINTS.length]);
+    }
 
-    // HUD：关卡名 + 通关条件提示
+    // HUD：宽屏「标题 + 缩略条」一行、条件下一行；竖屏标题/条件/条三行
     const hud = document.createElement("div");
     hud.className = "level-hud";
     const center = document.createElement("div");
     center.className = "level-center";
+    const top = document.createElement("div");
+    top.className = "level-top";
     const name = document.createElement("span");
     name.className = "level-name";
     this.levelName = levelTitle(url);
     name.textContent = this.levelName;
-    center.appendChild(name);
+    this.hudName = name;
+    top.appendChild(name);
+    const stripWide = document.createElement("div");
+    stripWide.className = "level-strip level-strip-wide";
+    top.appendChild(stripWide);
+    center.appendChild(top);
     if (level.conditions.length > 0) {
       const conds = document.createElement("span");
       conds.className = "level-conds";
       center.appendChild(conds);
       this.condsEl = conds;
     }
+    const stripTall = document.createElement("div");
+    stripTall.className = "level-strip level-strip-tall";
+    center.appendChild(stripTall);
+    this.hudStripWide = stripWide;
+    this.hudStripTall = stripTall;
     const keymap = loadSettings().keymap;
     hud.append(center);
     this.hudCenter = center;
@@ -291,6 +341,7 @@ export class LevelPage extends Page {
     hud.style.opacity = "0";
     this.hud = hud;
     this.layer.append(hud);
+    this.refreshViewLayout();
 
     this.addHint(() => [
       kbd(keyName(keymap.up)),
@@ -346,7 +397,10 @@ export class LevelPage extends Page {
 
   private computeArrange(): { frame: Rect; scale: number; origins: Map<string, Vec2> } | null {
     if (this.arrangement === undefined) {
-      this.arrangement = this.stage.world.solveTiling(this.initialRequests());
+      this.arrangement = this.stage.world.solveTiling(
+        this.initialRequests(),
+        this.stage.world.contentAreaWithInset(this.topInset),
+      );
     }
     return this.arrangement;
   }
@@ -383,11 +437,14 @@ export class LevelPage extends Page {
    *  重测）——任何屏宽下 HUD 都完整显示在可用区内，不溢出、不压虚拟按键 */
   layout(): void {
     super.layout();
+    this.refreshViewLayout();
     const base = 0.85 * uiScale();
     this.hudDesignW ??= this.hudCenter.offsetWidth;
     const avail = this.hud.clientWidth - 32;
     const fit = Math.min(1, avail / Math.max(this.hudDesignW * base, 1e-4));
-    this.hudCenter.style.transform = `scale(${base * fit})`;
+    const hudScale = base * fit;
+    this.hudCenter.style.transform = `scale(${hudScale})`;
+    this.playHudFlip(hudScale);
     // 入场弹窗：与 HUD 同一渲染方案——面板设计空间自然尺寸 ×（UI 比例尺 ×
     // 可用区收缩 fit），排版永不挤压（文字不折行），超界整体平滑收缩；
     // 可用区即遮罩盒（gameboy 态已让开虚拟按键带，见 ui.css）
@@ -411,6 +468,227 @@ export class LevelPage extends Page {
         div.style.transform = `scale(${clearBase * fit})`;
       }
     }
+    this.updateThumbnailPlans();
+  }
+
+  /**
+   * HUD 标题/条件行的 FLIP：布局类/条区宽度变化后，先量新位置，再用一个
+   * 反向 translate 把它们临时放回旧屏幕位置，随后过渡到 0。translate 在
+   * `.level-center` 的 scale 内，需要按 hudScale 折算成屏幕像素。
+   */
+  private playHudFlip(hudScale: number): void {
+    const from = this.hudFlipFrom;
+    this.hudFlipFrom = null;
+    if (!from) return;
+    const scale = Math.max(hudScale, 1e-4);
+    const items: { el: HTMLElement; from: DOMRect }[] = [{ el: this.hudName, from: from.title }];
+    if (this.condsEl && from.conds) items.push({ el: this.condsEl, from: from.conds });
+
+    const moved: HTMLElement[] = [];
+    for (const { el, from: rect } of items) {
+      const to = el.getBoundingClientRect();
+      const dx = rect.left - to.left;
+      const dy = rect.top - to.top;
+      if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) continue;
+      el.style.transition = "none";
+      el.style.transform = `translate(${dx / scale}px, ${dy / scale}px)`;
+      moved.push(el);
+    }
+    if (moved.length === 0) return;
+    for (const el of moved) void el.offsetWidth;
+    for (const el of moved) {
+      el.style.transition = "transform 0.32s cubic-bezier(.2, .8, .2, 1)";
+      el.style.transform = "translate(0, 0)";
+    }
+    this.hudFlipTimer = window.setTimeout(() => {
+      for (const el of moved) {
+        el.style.transition = "";
+        el.style.transform = "";
+      }
+      this.hudFlipTimer = null;
+    }, 360);
+  }
+
+  /** HUD 顶缘（px，绝对屏幕）：桌面/gameboy 横屏 18×比例尺；竖屏让开状态栏。 */
+  private hudTopPx(): number {
+    const app = document.getElementById("app");
+    return app?.classList.contains("gameboy-portrait")
+      ? window.innerHeight * 0.08 + 4 * uiScale()
+      : 18 * uiScale();
+  }
+
+  /**
+   * 顶部保留带高度（相对基础 framing 顶缘）：HUD 内容 + 缩略条行 + 主图间距。
+   * 用设计常量而非实际 DOM 高度：与 HUD 的 fit 解耦，保证初始槽位排列与
+   * 揭示后的布局同源；fit 变小只会多出空白，不会让条压到地图。
+   */
+  private computeTopInset(area: { x: number; y: number; w: number; h: number }): number {
+    const base = 0.85 * uiScale();
+    const titleH = 36;
+    const condH = this.level.conditions.length > 0 ? 26 : 0;
+    const gap = 6;
+    let contentH: number;
+    if (this.hudMode === "wide") {
+      const rowH = this.thumbs.length > 0 ? Math.max(titleH, 76) : titleH;
+      contentH = rowH + (condH > 0 ? gap + condH : 0);
+    } else {
+      const rows = [titleH];
+      if (condH > 0) rows.push(condH);
+      if (this.thumbs.length > 0) rows.push(96);
+      contentH = rows.reduce((sum, row) => sum + row, 0) + gap * (rows.length - 1);
+    }
+    const mapGap = 16 * uiSpace();
+    return Math.max(0, this.hudTopPx() + contentH * base + mapGap - area.y);
+  }
+
+  /** 计算 HUD 模式/缩略集合/顶部保留带；只在组合变化时改 DOM 与世界内缩。 */
+  private refreshViewLayout(force = false): void {
+    const area = this.stage.world.contentAreaWithInset(0);
+    const mode = hudModeFor(area.w, area.h);
+    const display = displayMaps(this.state.rules, this.state);
+    const main = mainMaps(this.state, this.focusMap, this.state.rules);
+    const thumbs = thumbMaps(display, main, this.mapOrder);
+    const hasStrip = thumbs.length > 0;
+    const base = 0.85 * uiScale();
+    const hudW = this.hud.clientWidth > 0 ? this.hud.clientWidth : area.w;
+    const tallW =
+      mode === "stacked" && hasStrip
+        ? Math.max(120, (hudW - 32) / Math.max(base, 1e-4))
+        : 0;
+    // 宽屏固定条区宽度：按「最坏缩略集合」（显示图最多只少一张主图）里
+    // 卡宽最大的那些算，保证条区不会因某张图升级/降级而改变宽度，标题
+    // 不左右跳。条内卡片少时在固定区内居中；多时等比缩小。
+    const stripH = 76;
+    const cardGap = 6;
+    const cardPad = 4;
+    const wideW =
+      mode === "wide" && hasStrip
+        ? Math.min(
+            360,
+            display
+              .map((mapId) => {
+                const cells = this.mapCells(mapId);
+                return (stripH * Math.max(cells.w, 1)) / Math.max(cells.h, 1);
+              })
+              .sort((a, b) => b - a)
+              .slice(0, Math.max(0, display.length - 1))
+              .reduce((sum, width) => sum + width, 0) +
+              cardGap * Math.max(0, display.length - 2) +
+              cardPad * 2,
+          )
+        : 0;
+    const signature = [
+      mode,
+      hasStrip ? 1 : 0,
+      Math.round(wideW),
+      Math.round(tallW),
+      Math.round(uiScale() * 1000),
+      Math.round(area.w),
+      Math.round(area.h),
+      display.join(","),
+      thumbs.join(","),
+    ].join("|");
+    if (!force && signature === this.viewLayoutSignature) return;
+    // 布局组合变化：先记下标题/条件行的屏幕矩形，再换模式；fit 更新后
+    // 由 playHudFlip 用 FLIP 把它们从旧位置滑到新位置。
+    if (
+      this.viewLayoutSignature !== "" &&
+      this.active() &&
+      this.hud.style.opacity !== "0"
+    ) {
+      this.hudFlipFrom = {
+        title: this.hudName.getBoundingClientRect(),
+        conds: this.condsEl?.getBoundingClientRect() ?? null,
+      };
+      if (this.hudFlipTimer !== null) {
+        window.clearTimeout(this.hudFlipTimer);
+        this.hudFlipTimer = null;
+      }
+      for (const el of [this.hudName, this.condsEl]) {
+        if (!el) continue;
+        el.style.transition = "none";
+        el.style.transform = "";
+      }
+    } else {
+      this.hudFlipFrom = null;
+    }
+    this.viewLayoutSignature = signature;
+    this.thumbs = thumbs;
+    this.hudMode = mode;
+    this.hud.classList.toggle("mode-wide", mode === "wide");
+    this.hud.classList.toggle("mode-stacked", mode === "stacked");
+    this.hud.classList.toggle("has-strip", hasStrip);
+    this.hudStripWide.style.width = wideW > 0 ? `${wideW}px` : "";
+    this.hudStripTall.style.width = tallW > 0 ? `${tallW}px` : "";
+    this.hudDesignW = null;
+    const inset = this.computeTopInset(area);
+    if (Math.abs(inset - this.topInset) > 0.01) {
+      this.topInset = inset;
+      if (this.active()) this.stage.world.setContentInset(inset);
+    }
+  }
+
+  /** 入场弹窗/离场时隐藏缩略卡；条占位与顶部带保留。 */
+  private setThumbnailsHidden(hidden: boolean): void {
+    if (this.thumbnailsHidden === hidden) return;
+    this.thumbnailsHidden = hidden;
+    if (hidden) {
+      this.thumbPlanSignature = "";
+      this.stage.world.setThumbnailPlans(null);
+    }
+  }
+
+  /**
+   * 缩略卡：从当前模式的有效条槽位量出屏幕矩形，纯布局函数算出每张卡的
+   * 外框，再换算成 WorldRenderer 的归一化屏幕矩形。卡片只读；正在主区
+   * 交接（还有主槽）的图先隐藏，等主槽退出后卡片出现。
+   */
+  private updateThumbnailPlans(): void {
+    if (this.thumbnailsHidden || this.thumbs.length === 0) {
+      if (this.thumbPlanSignature !== "") {
+        this.thumbPlanSignature = "";
+        this.stage.world.setThumbnailPlans(null);
+      }
+      return;
+    }
+    const cards = this.thumbnailCards(this.thumbs);
+    if (cards.length === 0) return;
+    this.thumbCardRects = new Map(cards.map((card) => [card.mapId, card.rect]));
+    const plans: ThumbnailPlan[] = cards.map(({ mapId, rect }) => ({
+      mapId,
+      rect: this.toViewportRect(rect),
+      tint: this.tints.get(mapId),
+      visible: !this.stage.world.hasViewportSlot(mapId),
+    }));
+    const signature = JSON.stringify(plans);
+    if (signature === this.thumbPlanSignature) return;
+    this.thumbPlanSignature = signature;
+    this.stage.world.setThumbnailPlans(plans);
+  }
+
+  /** 给定缩略集合，用当前 HUD 模式的有效条槽位算屏幕卡片矩形（无有效槽位为空）。 */
+  private thumbnailCards(thumbs: readonly string[]): ThumbnailCard[] {
+    if (thumbs.length === 0) return [];
+    const slot = this.hudMode === "wide" ? this.hudStripWide : this.hudStripTall;
+    const slotRect = slot.getBoundingClientRect();
+    if (slotRect.width <= 0 || slotRect.height <= 0) return [];
+    return layoutThumbnailCards(
+      thumbs.map((mapId) => ({ mapId, cells: this.mapCells(mapId) })),
+      { x: slotRect.left, y: slotRect.top, w: slotRect.width, h: slotRect.height },
+      { padding: 4 * uiScale(), gap: 6 * uiScale() },
+    );
+  }
+
+  /** 屏幕像素矩形 → 槽位/缩略卡共用的归一化矩形（y 自底向上）。 */
+  private toViewportRect(rect: PxRect): ViewportRect {
+    const w = Math.max(window.innerWidth, 1);
+    const h = Math.max(window.innerHeight, 1);
+    return {
+      x: rect.x / w,
+      y: 1 - (rect.y + rect.h) / h,
+      w: rect.w / w,
+      h: rect.h / h,
+    };
   }
 
   /** 关卡玩家编制：出生点即转场站位（单格范围，世界坐标——排布镜像槽位
@@ -487,7 +765,7 @@ export class LevelPage extends Page {
     }
     const boxColors = this.boxColors;
     boxColors.clear();
-    const boxIds = entities.filter((entity) => entity.type === "box").map((entity) => entity.id);
+    const boxIds = entities.filter(isBoxLike).map((entity) => entity.id);
     for (const [id, color] of assignBoxColors(playerCount, boxIds, uniqueBoxes)) {
       boxColors.set(id, color);
     }
@@ -537,6 +815,7 @@ export class LevelPage extends Page {
           mapId: e.mapId,
           target: e.target,
           clone: e.type === "clone",
+          color: uniqueBoxes.has(e.id) ? boxColors.get(e.id) : undefined,
         })),
     );
     // 信号源配色：被门/灯引用的信号源按关卡声明顺序各取一个唯一颜色（身份标识，
@@ -603,6 +882,10 @@ export class LevelPage extends Page {
     // HUD 随揭示就位（黑场掩护下淡入，不等角色进场走完——否则揭示后长时间没有关卡名）
     this.renderConds();
     this.hud.style.opacity = "1";
+    this.thumbnailsHidden = false;
+    this.thumbPlanSignature = "";
+    this.refreshViewLayout(true);
+    this.stage.world.setContentInset(this.topInset);
   }
 
   /**
@@ -701,9 +984,16 @@ export class LevelPage extends Page {
     let order = 0;
     let mapCut = false;
     for (const mapId of after.cutMaps) {
-      if (!before.cutMaps.has(mapId)) {
-        mapCut = true;
-        break;
+      if (before.cutMaps.has(mapId)) continue;
+      mapCut = true;
+      // 被切图当前是缩略卡：卡面也播切割（主图被切仍由实体切割表达）
+      const card = this.thumbCardRects.get(mapId);
+      if (card) {
+        this.stage.world.playThumbnailCut(
+          mapId,
+          this.toViewportRect(card),
+          this.tints.get(mapId),
+        );
       }
     }
     if (mapCut) audio.play("mapCut", { cooldown: 0.2 });
@@ -898,6 +1188,18 @@ export class LevelPage extends Page {
    * 离开（out）时槽立即按正常逻辑换图（叠加层缩回观测窗）。
    */
   private updateTiling(state: GameState, previous?: GameState, animate = false): void {
+    // 主/缩略交接：先按 previous 的焦点/状态记下旧划分，再在焦点更新后算新划分
+    const oldFocus = this.focusMap;
+    const oldMainSet = new Set(
+      previous ? mainMaps(previous, oldFocus, state.rules) : [],
+    );
+    const oldThumbSet = previous
+      ? thumbMaps(
+          displayMaps(state.rules, previous),
+          [...oldMainSet],
+          this.mapOrder,
+        )
+      : [];
     const withPlayers = new Set<string>();
     for (const entity of state.entities.values()) {
       if (entity.type === "player") withPlayers.add(entity.mapId);
@@ -979,6 +1281,36 @@ export class LevelPage extends Page {
       this.focusMap = [...withPlayers][0];
     }
     const membership = new Set([...withPlayers, this.focusMap]);
+    // 先让 HUD/条槽位切到新集合（条从无到有时也先有可测槽位），再算卡片
+    // 目标；顶栏 FLIP 与主区顶部带由 refreshViewLayout 一并更新。
+    this.refreshViewLayout();
+    const newDisplay = displayMaps(state.rules, state);
+    const newMainSet = new Set(mainMaps(state, this.focusMap, state.rules));
+    const newThumbSet = thumbMaps(newDisplay, [...newMainSet], this.mapOrder);
+    const promoted = oldThumbSet.filter((mapId) => newMainSet.has(mapId));
+    const demoted = [...oldMainSet].filter(
+      (mapId) => newThumbSet.includes(mapId) && newDisplay.includes(mapId),
+    );
+    const oldCards = new Map(this.thumbCardRects);
+    if (promoted.length > 0) {
+      // 缓存缺失时用旧缩略集合补算旧卡位
+      for (const card of this.thumbnailCards(oldThumbSet)) {
+        if (!oldCards.has(card.mapId)) oldCards.set(card.mapId, card.rect);
+      }
+    }
+    const newCards = new Map(
+      this.thumbnailCards(newThumbSet).map((card) => [card.mapId, card.rect]),
+    );
+    const enterRects = new Map<string, ViewportRect>();
+    for (const mapId of promoted) {
+      const card = oldCards.get(mapId);
+      if (card) enterRects.set(mapId, this.toViewportRect(card));
+    }
+    const exitByMap = new Map<string, ViewportRect>();
+    for (const mapId of demoted) {
+      const card = newCards.get(mapId);
+      if (card) exitByMap.set(mapId, this.toViewportRect(card));
+    }
 
     // 运行时 Oracle map 首次进入成员：补建地形（排到世界条带末尾）
     for (const mapId of membership) {
@@ -994,7 +1326,9 @@ export class LevelPage extends Page {
       let slotKey = this.slotOf.get(mapId);
       if (!slotKey || taken.has(slotKey)) {
         slotKey = undefined;
-        if (previous) {
+        // 从缩略卡升级的图优先走自己的卡位展开，不承接来源图的槽——
+        // 让来源图能收向自己的缩略卡，两个方向都有连续动画。
+        if (previous && !enterRects.has(mapId)) {
           for (const entity of state.entities.values()) {
             if (entity.type !== "player" || entity.mapId !== mapId) continue;
             const before = previous.entities.get(entity.id);
@@ -1015,7 +1349,15 @@ export class LevelPage extends Page {
         mapId,
         cells: this.mapCells(mapId),
         order: this.orderOf(mapId),
+        enterRect: enterRects.get(mapId),
       });
+    }
+    // 降级图的旧槽若仍在、且没有被新成员承接，就收向它的新缩略卡位；
+    // 被承接（同一槽换图）时该槽已不属于它，退回边缘滑出/卡片直接出现。
+    const exits = new Map<string, ViewportRect>();
+    for (const [mapId, rect] of exitByMap) {
+      const key = this.slotOf.get(mapId);
+      if (key && !taken.has(key)) exits.set(key, rect);
     }
     // 离席图的槽若未被承接，回收登记（槽本身由布局器向屏幕边缘滑出回收）
     for (const [mapId, key] of [...this.slotOf]) {
@@ -1024,7 +1366,7 @@ export class LevelPage extends Page {
     // 布局次序小的排最前：切分树布局上优先落在左/上——次序与游玩历史无关，
     // 同一成员集同一有效区比例下排列方案恒定
     requests.sort((a, b) => a.order - b.order);
-    this.stage.world.setViewportRequests(requests);
+    this.stage.world.setViewportRequests(requests, exits.size > 0 ? exits : undefined);
   }
 
   /**
@@ -1308,6 +1650,7 @@ export class LevelPage extends Page {
     this.layer.appendChild(overlay);
     // 弹窗期间隐藏 HUD（关闭后恢复），避免与面板里的同款条件图标重复抢视线
     this.hud.style.opacity = "0";
+    this.setThumbnailsHidden(true);
     // 淡入：先以透明态挂载，强制重排后放开（transition 从 0 补间）
     void overlay.offsetWidth;
     overlay.classList.add("visible");
@@ -1325,6 +1668,7 @@ export class LevelPage extends Page {
     this.introDesign = null;
     // 弹窗关闭后恢复 HUD
     this.hud.style.opacity = "1";
+    this.setThumbnailsHidden(false);
     el.classList.remove("visible");
     el.style.pointerEvents = "none";
     this.later(() => el.remove(), 300);
@@ -1336,6 +1680,7 @@ export class LevelPage extends Page {
     this.loopLocked = false;
     this.clearShown = false;
     audio.setConveyor(false);
+    this.setThumbnailsHidden(true);
     this.hud.style.opacity = "0";
     // 平铺保持渲染到黑场盖满（地图排列在转场期间不变）；退回直渲由
     // WorldRenderer.setTerrains 在黑场掩护下完成（docs/multiview-parabox.md 6.6）
@@ -1479,12 +1824,14 @@ export class LevelPage extends Page {
     });
   }
 
-  /** 冲突闪红：本轮触发落点仲裁的格子压红叉，格子上的角色/箱子同时闪一下红。
+  /** 冲突闪红：本轮触发落点仲裁的格子上，角色/箱子闪一下红；空格才压红叉。
    *  仲裁把输家退回原位（落点上通常只剩赢家，空地则无人可闪），所以新旧两帧
-   *  都查；红叉由特效层按格绘制，箱子/角色压在上面时自然被盖住。 */
+   *  都查；开着的门按空位处理，其余实体（开关/踏板/目标环/箱子/角色等）占格
+   *  时不画叉。 */
   private flashConflicts(before: GameState, state: GameState, cells: Cell[]): void {
     if (cells.length === 0) return;
-    this.stage.effects.markConflicts(cells);
+    const emptyCells = emptyConflictCells(state, cells);
+    if (emptyCells.length > 0) this.stage.effects.markConflicts(emptyCells);
     const keys = new Set(cells.map(cellKey));
     const involved = new Set<string>();
     for (const frame of [state, before]) {

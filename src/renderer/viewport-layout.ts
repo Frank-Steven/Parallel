@@ -11,11 +11,13 @@ import type { ViewportRect } from "./camera";
  * - 枚举全部二叉切分树（内部节点 = 一刀横切/竖切，叶子 = 一张图），
  *   子树需求尺寸（s = 1 时的 px 尺寸 + 固定间距）自底向上封闭计算，
  *   按叶子子集记忆化并做支配剪枝；取 s* 最大者；
- * - 滞回（docs 6.3）：成员没变且新树形 s* 提升不足阈值时保持原树形；
+ * - 目标布局是纯函数：同一成员集、同一有效区、同一稳定次序下必定得到
+ *   同一树形（不做历史滞回），动画只负责从前一布局补间到该目标；
  * - 重排与 resize 都走指数趋近补间（布局变化时地图平滑移动过渡）；
- * - 槽进出可视空间：新槽从最近的屏幕边缘滑入；冷启动（关卡揭示，全部
- *   槽新建）直接落在最终布局——揭示在黑场掩护下进行，地图亮出时已排
- *   在最终位置，不做可见滑动；退出槽向最近的屏幕边缘滑出。
+ * - 槽进出可视空间：新槽默认从最近的屏幕边缘滑入，可指定进入矩形
+ *   （主图从缩略卡位置展开）；冷启动（关卡揭示，全部槽新建）直接落在
+ *   最终布局；退出槽默认向最近的屏幕边缘滑出，可指定退出矩形
+ *   （主图收向缩略卡位置）。
  */
 
 /** 一个视口请求：这张地图需要在屏幕上占一个槽。 */
@@ -29,6 +31,9 @@ export interface ViewportRequest {
    *  顺序），保证同一成员集、同一有效区长宽比下排列方案（相对位置与
    *  相对尺寸）恒定 */
   order: number;
+  /** 新建槽的起始矩形（归一化，y 自底向上）：主图从缩略卡位置展开。
+   *  缺省时局内新槽从最近的屏幕边缘滑入；冷启动仍直接落最终布局。 */
+  enterRect?: ViewportRect;
 }
 
 /** 一个槽的呈现方案：有效框 + 定向取景（投影位置；录制由 WorldRenderer 按图负责）。 */
@@ -57,8 +62,6 @@ const LAYOUT_SPEED = 6;
 const GAP_RATIO = 0.02;
 /** 布局外边距（有效区短边比例）——槽不顶到屏幕边缘，底部也避开按键提示区 */
 const MARGIN_RATIO = 0.05;
-/** 滞回阈值：成员没变时，新树形 s* 提升不足该比例就保持原树形（docs 6.3） */
-const HYSTERESIS = 1.08;
 /** 每个叶子子集保留的非支配候选上限（N ≤ 6 时远用不到，防御性截断） */
 const CANDIDATE_CAP = 64;
 
@@ -84,10 +87,14 @@ interface SlotState {
   target: ViewportRect;
   scale: number;
   targetScale: number;
-  /** 0 标记 = 退出中（向最近的屏幕边缘滑出，到位后移除） */
+  /** 0 标记 = 退出中（向 exitRect 或最近的屏幕边缘滑出，到位后移除） */
   targetAlpha: number;
-  /** 新建槽：等首次目标分配后决定起始位置（冷启动直接落位 / 局内新增从屏幕边缘滑入） */
+  /** 新建槽：等首次目标分配后决定起始位置（冷启动直接落位 / 指定进入矩形 / 屏幕边缘滑入） */
   fresh: boolean;
+  /** 新建槽的指定起始矩形（setRequests 时来自请求） */
+  enterRect?: ViewportRect;
+  /** 退出槽的指定终点（主图收向缩略卡位置）；缺省向最近的屏幕边缘滑出 */
+  exitRect?: ViewportRect;
 }
 
 /** 有效屏幕区（px，y 自顶向下）：全画布或 gameboy 取景有效区。 */
@@ -131,14 +138,19 @@ export class ViewportLayout {
   private canvasW = 1;
   private canvasH = 1;
   private area: Area = { x: 0, y: 0, w: 1, h: 1 };
-  /** 当前采用的树形与其成员（滞回用；成员没变时树形不轻易切换） */
-  private tree: Tree | null = null;
-  private treeMembers = "";
 
-  /** 成员变化：按 slotKey 调和——存续槽保留连续性；新槽从最近的屏幕边缘滑入
-   *  （冷启动——全部槽新建，即关卡揭示——直接落在最终布局，揭示时地图已在
-   *  最终位置）；退出槽向最近的屏幕边缘滑出，到位后移除。 */
-  setRequests(requests: ViewportRequest[]): void {
+  /**
+   * 成员变化：按 slotKey 调和——存续槽保留连续性；新槽默认从最近的屏幕
+   * 边缘滑入，也可从指定矩形开始（主图从缩略卡展开）；冷启动（全部槽
+   * 新建，即关卡揭示）直接落在最终布局。退出槽默认向最近的屏幕边缘
+   * 滑出，也可收向指定矩形（主图收向缩略卡），到位后移除。
+   * @param requests - 仍留在主区的图
+   * @param exits - 退出槽的指定终点（归一化，y 自底向上），按 slotKey
+   */
+  setRequests(
+    requests: ViewportRequest[],
+    exits?: ReadonlyMap<string, ViewportRect>,
+  ): void {
     const cold = [...this.slots.values()].every((slot) => slot.targetAlpha === 0);
     const seen = new Set<string>();
     const fresh: SlotState[] = [];
@@ -150,6 +162,7 @@ export class ViewportLayout {
         existing.cells = request.cells;
         existing.order = request.order;
         existing.targetAlpha = 1;
+        existing.exitRect = undefined;
       } else {
         const slot: SlotState = {
           key: request.slotKey,
@@ -162,26 +175,33 @@ export class ViewportLayout {
           targetScale: 0,
           targetAlpha: 1,
           fresh: true,
+          enterRect: request.enterRect,
         };
         this.slots.set(request.slotKey, slot);
         fresh.push(slot);
       }
     }
     for (const slot of this.slots.values()) {
-      if (!seen.has(slot.key)) slot.targetAlpha = 0;
+      if (seen.has(slot.key)) continue;
+      slot.targetAlpha = 0;
+      slot.exitRect = exits?.get(slot.key);
     }
     this.retarget();
     // 新槽起始位置：冷启动（关卡揭示）直接落在最终布局——揭示全程黑场
-    // 掩护，地图亮出时已排在最终位置（不做可见滑动）；局内新增的槽从
-    // 最近的屏幕边缘滑入
+    // 掩护，地图亮出时已排在最终位置（不做可见滑动）；指定了进入矩形
+    // （缩略卡）就从那里展开；否则从最近的屏幕边缘滑入
     for (const slot of fresh) {
       if (cold) {
         slot.rect = { ...slot.target };
+        slot.scale = slot.targetScale;
+      } else if (slot.enterRect) {
+        slot.rect = { ...slot.enterRect };
         slot.scale = slot.targetScale;
       } else {
         slot.rect = offscreen(slot.target);
         slot.scale = slot.targetScale;
       }
+      slot.enterRect = undefined;
       slot.fresh = false;
     }
   }
@@ -191,8 +211,6 @@ export class ViewportLayout {
    *  撞名被当作存续槽、跳过冷启动直接落位，角色在揭示瞬间瞬移到旧槽位。 */
   clear(): void {
     this.slots.clear();
-    this.tree = null;
-    this.treeMembers = "";
   }
 
   /** 当前目标格宽 s*（px/格；任一在席槽的 targetScale，无槽为 null）：
@@ -245,7 +263,7 @@ export class ViewportLayout {
     return plans;
   }
 
-  /** 目标分配：切分树求解（统一格宽 s* 最大化 + 滞回），消失槽向焦点槽合并。 */
+  /** 目标分配：切分树求解（统一格宽 s* 最大化，纯函数），退出槽走向指定终点。 */
   private retarget(): void {
     // 布局次序小的优先：同级候选树形取 keys[0] 在左/上者（见 enumerate 的
     // 去重）；次序是稳定输入（关卡声明顺序），同一成员集同一长宽比下排列
@@ -267,23 +285,11 @@ export class ViewportLayout {
     const best = solve(keys, cellsOf, innerW / unit, innerH / unit, GAP_RATIO);
     if (!best) return;
 
-    // 滞回：成员没变且新树形提升不足阈值时保持原树形（s* 随 resize 连续重算）
-    const members = subsetId(keys);
-    let chosen = best;
-    if (this.tree && members === this.treeMembers) {
-      const kept = evalTree(this.tree, cellsOf, innerW / unit, innerH / unit, best.gap);
-      if (kept !== null && best.s < kept * HYSTERESIS) {
-        chosen = { tree: this.tree, s: kept, gap: best.gap };
-      }
-    }
-    this.tree = chosen.tree;
-    this.treeMembers = members;
-
     // 自顶向下按 s* 与需求比例分配；槽内多余留白居中
-    const s = chosen.s * unit;
-    const gap = chosen.gap * unit;
+    const s = best.s * unit;
+    const gap = best.gap * unit;
     const rects = new Map<string, { x: number; y: number; w: number; h: number }>();
-    place(chosen.tree, cellsOf, area.x + margin, area.y + margin, innerW, innerH, s, gap, rects);
+    place(best.tree, cellsOf, area.x + margin, area.y + margin, innerW, innerH, s, gap, rects);
     for (const slot of visible) {
       const rect = rects.get(slot.key)!;
       slot.target = {
@@ -295,10 +301,10 @@ export class ViewportLayout {
       slot.targetScale = s;
     }
 
-    // 退出槽：向最近的屏幕边缘滑出（目标矩形保持自身尺寸、移出画布）
+    // 退出槽：收向指定矩形（缩略卡）或向最近的屏幕边缘滑出
     for (const slot of this.slots.values()) {
       if (slot.targetAlpha > 0) continue;
-      slot.target = offscreen(slot.rect);
+      slot.target = slot.exitRect ?? offscreen(slot.rect);
     }
   }
 }
