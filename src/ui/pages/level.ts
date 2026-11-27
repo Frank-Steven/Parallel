@@ -194,7 +194,8 @@ export class LevelPage extends Page {
   private hudMode: HudMode = "wide";
   /** 顶部保留带（px，相对基础 framing 顶缘）：主图从 HUD/缩略条下方开始 */
   private topInset = 0;
-  /** 入场弹窗/离场时隐藏缩略卡（缩略条占位仍在） */
+  /** 入场弹窗待开/离场时隐藏缩略卡；待开期间条不占宽度、标题居中，
+   *  但顶部保留带仍按最终条位预留（关闭弹窗后地图不重排） */
   private thumbnailsHidden = false;
   /** 上次写入 HUD 的形状组合（模式/条存在/条宽）：只有它变化才重启标题/
    *  条件行的 FLIP；纯 resize 不重启动画 */
@@ -348,6 +349,9 @@ export class LevelPage extends Page {
     hud.style.opacity = "0";
     this.hud = hud;
     this.layer.append(hud);
+    // 有通关条件的关卡会先走入场条件弹窗：弹窗出现前不显示缩略卡，
+    // 条不占宽度（标题居中），顶部保留带仍按最终条位预留
+    this.thumbnailsHidden = level.conditions.length > 0;
     this.refreshViewLayout();
 
     this.addHint(() => [
@@ -534,7 +538,9 @@ export class LevelPage extends Page {
   /**
    * 顶部保留带高度（相对基础 framing 顶缘）：HUD 内容 + 缩略条行 + 主图间距。
    * 用设计常量而非实际 DOM 高度：与 HUD 的 fit 解耦，保证初始槽位排列与
-   * 揭示后的布局同源；fit 变小只会多出空白，不会让条压到地图。
+   * 揭示后的布局同源；fit 变小只会多出空白，不会让条压到地图。条在入场
+   * 条件弹窗待开时只收宽度（strip-pending），高度仍按最终条位预留，弹窗
+   * 关闭后地图不重排。
    */
   private computeTopInset(area: { x: number; y: number; w: number; h: number }): number {
     const base = 0.85 * uiScale();
@@ -556,8 +562,8 @@ export class LevelPage extends Page {
   }
 
   /** 计算 HUD 模式/缩略集合/顶部保留带；只在组合变化时改 DOM 与世界内缩。
-   *  形状组合（模式/条存在/条宽）变化才重启标题/条件行的 FLIP；纯 resize
-   *  只更新 HUD fit、顶部带与缩略卡目标，不打断正在进行的过渡。 */
+   *  形状组合（模式/条存在/条显示/条宽）变化才重启标题/条件行的 FLIP；
+   *  纯 resize 只更新 HUD fit、顶部带与缩略卡目标，不打断正在进行的过渡。 */
   private refreshViewLayout(force = false): void {
     const area = this.stage.world.contentAreaWithInset(0);
     // 宽/竖判定用有效宽（gameboy 侧带/底部按键带已计入）；不足最小宽度时
@@ -567,6 +573,9 @@ export class LevelPage extends Page {
     const main = mainMaps(this.state, this.focusMap, this.state.rules);
     const thumbs = thumbMaps(display, main, this.mapOrder);
     const hasStrip = thumbs.length > 0;
+    // 条的占位（顶部保留带）按最终状态预留；strip-pending 只收掉宽度与
+    // 卡片，让标题在入场条件弹窗出现前保持居中，地图不随弹窗关闭重排
+    const stripShown = hasStrip && !this.thumbnailsHidden;
     const base = 0.85 * uiScale();
     const hudW = this.hud.clientWidth > 0 ? this.hud.clientWidth : area.w;
     const tallW =
@@ -598,7 +607,7 @@ export class LevelPage extends Page {
     // 形状组合：只有它会移动标题/条件行。显示集合变化若不影响条存在与
     // 条宽（宽屏固定条区、竖屏条在独立第三行），标题/条件位置不变，
     // 不重启 FLIP。
-    const shapeKey = [mode, hasStrip ? 1 : 0, Math.round(wideW)].join("|");
+    const shapeKey = [mode, hasStrip ? 1 : 0, stripShown ? 1 : 0, Math.round(wideW)].join("|");
     // 布局组合：有效区/比例尺/两套集合/竖屏条宽——只驱动 fit、顶部带与
     // 缩略卡目标；tallW 随宽度变化，不触发标题 FLIP。
     const layoutKey = [
@@ -644,6 +653,7 @@ export class LevelPage extends Page {
     this.hud.classList.toggle("mode-wide", mode === "wide");
     this.hud.classList.toggle("mode-stacked", mode === "stacked");
     this.hud.classList.toggle("has-strip", hasStrip);
+    this.hud.classList.toggle("strip-pending", hasStrip && !stripShown);
     this.hudStripWide.style.width = wideW > 0 ? `${wideW}px` : "";
     this.hudStripTall.style.width = tallW > 0 ? `${tallW}px` : "";
     this.hudDesignW = null;
@@ -654,13 +664,17 @@ export class LevelPage extends Page {
     }
   }
 
-  /** 入场弹窗/离场时隐藏缩略卡；条占位与顶部带保留。 */
+  /** 入场弹窗/离场时隐藏缩略卡；条不占宽度、标题居中，但顶部带仍按最终
+   *  条位预留。重新显示时刷新 HUD 形状（标题 FLIP 到条的左侧）并让
+   *  缩略卡在下一帧重新量取、出现。 */
   private setThumbnailsHidden(hidden: boolean): void {
     if (this.thumbnailsHidden === hidden) return;
     this.thumbnailsHidden = hidden;
     if (hidden) {
       this.thumbPlanSignature = "";
       this.stage.world.setThumbnailPlans(null);
+    } else {
+      this.refreshViewLayout(true);
     }
   }
 
@@ -945,8 +959,10 @@ export class LevelPage extends Page {
     // HUD 随揭示就位（黑场掩护下淡入，不等角色进场走完——否则揭示后长时间没有关卡名）
     this.renderConds();
     this.hud.style.opacity = "1";
-    this.thumbnailsHidden = false;
+    // 有条件的关卡先不显示缩略条：标题保持居中，卡片等入场弹窗关闭后再出现
+    this.thumbnailsHidden = this.level.conditions.length > 0;
     this.thumbPlanSignature = "";
+    if (this.thumbnailsHidden) this.stage.world.setThumbnailPlans(null);
     this.refreshViewLayout(true);
     this.stage.world.setContentInset(this.topInset);
   }

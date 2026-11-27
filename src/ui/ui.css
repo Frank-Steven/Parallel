@@ -422,6 +422,21 @@ body {
   display: none;
 }
 
+/* 入场条件弹窗待开：条不占宽度、卡片不出现，标题保持居中；
+   顶部保留带仍按最终条位预留，弹窗关闭后地图不重排。
+   宽屏保留条的高度（标题与条件行的纵向位置不变），只收掉宽度与间距 */
+.level-hud.strip-pending .level-top {
+  gap: 0;
+}
+
+.level-hud.strip-pending .level-strip {
+  width: 0 !important;
+}
+
+.level-hud.strip-pending .level-strip-tall {
+  display: none;
+}
+
 .level-name {
   font-size: 30px;
   font-weight: 300;
