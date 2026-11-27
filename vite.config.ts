@@ -2,6 +2,8 @@ import { defineConfig } from "vite";
 
 export default defineConfig({
   root: "src",
+  // 相对基座：web 版可从子路径/任意目录被伺服（Tauri 下同样适用）
+  base: "./",
   // 关卡 JSON 作为静态资源挂载到 /，并随构建拷贝到 dist
   publicDir: "../levels",
   build: {

@@ -206,7 +206,9 @@ export interface LevelData {
 }
 
 export async function loadLevel(url: string): Promise<LevelData> {
-  const response = await fetch(url);
+  // url 的带斜杠形式（"/1-1.json"）是存档/清单用的标识符；实际请求用相对路径，
+  // 让 web 版可以从任意子路径伺服（Tauri 与 dev server 下行为不变）
+  const response = await fetch(url.startsWith("/") ? url.slice(1) : url);
   if (!response.ok) {
     throw new Error(`无法加载关卡 ${url}: ${response.status}`);
   }

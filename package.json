@@ -35,6 +35,8 @@
     "build:quick": "htb build-quick",
     "dev:win": "htb dev win",
     "build:win": "htb build win",
+    "build:win-portable": "htb build win-portable",
+    "build:win-arm64-portable": "htb build win-arm64-portable",
     "dev:mac": "htb dev mac",
     "build:mac": "htb build mac",
     "build:mac-universal": "htb build mac-universal",

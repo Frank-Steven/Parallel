@@ -28,7 +28,7 @@ let cached: LevelIndex | null = null;
 export async function loadLevelIndex(): Promise<LevelIndex> {
   if (cached) return cached;
   try {
-    const response = await fetch("/index.json");
+    const response = await fetch("index.json");
     if (!response.ok) throw new Error(String(response.status));
     cached = parseLevelIndex(await response.json());
   } catch (error) {
