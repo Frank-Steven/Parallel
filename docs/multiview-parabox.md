@@ -25,15 +25,15 @@
 
 ### 单图假设集中在哪里
 
-| 层 | 假设 | 位置 |
-| --- | --- | --- |
-| 渲染 | 实体世界坐标 = 图内坐标（无地图原点） | `WorldRenderer.sync/ensureBox/addPlayer` |
-| 渲染 | 每场景一座岛：单个地形 group | `setTerrain(group)` |
-| 渲染 | 传送带/目标环/箱子的声明式接口无 mapId | `setConveyors/setFlags/setBoxes` |
-| 场景 | `cameraTarget()` 只返回一个矩形 | `ui/scene.ts` `Scene` |
-| 场景 | 关卡页只用 `maps[0]`：地形/边界/取景 | `ui/pages/level.ts:74,140,162,166` |
-| 投影 | DOM 对齐固定用主镜头 | `cellToScreen`（slot 0） |
-| 输入 | 键盘/虚拟按键无「目标视口」概念 | `LevelPage.onKey` |
+| 层   | 假设                                   | 位置                                     |
+| ---- | -------------------------------------- | ---------------------------------------- |
+| 渲染 | 实体世界坐标 = 图内坐标（无地图原点）  | `WorldRenderer.sync/ensureBox/addPlayer` |
+| 渲染 | 每场景一座岛：单个地形 group           | `setTerrain(group)`                      |
+| 渲染 | 传送带/目标环/箱子的声明式接口无 mapId | `setConveyors/setFlags/setBoxes`         |
+| 场景 | `cameraTarget()` 只返回一个矩形        | `ui/scene.ts` `Scene`                    |
+| 场景 | 关卡页只用 `maps[0]`：地形/边界/取景   | `ui/pages/level.ts:74,140,162,166`       |
+| 投影 | DOM 对齐固定用主镜头                   | `cellToScreen`（slot 0）                 |
+| 输入 | 键盘/虚拟按键无「目标视口」概念        | `LevelPage.onKey`                        |
 
 ## 二、总体设计原则
 
@@ -189,7 +189,7 @@ interface MapView extends MapFrame {
   - 横切（上下叠放）：`W = max(Wa, Wb)`，`H = Ha + Hb + gap`。
 - 模板的最高可行格宽直接是
   `s* = min(W_screen / W_tree, H_screen / H_tree)`。
-- 枚举全部（树结构 × 切向 × 叶子分配）取 s* 最大者：N ≤ 5 时
+- 枚举全部（树结构 × 切向 × 叶子分配）取 s\* 最大者：N ≤ 5 时
   组合量约万级；N = 6 约百万级，成员变化时算一次仍可接受，
   实现时按叶子子集对「子树需求尺寸」做记忆化（相同子集复用，
   不重复自底向上汇总）；N > 6 触发降级（见 6.4）。
@@ -209,7 +209,7 @@ interface MapView extends MapFrame {
      如仅经 portal 连接的平行图）的有角色图必须保留——它一旦
      落选就彻底不可见，而其中的角色仍随广播输入移动；
   2. 焦点图；3. 焦点链（其父/子图）；4. 其余按最近活动。
-  落选图不开槽，其内容仍可从父图视口的嵌套绘制中看到（第七章）。
+     落选图不开槽，其内容仍可从父图视口的嵌套绘制中看到（第七章）。
 - 超过硬上限（>6 个互不相通的有角色图，极端情况）：保底手段
   是屏幕边缘的 2D 缩略条（极简色块 + 角色标记），点击不交互，
   仅提示「还有此处」。
@@ -238,7 +238,7 @@ interface MapView extends MapFrame {
 
 ### 6.6 转场：多摄像机视图的合并与拆分
 
-**统一格宽是视图合并成立的关键**：所有相机同缩放 s*，合并
+**统一格宽是视图合并成立的关键**：所有相机同缩放 s\*，合并
 两个视图 = 取景中心的连续靠拢 + 槽矩形的连续形变，全程无
 缩放跳变；两视野交叠时两边画面格宽严格一致，观感是「一个
 视图流进另一个视图」，而不是「一块画面消失后剩下的重摆」。
@@ -389,8 +389,8 @@ interface MapView extends MapFrame {
      layer，各槽相机按深度掩码开关；
   2. 嵌套代理：嵌套呈现用独立的简化代理 group（只含地板/墙/
      实体色块，由 MapView 派生），与全细节 group 并存。
-  路线 1 省内存、路线 2 实现直白，一期建议路线 2，深度 ≥ 2 的
-  雾化占位本来就只需代理。
+     路线 1 省内存、路线 2 实现直白，一期建议路线 2，深度 ≥ 2 的
+     雾化占位本来就只需代理。
 
 ### 7.5 递归
 
@@ -437,12 +437,12 @@ interface MapView extends MapFrame {
   6.1 的槽形约束放松，平局偏好中的「槽形与图形吻合」自然让
   拉伸趋近于零。
 - **默认等比**：拉伸是显式能力而非常态。普通槽保持方格为正
-  方形（统一格宽 s*，6.1 约束 2 不变）；只有两处使用拉伸——
+  方形（统一格宽 s\*，6.1 约束 2 不变）；只有两处使用拉伸——
   1. parabox 箱格内的微缩渲染（显示区域恒为正方形箱格，观测
      区域是长方形内图）；
   2. 布局器明确允许拉伸填充的槽（备选，一期不用）。
 - 拉伸呈现下格宽分为 sx/sy；7.3 的进入变焦从「拉伸微缩」过
-  渡到「等比全尺寸」时 sx/sy 各自补间到 s*，与位置/缩放补间
+  渡到「等比全尺寸」时 sx/sy 各自补间到 s\*，与位置/缩放补间
   同步进行，无跳变。
 
 ### 7.8 神谕空间（Oracle）：无穷大与无穷小
@@ -460,7 +460,7 @@ interface MapView extends MapFrame {
     淡出交棒给新槽；
   - 进无穷大（shrink）：原地图**加速缩小**直到缩没——源图
     纹理向角色出界格收缩，同时神谕槽从屏幕边缘滑入承接。
-  加速用 k² 曲线（越来越快），时长略长于普通进出。
+    加速用 k² 曲线（越来越快），时长略长于普通进出。
 - **识别**：神谕地图地面中央绘制巨大的 ∞/ε 水印（墙体之上、
   实体之下），配色照常从 MAP_TINTS 分配。
 - 神谕地形随关卡的 terrains() 一并创建（rules.fromLevel 已
@@ -472,9 +472,9 @@ interface MapView extends MapFrame {
 
 按模块汇总签名变化（新增为 +，变更为 ±）。
 
-> 落地状态（多视角平铺已落地，关卡 4-8 与 5-1~5-6 运行其上）：
+> 落地状态（多视角平铺已落地，全部 38 个多图关卡——如 4-8、5-7、8-8——运行其上）：
 > `MapView`/`TerrainSpec`（renderer/map-view.ts）、`ViewportLayout`
-> 切分树求解已实现（renderer/viewport-layout.ts）：统一 s* 最大化、
+> 切分树求解已实现（renderer/viewport-layout.ts）：统一 s\* 最大化、
 > 二叉切分树枚举 + 子树需求尺寸记忆化 + 支配剪枝
 > （CANDIDATE_CAP=64）、HYSTERESIS=1.08 滞回、尺度不变求解
 > （外边距 MARGIN_RATIO=0.05 与槽间距 GAP_RATIO=0.02 均为有效区
@@ -565,7 +565,7 @@ interface MapView extends MapFrame {
 > 平铺，为空（菜单类场景）直接揭示前装配；直渲中
 > parabox 目标图照常录制，观测窗内容与地图同时亮出；平铺中黑场
 > 在各图录制内做**透明度打孔**（mapBlackouts：CustomBlending，
-> RGB 保持、dst.a *= 1−src.a——投影四边形整体淡出、星空从地图
+> RGB 保持、dst.a \*= 1−src.a——投影四边形整体淡出、星空从地图
 > 区域透出，不出现无星纯黑块；遮罩平面高于地形/机关、低于角色，
 > 角色跨场景常亮），合成层只淡化星空（compositeBg.setDim 写
 > 着色器 `uDim` uniform——ShaderMaterial 的 opacity 属性不被
@@ -613,38 +613,40 @@ interface MapView extends MapFrame {
 > （loop 等）。
 
 **core**
+
 - ± `Entity`：加 `portal`、`parabox` 两个成员（`buildEntity` 放开）
 - ± `applyMovement`：末位置解析支持跨图转移（外部签名不变）
-- + `validateLevel` 增强：pair/target 引用与环路校验
+- - `validateLevel` 增强：pair/target 引用与环路校验
 
 **renderer**
-- + `map-view.ts`：`MapFrame`/`MapView`/布局器
-- + `viewport-layout.ts`：平铺布局器——
+
+- - `map-view.ts`：`MapFrame`/`MapView`/布局器
+- - `viewport-layout.ts`：平铺布局器——
 
   ```ts
   interface ViewportRequest {
-    slotKey: string;   // 稳定槽标识：「同一槽换图」（7.3 变焦）靠它
-                       // 与「剔除 + 新增」区分；可取初始 mapId
+    slotKey: string; // 稳定槽标识：「同一槽换图」（7.3 变焦）靠它
+    // 与「剔除 + 新增」区分；可取初始 mapId
     mapId: string;
     cells: { w: number; h: number };
-    order: number;     // 布局次序：小的优先落左/上（关卡声明顺序，
-                       // 运行时图按首次出现追加）——与游玩历史无关，
-                       // 同一成员集同一长宽比下排列恒定；冷启动槽
-                       // （关卡揭示）直接落在最终布局（其余槽边缘滑入）
+    order: number; // 布局次序：小的优先落左/上（关卡声明顺序，
+    // 运行时图按首次出现追加）——与游玩历史无关，
+    // 同一成员集同一长宽比下排列恒定；冷启动槽
+    // （关卡揭示）直接落在最终布局（其余槽边缘滑入）
   }
   interface SlotPlan {
-    key: string;         // 稳定槽标识（合成四边形的调和键）
+    key: string; // 稳定槽标识（合成四边形的调和键）
     mapId: string;
-    rect: ViewportRect;  // 有效框（归一化）——投影位置
-    scale: number;       // 统一格宽 s*（px/格）——全槽一致（6.1）
-    center: Vec2;        // 取景中心（图内坐标，格）——录制位置
-    alpha: number;       // 预留的淡入淡出（落地恒为 1：槽进出用
-                         // 屏幕边缘滑动表达）
+    rect: ViewportRect; // 有效框（归一化）——投影位置
+    scale: number; // 统一格宽 s*（px/格）——全槽一致（6.1）
+    center: Vec2; // 取景中心（图内坐标，格）——录制位置
+    alpha: number; // 预留的淡入淡出（落地恒为 1：槽进出用
+    // 屏幕边缘滑动表达）
   }
   class ViewportLayout {
-    setRequests(requests: ViewportRequest[]): void;  // 成员变化
+    setRequests(requests: ViewportRequest[]): void; // 成员变化
     resize(w: number, h: number): void;
-    tick(dt: number): SlotPlan[];  // 补间后的当前方案（驱动渲染）
+    tick(dt: number): SlotPlan[]; // 补间后的当前方案（驱动渲染）
   }
   ```
 
@@ -665,17 +667,18 @@ interface MapView extends MapFrame {
   录制/投影——每图录制相机按 layer 录 RenderTarget，屏幕空间
   合成贴图四边形；CameraRig 保留给直渲场景）
 - ± `WorldRenderer`：`setTerrains` 按图；`setConveyors/setFlags/
-  setBoxes` 元素带 `mapId`；`cellToScreen` 支持槽位反查；
-  + `setViewportRequests(requests)`（已落地：驱动录制/投影——
-  每图录制相机按 three.js layer 录 RenderTarget（MSAA ×4），
-  屏幕空间合成贴图四边形 + 合成层星空背景；观测窗贴目标图
-  录制纹理；`setMapViews` 未单独实装，地形经 `setTerrains/
-  addTerrain` 管理）；
-  + `playMapTransition(id, from: Cell, to: Cell, kind: "enter" | "exit")`
-  （跨图缩放动画，7.3；未单独实装——由槽 key 承接变焦承担）
+setBoxes` 元素带 `mapId`；`cellToScreen` 支持槽位反查；
+  - `setViewportRequests(requests)`（已落地：驱动录制/投影——
+    每图录制相机按 three.js layer 录 RenderTarget（MSAA ×4），
+    屏幕空间合成贴图四边形 + 合成层星空背景；观测窗贴目标图
+    录制纹理；`setMapViews` 未单独实装，地形经 `setTerrains/
+addTerrain` 管理）；
+  - `playMapTransition(id, from: Cell, to: Cell, kind: "enter" | "exit")`
+    （跨图缩放动画，7.3；未单独实装——由槽 key 承接变焦承担）
 - ± MapView：加 `depth`/LOD 标记，渲染遍历按 up/down 层数裁剪
 
 **ui**
+
 - ± `Scene`：`cameraTargets(): TrackTarget[]`（缺省实现包现有
   `cameraTarget()`，不破坏现有页面）
 - ± scene 转场（`ui/scene.ts`）：转场锚点 = 合并后的焦点槽
@@ -690,7 +693,7 @@ interface MapView extends MapFrame {
 1. **MapView + 多 map 平铺渲染**：纯渲染层改造 + `maps[]` 全图
    渲染 + portal 规则。风险最低，先落地（一关多图、传送门连接）。
 2. **空间分配 + 多视角平铺**：ViewportLayout + Camera 定向模式
-   + 焦点视口 + 逐槽投影。依赖 1 的 MapView。
+   - 焦点视口 + 逐槽投影。依赖 1 的 MapView。
 3. **parabox 核心**：规则 + 校验 + 测试（先不递归，target 必须
    指向他图）+ 跨图转场编排（7.3）。依赖 1、2。
 4. **parabox 递归与自引用**：环路、嵌套绘制层数/精度限制全量
@@ -702,7 +705,7 @@ interface MapView extends MapFrame {
 ## 十、风险与开放问题
 
 - **统一格宽 vs 槽利用率**：小图在大槽里留白多、或大小悬殊的
-  图被迫同格宽时 s* 被大图拖小——平局偏好与降级策略只能缓解，
+  图被迫同格宽时 s\* 被大图拖小——平局偏好与降级策略只能缓解，
   极端尺寸比时可能需要允许「次级图格宽减半档」（放宽约束 2，
   但会失去 6.6 的无跳变合并，需权衡，留作开放项）。
 - **合并转场的时序**：6.6 中淡出速率、取景推近速率、槽矩形

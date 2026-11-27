@@ -1,6 +1,6 @@
 # 求解器命令行
 
-`parallel_solver` 是 `solver/` 构建出的命令行求解器：读取关卡 JSON，求解、批量求解、校验走法或直接游玩。默认 BFS 求最短解；A* 模式用启发式加速，其中 `--astar-safe` 仍保证最短。全屏界面单独见 [solver TUI](tui.md)。
+`parallel_solver` 是 `solver/` 构建出的命令行求解器：读取关卡 JSON，求解、批量求解、校验走法或直接游玩。默认 BFS 求最短解；A\* 模式用启发式加速，其中 `--astar-safe` 仍保证最短。全屏界面单独见 [solver TUI](tui.md)。
 
 产物路径为 `solver/build/parallel_solver`。
 
@@ -46,18 +46,18 @@ ctest --test-dir solver/build --output-on-failure
 
 ## 求解模式
 
-| 选项 | 行为 |
-| --- | --- |
-| 默认 | BFS，最短解 |
-| `--astar` | A* 快速模式，静态捷径启发式；可能非最短 |
-| `--astar-safe` | A* 保守模式，可采纳下界；解最短，并强制 `--weight 1.0` |
-| `--astar-reopen` | 快速启发式 + 重开闭集（加权 A*）；可能非最短 |
-| `--weight W` | 启发式权重，`f = g + W·h`；默认 1.0，必须 ≥ 1.0；只对快速/重开模式生效 |
-| `--max-depth N` | 步数上限，默认 40 |
-| `--max-states N` | 状态数上限，默认 2000000 |
-| `--via <文件>` | 两段求解，仅单关 |
-| `--repeat N` | 单关重复求解 N 次，输出 min/median/mean |
-| `--timeout <秒>` | 搜索墙钟上限，默认 0 表示不限 |
+| 选项             | 行为                                                                   |
+| ---------------- | ---------------------------------------------------------------------- |
+| 默认             | BFS，最短解                                                            |
+| `--astar`        | A\* 快速模式，静态捷径启发式；可能非最短                               |
+| `--astar-safe`   | A\* 保守模式，可采纳下界；解最短，并强制 `--weight 1.0`                |
+| `--astar-reopen` | 快速启发式 + 重开闭集（加权 A\*）；可能非最短                          |
+| `--weight W`     | 启发式权重，`f = g + W·h`；默认 1.0，必须 ≥ 1.0；只对快速/重开模式生效 |
+| `--max-depth N`  | 步数上限，默认 40                                                      |
+| `--max-states N` | 状态数上限，默认 2000000                                               |
+| `--via <文件>`   | 两段求解，仅单关                                                       |
+| `--repeat N`     | 单关重复求解 N 次，输出 min/median/mean                                |
+| `--timeout <秒>` | 搜索墙钟上限，默认 0 表示不限                                          |
 
 达到 `--max-depth` 或 `--max-states` 仍未找到解时，结果标记 `limited`，退出码 2。`--astar` 与 `--astar-reopen` 可能给出非最短解；需要最短解时用默认 BFS 或 `--astar-safe`。
 
@@ -83,12 +83,12 @@ ctest --test-dir solver/build --output-on-failure
 
 三个模式枚举全部解，只支持 BFS 与单个关卡文件：
 
-| 选项 | 内容 |
-| --- | --- |
-| `--all-solution` | 全部最短解 |
-| `--solution-at N` | 恰好 N 步的全部解；N 取 0–65535 |
-| `--solution-under N` | 小于 N 步的全部解；N 取 1–65535 |
-| `--max-solutions N` | 最多输出 N 条解；默认 1000，0 表示不限制 |
+| 选项                 | 内容                                     |
+| -------------------- | ---------------------------------------- |
+| `--all-solution`     | 全部最短解                               |
+| `--solution-at N`    | 恰好 N 步的全部解；N 取 0–65535          |
+| `--solution-under N` | 小于 N 步的全部解；N 取 1–65535          |
+| `--max-solutions N`  | 最多输出 N 条解；默认 1000，0 表示不限制 |
 
 约束：
 
@@ -104,12 +104,12 @@ ctest --test-dir solver/build --output-on-failure
 
 ### 键位与格式
 
-| 选项 | 行为 |
-| --- | --- |
+| 选项                                                | 行为                                                                                  |
+| --------------------------------------------------- | ------------------------------------------------------------------------------------- |
 | `--notation <nsew\|vim\|emacs\|arrows\|wasd\|lrud>` | 解路径与输入的键位；默认 `nsew`，`--play`/`--tui` 默认 `wasd`，`npfb` 是 `emacs` 别名 |
-| `--wide` | 5×3 宽格，显示方向与传送门面 |
-| `--ascii` | 英文 + 纯 ASCII 的帮助、错误、棋盘与游玩文案（CLI 自身文案） |
-| `--color <auto\|always\|never>` | ANSI 颜色；默认 `auto`，只在 stdout 是 TTY 时着色 |
+| `--wide`                                            | 5×3 宽格，显示方向与传送门面                                                          |
+| `--ascii`                                           | 英文 + 纯 ASCII 的帮助、错误、棋盘与游玩文案（CLI 自身文案）                          |
+| `--color <auto\|always\|never>`                     | ANSI 颜色；默认 `auto`，只在 stdout 是 TTY 时着色                                     |
 
 ### 文本
 
@@ -129,41 +129,70 @@ ctest --test-dir solver/build --output-on-failure
 
 单文件输出一个对象，多文件输出数组。字段：
 
-| 字段 | 类型 | 说明 |
-| --- | --- | --- |
-| `level` | 字符串 | 关卡文件名，不含目录 |
-| `solved` | 布尔 | 是否找到解 |
-| `limited` | 布尔 | 是否达到 `--max-depth` 或 `--max-states` |
-| `timedOut` | 布尔 | 是否因 `--timeout` 提前结束 |
-| `cancelled` | 布尔 | 是否被中断 |
-| `length` | 整数 | 步数；未解为 0 |
-| `moves` | 字符串 | 规范方向串（`NSEW`） |
-| `notation` | 字符串 | 当前键位名 |
-| `keys` | 字符串 | 按 `--notation` 编码的解 |
-| `expanded` | 整数 | 展开节点数 |
-| `visited` | 整数 | 访问状态数 |
-| `seconds` | 小数 | 搜索耗时，6 位小数；`--repeat` 时为中位数 |
-| `via` | 对象 | 仅 `--via`：`firstLength` / `secondLength` |
-| `safe` | 布尔 | 仅 A*：是否 safe 模式 |
-| `weight` | 小数 | 仅 A*：启发式权重，3 位小数 |
-| `repeat` | 整数 | 仅 `--repeat N`（N > 1） |
-| `minSeconds` / `medianSeconds` / `meanSeconds` | 小数 | 仅 `--repeat N` |
-| `hash` | 字符串 | 仅 `--emit-hash`：初始状态调试哈希 |
-| `state` | 字符串 | 仅 `--dump`：初始棋盘 |
-| `finalState` | 字符串 | 仅 `--dump-final`：最终棋盘 |
+| 字段                                           | 类型   | 说明                                       |
+| ---------------------------------------------- | ------ | ------------------------------------------ |
+| `level`                                        | 字符串 | 关卡文件名，不含目录                       |
+| `solved`                                       | 布尔   | 是否找到解                                 |
+| `limited`                                      | 布尔   | 是否达到 `--max-depth` 或 `--max-states`   |
+| `timedOut`                                     | 布尔   | 是否因 `--timeout` 提前结束                |
+| `cancelled`                                    | 布尔   | 是否被中断                                 |
+| `length`                                       | 整数   | 步数；未解为 0                             |
+| `moves`                                        | 字符串 | 规范方向串（`NSEW`）                       |
+| `notation`                                     | 字符串 | 当前键位名                                 |
+| `keys`                                         | 字符串 | 按 `--notation` 编码的解                   |
+| `expanded`                                     | 整数   | 展开节点数                                 |
+| `visited`                                      | 整数   | 访问状态数                                 |
+| `seconds`                                      | 小数   | 搜索耗时，6 位小数；`--repeat` 时为中位数  |
+| `via`                                          | 对象   | 仅 `--via`：`firstLength` / `secondLength` |
+| `safe`                                         | 布尔   | 仅 A\*：是否 safe 模式                     |
+| `weight`                                       | 小数   | 仅 A\*：启发式权重，3 位小数               |
+| `repeat`                                       | 整数   | 仅 `--repeat N`（N > 1）                   |
+| `minSeconds` / `medianSeconds` / `meanSeconds` | 小数   | 仅 `--repeat N`                            |
+| `hash`                                         | 字符串 | 仅 `--emit-hash`：初始状态调试哈希         |
+| `state`                                        | 字符串 | 仅 `--dump`：初始棋盘                      |
+| `finalState`                                   | 字符串 | 仅 `--dump-final`：最终棋盘                |
 
 `timedOut` 与 `cancelled` 正常完成时为 false。
 
 ### 批量 JSON
 
 ```json
-[{"level":"1-1.json","solved":true,"limited":false,"timedOut":false,"cancelled":false,"length":14,"moves":"NWWSWSEEEEENEN","notation":"nsew","keys":"NWWSWSEEEEENEN","expanded":524,"visited":599,"seconds":0.000785},{"level":"1-2.json","solved":true,"limited":false,"timedOut":false,"cancelled":false,"length":22,"moves":"SSWWNNWWSESEEEEESSSESE","notation":"nsew","keys":"SSWWNNWWSESEEEEESSSESE","expanded":177564,"visited":274922,"seconds":0.269644}]
+[
+  {
+    "level": "1-1.json",
+    "solved": true,
+    "limited": false,
+    "timedOut": false,
+    "cancelled": false,
+    "length": 14,
+    "moves": "NWWSWSEEEEENEN",
+    "notation": "nsew",
+    "keys": "NWWSWSEEEEENEN",
+    "expanded": 524,
+    "visited": 599,
+    "seconds": 0.000785
+  },
+  {
+    "level": "1-2.json",
+    "solved": true,
+    "limited": false,
+    "timedOut": false,
+    "cancelled": false,
+    "length": 22,
+    "moves": "SSWWNNWWSESEEEEESSSESE",
+    "notation": "nsew",
+    "keys": "SSWWNNWWSESEEEEESSSESE",
+    "expanded": 177564,
+    "visited": 274922,
+    "seconds": 0.269644
+  }
+]
 ```
 
 单个文件读取或解析失败时，该位置输出错误对象，其余文件继续求解：
 
 ```json
-{"level":"bad.json","error":"<消息>","solved":false}
+{ "level": "bad.json", "error": "<消息>", "solved": false }
 ```
 
 - 数组始终闭合，失败元素也占一个位置。
@@ -173,28 +202,39 @@ ctest --test-dir solver/build --output-on-failure
 ### 解收集 JSON
 
 ```json
-{"level":"1-1.json","mode":"shortest","solved":true,"limited":false,"timedOut":false,"cancelled":false,"length":14,"truncated":true,"notation":"nsew","solutions":["NWWSWSEEEEEENE","NWWSWSEEEEENEN","WNWSWSEEEEENEN"]}
+{
+  "level": "1-1.json",
+  "mode": "shortest",
+  "solved": true,
+  "limited": false,
+  "timedOut": false,
+  "cancelled": false,
+  "length": 14,
+  "truncated": true,
+  "notation": "nsew",
+  "solutions": ["NWWSWSEEEEEENE", "NWWSWSEEEEENEN", "WNWSWSEEEEENEN"]
+}
 ```
 
-| 字段 | 说明 |
-| --- | --- |
-| `mode` | `shortest` / `exact` / `under` |
-| `depth` | 仅 `exact` / `under`：设定的步数 |
-| `length` | 仅 `shortest` / `exact`：解的长度 |
-| `timedOut` / `cancelled` | 是否因超时或外部取消提前结束 |
-| `truncated` | 是否达到 `--max-solutions` |
-| `solutions` | 解字符串数组，按 `--notation` 编码 |
-| `lengths` | 仅 `under`：与 `solutions` 对应的步数数组 |
+| 字段                     | 说明                                      |
+| ------------------------ | ----------------------------------------- |
+| `mode`                   | `shortest` / `exact` / `under`            |
+| `depth`                  | 仅 `exact` / `under`：设定的步数          |
+| `length`                 | 仅 `shortest` / `exact`：解的长度         |
+| `timedOut` / `cancelled` | 是否因超时或外部取消提前结束              |
+| `truncated`              | 是否达到 `--max-solutions`                |
+| `solutions`              | 解字符串数组，按 `--notation` 编码        |
+| `lengths`                | 仅 `under`：与 `solutions` 对应的步数数组 |
 
 未解时不输出 `solutions`。解收集模式下的 `--timeout` 同样生效；超时或取消时 `solved` 为 false，且不输出不完整的结果。
 
 ## 退出码
 
-| 码 | 含义 |
-| --- | --- |
-| 0 | 所有待求解关卡都有解；`--verify` 通过；`--play` 正常退出；`--help`、无参数、`--state --dump` |
-| 1 | 参数错误、路径或 IO 错误、关卡解析失败；批量中任一文件失败 |
-| 2 | 存在未解关卡、达到 `--max-depth`/`--max-states`、超时或中断；`--verify` 未通过；`--replay`/`--state` 无解 |
+| 码  | 含义                                                                                                      |
+| --- | --------------------------------------------------------------------------------------------------------- |
+| 0   | 所有待求解关卡都有解；`--verify` 通过；`--play` 正常退出；`--help`、无参数、`--state --dump`              |
+| 1   | 参数错误、路径或 IO 错误、关卡解析失败；批量中任一文件失败                                                |
+| 2   | 存在未解关卡、达到 `--max-depth`/`--max-states`、超时或中断；`--verify` 未通过；`--replay`/`--state` 无解 |
 
 批量中同时出现失败文件与未解关卡时退出码为 1，失败优先。
 
@@ -211,16 +251,16 @@ ctest --test-dir solver/build --output-on-failure
 
 行式游玩，只支持单关。默认键位为 `wasd`；一行可以输入多步，例如 `ddss`。通关后移动锁定，仍可用撤销键继续操作；进入真循环同样锁定。
 
-| 命令 | 作用 |
-| --- | --- |
-| `:check` | 当前状态是否还能通关（同步搜索） |
-| `:next [n\|all]` | 接下来 n 步或完整剩余路径 |
-| `:map [wide\|compact] [id]` | 只看指定地图 |
-| `:detail` | 只看图例与实例信息 |
-| `:u [n]` | 撤销 n 步 |
-| `:r` | 重置 |
-| `:q` | 退出 |
-| `:help` | 帮助 |
+| 命令                        | 作用                             |
+| --------------------------- | -------------------------------- |
+| `:check`                    | 当前状态是否还能通关（同步搜索） |
+| `:next [n\|all]`            | 接下来 n 步或完整剩余路径        |
+| `:map [wide\|compact] [id]` | 只看指定地图                     |
+| `:detail`                   | 只看图例与实例信息               |
+| `:u [n]`                    | 撤销 n 步                        |
+| `:r`                        | 重置                             |
+| `:q`                        | 退出                             |
+| `:help`                     | 帮助                             |
 
 `:q` 或 stdin 结束即退出，`--play` 的退出码总是 0，不区分是否通关。
 
@@ -236,17 +276,17 @@ ctest --test-dir solver/build --output-on-failure
 
 ## 校验与调试
 
-| 选项 | 行为 |
-| --- | --- |
-| `--verify <moves>` | 按 `--notation` 回放并校验给定解，仅单关；通过退出 0，未通过退出 2 |
-| `--dump` | 求解时打印初始棋盘（`--json` 时写入 `state`）；与 `--verify` 组合时在文本输出中打印每一步状态 |
-| `--dump-final` | 求解时打印最终棋盘（`--json` 时写入 `finalState`）；与 `--verify` 组合时打印校验后的终态 |
-| `--state` | 配合 `--dump`/`--dump-final` 输出可回读的关卡 JSON 快照 |
-| `--hash` | 棋盘附带调试哈希 |
-| `--emit-hash` | 输出初始状态的调试哈希（文本 `hash:`，JSON `hash`） |
-| `--out <文件>` | 把解按 `--notation` 写入文件；无解时不写 |
+| 选项               | 行为                                                                                          |
+| ------------------ | --------------------------------------------------------------------------------------------- |
+| `--verify <moves>` | 按 `--notation` 回放并校验给定解，仅单关；通过退出 0，未通过退出 2                            |
+| `--dump`           | 求解时打印初始棋盘（`--json` 时写入 `state`）；与 `--verify` 组合时在文本输出中打印每一步状态 |
+| `--dump-final`     | 求解时打印最终棋盘（`--json` 时写入 `finalState`）；与 `--verify` 组合时打印校验后的终态      |
+| `--state`          | 配合 `--dump`/`--dump-final` 输出可回读的关卡 JSON 快照                                       |
+| `--hash`           | 棋盘附带调试哈希                                                                              |
+| `--emit-hash`      | 输出初始状态的调试哈希（文本 `hash:`，JSON `hash`）                                           |
+| `--out <文件>`     | 把解按 `--notation` 写入文件；无解时不写                                                      |
 
-`--verify` 的 JSON 输出包含 `level`、`solved`、`steps`、`noOps`、`notation`、`keys`；配合 `--dump` 或 `--dump-final` 时再带 `state` / `finalState`。文本校验遇真循环会打印循环帧与环长。
+`--verify` 的 JSON 输出包含 `level`、`solved`、`steps`、`noOps`、`notation`、`keys`；配合 `--dump` 或 `--dump-final` 时再带 `state` / `finalState`。不带 `--dump` / `--dump-final` 时，文本校验只打印一行：`验证通过：N 步` 或 `验证失败：未满足通关条件，N 步`；`--ascii` 为 `verified: N steps` / `not solved: win conditions unmet, N steps`。
 
 `--state` 的约束：
 
@@ -268,7 +308,7 @@ ctest --test-dir solver/build --output-on-failure
 ./solver/build/parallel_solver levels/3-1.json --json
 
 # 单关 witness：验证一条解
-./solver/build/parallel_solver levels/1-1.json --verify ESSEEE
+./solver/build/parallel_solver levels/1-1.json --verify NWWSWSEEEEENEN
 
 # 单关，输出解到文件
 ./solver/build/parallel_solver levels/3-1.json --out /tmp/3-1.txt --notation vim
