@@ -152,8 +152,9 @@ interface CutAnim {
 }
 
 const PLAYER_BODY_GEOMETRY = roundedRectGeometry(0.72, 0.72, 0.12);
-const EYE_GEOMETRY = new THREE.CircleGeometry(0.085, 20);
-const PUPIL_GEOMETRY = new THREE.CircleGeometry(0.04, 16);
+// 段数取高：开场特写里眼睛几乎充满屏幕，低段数会露出正多边形棱角
+const EYE_GEOMETRY = new THREE.CircleGeometry(0.085, 64);
+const PUPIL_GEOMETRY = new THREE.CircleGeometry(0.04, 48);
 const SHINE_GEOMETRY = new THREE.PlaneGeometry(0.2, 0.62);
 
 /**

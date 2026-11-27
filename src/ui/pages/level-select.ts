@@ -8,7 +8,7 @@ import type { CharacterSpec } from "../character";
 import { Page, kbd, NAV_DELAY_MS } from "../page";
 import type { SceneManager } from "../scene";
 import type { Stage } from "../stage";
-import { levelIndex, levelName, levelUrl } from "../levels";
+import { levelIndex, levelTitle, levelUrl } from "../levels";
 import { activeSaveLabel, activeSlot, keyName, loadSettings } from "../store";
 import { ButtonBlock } from "../blocks/button";
 import { ButtonGroup } from "../blocks/group";
@@ -32,9 +32,9 @@ const DIVIDER: Rect = { minX: 6, minY: 1, maxX: 6, maxY: 11 };
 const BACK_RECT: Rect = { minX: 2, minY: 10, maxX: 4, maxY: 10 };
 const chapterRect = (index: number): Rect => ({ minX: 2, minY: 2 + index, maxX: 4, maxY: 2 + index });
 
-/** 关卡网格：2 列 × 4 行（每章 8 关），块宽 3，左右各空一格 */
+/** 关卡网格：2 列 × 4 行（每章 8 关），块宽 3 高 2（行间无缝），左右各空一格 */
 const GRID_RECTS: Rect[] = [0, 1, 2, 3].flatMap((row) =>
-  [8, 12].map((x) => ({ minX: x, minY: 3 + row, maxX: x + 2, maxY: 3 + row })),
+  [8, 12].map((x) => ({ minX: x, minY: 3 + row * 2, maxX: x + 2, maxY: 4 + row * 2 })),
 );
 
 const SPECS: CharacterSpec[] = [
@@ -209,7 +209,7 @@ export class LevelSelectPage extends Page {
     this.chapterTitle.setText(chapter?.title ?? "");
     this.levelButtons.forEach((button, i) => {
       const url = this.slotUrl(i);
-      button.setText(url ? levelName(url) : "敬请期待");
+      button.setText(url ? levelTitle(url) : "敬请期待");
       button.setDimmed(!url);
       button.refresh();
     });
