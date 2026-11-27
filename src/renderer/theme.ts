@@ -79,6 +79,9 @@ export const PLATE_BORDER = new THREE.Color(0x2a3052);
 export const PLATE_PAD = new THREE.Color(0x1e2542);
 export const ACCENT = new THREE.Color(0xffd166);
 export const FLASH_COLOR = new THREE.Color(0xe8ecff);
+/** 冲突红：落点仲裁的实体闪红、冲突格红叉与 HUD 红叉共用 */
+export const CONFLICT_RED = 0xf94144;
+export const CONFLICT_RED_CSS = `#${CONFLICT_RED.toString(16).padStart(6, "0")}`;
 export const KNOB_OFF = new THREE.Color(0x8b93b8);
 /** 悬停淡高亮 / 按下高亮：控件底色向强调色靠拢的程度不同 */
 export const HOVER_BG = BLOCK_BG.clone().lerp(ACCENT, 0.1);

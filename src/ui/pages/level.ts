@@ -20,7 +20,7 @@ import { uiScale } from "../scale";
 import type { Rect } from "../../renderer/geometry";
 import { insetRect } from "../../renderer/geometry";
 import type { TerrainSpec } from "../../renderer/map-view";
-import { assignBoxColors, KEY_COLORS, KEY_SHAPES, LAMP_MULTI_COLOR, MAP_TINTS, PARABOX_WINDOW, SIGNAL_COLORS, makeTerrain, PORTAL_COLORS } from "../../renderer/theme";
+import { assignBoxColors, CONFLICT_RED, CONFLICT_RED_CSS, KEY_COLORS, KEY_SHAPES, LAMP_MULTI_COLOR, MAP_TINTS, PARABOX_WINDOW, SIGNAL_COLORS, makeTerrain, PORTAL_COLORS } from "../../renderer/theme";
 import type { KeyShape } from "../../renderer/theme";
 import type { CharacterSpec } from "../character";
 import { Page, kbd } from "../page";
@@ -69,7 +69,6 @@ const ACTION_TO_DIRECTION: Partial<Record<KeyAction, Direction>> = {
  * 每种条件是一个二元关系「主体 → 目标」：两端小图标只标识身份（恒常显示，
  * 不随状态变化）；达成时中间箭头发光并压绿勾，未达成不叠任何标记。
  * 切掉类条件的目标态是「不存在」：图标褪灰并压红叉（红叉是身份的一部分）。 */
-const CROSS_RED = "#f94144";
 const ICON_GRAY = "#7a8199";
 const ICON_DIM = "#e8ecff";
 
@@ -104,7 +103,7 @@ function mapShape(color: string): string {
 function crossedIcon(shape: string): string {
   return icon(
     `<g opacity="0.6">${shape}</g>` +
-    `<path d="M5.5 5.5 L18.5 18.5 M18.5 5.5 L5.5 18.5" stroke="${CROSS_RED}" stroke-width="3" stroke-linecap="round"/>`,
+    `<path d="M5.5 5.5 L18.5 18.5 M18.5 5.5 L5.5 18.5" stroke="${CONFLICT_RED_CSS}" stroke-width="3" stroke-linecap="round"/>`,
   );
 }
 
@@ -1480,10 +1479,12 @@ export class LevelPage extends Page {
     });
   }
 
-  /** 冲突闪红：本轮触发落点仲裁的格子上，相关的角色/箱子闪一下红。
-   *  仲裁把输家退回原位（落点上通常只剩赢家），所以新旧两帧都查。 */
+  /** 冲突闪红：本轮触发落点仲裁的格子压红叉，格子上的角色/箱子同时闪一下红。
+   *  仲裁把输家退回原位（落点上通常只剩赢家，空地则无人可闪），所以新旧两帧
+   *  都查；红叉由特效层按格绘制，箱子/角色压在上面时自然被盖住。 */
   private flashConflicts(before: GameState, state: GameState, cells: Cell[]): void {
     if (cells.length === 0) return;
+    this.stage.effects.markConflicts(cells);
     const keys = new Set(cells.map(cellKey));
     const involved = new Set<string>();
     for (const frame of [state, before]) {
@@ -1494,7 +1495,7 @@ export class LevelPage extends Page {
     }
     for (const id of involved) {
       for (const mat of this.stage.world.entityMaterials(id)) {
-        this.stage.effects.flash(mat, CROSS_RED);
+        this.stage.effects.flash(mat, CONFLICT_RED);
       }
     }
   }

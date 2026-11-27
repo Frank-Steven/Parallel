@@ -1,12 +1,50 @@
 import * as THREE from "three";
+import type { Cell } from "../core/cell";
+import { cellKey } from "../core/cell";
 import type { Vec2 } from "../core/direction";
-import { ACCENT, FLASH_COLOR, LAYER } from "./theme";
+import { ACCENT, CONFLICT_RED, FLASH_COLOR, LAYER } from "./theme";
 
 /**
- * 显示特效：淡入淡出、闪烁、待交互脉冲、滑动、临时指示器。
+ * 显示特效：淡入淡出、闪烁、待交互脉冲、滑动、临时指示器、冲突格红叉。
  * 这些都是「材质/对象随时间的动画」，与场景内容无关，统一在这里驱动；
  * 全部可打断（共享对象的新动画从当前状态直接转向新的末状态）。
  */
+
+/** 冲突格红叉的淡出时长（秒）：与实体闪红同拍，稍长一点便于看清 */
+const CONFLICT_MARK_DURATION = 0.5;
+/** 红叉贴片边长（格）：叉形收在格内 */
+const CONFLICT_MARK_SIZE = 0.72;
+
+/** 红叉纹理：两臂在离屏画布上合成一次再贴到单个面片——
+ *  若用两个半透明面片叠画，交叉处 alpha 会叠两层，淡出时中心明显更深。 */
+let conflictMarkTexture: THREE.CanvasTexture | null = null;
+
+function getConflictMarkTexture(): THREE.CanvasTexture {
+  if (conflictMarkTexture) return conflictMarkTexture;
+  const size = 128;
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = size;
+  const ctx = canvas.getContext("2d")!;
+  ctx.strokeStyle = "#ffffff";
+  ctx.lineWidth = 20;
+  ctx.lineCap = "round";
+  ctx.beginPath();
+  ctx.moveTo(30, 30);
+  ctx.lineTo(98, 98);
+  ctx.moveTo(98, 30);
+  ctx.lineTo(30, 98);
+  ctx.stroke();
+  conflictMarkTexture = new THREE.CanvasTexture(canvas);
+  return conflictMarkTexture;
+}
+
+interface ConflictMark {
+  /** 格键：同一格逐帧反复触发时刷新计时，不叠层 */
+  key: string;
+  group: THREE.Group;
+  mat: THREE.MeshBasicMaterial;
+  t: number;
+}
 
 interface Fade {
   mats: THREE.MeshBasicMaterial[];
@@ -16,11 +54,13 @@ interface Fade {
   onDone: (() => void) | null;
 }
 
-/** 特效需要访问实体材质/显隐，由 WorldRenderer 注入（避免相互持有）。 */
+/** 特效需要访问实体材质/显隐与地图视框，由 WorldRenderer 注入（避免相互持有）。 */
 export interface EffectsHost {
   scene: THREE.Scene;
   entityMaterials(id: string): THREE.MeshBasicMaterial[];
   setEntityVisible(id: string, visible: boolean): void;
+  /** 把临时对象挂到地图视框下（随图变换、与图同 layer）；找不到该图时返回 false */
+  attachToMap(object: THREE.Object3D, mapId: string): boolean;
 }
 
 export class Effects {
@@ -28,6 +68,7 @@ export class Effects {
   private readonly flashes: { mat: THREE.MeshBasicMaterial; base: THREE.Color; color: THREE.Color; t: number }[] = [];
   private readonly pulses: { mat: THREE.MeshBasicMaterial; base: THREE.Color; t: number }[] = [];
   private readonly slides: { obj: THREE.Object3D; to: { x?: number; z?: number } }[] = [];
+  private readonly conflictMarks: ConflictMark[] = [];
   private indicator: { mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial; t: number } | null = null;
 
   constructor(private readonly host: EffectsHost) {}
@@ -144,6 +185,43 @@ export class Effects {
     this.indicator = null;
   }
 
+  /**
+   * 冲突格红叉：在落点仲裁的格子上压一个红叉，与实体闪红同步淡出。
+   * 标记挂在地图视框下（随图变换与平铺录制，被箱子/角色压住时不外露）；
+   * 同一格逐帧反复触发时刷新计时，不叠层。
+   * @param cells - 本轮触发落点仲裁的格子
+   * @param color - 红叉颜色（默认冲突红）
+   */
+  markConflicts(cells: readonly Cell[], color: THREE.ColorRepresentation = CONFLICT_RED): void {
+    for (const cell of cells) {
+      const key = cellKey(cell);
+      const existing = this.conflictMarks.find((mark) => mark.key === key);
+      if (existing) {
+        existing.t = 0;
+        continue;
+      }
+      const mat = new THREE.MeshBasicMaterial({
+        color,
+        map: getConflictMarkTexture(),
+        transparent: true,
+        opacity: 0.95,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const geometry = new THREE.PlaneGeometry(CONFLICT_MARK_SIZE, CONFLICT_MARK_SIZE);
+      geometry.rotateX(-Math.PI / 2);
+      const group = new THREE.Group();
+      group.position.set(cell.position.x, LAYER.flag + 0.001, cell.position.y);
+      group.add(new THREE.Mesh(geometry, mat));
+      if (!this.host.attachToMap(group, cell.mapId)) {
+        geometry.dispose();
+        mat.dispose();
+        continue;
+      }
+      this.conflictMarks.push({ key, group, mat, t: 0 });
+    }
+  }
+
   /** 本帧是否有进行中的特效（录制缓存用：特效归属不定，活跃时全图重录）。 */
   isActive(): boolean {
     return (
@@ -151,6 +229,7 @@ export class Effects {
       this.flashes.length > 0 ||
       this.pulses.length > 0 ||
       this.slides.length > 0 ||
+      this.conflictMarks.length > 0 ||
       this.indicator !== null
     );
   }
@@ -206,6 +285,25 @@ export class Effects {
       this.indicator.mat.opacity = 0.45 + 0.3 * wave;
       const scale = 1 + 0.08 * wave;
       this.indicator.mesh.scale.set(scale, scale, scale);
+    }
+
+    // 冲突格红叉：快速亮起、淡出后移除
+    for (let i = this.conflictMarks.length - 1; i >= 0; i--) {
+      const mark = this.conflictMarks[i];
+      mark.t += dt;
+      const k = Math.min(mark.t / CONFLICT_MARK_DURATION, 1);
+      mark.mat.opacity = 0.95 * (1 - k * k);
+      const scale = 1 + 0.12 * (1 - k);
+      mark.group.scale.set(scale, 1, scale);
+      if (k >= 1) {
+        mark.group.traverse((object) => {
+          const mesh = object as THREE.Mesh;
+          if (mesh.isMesh) mesh.geometry.dispose();
+        });
+        mark.mat.dispose();
+        mark.group.removeFromParent();
+        this.conflictMarks.splice(i, 1);
+      }
     }
 
     // 闪烁

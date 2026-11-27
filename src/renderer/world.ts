@@ -404,6 +404,7 @@ export class WorldRenderer {
       scene: this.scene,
       entityMaterials: (id) => this.entityMaterials(id),
       setEntityVisible: (id, visible) => this.setEntityVisible(id, visible),
+      attachToMap: (object, mapId) => this.attachToMap(object, mapId),
     });
 
     window.addEventListener("resize", this.onResize);
@@ -937,6 +938,16 @@ export class WorldRenderer {
   /** 地图视框（只读；平铺取景需要图内坐标 → 世界坐标的变换）。 */
   mapView(mapId: string): MapView | undefined {
     return this.mapViews.get(mapId);
+  }
+
+  /** 把临时视觉对象挂到地图视框下：随图变换/平铺录制，layer 与图一致。 */
+  attachToMap(object: THREE.Object3D, mapId: string): boolean {
+    const view = this.mapViews.get(mapId);
+    if (!view) return false;
+    const layer = this.layerOf(mapId);
+    object.traverse((child) => child.layers.set(layer));
+    view.group.add(object);
+    return true;
   }
 
   /** 图内坐标 → 世界坐标（界面层把状态位置换算成世界坐标用）。 */
