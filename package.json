@@ -14,7 +14,7 @@
       "email": "FrankStevenTool@outlook.com"
     }
   ],
-  "license": "MIT",
+  "license": "UNLICENSED",
   "scripts": {
     "deps": "yarn",
     "icon": "htb icon all",
