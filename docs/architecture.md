@@ -15,7 +15,7 @@
 
 ```
 parallel/
-├── docs/                  # 设计文档（profile / vision / audio / level-format / levels-design / levels-plan / levels-coverage / multiview-parabox / 本文档）
+├── docs/                  # 设计文档（profile / vision / audio / level-format / levels / multiview-parabox / 本文档）
 ├── src/
 │   ├── index.html         # Vite 入口
 │   ├── main.ts            # 启动：常驻世界 + 常驻舞台 + 场景管理器，登记各场景
@@ -159,7 +159,7 @@ C++ 求解器与 `core/` 的一致性由 golden trace 对拍保证：`src/core/s
 3. ~~机关视觉补齐~~ ✅（门闸开合、压力板、铡刀开关、灯发光、钥匙/钥匙孔形状配对、关门切割裂解；传送带视觉已完成）；
 4. 传送门：核心与边界测试已完成（1 对 1 双向建模 + 折叠重定向 + 闸门/容器边界 + 表面唯一性校验），视觉已完成（端点面光缝 + 钻入/钻出动画），剩其余几何校验；
 5. ~~关卡选择岛 + 通关进度链~~ ✅（已完成）；
-6. 关卡内容批量制作（按 docs/levels-design.md 完成 8 章 × 8 关共 64 关：同行/信号/切割/悖论/循环/合流/回响/试炼；全部经求解器验证可解，逐关 L / 条件 / witness 见 docs/levels-coverage.md，章节 brief 见 docs/levels-plan.md）；
+6. 关卡内容批量制作（按 docs/levels.md 完成 8 章 × 8 关共 64 关：同行/信号/切割/悖论/循环/合流/回响/试炼；全部经求解器验证可解，章节 brief、逐关 L / 条件 / witness 与设计标准同见该文档）；
 7. M4 音频与视效（粒子/泛光/分层音乐，可与 6 并行）；
 8. M5 Parabox 视觉与关卡内容（核心已完成）；
 9. 入场剧情动画（发布前润色）。

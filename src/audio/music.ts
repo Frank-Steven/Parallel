@@ -31,7 +31,7 @@ export const MUSIC_GAIN: Readonly<Record<MusicKey, number>> = {
   p005: 0.38,
 };
 
-/** 章节 → 曲目（章节主题见 docs/levels-plan.md）。 */
+/** 章节 → 曲目（章节主题见 docs/levels.md）。 */
 const CHAPTER_MUSIC: Readonly<Record<string, MusicKey>> = {
   "1": "p003",
   "2": "p002",

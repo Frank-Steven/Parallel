@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - "src/core/**"
+      - "levels/**"
       - "solver/**"
       - ".github/workflows/solver.yml"
 

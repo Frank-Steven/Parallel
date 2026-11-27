@@ -19,7 +19,7 @@ Parallel 是一款**多角色同步操控**的方格解谜游戏。你按下的�
 
 ## 亮点
 
-- **8 章 × 8 关，共 64 关**：全部经求解器验证可解，已知最短解合计 1618 步。
+- **8 章 × 8 关，共 64 关**：全部经求解器验证可解，已知最短解合计 1615 步。
 - **一套规则，所有机关**：移动、推箱、传送带、门、开关、切割与悖论空间共用同一套动量与状态推进。
 - **不止「走到终点」**：点燃或熄灭指定的灯、切掉一张地图、让箱子装进自己、造出永不停息的循环。
 - **多平台**：可在浏览器中运行，也可打包为桌面（Windows / macOS / Linux）与移动端（Android / iOS）应用。
@@ -63,7 +63,7 @@ _第 2 章 · 信号：门、灯、压力板与开关。_
 | 7   | 回响 | clone / parabox 回响、自含、互指 | `self-contain` + `loop` + `map-cut` |
 | 8   | 试炼 | 高难混合，4–6 个条件/关          | 全部条件                            |
 
-关卡是 `levels/` 下的 JSON 文件，清单与流程顺序由 `levels/index.json` 给出；通关一关解锁下一关。逐关最短步数、通关条件与已验证见证见 [关卡覆盖表](docs/levels-coverage.md)，设计标准见 [难关设计标准](docs/levels-design.md)。
+关卡是 `levels/` 下的 JSON 文件，清单与流程顺序由 `levels/index.json` 给出；通关一关解锁下一关。逐关最短步数、通关条件、已验证见证与设计标准见 [关卡总览与设计](docs/levels.md)。
 
 ![第 4 章第 8 关：多地图平铺与 parabox](docs/assets/gameplay-paradox.png)
 
@@ -178,9 +178,7 @@ ctest --test-dir solver/build --output-on-failure
 | [音效](docs/audio.md)                         | 音乐与音效设计                         |
 | [架构与开发计划](docs/architecture.md)        | 技术栈、目录结构、核心循环、里程碑     |
 | [关卡 JSON 格式](docs/level-format.md)        | 字段、校验与通关条件                   |
-| [关卡计划](docs/levels-plan.md)               | 8 章 64 关的章节 brief                 |
-| [关卡覆盖表](docs/levels-coverage.md)         | 逐关最短步数、条件与见证               |
-| [难关设计标准](docs/levels-design.md)         | 如何设计「第一眼正确、全局错误」的谜题 |
+| [关卡总览与设计](docs/levels.md)              | 章节 brief、逐关最短步数、条件与设计标准 |
 | [多视图与 parabox](docs/multiview-parabox.md) | 平铺布局、观测窗与神谕空间             |
 | [渲染层鲁棒性](docs/renderer-robustness.md)   | 渲染层审查与降耦合方案                 |
 | [求解器命令行](docs/solver.md)                | 全部参数、输出格式与示例               |
