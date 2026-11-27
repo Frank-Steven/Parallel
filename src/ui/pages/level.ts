@@ -369,7 +369,12 @@ export class LevelPage extends Page {
     window.addEventListener(
       "click",
       () => {
-        if (this.manager.isActive(this) && this.clearShown) {
+        // 浮层延迟出现的窗口期不响应（见 showClear 的 0.5s 延迟）
+        if (
+          this.manager.isActive(this) &&
+          this.clearShown &&
+          document.getElementById("overlay")!.classList.contains("show")
+        ) {
           this.proceedAfterClear();
         }
       },
@@ -1807,8 +1812,12 @@ export class LevelPage extends Page {
       this.closeIntro();
       return;
     }
-    // 通关后按任意键继续：同章连跳下一关（跨章或没有下一关则返回选关）
-    if (this.clearShown) {
+    // 通关后按任意键继续：同章连跳下一关（跨章或没有下一关则返回选关）。
+    // 浮层延迟出现的窗口期不响应（见 showClear 的 0.5s 延迟）
+    if (
+      this.clearShown &&
+      document.getElementById("overlay")!.classList.contains("show")
+    ) {
       this.proceedAfterClear();
       return;
     }
@@ -2008,7 +2017,12 @@ export class LevelPage extends Page {
     if (hint) {
       hint.textContent = this.clearedNext ? "点击或按任意键进入下一关" : "点击或按任意键返回选关";
     }
-    document.getElementById("overlay")!.classList.add("show");
+    // 浮层延迟 0.5s 出现：给「条件达成」的瞬间留一拍呼吸，不糊脸；
+    // 期间撤销/重置（clearShown 复位）或离场则不再出现
+    this.later(() => {
+      if (this.leaving || !this.clearShown) return;
+      document.getElementById("overlay")!.classList.add("show");
+    }, 500);
   }
 
   /** 本帧移动了的、且不在传送带上的角色数（跨图也算移动）。

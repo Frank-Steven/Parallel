@@ -437,10 +437,6 @@ export class Stage {
       // 待进场的角色放行时才走位（见 releaseEntrances）
       if (!spec || char.held) return;
       char.region = spec.region;
-      // 占位按取整格计算：转场走位带小数偏移，cellKey 等值匹配对小数坐标失效
-      const others = this.characters
-        .filter((c) => c !== char)
-        .map((c) => ({ x: Math.round(c.pos.x), y: Math.round(c.pos.y) }));
       const region = {
         minX: Math.round(spec.target.minX),
         minY: Math.round(spec.target.minY),
@@ -453,11 +449,13 @@ export class Stage {
           ? { x: spec.target.minX, y: spec.target.minY }
           : null;
       const start = matchGrid(char.pos);
-      // 预留格当墙（路径不得穿过别人要站的地方）；实心格与他人当前位置
-      // 只滤终点（实心格不设防可穿过；他人会走开，穿行由走步循环避让）
+      // 预留格当墙（路径不得穿过别人要站的地方）；只滤实心格当终点。
+      // 他人当前位置不滤终点：那格只是暂被占用（典型如两人互换站位，
+      // 目标格恰是对方起点），滤掉会让 BFS 判目标不可达、排出空路径
+      // 而双方原地互等成死局；占位由走步循环的等待/绕行/强行通过消化
       const reservedKeys = new Set(this.transitionReserved.map(cellKey));
       const blockedBy = (x: number, y: number) => this.blocked(x, y) || reservedKeys.has(`${x},${y}`);
-      const path = findPathToRegion(blockedBy, start.cell, region, [...others, ...solids]);
+      const path = findPathToRegion(blockedBy, start.cell, region, solids);
       const plan = planWalk(path, start, exact ? matchGrid(exact) : null);
       char.path = plan.path;
       char.finalStep = plan.finalStep;
