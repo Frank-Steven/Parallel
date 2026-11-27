@@ -26,11 +26,12 @@ import { TextBlock } from "../blocks/text";
  * 直接进第一关。
  */
 
-/** 槽块与返回块：居中占岛内侧 4–6 列 */
+/** 槽块（居中占岛内侧 2–8 列：名称 + 右侧进度小字同行展示，宽度须容纳
+ *  完整日期）与返回块（居中 4–6 列） */
 const SLOT_RECTS: Rect[] = Array.from({ length: SAVE_SLOT_COUNT }, (_, i) => ({
-  minX: 4,
+  minX: 2,
   minY: 3 + i,
-  maxX: 6,
+  maxX: 8,
   maxY: 3 + i,
 }));
 const BACK_RECT: Rect = { minX: 4, minY: 7, maxX: 6, maxY: 7 };
@@ -82,6 +83,7 @@ export class SavesPage extends Page {
           text: "",
           group: this.buttonGroup,
           detail: () => this.slotDetail(i),
+          detailSide: true,
           // 点亮 = 当前活动存档槽
           lit: () => activeSlot()?.index === i,
           action: () => this.clickSlot(i),

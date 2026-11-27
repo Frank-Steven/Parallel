@@ -163,11 +163,19 @@ body {
     text-shadow 0.15s;
 }
 
-/* 带次要行的按钮（存档槽：名称 + 进度两行） */
+/* 带次要行的按钮（选关网格：名称 + 副标题两行） */
 .menu-option.has-detail {
   flex-direction: column;
   height: auto;
   gap: 4px;
+}
+
+/* 次要行在名称右侧（存档槽：名称在左，进度小字在右，同一行） */
+.menu-option.detail-side {
+  flex-direction: row;
+  justify-content: space-between;
+  padding: 8px 24px;
+  gap: 24px;
 }
 
 .option-detail {

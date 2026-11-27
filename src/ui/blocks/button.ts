@@ -32,6 +32,9 @@ export interface ButtonDef {
   group?: ButtonGroup;
   /** 次要行（如存档槽的进度信息），onArrive 时随 refresh 更新 */
   detail?: () => string;
+  /** 次要行排在名称右侧（存档槽：名称在左、进度小字在右同一行）；
+   *  缺省 false = 名称下方两行（选关网格） */
+  detailSide?: boolean;
   /** 悬停时回调（主菜单记住最后悬停位置用） */
   onHover?: () => void;
 }
@@ -63,7 +66,7 @@ export class ButtonBlock extends Block {
     textEl.appendChild(textSpan);
     this.textSpan = textSpan;
     if (def.detail) {
-      textEl.classList.add("has-detail");
+      textEl.classList.add(def.detailSide ? "detail-side" : "has-detail");
       const detail = document.createElement("div");
       detail.className = "option-detail";
       textEl.appendChild(detail);

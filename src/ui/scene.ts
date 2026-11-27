@@ -393,6 +393,10 @@ export class SceneManager {
     const anchor = this.stage.captureScreenAnchor();
     const cf = tiling ? this.stage.world.collapseFrame() : null;
     this.stage.world.setBackground(scene.background ?? "starfield");
+    // 顶部保留带只属关卡（HUD/缩略条占位）：换出到非关卡场景即取消，
+    // 否则菜单顶部会残留关卡留下的空白；换入关卡由 LevelPage.onSwapIn
+    // 按实际 HUD 高度设置（见 level.ts），此处不动以保留旧值到换入时
+    if (!scene.gameplay) this.stage.world.setContentInset(0);
     this.stage.world.setTerrains(scene.terrains());
     this.stage.clearWalls();
     const specs = scene.characters();

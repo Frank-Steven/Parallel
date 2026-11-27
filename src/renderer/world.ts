@@ -516,7 +516,8 @@ export class WorldRenderer {
   /**
    * 关卡顶部保留带（屏幕 px）：HUD/缩略条占用的高度。主图的平铺有效区与
    * 直渲镜头取景都从其下方开始；与 gameboy framing 叠加。
-   * 在转场黑场盖满后由 LevelPage 设置，使揭示时的平铺与初始排列同源。
+   * 在转场黑场盖满后由 LevelPage 设置，使揭示时的平铺与初始排列同源；
+   * 换出到非关卡场景时由 SceneManager 归零（见 scene.ts swapScene）。
    */
   setContentInset(top: number): void {
     const next = Math.max(0, top);
