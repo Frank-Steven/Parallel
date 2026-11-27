@@ -163,7 +163,7 @@ describe("通关条件判定", () => {
         position: { x: 3, y: 1 },
         signals: ["s"],
       },
-      { type: "switch", id: "s", position: { x: 4, y: 1 } },
+      { type: "switch", id: "s", position: { x: 3, y: 2 } },
     ];
     expect(
       state(objects, [{ type: "lamps", on: ["always"], off: ["switched"] }]).isSolved(),
@@ -358,7 +358,7 @@ describe("通关条件边界", () => {
       { type: "plate", id: "plate", position: { x: 2, y: 1 } },
       { type: "box", id: "b", position: { x: 2, y: 1 } },
       { type: "lamp", id: "l2", position: { x: 3, y: 1 }, signals: ["s"] },
-      { type: "switch", id: "s", position: { x: 4, y: 1 } },
+      { type: "switch", id: "s", position: { x: 3, y: 2 } },
       { type: "lamp", id: "free", position: { x: 1, y: 2 }, signals: ["plate"] },
     ];
     const condition: WinCondition = {

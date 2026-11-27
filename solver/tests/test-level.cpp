@@ -138,6 +138,88 @@ TEST(level_占格对象不能叠格) {
     EXPECT_EQ(latchedKey.objects.size(), size_t{3});
 }
 
+TEST(level_解析校验收口) {
+    const auto throws = [](const std::string &json) {
+        try {
+            parallel::parseLevel(parallel::parseJson(json));
+        } catch (const std::runtime_error &) {
+            return true;
+        }
+        return false;
+    };
+
+    EXPECT_TRUE(throws(R"({
+        "maps": [
+            {"id": "m", "tiles": ["WWW", "W.W", "WWW"]},
+            {"id": "m", "tiles": ["WWW", "W.W", "WWW"]}
+        ],
+        "objects": [],
+        "conditions": []
+    })"));
+
+    EXPECT_TRUE(throws(R"({
+        "maps": [{"id": "m", "tiles": ["WWW", "W.W", "WWW"]}],
+        "objects": [{"type": "switch", "id": "s", "position": {"x": 0, "y": 1}}],
+        "conditions": []
+    })"));
+
+    EXPECT_TRUE(throws(R"({
+        "maps": [{"id": "m", "tiles": ["###", "#.#", "###"]}],
+        "objects": [{"type": "switch", "id": "s", "position": {"x": 0, "y": 1}}],
+        "conditions": []
+    })"));
+
+    EXPECT_TRUE(throws(R"({
+        "maps": [{"id": "m", "tiles": ["WWW", "W.W", "WWW"]}],
+        "objects": [{"type": "player", "id": "A", "position": {"x": 1.5, "y": 1}}],
+        "conditions": []
+    })"));
+
+    EXPECT_TRUE(throws(R"({
+        "maps": [{"id": "m", "tiles": ["WWW", "W.W", "WWW"]}],
+        "objects": [{"type": "player", "id": "A", "position": {"x": 1, "y": 1},
+                     "orientation": {"rotation": 4}}],
+        "conditions": []
+    })"));
+
+    EXPECT_TRUE(throws(R"({
+        "maps": [{"id": "m", "tiles": [".....", ".....", "....."]}],
+        "objects": [{"type": "portal", "id": "p",
+                     "a": {"position": {"x": 1, "y": 1}, "direction": "west"},
+                     "b": {"position": {"x": 3, "y": 1}, "direction": "east"}}],
+        "conditions": []
+    })"));
+
+    EXPECT_TRUE(throws(R"({
+        "maps": [{"id": "m", "tiles": ["W....", "..WW.", "....."]}],
+        "objects": [{"type": "portal", "id": "p",
+                     "a": {"position": {"x": 2, "y": 1}, "direction": "east"},
+                     "b": {"position": {"x": 0, "y": 0}, "direction": "south"}}],
+        "conditions": []
+    })"));
+
+    const auto level = parallel::parseLevel(parallel::parseJson(R"({
+        "maps": [
+            {"id": "m", "tiles": ["WWWWW", "W...W", "WWWWW"]},
+            {"id": "n", "tiles": ["#####", "#...#", "#####"]}
+        ],
+        "objects": [{"type": "portal", "id": "p",
+                     "a": {"mapId": "m", "position": {"x": 0, "y": 1}, "direction": "east"},
+                     "b": {"mapId": "n", "position": {"x": 4, "y": 1}, "direction": "west"}}],
+        "conditions": []
+    })"));
+    EXPECT_EQ(level.portalPairs.size(), size_t{1});
+
+    const auto hashLevel = parallel::parseLevel(parallel::parseJson(R"({
+        "maps": [{"id": "m", "tiles": ["###", "#.#", "###"]}],
+        "objects": [],
+        "conditions": []
+    })"));
+    const RuleSet hashRules = RuleSet::fromLevel(hashLevel);
+    EXPECT_EQ(hashRules.maps[0].blocked[0], 1);
+    EXPECT_EQ(hashRules.maps[0].blocked[4], 0);
+}
+
 TEST(level_新通关条件解析) {
     const auto level = parallel::parseLevel(parallel::parseJson(R"({
         "maps": [{"id": "m", "tiles": ["WWWWW", "W...W", "W...W", "W...W", "WWWWW"]}],
@@ -145,7 +227,7 @@ TEST(level_新通关条件解析) {
             {"type": "player", "id": "A", "position": {"x": 1, "y": 1}},
             {"type": "lamp", "id": "l1", "position": {"x": 2, "y": 1},
              "signals": ["s"]},
-            {"type": "switch", "id": "s", "position": {"x": 4, "y": 1}},
+            {"type": "switch", "id": "s", "position": {"x": 3, "y": 1}},
             {"type": "box", "id": "b", "position": {"x": 1, "y": 2}},
             {"type": "parabox", "id": "p", "position": {"x": 2, "y": 2},
              "target": "m"}

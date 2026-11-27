@@ -7,6 +7,19 @@ import { GameState } from "./state";
 const OPEN5 = [".....", ".....", ".....", ".....", "....."];
 const HALL9 = ["WWWWWWWWW", "W.......W", "W.......W", "W.......W", "WWWWWWWWW"];
 
+/** 把指定格改成墙，用于给传送门表面提供墙面 */
+function withWalls(tiles: string[], cells: [number, number][]): string[] {
+  return tiles.map((row, y) =>
+    cells.reduce(
+      (current, [x, wallY]) =>
+        wallY === y
+          ? current.slice(0, x) + "W" + current.slice(x + 1)
+          : current,
+      row,
+    ),
+  );
+}
+
 function load(maps: unknown[], objects: unknown[]): GameState {
   return GameState.fromLevel(parseLevel({ maps, objects, conditions: [] }));
 }
@@ -24,8 +37,8 @@ describe("闸门只约束 via parabox", () => {
   it("parabox 本轮被推走时，出口在它内部地图的传送门仍然放行", () => {
     const state = load(
       [
-        { id: "m", tiles: HALL9 },
-        { id: "t", tiles: OPEN5 },
+        { id: "m", tiles: withWalls(HALL9, [[2, 3]]) },
+        { id: "t", tiles: withWalls(OPEN5, [[0, 2]]) },
       ],
       [
         { type: "player", id: "A", map: "m", position: { x: 2, y: 2 } },
@@ -58,8 +71,8 @@ describe("闸门只约束 via parabox", () => {
   it("parabox 本轮被推走时，从它内部地图经传送门出去仍然放行", () => {
     const state = load(
       [
-        { id: "m", tiles: HALL9 },
-        { id: "t", tiles: OPEN5 },
+        { id: "m", tiles: withWalls(HALL9, [[6, 3]]) },
+        { id: "t", tiles: withWalls(OPEN5, [[2, 3]]) },
       ],
       [
         { type: "player", id: "A", map: "m", position: { x: 2, y: 2 } },
@@ -90,7 +103,7 @@ describe("闸门只约束 via parabox", () => {
   it("传送门落点是本轮移动中的 parabox：不进入，停在入口侧", () => {
     const state = load(
       [
-        { id: "m", tiles: HALL9 },
+        { id: "m", tiles: withWalls(HALL9, [[2, 3], [5, 2]]) },
         { id: "t", tiles: OPEN5 },
       ],
       [
@@ -108,7 +121,7 @@ describe("闸门只约束 via parabox", () => {
           id: "u",
           a: { mapId: "m", position: { x: 2, y: 3 }, direction: "west" },
           // 落点 (4,2) 正是 p 本轮被推到的新格
-          b: { mapId: "m", position: { x: 3, y: 2 }, direction: "east" },
+          b: { mapId: "m", position: { x: 5, y: 2 }, direction: "west" },
         },
       ],
     );
@@ -125,8 +138,8 @@ describe("传送门与自指", () => {
   it("parabox 被推进通往自己 target 的传送门：落在自己的内部地图", () => {
     const state = load(
       [
-        { id: "m", tiles: HALL9 },
-        { id: "t", tiles: OPEN5 },
+        { id: "m", tiles: withWalls(HALL9, [[3, 2]]) },
+        { id: "t", tiles: withWalls(OPEN5, [[0, 2]]) },
       ],
       [
         { type: "player", id: "A", map: "m", position: { x: 1, y: 2 } },
@@ -156,7 +169,7 @@ describe("传送门与自指", () => {
 
   it("已自指的 parabox 在内部地图里穿传送门：仍是同一张地图", () => {
     const state = load(
-      [{ id: "t", tiles: HALL9 }],
+      [{ id: "t", tiles: withWalls(HALL9, [[3, 2], [6, 2]]) }],
       [
         { type: "player", id: "A", map: "t", position: { x: 1, y: 2 } },
         {
@@ -186,8 +199,8 @@ describe("传送门与自指", () => {
   it("已自指的 parabox 从内部地图经传送门离开：自指解除", () => {
     const state = load(
       [
-        { id: "m", tiles: HALL9 },
-        { id: "t", tiles: HALL9 },
+        { id: "m", tiles: withWalls(HALL9, [[6, 2]]) },
+        { id: "t", tiles: withWalls(HALL9, [[3, 2]]) },
       ],
       [
         { type: "player", id: "A", map: "t", position: { x: 1, y: 2 } },
@@ -220,7 +233,7 @@ describe("传送门落点上的容器", () => {
   it("落点是 blocked 的 parabox：同一轮接进入", () => {
     const state = load(
       [
-        { id: "m", tiles: HALL9 },
+        { id: "m", tiles: withWalls(HALL9, [[2, 3], [6, 3]]) },
         { id: "t", tiles: OPEN5 },
       ],
       [
@@ -252,7 +265,7 @@ describe("传送门落点上的容器", () => {
   it("落点是 active 克隆：同一轮接进入，落点仍是它的 target", () => {
     const state = load(
       [
-        { id: "m", tiles: HALL9 },
+        { id: "m", tiles: withWalls(HALL9, [[2, 3], [6, 3]]) },
         { id: "t", tiles: OPEN5 },
       ],
       [
@@ -289,8 +302,8 @@ describe("传送门连接容器内部", () => {
       [
         { id: "m1", tiles: HALL9 },
         { id: "m2", tiles: HALL9 },
-        { id: "t1", tiles: HALL9 },
-        { id: "t2", tiles: HALL9 },
+        { id: "t1", tiles: withWalls(HALL9, [[2, 3]]) },
+        { id: "t2", tiles: withWalls(HALL9, [[6, 3]]) },
       ],
       [
         {
@@ -327,7 +340,7 @@ describe("传送门连接容器内部", () => {
 
   it("两扇传送门的出口落到同一格：两边都是 passive，都不动", () => {
     const state = load(
-      [{ id: "m", tiles: HALL9 }],
+      [{ id: "m", tiles: withWalls(HALL9, [[2, 1], [5, 2], [2, 3], [7, 2]]) }],
       [
         { type: "player", id: "A", map: "m", position: { x: 1, y: 1 } },
         { type: "player", id: "B", map: "m", position: { x: 1, y: 3 } },
@@ -359,8 +372,8 @@ describe("传送门与切割", () => {
   it("target 地图被切后，通往它的传送门落点失效", () => {
     const state = load(
       [
-        { id: "m", tiles: OPEN5 },
-        { id: "t", tiles: OPEN5 },
+        { id: "m", tiles: withWalls(OPEN5, [[3, 3]]) },
+        { id: "t", tiles: withWalls(OPEN5, [[1, 2]]) },
       ],
       [
         { type: "switch", id: "s", map: "m", position: { x: 1, y: 1 } },

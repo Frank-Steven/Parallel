@@ -186,6 +186,20 @@ describe("阻塞", () => {
     expect(positionOf(state, "A")).toEqual({ x: 1, y: 1 });
   });
 
+  it("# 也当作墙", () => {
+    const state = step(
+      GameState.fromLevel(
+        parseLevel({
+          maps: [{ id: "1", tiles: ["WWWWW", "W..#W", "WWWWW"] }],
+          objects: [{ type: "player", id: "A", position: { x: 2, y: 1 } }],
+          conditions: [],
+        }),
+      ),
+      Direction.East,
+    );
+    expect(positionOf(state, "A")).toEqual({ x: 2, y: 1 });
+  });
+
   it("同向的两名角色只挡住被挡的那个", () => {
     const state = step(
       make(
@@ -1190,8 +1204,8 @@ describe("传送门声明", () => {
         {
           type: "portal",
           id: "p1",
-          a: { position: { x: 1, y: 1 }, direction: "west" },
-          b: { position: { x: 2, y: 1 }, direction: "east", mapId: "2" },
+          a: { position: { x: 0, y: 1 }, direction: "east" },
+          b: { position: { x: 4, y: 1 }, direction: "west", mapId: "2" },
         },
       ],
       conditions: [],
@@ -1214,7 +1228,7 @@ describe("传送门声明", () => {
           type: "portal",
           id: "p2",
           a: { position: { x: 2, y: 2 }, direction: "west" },
-          b: { position: { x: 2, y: 1 }, direction: "north" },
+          b: { position: { x: 6, y: 2 }, direction: "west" },
         },
       ]),
     ).toThrow(/同一表面/);
@@ -1264,10 +1278,22 @@ describe("传送门", () => {
     "WWWWWWWWW",
   ];
 
-  const stateOf = (objects: unknown[]) =>
+  /** 把指定格改成墙 */
+  const withWalls = (cells: [number, number][], tiles = WALLS) =>
+    tiles.map((row, y) =>
+      cells.reduce(
+        (current, [x, wallY]) =>
+          wallY === y
+            ? current.slice(0, x) + "W" + current.slice(x + 1)
+            : current,
+        row,
+      ),
+    );
+
+  const stateOf = (objects: unknown[], tiles = WALLS) =>
     GameState.fromLevel(
       parseLevel({
-        maps: [{ id: "1", tiles: WALLS }],
+        maps: [{ id: "1", tiles }],
         objects,
         conditions: [],
       }),
@@ -1313,54 +1339,23 @@ describe("传送门", () => {
     expect(positionOf(state, "A")).toEqual({ x: 6, y: 1 });
   });
 
-  it("表面所在的格不是墙也照样触发", () => {
-    const state = step(
-      stateOf([
-        { type: "player", id: "A", position: { x: 1, y: 3 } },
-        {
-          type: "portal",
-          id: "p1",
-          // (2,3) 是空地，照样能当作表面
-          a: { position: { x: 2, y: 3 }, direction: "west" },
-          b: { position: { x: 6, y: 3 }, direction: "east" },
-        },
-      ]),
-      Direction.East,
-    );
-    expect(positionOf(state, "A")).toEqual({ x: 7, y: 3 });
-  });
-
-  it("落点是墙时整步不动", () => {
-    const state = step(
-      stateOf([
-        { type: "player", id: "A", position: { x: 1, y: 2 } },
-        {
-          type: "portal",
-          id: "p1",
-          a: { position: { x: 2, y: 2 }, direction: "west" },
-          // 落点 (3,4) 是边墙
-          b: { position: { x: 3, y: 3 }, direction: "south" },
-        },
-      ]),
-      Direction.East,
-    );
-    expect(positionOf(state, "A")).toEqual({ x: 1, y: 2 });
-  });
-
   it("经过传送门的移动算被动，抢不过被推进同一格的箱子", () => {
     const state = step(
-      stateOf([
-        { type: "player", id: "A", position: { x: 1, y: 3 } },
-        { type: "player", id: "B", position: { x: 2, y: 1 } },
-        { type: "box", id: "c", position: { x: 3, y: 1 } },
-        {
-          type: "portal",
-          id: "p1",
-          a: { position: { x: 2, y: 3 }, direction: "west" },
-          // 落点 (4,1)，正是 B 把箱子推进去的那一格
-          b: { position: { x: 3, y: 1 }, direction: "east" },
-        },
-      ]),
+      stateOf(
+        [
+          { type: "player", id: "A", position: { x: 1, y: 3 } },
+          { type: "player", id: "B", position: { x: 2, y: 1 } },
+          { type: "box", id: "c", position: { x: 3, y: 1 } },
+          {
+            type: "portal",
+            id: "p1",
+            a: { position: { x: 2, y: 3 }, direction: "west" },
+            // 落点 (4,1)，正是 B 把箱子推进去的那一格
+            b: { position: { x: 4, y: 0 }, direction: "south" },
+          },
+        ],
+        withWalls([[2, 3]]),
+      ),
       Direction.East,
     );
     expect(positionOf(state, "A")).toEqual({ x: 1, y: 3 });
@@ -1369,22 +1364,25 @@ describe("传送门", () => {
 
   it("落点是传送带时算被动，并接着被传送带送走", () => {
     const state = step(
-      stateOf([
-        { type: "player", id: "A", position: { x: 1, y: 3 } },
-        {
-          type: "conveyor",
-          id: "cv",
-          position: { x: 5, y: 3 },
-          entrance: "west",
-          exit: "east",
-        },
-        {
-          type: "portal",
-          id: "p1",
-          a: { position: { x: 2, y: 3 }, direction: "west" },
-          b: { position: { x: 4, y: 3 }, direction: "east" },
-        },
-      ]),
+      stateOf(
+        [
+          { type: "player", id: "A", position: { x: 1, y: 3 } },
+          {
+            type: "conveyor",
+            id: "cv",
+            position: { x: 5, y: 3 },
+            entrance: "west",
+            exit: "east",
+          },
+          {
+            type: "portal",
+            id: "p1",
+            a: { position: { x: 2, y: 3 }, direction: "west" },
+            b: { position: { x: 4, y: 3 }, direction: "east" },
+          },
+        ],
+        withWalls([[2, 3], [4, 3]]),
+      ),
       Direction.East,
     );
     expect(positionOf(state, "A")).toEqual({ x: 6, y: 3 });
@@ -1392,23 +1390,26 @@ describe("传送门", () => {
 
   it("出来方向就是出口面的法线：从传送带出口那一侧进来会被挡住", () => {
     const state = step(
-      stateOf([
-        { type: "player", id: "A", position: { x: 1, y: 3 } },
-        {
-          type: "conveyor",
-          id: "cv",
-          position: { x: 4, y: 3 },
-          entrance: "west",
-          exit: "east",
-        },
-        {
-          type: "portal",
-          id: "p1",
-          a: { position: { x: 2, y: 3 }, direction: "west" },
-          // 落点 (4,3)，出来时朝西 —— 正好是传送带的出口那一侧
-          b: { position: { x: 5, y: 3 }, direction: "west" },
-        },
-      ]),
+      stateOf(
+        [
+          { type: "player", id: "A", position: { x: 1, y: 3 } },
+          {
+            type: "conveyor",
+            id: "cv",
+            position: { x: 4, y: 3 },
+            entrance: "west",
+            exit: "east",
+          },
+          {
+            type: "portal",
+            id: "p1",
+            a: { position: { x: 2, y: 3 }, direction: "west" },
+            // 落点 (4,3)，出来时朝西 —— 正好是传送带的出口那一侧
+            b: { position: { x: 5, y: 3 }, direction: "west" },
+          },
+        ],
+        withWalls([[2, 3], [5, 3]]),
+      ),
       Direction.East,
     );
     expect(positionOf(state, "A")).toEqual({ x: 1, y: 3 });
@@ -1416,23 +1417,26 @@ describe("传送门", () => {
 
   it("传送带上的物体也会被送进传送门", () => {
     const state = step(
-      stateOf([
-        { type: "player", id: "A", position: { x: 1, y: 1 } },
-        {
-          type: "conveyor",
-          id: "cv",
-          position: { x: 2, y: 3 },
-          entrance: "west",
-          exit: "east",
-        },
-        { type: "box", id: "c", position: { x: 2, y: 3 } },
-        {
-          type: "portal",
-          id: "p1",
-          a: { position: { x: 3, y: 3 }, direction: "west" },
-          b: { position: { x: 6, y: 3 }, direction: "east" },
-        },
-      ]),
+      stateOf(
+        [
+          { type: "player", id: "A", position: { x: 1, y: 1 } },
+          {
+            type: "conveyor",
+            id: "cv",
+            position: { x: 3, y: 3 },
+            entrance: "west",
+            exit: "east",
+          },
+          { type: "box", id: "c", position: { x: 3, y: 3 } },
+          {
+            type: "portal",
+            id: "p1",
+            a: { position: { x: 4, y: 3 }, direction: "west" },
+            b: { position: { x: 6, y: 3 }, direction: "east" },
+          },
+        ],
+        withWalls([[4, 3], [6, 3]]),
+      ),
       Direction.East,
     );
     expect(positionOf(state, "c")).toEqual({ x: 7, y: 3 });

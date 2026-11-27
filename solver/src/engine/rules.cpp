@@ -145,8 +145,8 @@ namespace parallel {
             for (int y = 0; y < map.height; ++y) {
                 for (int x = 0; x < map.width; ++x) {
                     map.blocked[static_cast<size_t>(y * map.width + x)] =
-                        source.tiles[static_cast<size_t>(y)]
-                                    [static_cast<size_t>(x)] == 'W'
+                        isWallChar(source.tiles[static_cast<size_t>(y)]
+                                               [static_cast<size_t>(x)])
                             ? 1
                             : 0;
                 }
@@ -182,8 +182,8 @@ namespace parallel {
                 for (int y = 0; y < map.height; ++y) {
                     for (int x = 0; x < map.width; ++x) {
                         map.blocked[static_cast<size_t>(y * map.width + x)] =
-                            generated.tiles[static_cast<size_t>(y)]
-                                           [static_cast<size_t>(x)] == 'W'
+                            isWallChar(generated.tiles[static_cast<size_t>(y)]
+                                                      [static_cast<size_t>(x)])
                                 ? 1
                                 : 0;
                     }

@@ -74,6 +74,9 @@ namespace parallel {
         PortalEnd b;
     };
 
+    /** 字符画里的墙字符 */
+    constexpr bool isWallChar(char c) { return c == 'W' || c == '#'; }
+
     /** 关卡地图；宽高由字符画推导 */
     struct MapData {
         std::string id;

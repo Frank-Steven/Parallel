@@ -70,6 +70,11 @@ export function isBoundaryCell(
   }
 }
 
+/** 字符画里的墙字符 */
+export function isWallChar(char: string): boolean {
+  return char === "W" || char === "#";
+}
+
 /**
  * 地形是否挡住落在 `cell` 的实体。地图不存在与越界都按实心处理，
  * 这样调用方不需要区分「墙」和「关卡数据里的洞」
@@ -83,5 +88,5 @@ export function isBlockedByTerrain(
   const { x, y } = cell.position;
   if (x < 0 || x >= map.width) return true;
   if (y < 0 || y >= map.height) return true;
-  return map.tiles[y][x] === "W";
+  return isWallChar(map.tiles[y][x]);
 }

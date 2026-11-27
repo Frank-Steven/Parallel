@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { Direction } from "./direction";
 import { parseLevel } from "./level";
+import type { LevelObject, MapData, PortalPairData } from "./level";
 import { GameState } from "./state";
 
 const OPEN5 = [".....", ".....", ".....", ".....", "....."];
@@ -17,6 +18,40 @@ function load(tiles: string[], objects: unknown[]): GameState {
 
 function loadMaps(maps: unknown[], objects: unknown[]): GameState {
   return GameState.fromLevel(parseLevel({ maps, objects, conditions: [] }));
+}
+
+/**
+ * 直接构造状态，绕过 parseLevel 的传送门墙面校验。
+ * 仅用于锁动量链内部行为的合成场景，正常关卡数据不能这样写。
+ */
+function loadSyntheticMaps(
+  maps: { id: string; tiles: string[] }[],
+  objects: LevelObject[],
+): GameState {
+  const levelMaps: MapData[] = maps.map((map) => ({
+    ...map,
+    width: map.tiles[0].length,
+    height: map.tiles.length,
+  }));
+  const entities: LevelObject[] = [];
+  const portalPairs: PortalPairData[] = [];
+  for (const object of objects) {
+    if (object.type === "portal") {
+      portalPairs.push({
+        id: object.id,
+        a: { ...object.a, mapId: object.a.mapId ?? levelMaps[0].id },
+        b: { ...object.b, mapId: object.b.mapId ?? levelMaps[0].id },
+      });
+    } else {
+      entities.push(object);
+    }
+  }
+  return GameState.fromLevel({
+    maps: levelMaps,
+    objects: entities,
+    conditions: [],
+    portalPairs,
+  });
 }
 
 function step(state: GameState, direction: Direction): GameState {
@@ -150,10 +185,12 @@ describe("源第一跳", () => {
 
   for (const order of orders) {
     it(`源动量被抵消时，跨 map 传送门第一跳不泄漏（顺序 ${order.join("")}）`, () => {
+      // 传送门表面与传送带/箱子同格，正常 parseLevel 会拒绝这种数据；
+      // 这里直接构造状态，保留动量链的回归覆盖。
       const next = step(
-        loadMaps(
+        loadSyntheticMaps(
           MAPS,
-          order.map((index) => objects[index]),
+          order.map((index) => objects[index]) as LevelObject[],
         ),
         Direction.East,
       );
@@ -233,8 +270,8 @@ describe("传送门环路", () => {
   it("链回到源：环路动量参与仲裁，双方各走一步并交换地图", () => {
     const state = loadMaps(
       [
-        { id: "a", tiles: OPEN5 },
-        { id: "b", tiles: OPEN5 },
+        { id: "a", tiles: [".....", ".....", "...W.", "..W..", "....."] },
+        { id: "b", tiles: [".....", ".....", ".W.W.", ".....", "....."] },
       ],
       [
         { type: "player", id: "A", map: "a", position: { x: 2, y: 2 } },

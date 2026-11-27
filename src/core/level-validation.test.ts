@@ -238,6 +238,143 @@ describe("占格对象叠格校验", () => {
   });
 });
 
+describe("地图与对象字段校验", () => {
+  it("拒绝重复地图 id", () => {
+    expect(() =>
+      parseLevel({
+        maps: [MAP, { ...MAP }],
+        objects: [],
+        conditions: [],
+      }),
+    ).toThrow(/地图 id 重复/);
+  });
+
+  it("拒绝静态装置在墙上或越界", () => {
+    expect(() => parse([switchAt(0, 0)])).toThrow(/不能放在墙上/);
+    expect(() =>
+      parse([{ type: "plate", id: "p", position: { x: 99, y: 99 } }]),
+    ).toThrow(/超出地图/);
+    expect(() =>
+      parseLevel({
+        maps: [{ id: "m", tiles: ["#####", "#...#", "#####"] }],
+        objects: [{ type: "flag", id: "f", position: { x: 0, y: 0 } }],
+        conditions: [],
+      }),
+    ).toThrow(/不能放在墙上/);
+  });
+
+  it("拒绝非整数坐标", () => {
+    expect(() =>
+      parse([{ type: "player", id: "A", position: { x: 1.5, y: 1 } }]),
+    ).toThrow(/整数/);
+    expect(() =>
+      parse([
+        {
+          type: "portal",
+          id: "p",
+          a: { position: { x: 1.5, y: 1 }, direction: "west" },
+          b: { position: { x: 3, y: 1 }, direction: "east" },
+        },
+      ]),
+    ).toThrow(/整数/);
+  });
+
+  it("拒绝 0–3 之外的朝向 rotation", () => {
+    for (const rotation of [4, -1, 1.5]) {
+      expect(() =>
+        parse([
+          {
+            type: "player",
+            id: "A",
+            position: { x: 1, y: 1 },
+            orientation: { rotation },
+          },
+        ]),
+      ).toThrow(/0–3/);
+    }
+    expect(() =>
+      parse([
+        {
+          type: "player",
+          id: "A",
+          position: { x: 1, y: 1 },
+          orientation: { rotation: 3 },
+        },
+      ]),
+    ).not.toThrow();
+  });
+});
+
+describe("传送门几何校验", () => {
+  const portal = (a: unknown, b: unknown) => ({
+    type: "portal",
+    id: "p",
+    a,
+    b,
+  });
+
+  it("拒绝表面不在墙上的传送门", () => {
+    expect(() =>
+      parseLevel({
+        maps: [{ id: "m", tiles: [".....", ".....", "....."] }],
+        objects: [
+          portal(
+            { position: { x: 1, y: 1 }, direction: "west" },
+            { position: { x: 3, y: 1 }, direction: "east" },
+          ),
+        ],
+        conditions: [],
+      }),
+    ).toThrow(/必须附着在墙上/);
+  });
+
+  it("拒绝工作格越界或落在墙上的传送门", () => {
+    expect(() =>
+      parseLevel({
+        maps: [{ id: "m", tiles: ["W.W", "...", "..."] }],
+        objects: [
+          portal(
+            { position: { x: 0, y: 0 }, direction: "west" },
+            { position: { x: 2, y: 0 }, direction: "east" },
+          ),
+        ],
+        conditions: [],
+      }),
+    ).toThrow(/工作格超出地图/);
+
+    expect(() =>
+      parseLevel({
+        maps: [{ id: "m", tiles: ["W....", "..WW.", "....."] }],
+        objects: [
+          portal(
+            { position: { x: 2, y: 1 }, direction: "east" },
+            { position: { x: 0, y: 0 }, direction: "south" },
+          ),
+        ],
+        conditions: [],
+      }),
+    ).toThrow(/工作格不能是墙/);
+  });
+
+  it("接受墙面上的传送门，包括跨图和 # 墙", () => {
+    expect(() =>
+      parseLevel({
+        maps: [
+          { id: "m", tiles: ["WWWWW", "W...W", "WWWWW"] },
+          { id: "n", tiles: ["#####", "#...#", "#####"] },
+        ],
+        objects: [
+          portal(
+            { mapId: "m", position: { x: 0, y: 1 }, direction: "east" },
+            { mapId: "n", position: { x: 4, y: 1 }, direction: "west" },
+          ),
+        ],
+        conditions: [],
+      }),
+    ).not.toThrow();
+  });
+});
+
 describe("状态快照字段校验", () => {
   it("接受 active、cut、cutMaps 与 looped", () => {
     expect(() =>

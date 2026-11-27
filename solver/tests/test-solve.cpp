@@ -90,7 +90,7 @@ TEST(solve_新通关条件判定) {
                 {"type": "box", "id": "b", "position": {"x": 2, "y": 1}},
                 {"type": "lamp", "id": "l2", "position": {"x": 3, "y": 1},
                  "signals": ["s"]},
-                {"type": "switch", "id": "s", "position": {"x": 4, "y": 1}}
+                {"type": "switch", "id": "s", "position": {"x": 3, "y": 2}}
             ],
             "conditions": [{"type": "lamps", "on": ["l1"], "off": ["l2"]}]
         })");

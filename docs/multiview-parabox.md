@@ -336,7 +336,7 @@ interface MapView extends MapFrame {
 - `applyMovement`：末位置解析增加两类跨图转移（7.1 与 4.2 同
   一个机制：portal 是「格到格」，parabox 是「格到箱内图」）。
 - `stateHash`/`isSolved`/undo：不变（都已 mapId 感知）。
-- 校验（`parseLevel`）：target 引用存在性、portal 表面唯一性、
+- 校验（`parseLevel`）：target 引用存在性、portal 表面唯一性与墙面/工作格几何、
   内图尺寸上限、循环引用检测（一期禁止 target 环）。
 
 ### 7.3 跨图转场编排（角色缩放）

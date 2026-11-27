@@ -1,4 +1,5 @@
-import { DIRECTION_BY_NAME } from "./direction";
+import { isWallChar } from "./cell";
+import { DIRECTION_BY_NAME, step } from "./direction";
 import type { DirectionName, Orientation, Vec2 } from "./direction";
 
 /**
@@ -6,7 +7,7 @@ import type { DirectionName, Orientation, Vec2 } from "./direction";
  */
 export interface MapData {
   id: string;
-  /** 按行的字符画，W = 墙，. = 空地 */
+  /** 按行的字符画，W/# = 墙，其余字符 = 空地 */
   tiles: string[];
   /** 列数，由 `tiles` 推导，不写在 JSON 里 */
   width: number;
@@ -237,12 +238,12 @@ function requireString(value: unknown, where: string): string {
 function requirePosition(value: unknown, where: string): Vec2 {
   if (
     !isRecord(value) ||
-    typeof value.x !== "number" ||
-    typeof value.y !== "number"
+    !Number.isInteger(value.x) ||
+    !Number.isInteger(value.y)
   ) {
-    fail(`${where}.position 必须是 { x, y }`);
+    fail(`${where}.position 必须是整数 { x, y }`);
   }
-  return { x: value.x, y: value.y };
+  return { x: value.x as number, y: value.y as number };
 }
 
 function requireDirectionName(value: unknown, where: string): DirectionName {
@@ -279,13 +280,24 @@ function parseOrientation(
   if (value === undefined) return undefined;
   if (!isRecord(value)) fail(`${where}.orientation 必须是对象`);
 
-  const rotation = value.rotation;
-  if (rotation !== undefined && typeof rotation !== "number") {
-    fail(`${where}.orientation.rotation 必须是数字`);
+  let rotation: number | undefined;
+  if (value.rotation !== undefined) {
+    if (
+      typeof value.rotation !== "number" ||
+      !Number.isInteger(value.rotation) ||
+      value.rotation < 0 ||
+      value.rotation > 3
+    ) {
+      fail(`${where}.orientation.rotation 必须是 0–3 的整数`);
+    }
+    rotation = value.rotation;
   }
-  const mirrored = value.mirrored;
-  if (mirrored !== undefined && typeof mirrored !== "boolean") {
-    fail(`${where}.orientation.mirrored 必须是布尔值`);
+  let mirrored: boolean | undefined;
+  if (value.mirrored !== undefined) {
+    if (typeof value.mirrored !== "boolean") {
+      fail(`${where}.orientation.mirrored 必须是布尔值`);
+    }
+    mirrored = value.mirrored;
   }
   return { rotation, mirrored };
 }
@@ -594,7 +606,11 @@ export function parseLevel(data: unknown): LevelData {
     occupiedCells.set(key, object);
   }
 
-  const mapIds = new Set(maps.map((map) => map.id));
+  const mapIds = new Set<string>();
+  for (const map of maps) {
+    if (mapIds.has(map.id)) fail(`地图 id 重复：${map.id}`);
+    mapIds.add(map.id);
+  }
   // 对象的 map 除关卡地图外，还可以引用运行时 Oracle map
   // （GameRules 为每张源地图生成 epsilon/infinity 两种，见 makeOracleMap）
   const placeableMaps = new Map(maps.map((map) => [map.id, map]));
@@ -648,22 +664,14 @@ export function parseLevel(data: unknown): LevelData {
   }
 
   for (const object of objects) {
-    if (
-      object.type !== "player" &&
-      object.type !== "box" &&
-      object.type !== "key" &&
-      object.type !== "parabox" &&
-      object.type !== "clone"
-    ) {
-      continue;
-    }
+    if (object.type === "portal") continue;
     const map = placeableMaps.get(object.map ?? maps[0].id);
     if (!map) continue;
     const { x, y } = object.position;
     if (x < 0 || y < 0 || x >= map.width || y >= map.height) {
       fail(`对象 ${object.id} 的位置超出地图 ${map.id}`);
     }
-    if (map.tiles[y][x] === "W") {
+    if (isWallChar(map.tiles[y][x])) {
       fail(`对象 ${object.id} 不能放在墙上`);
     }
   }
@@ -744,9 +752,32 @@ export function parseLevel(data: unknown): LevelData {
 
   const portalPairs = collectPortalPairs(objects, maps[0].id);
   for (const pair of portalPairs) {
-    for (const end of [pair.a, pair.b]) {
-      if (!placeableMaps.has(end.mapId)) {
+    for (const [name, end] of [
+      ["a", pair.a],
+      ["b", pair.b],
+    ] as const) {
+      const map = placeableMaps.get(end.mapId);
+      if (!map) {
         fail(`传送门 ${pair.id} 的端点引用了不存在的地图：${end.mapId}`);
+      }
+      const { x, y } = end.position;
+      if (x < 0 || y < 0 || x >= map.width || y >= map.height) {
+        fail(`传送门 ${pair.id} 的 ${name} 端超出地图 ${map.id}`);
+      }
+      if (!isWallChar(map.tiles[y][x])) {
+        fail(`传送门 ${pair.id} 的 ${name} 端必须附着在墙上`);
+      }
+      const work = step(end.position, DIRECTION_BY_NAME[end.direction]);
+      if (
+        work.x < 0 ||
+        work.y < 0 ||
+        work.x >= map.width ||
+        work.y >= map.height
+      ) {
+        fail(`传送门 ${pair.id} 的 ${name} 端工作格超出地图 ${map.id}`);
+      }
+      if (isWallChar(map.tiles[work.y][work.x])) {
+        fail(`传送门 ${pair.id} 的 ${name} 端工作格不能是墙`);
       }
     }
   }

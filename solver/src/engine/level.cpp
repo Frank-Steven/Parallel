@@ -85,6 +85,9 @@ namespace parallel {
             int rotation = 0;
             if (const Json *field = value->find("rotation")) {
                 rotation = requireInt(*field, where + ".orientation.rotation");
+                if (rotation < 0 || rotation > 3) {
+                    fail(where + ".orientation.rotation 必须是 0–3 的整数");
+                }
             }
             bool mirrored = false;
             if (const Json *field = value->find("mirrored")) {
@@ -385,6 +388,14 @@ namespace parallel {
         for (size_t i = 0; i < rawMaps.array.size(); ++i) {
             level.maps.push_back(parseMap(rawMaps.array[i], i));
         }
+        {
+            std::unordered_set<std::string> mapIds;
+            for (const MapData &map : level.maps) {
+                if (!mapIds.insert(map.id).second) {
+                    fail("地图 id 重复：" + map.id);
+                }
+            }
+        }
 
         const Json &rawObjects = requireMember(root, "objects", "关卡");
         if (rawObjects.type != Json::Type::Array)
@@ -546,17 +557,20 @@ namespace parallel {
             }
         }
 
-        auto placeableMapOf = [&](const LevelObject &object) -> const MapData * {
-            const std::string &id = object.mapId.empty() ? defaultMap : object.mapId;
+        auto placeableMapById = [&](const std::string &id) -> const MapData * {
             for (const MapData &map : placeable) {
                 if (map.id == id)
                     return &map;
             }
             return nullptr;
         };
+        auto placeableMapOf = [&](const LevelObject &object) -> const MapData * {
+            return placeableMapById(object.mapId.empty() ? defaultMap
+                                                         : object.mapId);
+        };
 
         for (const LevelObject &object : level.objects) {
-            if (!isMovableType(object.type))
+            if (object.type == ObjectType::Portal)
                 continue;
             const MapData *map = placeableMapOf(object);
             if (map == nullptr)
@@ -565,8 +579,8 @@ namespace parallel {
                 object.y >= map->height) {
                 fail("对象 " + object.id + " 的位置超出地图 " + map->id);
             }
-            if (map->tiles[static_cast<size_t>(object.y)]
-                          [static_cast<size_t>(object.x)] == 'W') {
+            if (isWallChar(map->tiles[static_cast<size_t>(object.y)]
+                                     [static_cast<size_t>(object.x)])) {
                 fail("对象 " + object.id + " 不能放在墙上");
             }
         }
@@ -702,10 +716,32 @@ namespace parallel {
             level.portalPairs.push_back(std::move(pair));
         }
         for (const PortalPairData &pair : level.portalPairs) {
-            for (const PortalEnd *end : {&pair.a, &pair.b}) {
-                if (placeableMaps.find(end->mapId) == placeableMaps.end()) {
-                    fail("传送门 " + pair.id +
-                         " 的端点引用了不存在的地图：" + end->mapId);
+            for (const auto &[name, end] :
+                 {std::pair{"a", &pair.a}, std::pair{"b", &pair.b}}) {
+                const std::string owner =
+                    "传送门 " + pair.id + " 的 " + name + " 端";
+                const MapData *map = placeableMapById(end->mapId);
+                if (map == nullptr) {
+                    fail(owner + "引用了不存在的地图：" + end->mapId);
+                }
+                if (end->x < 0 || end->y < 0 || end->x >= map->width ||
+                    end->y >= map->height) {
+                    fail(owner + "超出地图 " + map->id);
+                }
+                if (!isWallChar(map->tiles[static_cast<size_t>(end->y)]
+                                          [static_cast<size_t>(end->x)])) {
+                    fail(owner + "必须附着在墙上");
+                }
+                const Delta d = delta(end->direction);
+                const int workX = end->x + d.x;
+                const int workY = end->y + d.y;
+                if (workX < 0 || workY < 0 || workX >= map->width ||
+                    workY >= map->height) {
+                    fail(owner + "工作格超出地图 " + map->id);
+                }
+                if (isWallChar(map->tiles[static_cast<size_t>(workY)]
+                                         [static_cast<size_t>(workX)])) {
+                    fail(owner + "工作格不能是墙");
                 }
             }
         }
