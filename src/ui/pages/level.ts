@@ -2228,6 +2228,8 @@ export class LevelPage extends Page {
     document.getElementById("overlay")!.classList.remove("show");
     this.hud.style.opacity = "0";
     this.setHintsVisible(false);
+    // 终末之诗的曲目：第 1 章（p003，暖、克制——结局与开篇同曲，见 audio/music.ts）
+    audio.playMusic("p003");
     const poem = new EndPoem(
       this.stage,
       this.layer,

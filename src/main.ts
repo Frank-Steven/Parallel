@@ -126,6 +126,19 @@ async function main(): Promise<void> {
   // 虚拟按键常驻：显隐由容器模式类控制（见 ui/gamepad.ts、ui.css）
   new VirtualPad(container);
 
+  // 记住全屏设置：浏览器只允许在用户手势中进入全屏——启动后第一次
+  // 按键/点击时按上次的设置恢复（系统级 Esc 退出会由设置页回同步并
+  // 保存为关，见 settings.ts 的 fullscreenchange 监听）
+  if (loadSettings().fullscreen && !document.fullscreenElement) {
+    const restore = () => {
+      if (!document.fullscreenElement) {
+        void document.documentElement.requestFullscreen().catch(() => {});
+      }
+    };
+    window.addEventListener("keydown", restore, { once: true });
+    window.addEventListener("pointerdown", restore, { once: true });
+  }
+
   const hash = location.hash.slice(1);
   if (hash.startsWith("level:")) {
     manager.start("menu");
