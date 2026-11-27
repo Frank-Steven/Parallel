@@ -292,6 +292,23 @@ body {
   cursor: default;
 }
 
+/* 开发页的关卡格子：小而密，已通关点亮 */
+.key-binding.dev-cell {
+  --fk: 0.2;
+  --fcap: 11;
+  --fbase: 22;
+  font-size: 22px;
+  letter-spacing: 0;
+  text-indent: 0;
+  padding: 6px 0;
+}
+
+.key-binding.dev-cell.dev-cleared {
+  color: #7ddf8e;
+  border-color: #3f7d4e;
+  box-shadow: 0 0 10px rgba(125, 223, 142, 0.18);
+}
+
 /* 键位行旁的重置键（恢复默认绑定） */
 .key-reset {
   --fk: 0.22;
@@ -594,6 +611,110 @@ body {
   white-space: nowrap;
   opacity: 0.5;
   margin-top: 6px;
+}
+
+/* ---- 终末之诗（通关最后一关后的谢幕字幕，见 ui/end-poem.ts） ----
+   文本列世界锚定：顶缘固定在世界坐标，JS 逐帧按镜头反投影写 top/left/width，
+   字号随格宽缩放（em 子级相对变化）；滚动由镜头匀速下移驱动，DOM 自身不做
+   位移动画（避免与镜头失步） */
+.end-poem-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 14;
+  background: rgba(6, 8, 16, 0.45);
+  opacity: 0;
+  transition: opacity 1.2s;
+  pointer-events: none;
+}
+
+.end-poem-backdrop.visible {
+  opacity: 1;
+}
+
+.end-poem-backdrop.fade {
+  opacity: 0;
+  transition: opacity 0.6s;
+}
+
+.end-poem {
+  position: absolute;
+  z-index: 15;
+  text-align: center;
+  pointer-events: none;
+  color: #dfe4f5;
+  transition: opacity 0.6s;
+}
+
+.end-poem.fade {
+  opacity: 0;
+}
+
+.end-poem-line {
+  line-height: 2.05;
+  letter-spacing: 0.1em;
+  /* 逐行入场淡入（end-poem.ts positionText 逐帧写目标值，这里平滑补间） */
+  transition: opacity 0.35s;
+}
+
+.end-poem-gap {
+  height: 1.1em;
+}
+
+.end-poem-title {
+  font-size: 1.7em;
+  letter-spacing: 0.5em;
+  text-indent: 0.25em;
+  margin-bottom: 0.4em;
+}
+
+.end-poem-subtitle {
+  font-size: 0.85em;
+  opacity: 0.55;
+  margin-bottom: 1.2em;
+}
+
+/* 对白：Albert/Kai 的台词着色为各自的角色配色（JS 写 --poem-a/--poem-b） */
+.end-poem-albert {
+  color: var(--poem-a, #ffd75f);
+}
+
+.end-poem-kai {
+  color: var(--poem-b, #6fe3e8);
+}
+
+.end-poem-together {
+  font-size: 1.15em;
+  opacity: 0.9;
+  margin-top: 0.8em;
+}
+
+.end-poem-wake {
+  font-size: 1.6em;
+  letter-spacing: 0.7em;
+  text-indent: 0.35em;
+  margin-bottom: 1em;
+}
+
+.end-poem-dedication {
+  font-size: 0.85em;
+  opacity: 0.5;
+  margin-top: 1.6em;
+}
+
+.end-poem-hint {
+  position: absolute;
+  z-index: 15;
+  text-align: center;
+  font-size: 13px;
+  letter-spacing: 0.25em;
+  text-indent: 0.12em;
+  opacity: 0.35;
+  pointer-events: none;
+  transition: opacity 0.6s;
+}
+
+.end-poem-hint.fade {
+  opacity: 0;
 }
 
 /* ---- 虚拟按键（gameboy 模式，见 ui/gamepad.ts / ui/gameboy.ts） ----

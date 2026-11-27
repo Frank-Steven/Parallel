@@ -363,6 +363,11 @@ export abstract class Page implements Scene {
     window.addEventListener(SETTINGS_CHANGED, render, { signal: this.abort.signal });
   }
 
+  /** 提示条显隐（终末之诗等沉浸段落隐藏按键提示）。 */
+  protected setHintsVisible(visible: boolean): void {
+    for (const hint of this.hints) hint.style.display = visible ? "" : "none";
+  }
+
   private currentKbItem(): KbItem | null {
     if (this.kbIndex === null) return null;
     return this.kbContexts[this.kbContext]?.[this.kbIndex] ?? null;
