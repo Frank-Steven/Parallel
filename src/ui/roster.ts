@@ -27,8 +27,9 @@ export interface Entrance {
 export interface RosterPlan {
   /** 新编制（specs 顺序）：留任角色 + 待进场角色（held，放行后才走位） */
   members: { char: Character; spec: CharacterSpec }[];
-  /** 退场：径直走出画面外；换角色的退场关联替代者（标记优先进场侧用，
-   *  进场与退场并发，见 Stage.startExits） */
+  /** 退场：径直走出画面外；换角色的退场关联替代者（标记优先进场侧用——
+   *  替代者从旧角色的出场侧进场，但两阶段走位下先退完才放行，见
+   *  Stage.whenExitsDone） */
   exits: { char: Character; replacement: Entrance | null }[];
   /** 进场：全新角色与换角色的替代者（= members 中 held 的部分） */
   entrances: Entrance[];
@@ -75,7 +76,7 @@ export function planRoster(
     entrances.push(entrance);
     if (char) {
       // 换角色：旧角色退场，替代者关联到该退场（优先进场侧 = 旧角色出场侧，
-      // 并发进场，见 Stage.startExits/releaseEntrances）
+      // 两阶段走位下退完才放行进场，见 Stage.startExits/releaseEntrances）
       exits.push({ char, replacement: entrance });
       byId.delete(spec.id);
     }

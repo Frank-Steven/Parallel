@@ -24,9 +24,11 @@ import { recordLevelStarted } from "./store";
  * 二、确定角色进出场情况和目标位置——编制差分在淡出前一次算清
  *   （roster.planRoster：谁留任、谁退场、谁进场、换角色=退场携带替代者），
  *   黑场盖满后旧岛撤下、新岛就位（交换不可见），编制落地；
- * 三、角色走位——退场角色走出画面，留任角色走位到新站位，新角色从视野
- *   边缘短路入场走到站位（走位全程直渲：角色在黑场上常亮可见，转场中
- *   无遮拦；走位期间渲染位置始终跟随舞台，规则同步不会把角色甩向出生点）；
+ * 三、角色走位（两阶段）——第一阶段：退场角色走出画面（留任角色同场
+ *   走位到新站位）；第二阶段：退场全部走完后，新角色才从视野边缘短路
+ *   入场走到站位（先退后进，不并发；走位全程直渲：角色在黑场上常亮可见，
+ *   转场中无遮拦；走位期间渲染位置始终跟随舞台，规则同步不会把角色甩向
+ *   出生点）；
  * 四、新场景淡入——全员到位后镜头转向新岛取景（变焦拉远揭示），黑场
  *   同步淡出，运镜与淡出并行；多视角平铺待镜头就位到等效取景框后在淡出
  *   期间开张（投影逐像素一致、切换零跳变，槽直接落在最终布局）；进场
@@ -310,7 +312,10 @@ export class SceneManager {
       this.swapScene(scene, views);
       // 音乐在黑场下切换：角色走位结束时新曲目已淡入，揭示时听感已就位
       audio.playMusic(scene.music ?? null);
-      // 五、走位收束：旧角色走出画面、新角色入场逼近、留任逼近到离目标一步
+      // 五、走位收束（两阶段）：先等退场角色全部走出画面，新角色才放行
+      // 入场（先退后进，不并发）；留任走位与退场同场进行，不收它限制
+      await this.exitsDone();
+      this.releaseEntrances(scene, views);
       await this.stageIdle();
       // 六、最后一步：统一落位进目标多地图的网格位置（揭示前最后一次位置
       // 变化；目标网格与公共网格的残余对齐误差由这一步吸收）
@@ -416,19 +421,28 @@ export class SceneManager {
     //  visibly 飞向出生点再被走位拉回，被读作位置跳变）
     this.stage.reassertRenderPositions();
     this.stage.setNoWander(scene.noWanderCells?.() ?? []);
-    // 五、走位开始：留任走到离目标一步处，新角色从画面外短路入场逼近站位
-    // （寻路不可达时直线兜底，任何情况都走位入场）。实心格此刻不设防（走位
-    // 可穿过），但终点格不得落在上面——传入做终点验收。
-    // 入场的「屏幕外」基准 = 揭示视野 ∪ 走位期视野：走位期镜头框住所有角色
-    // 与站位（charactersRect），可能比揭示视野大——只按揭示视野取入口，
-    // 角色会在黑场中 visibly 出现在画面内，而不是从屏幕外走进来
+    // 五、走位开始：留任走到离目标一步处；新角色保持待进场（held），等退场
+    // 全部走出画面后才放行（见 runTransition 的两阶段收束）。实心格此刻
+    // 不设防（走位可穿过），但终点格不得落在上面——传入做终点验收
     const solids = scene.solidCells();
     this.stage.walkToTargets(specs, solids);
+  }
+
+  /**
+   * 第二阶段走位：放行全部待进场角色（退场已全部走出画面后调用）。
+   * 入场的「屏幕外」基准 = 揭示视野 ∪ 走位期视野：走位期镜头框住所有角色
+   * 与站位（charactersRect），可能比揭示视野大——只按揭示视野取入口，
+   * 角色会在黑场中 visibly 出现在画面内，而不是从屏幕外走进来。
+   */
+  private releaseEntrances(
+    scene: Scene,
+    views: { exitView: Rect; revealView: Rect },
+  ): void {
     const enterView = unionRects(
       unionRects(views.revealView, this.stage.world.previewViewRect(this.stage.charactersRect())),
       this.stage.world.currentViewRect(),
     );
-    this.stage.releaseEntrances(enterView, solids);
+    this.stage.releaseEntrances(enterView, scene.solidCells());
   }
 
   /** 揭示开始（四步之四的镜头部分）：转向新岛取景，黑场淡出与运镜并行。 */
@@ -449,6 +463,11 @@ export class SceneManager {
   /** 舞台全员到位（退场走出画面、进场到站、留任到站位）。 */
   private stageIdle(): Promise<void> {
     return new Promise((resolve) => this.stage.whenIdle(resolve));
+  }
+
+  /** 退场角色全部走出画面（两阶段走位的第一阶段收束；无退场时立即）。 */
+  private exitsDone(): Promise<void> {
+    return new Promise((resolve) => this.stage.whenExitsDone(resolve));
   }
 
   private delay(ms: number): Promise<void> {

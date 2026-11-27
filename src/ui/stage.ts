@@ -85,8 +85,8 @@ export class Stage {
     /** 去路被其他角色占住的起始时间（垂直换行绕行用） */
     blockedSince: number | null;
   }[] = [];
-  /** 待进场的新角色（含换角色的替代者）：黑场中登记，黑场盖满后由
-   *  releaseEntrances 与退场走位并发放行（揭示前到位） */
+  /** 待进场的新角色（含换角色的替代者）：黑场中登记，退场全部走出画面
+   *  后由 releaseEntrances 放行（两阶段走位：先退后进，揭示前到位） */
   private pendingEntrances: Entrance[] = [];
   /** 本次转场已预留的格子（各角色的最终落点 + 收束等待位，取整）：留任
    *  走位（walkToTargets）与进场放行（startEnter）共享——后规划的角色
@@ -118,6 +118,7 @@ export class Stage {
   /** 排队的交互任务（如连续点击多个踏板；当前交互完成后依次执行） */
   private readonly jobs: (() => void)[] = [];
   private readonly idleCallbacks: (() => void)[] = [];
+  private readonly exitsDoneCallbacks: (() => void)[] = [];
   private readonly timeouts = new Set<number>();
   private readonly timer: number;
 
@@ -251,8 +252,8 @@ export class Stage {
   /**
    * 编制落地（黑场掩护下调用，须在 startExits 之后）：留任与待进场角色
    * 按编制顺序入列（留任角色连续存在、从当前位置走位）；全部进场（含换
-   * 角色的替代者）登记为待进场，黑场盖满后由 releaseEntrances 放行——
-   * 与退场走位并发，不再等旧实例走出画面（旧实例的渲染实体已改名让位）。
+   * 角色的替代者）登记为待进场，退场全部走出画面后才由 releaseEntrances
+   * 放行（两阶段走位：先退后进；旧实例的渲染实体已改名让位）。
    */
   applyRoster(): void {
     if (!this.rosterPlan) return;
@@ -286,9 +287,10 @@ export class Stage {
   }
 
   /**
-   * 黑场盖满后放行全部待进场的新角色（view = 进场的「屏幕外」基准：揭示
-   * 视野 ∪ 走位期视野，见 scene.ts swapScene）——与退场、留任走位并发：
-   * 新角色进场同样参与走位阶段，全员到位（含进场到站）才收束（whenIdle）。
+   * 放行全部待进场的新角色（view = 进场的「屏幕外」基准：揭示视野 ∪
+   * 走位期视野，见 scene.ts swapScene）——两阶段走位的第二阶段：退场
+   * 全部走出画面后才放行（先退后进）；进场同样参与走位收束，全员到位
+   * （含进场到站）才收束（whenIdle）。
    */
   releaseEntrances(view: Rect, solids: Vec2[]): void {
     if (this.pendingEntrances.length === 0) return;
@@ -722,6 +724,11 @@ export class Stage {
     this.idleCallbacks.push(callback);
   }
 
+  /** 退场角色全部走出画面后回调（转场两阶段走位：先退完才放行进场）。 */
+  whenExitsDone(callback: () => void): void {
+    this.exitsDoneCallbacks.push(callback);
+  }
+
   /**
    * 角色们走到矩形周围（悬停效果）。从周界站位中分配：先到先得最近站位，
    * 后来的角色在代价相当时偏向离已分配站位更远的站位（散开站两侧）。
@@ -973,8 +980,8 @@ export class Stage {
       }
     }
 
-    // 退场走位：走出画面后移除（换角色的替代者已由 releaseEntrances 并发放行，
-    // 不在这里接力）。
+    // 退场走位：走出画面后移除（换角色的替代者在全部退场完成后统一放行，
+    // 见 whenExitsDone，不在这里接力）。
     // 退场径直走向画面外，但不能穿过其他角色（留任/进场/其他退场）：
     // 去路被占就等它走开，等太久垂直换一行继续直出
     if (this.charsActive && onBeat) {
@@ -1037,6 +1044,12 @@ export class Stage {
       effect();
     }
 
+    // 退场收束检测：全部退场角色走出画面（两阶段走位的第一阶段完成，
+    // 放行进场的时机，见 SceneManager.runTransition）
+    if (this.exitsDoneCallbacks.length > 0 && this.exiting.length === 0) {
+      const callbacks = this.exitsDoneCallbacks.splice(0);
+      for (const callback of callbacks) callback();
+    }
     // 转场走位/让位完成检测（退场角色走出画面、进场角色到站才算全员到位；
     // 待进场 held 的角色不算阻碍——黑场盖满放行后才走位）
     if (

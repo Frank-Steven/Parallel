@@ -737,11 +737,48 @@ export class LevelPage extends Page {
   }
 
   bounds(): Rect {
-    return boundsOfTiles(this.tiles);
+    // 世界坐标（与 characters()/playerPositions 同一坐标架）：各图按镜像
+    // 槽位的世界原点落位后求并集——原实现是首图 tile 本地坐标，多图关卡
+    // 丢掉其余地图，且与走位的世界坐标错位
+    const origins = this.computeArrange()?.origins;
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const map of this.state.rules.maps.values()) {
+      const origin = origins?.get(map.id);
+      const local = boundsOfTiles(map.tiles);
+      const lo = origin
+        ? { x: origin.x + local.minX, y: origin.y + local.minY }
+        : this.stage.world.mapToWorld({ x: local.minX, y: local.minY }, map.id);
+      const hi = origin
+        ? { x: origin.x + local.maxX, y: origin.y + local.maxY }
+        : this.stage.world.mapToWorld({ x: local.maxX, y: local.maxY }, map.id);
+      minX = Math.min(minX, lo.x);
+      minY = Math.min(minY, lo.y);
+      maxX = Math.max(maxX, hi.x);
+      maxY = Math.max(maxY, hi.y);
+    }
+    return { minX, minY, maxX, maxY };
   }
 
   solidCells(): Vec2[] {
-    return solidCellsOfTiles(this.tiles, "W");
+    // 世界坐标（与 characters() 的走位终点同一坐标架）：tile 本地坐标加所属
+    // 图的世界原点——原实现只给首图 tile 本地坐标，转场走位的终点验收
+    // （walkToTargets 的 avoid）把落在错位「墙」格上的出生点判为不可落，
+    // BFS 必失败 → 走位退化为空路径 + 最后一步长滑（走位消失的根因）
+    const origins = this.computeArrange()?.origins;
+    const cells: Vec2[] = [];
+    for (const map of this.state.rules.maps.values()) {
+      const origin = origins?.get(map.id);
+      for (const cell of solidCellsOfTiles(map.tiles, "W")) {
+        const world = origin
+          ? { x: origin.x + cell.x, y: origin.y + cell.y }
+          : this.stage.world.mapToWorld(cell, map.id);
+        cells.push({ x: Math.round(world.x), y: Math.round(world.y) });
+      }
+    }
+    return cells;
   }
 
   terrains(): TerrainSpec[] {
