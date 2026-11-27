@@ -81,16 +81,16 @@
 | `7-8` | 余音 |  28 | `self-contain+map-cut+match`                           | witness    |
 | `8-1` | 渡口 |  20 | `enter-oracle+entity-cut+lamps off+match`              | BFS        |
 | `8-2` | 自影 |  32 | `match+self-contain+lamps off`                         | BFS        |
-| `8-3` | 两难 |  45 | `entity-cut+map-cut+match`                             | BFS        |
+| `8-3` | 余温 |  30 | `loop+map-cut+lamps on+match`                          | A\* safe   |
 | `8-4` | 定影 |  27 | `loop+self-contain+enter-oracle+match`                 | BFS        |
 | `8-5` | 入夜 |  33 | `map-cut+match+lamps off`                              | A\* safe   |
-| `8-6` | 缓行 |  50 | `match+entity-cut`                                     | A\* reopen |
-| `8-7` | 余烬 |  32 | `self-contain+map-cut+entity-cut+match`                | witness    |
-| `8-8` | 谢幕 |  30 | `loop+map-cut+lamps on+match`                          | A\* safe   |
+| `8-6` | 余烬 |  32 | `self-contain+map-cut+entity-cut+match`                | witness    |
+| `8-7` | 两难 |  45 | `entity-cut+map-cut+match`                             | BFS        |
+| `8-8` | 谢幕 |  50 | `match+entity-cut`                                     | A\* reopen |
 
 ## witness
 
-10 关默认 BFS 在 2M 状态内未收敛；另有 5-4、6-8、7-5、8-3 以 BFS 求最短时也需提高 `--max-states`。全量 A* reopen 均能找到解，其中 5-8、7-7、8-6 的已知最短解来自 A* reopen。全部 `--verify` 通过；CI 以 `solver/tests/witnesses.txt` 为准逐关回放校验。
+10 关默认 BFS 在 2M 状态内未收敛；另有 5-4、6-8、7-5、8-7 以 BFS 求最短时也需提高 `--max-states`。全量 A* reopen 均能找到解，其中 5-8、7-7、8-8 的已知最短解来自 A* reopen。全部 `--verify` 通过；CI 以 `solver/tests/witnesses.txt` 为准逐关回放校验。
 
 ```text
 3-6    32 步  NWSSSWSSNENWSWWNEESEEESWSSSWSWWW
@@ -101,8 +101,8 @@
 6-5    48 步  WNNNWWWWSEEEENESSSWSEEENWWNNNEEENSWWWWNWNESSSEES
 7-7    21 步  EENNEEEEEESSSESSSSEEE
 7-8    28 步  ESSSENNNEENESNSEESSENNENEESS
-8-6    50 步  SEENNEEEENESSESWWWWWWWWESENNEEEESWWWWENWSESWNNNNNS
-8-7    32 步  EWWWSENNWWWSSWSESSESENNNNNNSSSSS
+8-6    32 步  EWWWSENNWWWSSWSESSESENNNNNNSSSSS
+8-8    50 步  SEENNEEEENESSESWWWWWWWWESENNEEEESWWWWENWSESWNNNNNS
 ```
 
 ## 复现

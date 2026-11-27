@@ -3,25 +3,37 @@
   {
    "id": "m",
    "tiles": [
-    "WWWWWWWWWWWWWWW",
-    "W.....W.......W",
-    "W.....W.......W",
-    "W.....W.......W",
-    "W.....W.......W",
-    "W.............W",
-    "W..W.WW.......W",
-    "W..W.WW.......W",
-    "WWWWWWWWWWWWWWW"
+    "WWWWWWWWW",
+    "W.......W",
+    "WaA...BbW",
+    "W.......W",
+    "WWWWWWWWW"
    ]
   },
   {
-   "id": "u",
+   "id": "P",
    "tiles": [
-    ".sW..",
-    "..W..",
-    "..W..",
-    "..W..",
-    "..W.."
+    ".........",
+    ".........",
+    ".........",
+    ".........",
+    ".........",
+    ".........",
+    ".........",
+    ".........",
+    "..W......"
+   ]
+  },
+  {
+   "id": "Q",
+   "tiles": [
+    ".......",
+    ".......",
+    ".......",
+    ".......",
+    ".......",
+    ".......",
+    "......."
    ]
   }
  ],
@@ -31,8 +43,8 @@
    "id": "A",
    "map": "m",
    "position": {
-    "x": 1,
-    "y": 4
+    "x": 2,
+    "y": 2
    }
   },
   {
@@ -40,161 +52,167 @@
    "id": "B",
    "map": "m",
    "position": {
-    "x": 5,
-    "y": 4
-   }
-  },
-  {
-   "type": "plate",
-   "id": "q1a",
-   "map": "m",
-   "position": {
-    "x": 5,
-    "y": 4
-   }
-  },
-  {
-   "type": "plate",
-   "id": "q1b",
-   "map": "m",
-   "position": {
-    "x": 4,
-    "y": 6
-   }
-  },
-  {
-   "type": "box",
-   "id": "b1",
-   "map": "m",
-   "position": {
-    "x": 4,
-    "y": 6
-   }
-  },
-  {
-   "type": "flag",
-   "id": "f1",
-   "map": "m",
-   "position": {
-    "x": 4,
-    "y": 7
-   }
-  },
-  {
-   "type": "box",
-   "id": "b2",
-   "map": "m",
-   "position": {
-    "x": 11,
-    "y": 3
-   }
-  },
-  {
-   "type": "box",
-   "id": "b3",
-   "map": "m",
-   "position": {
-    "x": 11,
-    "y": 5
-   }
-  },
-  {
-   "type": "flag",
-   "id": "f2",
-   "map": "m",
-   "position": {
-    "x": 2,
-    "y": 5
-   }
-  },
-  {
-   "type": "flag",
-   "id": "f3",
-   "map": "m",
-   "position": {
-    "x": 1,
-    "y": 5
+    "x": 6,
+    "y": 2
    }
   },
   {
    "type": "parabox",
    "id": "p",
-   "map": "m",
+   "map": "Q",
    "position": {
-    "x": 10,
-    "y": 4
+    "x": 2,
+    "y": 1
    },
-   "target": "u"
+   "target": "P"
   },
   {
-   "type": "door",
-   "id": "dK",
-   "map": "m",
+   "type": "parabox",
+   "id": "q",
+   "map": "P",
    "position": {
-    "x": 10,
-    "y": 4
+    "x": 2,
+    "y": 2
    },
-   "signals": [
-    "sK"
-   ]
+   "target": "Q"
   },
   {
-   "type": "switch",
-   "id": "sK",
-   "map": "u",
+   "type": "clone",
+   "id": "cp",
+   "of": "p",
+   "map": "m",
    "position": {
     "x": 1,
-    "y": 0
-   },
-   "active": true
-  },
-  {
-   "type": "door",
-   "id": "d1",
-   "map": "m",
-   "position": {
-    "x": 6,
-    "y": 5
-   },
-   "signals": [
-    "q1a",
-    "q1b"
-   ]
-  },
-  {
-   "type": "flag",
-   "id": "fa",
-   "map": "m",
-   "position": {
-    "x": 4,
     "y": 2
    }
   },
   {
-   "type": "flag",
-   "id": "fb",
+   "type": "clone",
+   "id": "cq",
+   "of": "q",
    "map": "m",
    "position": {
     "x": 7,
     "y": 2
    }
+  },
+  {
+   "type": "door",
+   "id": "dQ",
+   "map": "P",
+   "position": {
+    "x": 2,
+    "y": 2
+   },
+   "signals": [
+    "swQ"
+   ]
+  },
+  {
+   "type": "switch",
+   "id": "swQ",
+   "map": "P",
+   "position": {
+    "x": 1,
+    "y": 5
+   },
+   "active": true
+  },
+  {
+   "type": "door",
+   "id": "dS",
+   "map": "P",
+   "position": {
+    "x": 7,
+    "y": 1
+   },
+   "signals": [
+    "swS"
+   ]
+  },
+  {
+   "type": "switch",
+   "id": "swS",
+   "map": "P",
+   "position": {
+    "x": 1,
+    "y": 7
+   },
+   "active": true
+  },
+  {
+   "type": "box",
+   "id": "sac",
+   "map": "P",
+   "position": {
+    "x": 7,
+    "y": 2
+   }
+  },
+  {
+   "type": "flag",
+   "id": "fa",
+   "map": "P",
+   "position": {
+    "x": 7,
+    "y": 7
+   }
+  },
+  {
+   "type": "flag",
+   "id": "fb",
+   "map": "P",
+   "position": {
+    "x": 1,
+    "y": 8
+   }
+  },
+  {
+   "type": "door",
+   "id": "dC",
+   "map": "m",
+   "position": {
+    "x": 1,
+    "y": 2
+   },
+   "signals": [
+    "swQ"
+   ]
+  },
+  {
+   "type": "plate",
+   "id": "qS",
+   "map": "P",
+   "position": {
+    "x": 7,
+    "y": 2
+   }
+  },
+  {
+   "type": "door",
+   "id": "dX",
+   "map": "P",
+   "position": {
+    "x": 0,
+    "y": 8
+   },
+   "signals": [
+    "qS"
+   ]
   }
  ],
  "conditions": [
   {
-   "type": "match",
-   "player": "b1",
-   "flag": "f1"
+   "type": "self-contain",
+   "player": "p"
   },
   {
-   "type": "match",
-   "player": "b2",
-   "flag": "f2"
+   "type": "map-cut",
+   "map": "Q"
   },
   {
-   "type": "match",
-   "player": "b3",
-   "flag": "f3"
+   "type": "entity-cut",
+   "player": "sac"
   },
   {
    "type": "match",
@@ -205,10 +223,6 @@
    "type": "match",
    "player": "B",
    "flag": "fb"
-  },
-  {
-   "type": "entity-cut",
-   "player": "p"
   }
  ]
 }
