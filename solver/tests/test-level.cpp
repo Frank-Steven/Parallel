@@ -98,6 +98,46 @@ TEST(level_传送门表面唯一) {
     EXPECT_TRUE(threw);
 }
 
+TEST(level_占格对象不能叠格) {
+    bool threw = false;
+    try {
+        parallel::parseLevel(parallel::parseJson(R"({
+            "maps": [{"id": "m", "tiles": ["WWWWW", "W...W", "W...W", "W...W", "WWWWW"]}],
+            "objects": [
+                {"type": "box", "id": "b1", "position": {"x": 1, "y": 1}},
+                {"type": "box", "id": "b2", "position": {"x": 1, "y": 1}}
+            ],
+            "conditions": []
+        })"));
+    } catch (const std::runtime_error &) {
+        threw = true;
+    }
+    EXPECT_TRUE(threw);
+
+    const auto level = parallel::parseLevel(parallel::parseJson(R"({
+        "maps": [{"id": "m", "tiles": ["WWWWW", "W...W", "W...W", "W...W", "WWWWW"]}],
+        "objects": [
+            {"type": "box", "id": "b", "position": {"x": 1, "y": 1}},
+            {"type": "plate", "id": "p", "position": {"x": 1, "y": 1}},
+            {"type": "flag", "id": "f", "position": {"x": 1, "y": 1}}
+        ],
+        "conditions": []
+    })"));
+    EXPECT_EQ(level.objects.size(), size_t{3});
+
+    const auto latchedKey = parallel::parseLevel(parallel::parseJson(R"({
+        "maps": [{"id": "m", "tiles": ["WWWWW", "W...W", "W...W", "W...W", "WWWWW"]}],
+        "objects": [
+            {"type": "player", "id": "A", "position": {"x": 1, "y": 1}},
+            {"type": "key", "id": "k", "position": {"x": 1, "y": 1}},
+            {"type": "keyhole", "id": "h", "position": {"x": 1, "y": 1},
+             "key": "k"}
+        ],
+        "conditions": []
+    })"));
+    EXPECT_EQ(latchedKey.objects.size(), size_t{3});
+}
+
 TEST(level_新通关条件解析) {
     const auto level = parallel::parseLevel(parallel::parseJson(R"({
         "maps": [{"id": "m", "tiles": ["WWWWW", "W...W", "W...W", "W...W", "WWWWW"]}],

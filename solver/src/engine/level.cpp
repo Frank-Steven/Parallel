@@ -438,6 +438,47 @@ namespace parallel {
             }
         }
 
+        // 同一格最多一个占格对象；非占格装置和门格可以有一个占格对象。
+        // cut 的实体和已锁存的钥匙不在状态里，跳过。
+        std::unordered_map<std::string, const LevelObject *> keyholeByKey;
+        for (const LevelObject &object : level.objects) {
+            if (object.type == ObjectType::Keyhole)
+                keyholeByKey[object.key] = &object;
+        }
+        std::unordered_map<std::string, std::string> occupiedCells;
+        for (const LevelObject &object : level.objects) {
+            if (object.type == ObjectType::Portal || object.cut)
+                continue;
+            if (!isMovableType(object.type) &&
+                object.type != ObjectType::Switch &&
+                object.type != ObjectType::Lamp) {
+                continue;
+            }
+            const std::string mapId =
+                object.mapId.empty() ? defaultMap : object.mapId;
+            if (object.type == ObjectType::Key) {
+                auto keyholeIt = keyholeByKey.find(object.id);
+                if (keyholeIt != keyholeByKey.end()) {
+                    const LevelObject &keyhole = *keyholeIt->second;
+                    const std::string keyholeMap =
+                        keyhole.mapId.empty() ? defaultMap : keyhole.mapId;
+                    if (keyholeMap == mapId && keyhole.x == object.x &&
+                        keyhole.y == object.y) {
+                        continue;
+                    }
+                }
+            }
+            const std::string key = mapId + "|" + std::to_string(object.x) +
+                                    "," + std::to_string(object.y);
+            auto [it, inserted] = occupiedCells.emplace(key, object.id);
+            if (!inserted) {
+                fail("占格对象 " + it->second + " 与 " + object.id +
+                     " 不能在同一格：" + mapId + " (" +
+                     std::to_string(object.x) + ", " +
+                     std::to_string(object.y) + ")");
+            }
+        }
+
         std::unordered_set<std::string> placeableMaps;
         std::unordered_set<std::string> declaredMaps;
         for (const MapData &map : level.maps) {

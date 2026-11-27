@@ -556,6 +556,44 @@ export function parseLevel(data: unknown): LevelData {
     }
   }
 
+  // 同一格最多一个占格对象。非占格装置（flag/conveyor/plate/keyhole）和门格
+  // 可以和占格对象同格；cut 的实体和已锁存的钥匙不在状态里，跳过。
+  const keyholeByKey = new Map<
+    string,
+    Extract<LevelObject, { type: "keyhole" }>
+  >();
+  for (const object of objects) {
+    if (object.type === "keyhole") keyholeByKey.set(object.key, object);
+  }
+  const occupyingTypes = new Set([...movableTypes, "switch", "lamp"]);
+  const occupiedCells = new Map<string, LevelObject>();
+  for (const object of objects) {
+    if (object.type === "portal" || object.cut) continue;
+    if (!occupyingTypes.has(object.type)) continue;
+    const mapId = object.map ?? maps[0].id;
+    const { x, y } = object.position;
+    if (object.type === "key") {
+      const keyhole = keyholeByKey.get(object.id);
+      if (
+        keyhole &&
+        (keyhole.map ?? maps[0].id) === mapId &&
+        keyhole.position.x === x &&
+        keyhole.position.y === y
+      ) {
+        continue;
+      }
+    }
+    const key = `${mapId}|${x},${y}`;
+    const existing = occupiedCells.get(key);
+    if (existing) {
+      fail(
+        `占格对象 ${existing.id} 与 ${object.id} 不能在同一格：` +
+          `${mapId} (${x}, ${y})`,
+      );
+    }
+    occupiedCells.set(key, object);
+  }
+
   const mapIds = new Set(maps.map((map) => map.id));
   // 对象的 map 除关卡地图外，还可以引用运行时 Oracle map
   // （GameRules 为每张源地图生成 epsilon/infinity 两种，见 makeOracleMap）

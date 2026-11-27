@@ -290,6 +290,7 @@
 - `clone` 的 `of` 不是 `parabox`；`clone` 写了 `target`。
 - `player`/`box`/`key`/`parabox`/`clone` 的初始位置越界或在墙上。
 - 门所在的格子里只能有空气、钥匙孔、flag 或可移动物体（`player`/`box`/`key`/`parabox`/`clone`）；传送带、压力板、开关、灯、另一扇门等静态机关不能与门重合。
+- 同一格最多一个占格对象：`player`/`box`/`key`/`parabox`/`clone`/`switch`/`lamp` 不能两两同格；`cut` 的对象与已锁存到配对钥匙孔的钥匙不参与此项检查。`flag`/`conveyor`/`plate`/`keyhole` 等非占格装置可以与一个占格对象同格；门格按上一条规则处理。
 - 通关条件类型未知；`match` 的 `player`/`flag` 为空、`player` 引用的实体不存在，或 `flag` 引用的对象不是目标点。
 - `enter-oracle` 的 `source` 不是声明地图，或 `kind` 不是 epsilon/infinity。
 - `lamps` 的 `on`/`off` 都为空、引用了不存在的灯、引用了非 lamp，或同一盏灯重复出现。
@@ -302,7 +303,6 @@
 
 - 地图 id 重复。
 - 静态装置（`flag`、`conveyor`、`door`、`plate`、`switch`、`keyhole`、`lamp`）的初始位置越界或在墙上。
-- 两个对象的初始位置重叠。
 - `position` 的坐标不是整数。
 - 字符画里出现 `W`/`.` 之外的字符。
 - `orientation.rotation` 超出 0–3（运行时取模）。

@@ -994,7 +994,6 @@ TEST(render_宽格重叠角标) {
         "maps": [{"id": "m",
                   "tiles": ["WWWWW", "W...W", "W...W", "W...W", "WWWWW"]}],
         "objects": [
-            {"type": "box", "id": "b", "position": {"x": 2, "y": 1}},
             {"type": "switch", "id": "s", "position": {"x": 2, "y": 1}},
             {"type": "conveyor", "id": "c", "position": {"x": 2, "y": 1},
              "entrance": "north", "exit": "south"}
@@ -1003,20 +1002,20 @@ TEST(render_宽格重叠角标) {
     })");
     const std::string switchConveyorText =
         renderWorld(switchConveyor, World::initial(switchConveyor), options);
-    EXPECT_TRUE(has(switchConveyorText, "+s-~+"));
+    EXPECT_TRUE(has(switchConveyorText, "+--~+"));
 
-    const RuleSet switchBox = parseRules(R"({
+    const RuleSet boxFlag = parseRules(R"({
         "maps": [{"id": "m",
                   "tiles": ["WWWWW", "W...W", "W...W", "W...W", "WWWWW"]}],
         "objects": [
             {"type": "box", "id": "b", "position": {"x": 2, "y": 1}},
-            {"type": "switch", "id": "s", "position": {"x": 2, "y": 1}}
+            {"type": "flag", "id": "f", "position": {"x": 2, "y": 1}}
         ],
         "conditions": []
     })");
-    const std::string switchText =
-        renderWorld(switchBox, World::initial(switchBox), options);
-    EXPECT_TRUE(has(switchText, "+s--+"));
+    const std::string boxFlagText =
+        renderWorld(boxFlag, World::initial(boxFlag), options);
+    EXPECT_TRUE(has(boxFlagText, "+x--+"));
 }
 
 TEST(render_关联信息着色) {

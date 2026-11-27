@@ -149,6 +149,95 @@ describe("门格内容校验", () => {
   });
 });
 
+describe("占格对象叠格校验", () => {
+  it("拒绝两个可移动实体同格", () => {
+    expect(() =>
+      parse([
+        { type: "player", id: "A", position: { x: 1, y: 1 } },
+        { type: "box", id: "b", position: { x: 1, y: 1 } },
+      ]),
+    ).toThrow();
+    expect(() =>
+      parse([
+        { type: "box", id: "b1", position: { x: 1, y: 1 } },
+        { type: "box", id: "b2", position: { x: 1, y: 1 } },
+      ]),
+    ).toThrow();
+    expect(() =>
+      parse([
+        { type: "player", id: "A", position: { x: 1, y: 1 } },
+        { type: "key", id: "k", position: { x: 1, y: 1 } },
+      ]),
+    ).toThrow();
+  });
+
+  it("拒绝占格装置与另一个占格对象同格", () => {
+    expect(() =>
+      parse([
+        switchAt(1, 1),
+        { type: "box", id: "b", position: { x: 1, y: 1 } },
+      ]),
+    ).toThrow();
+    expect(() =>
+      parse([
+        { type: "switch", id: "s1", position: { x: 1, y: 1 } },
+        { type: "switch", id: "s2", position: { x: 1, y: 1 } },
+      ]),
+    ).toThrow();
+  });
+
+  it("允许非占格装置与一个占格对象同格", () => {
+    expect(() =>
+      parse([
+        { type: "box", id: "b", position: { x: 1, y: 1 } },
+        { type: "plate", id: "p", position: { x: 1, y: 1 } },
+        { type: "flag", id: "f", position: { x: 1, y: 1 } },
+      ]),
+    ).not.toThrow();
+    expect(() =>
+      parse([
+        { type: "box", id: "b", position: { x: 1, y: 1 } },
+        {
+          type: "conveyor",
+          id: "c",
+          position: { x: 1, y: 1 },
+          entrance: "north",
+          exit: "south",
+        },
+      ]),
+    ).not.toThrow();
+    expect(() =>
+      parse([
+        { type: "player", id: "A", position: { x: 1, y: 1 } },
+        { type: "key", id: "k", position: { x: 1, y: 1 } },
+        { type: "keyhole", id: "h", position: { x: 1, y: 1 }, key: "k" },
+      ]),
+    ).not.toThrow();
+  });
+
+  it("cut 的对象不参与叠格校验", () => {
+    expect(() =>
+      parse([
+        { type: "box", id: "b", position: { x: 1, y: 1 }, cut: true },
+        { type: "player", id: "A", position: { x: 1, y: 1 } },
+      ]),
+    ).not.toThrow();
+  });
+
+  it("不同地图的同一坐标互不影响", () => {
+    expect(() =>
+      parseLevel({
+        maps: [MAP, { ...MAP, id: "n" }],
+        objects: [
+          { type: "player", id: "A", map: "m", position: { x: 1, y: 1 } },
+          { type: "box", id: "b", map: "n", position: { x: 1, y: 1 } },
+        ],
+        conditions: [],
+      }),
+    ).not.toThrow();
+  });
+});
+
 describe("状态快照字段校验", () => {
   it("接受 active、cut、cutMaps 与 looped", () => {
     expect(() =>
