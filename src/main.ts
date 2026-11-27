@@ -14,6 +14,7 @@ import { VirtualPad } from "./ui/gamepad";
 import { playOpening } from "./ui/opening";
 import { installUiScale } from "./ui/scale";
 import { SETTINGS_CHANGED, loadSettings } from "./ui/store";
+import { canApplyAtStartup, setFullscreen } from "./ui/fullscreen";
 import { MainMenuPage } from "./ui/pages/main-menu";
 import { SettingsPage } from "./ui/pages/settings";
 import { SavesPage } from "./ui/pages/saves";
@@ -126,17 +127,21 @@ async function main(): Promise<void> {
   // 虚拟按键常驻：显隐由容器模式类控制（见 ui/gamepad.ts、ui.css）
   new VirtualPad(container);
 
-  // 记住全屏设置：浏览器只允许在用户手势中进入全屏——启动后第一次
-  // 按键/点击时按上次的设置恢复（系统级 Esc 退出会由设置页回同步并
-  // 保存为关，见 settings.ts 的 fullscreenchange 监听）
-  if (loadSettings().fullscreen && !document.fullscreenElement) {
-    const restore = () => {
-      if (!document.fullscreenElement) {
-        void document.documentElement.requestFullscreen().catch(() => {});
-      }
-    };
-    window.addEventListener("keydown", restore, { once: true });
-    window.addEventListener("pointerdown", restore, { once: true });
+  // 记住全屏设置：Tauri 原生全屏启动时直接应用；web 全屏只允许在用户手势中
+  // 进入——启动后第一次按键/点击时按上次的设置恢复（系统级 Esc 退出会由
+  // 设置页回同步并保存为关，见 settings.ts 的 onFullscreenChange 监听）
+  if (loadSettings().fullscreen) {
+    if (canApplyAtStartup()) {
+      void setFullscreen(true);
+    } else if (!document.fullscreenElement) {
+      const restore = () => {
+        if (!document.fullscreenElement) {
+          void document.documentElement.requestFullscreen().catch(() => {});
+        }
+      };
+      window.addEventListener("keydown", restore, { once: true });
+      window.addEventListener("pointerdown", restore, { once: true });
+    }
   }
 
   const hash = location.hash.slice(1);

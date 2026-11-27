@@ -6,5 +6,11 @@ interface Window {
     app?: {
       exit?: (code?: number) => Promise<void>;
     };
+    window?: {
+      getCurrentWindow?: () => {
+        setFullscreen: (fullscreen: boolean) => Promise<void>;
+        isFullscreen: () => Promise<boolean>;
+      };
+    };
   };
 }

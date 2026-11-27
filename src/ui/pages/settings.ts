@@ -15,6 +15,7 @@ import { levelIndex, levelUrl } from "../levels";
 import { DEFAULT_KEYMAP, KEY_ACTION_LABELS, activeSlot, devSetCleared, keyName, loadSettings, saveSettings } from "../store";
 import type { KeyAction, Settings } from "../store";
 import { setGameboySuspended, virtualButtonsActive } from "../gameboy";
+import { isFullscreen, onFullscreenChange, setFullscreen } from "../fullscreen";
 import { ButtonBlock, SwitchBlock } from "../blocks/button";
 import { ButtonGroup, SliderGroup } from "../blocks/group";
 import { TextBlock } from "../blocks/text";
@@ -345,15 +346,14 @@ export class SettingsPage extends Page {
     this.building = null;
     this.subRoots = { volume: volumeRoot, display: displayRoot, keys: keysRoot, dev: devRoot };
 
-    // 系统级退出全屏（如按 Esc）时回同步开关状态
-    document.addEventListener(
-      "fullscreenchange",
-      () => {
-        this.settings.fullscreen = !!document.fullscreenElement;
+    // 系统级退出全屏（web 按 Esc、Tauri 原生全屏按钮）时回同步开关状态
+    onFullscreenChange(
+      (fullscreen) => {
+        this.settings.fullscreen = fullscreen;
         saveSettings(this.settings);
         this.switchBlock.refresh();
       },
-      { signal: this.abort.signal },
+      this.abort.signal,
     );
 
     this.addHint(() => {
@@ -687,13 +687,14 @@ export class SettingsPage extends Page {
     this.gameboySwitch.resetHover();
   }
 
-  /** 全屏在角色挤压开关后生效（乐观更新；系统级退出由 fullscreenchange 回同步）。 */
+  /** 全屏在角色挤压开关后生效（乐观更新；系统级退出由 onFullscreenChange 回同步）。 */
   private applyFullscreen(): void {
-    const target = !document.fullscreenElement;
-    this.settings.fullscreen = target;
-    saveSettings(this.settings);
-    if (target) void document.documentElement.requestFullscreen().catch(() => {});
-    else void document.exitFullscreen().catch(() => {});
+    void (async () => {
+      const target = !(await isFullscreen());
+      this.settings.fullscreen = target;
+      saveSettings(this.settings);
+      await setFullscreen(target);
+    })();
   }
 
   /**
