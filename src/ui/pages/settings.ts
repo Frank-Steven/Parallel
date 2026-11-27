@@ -11,7 +11,8 @@ import { Page, kbd, NAV_DELAY_MS } from "../page";
 import type { KbItem } from "../page";
 import type { SceneManager } from "../scene";
 import type { Stage } from "../stage";
-import { DEFAULT_KEYMAP, KEY_ACTION_LABELS, keyName, loadSettings, saveSettings } from "../store";
+import { levelIndex, levelUrl } from "../levels";
+import { DEFAULT_KEYMAP, KEY_ACTION_LABELS, activeSlot, devSetCleared, keyName, loadSettings, saveSettings } from "../store";
 import type { KeyAction, Settings } from "../store";
 import { setGameboySuspended, virtualButtonsActive } from "../gameboy";
 import { ButtonBlock, SwitchBlock } from "../blocks/button";
@@ -28,13 +29,14 @@ import type { MusicKey } from "../../audio/music";
  * 新元素淡入。进度管理在存档页，不在设置里。
  */
 
-type SubPage = "volume" | "display" | "keys";
+type SubPage = "volume" | "display" | "keys" | "dev";
 
 // 岛屿 16×11：侧栏走廊 x1–5，隔墙 x=6，内容区 x7–14
 const DIVIDER: Rect = { minX: 6, minY: 1, maxX: 6, maxY: 9 };
 
-// 侧栏：按钮居中于宽 5 的走廊，按钮之间没有间隔
+// 侧栏：按钮居中于宽 5 的走廊，按钮之间没有间隔；「开发」仅开发模式可见
 const SIDEBAR_ITEMS: { page: SubPage; label: string; y: number }[] = [
+  ...(import.meta.env.DEV ? [{ page: "dev" as SubPage, label: "开发", y: 3 }] : []),
   { page: "volume", label: "音量", y: 4 },
   { page: "display", label: "画面", y: 5 },
   { page: "keys", label: "键位", y: 6 },
@@ -98,11 +100,15 @@ export class SettingsPage extends Page {
   private subPage: SubPage = "volume";
   private pageBusy = false;
   private readonly keyRows: { action: KeyAction; button: HTMLButtonElement; reset: HTMLButtonElement }[] = [];
+  /** 开发页（仅开发模式）：逐关卡的通关状态网格 + 底部两个整体操作 */
+  private readonly devCells: { url: string; x: number; y: number; button: HTMLButtonElement }[] = [];
+  private devAll: HTMLButtonElement | null = null;
+  private devNone: HTMLButtonElement | null = null;
   private capturing: KeyAction | null = null;
   /** 结束捕获的那次按键在松开前一律抑制：按住不放产生的连发不能触发页面行为 */
   private suppressKey: string | null = null;
   /** 各子页面的文本/设置器占据的格子（内容切换前角色要提前避开） */
-  private readonly subTextCells: Record<SubPage, Vec2[]> = { volume: [], display: [], keys: [] };
+  private readonly subTextCells: Record<SubPage, Vec2[]> = { volume: [], display: [], keys: [], dev: [] };
   /** 构造期：当前在为哪个子页面摆放文本块 */
   private building: SubPage | null = null;
 
@@ -288,8 +294,56 @@ export class SettingsPage extends Page {
       },
       { signal: this.abort.signal },
     );
+    // 开发页（仅开发模式）：逐关卡的通关状态网格（行=章节、列=章内序号），
+    // 用于调试关卡解锁与终末之诗；生产构建没有侧栏入口，本页不可达
+    this.building = "dev";
+    const devRoot = this.pageDiv();
+    new TextBlock(
+      this,
+      "dev-note",
+      { minX: 7, minY: 1, maxX: 14, maxY: 1 },
+      "通关进度调整 · 点击切换单关 · 写入当前存档",
+      "secondary",
+      "center",
+      devRoot,
+    );
+    levelIndex().chapters.forEach((chapter, r) => {
+      const y = 2 + r * 0.85;
+      chapter.levels.forEach((file, c) => {
+        const url = levelUrl(file);
+        const x = 7.55 + c * 0.88;
+        const button = document.createElement("button");
+        button.className = "key-binding dev-cell";
+        button.textContent = file.replace(/\.json$/, "");
+        button.addEventListener("click", () => this.toggleLevelCleared(url), { signal });
+        devRoot.appendChild(button);
+        this.project(button, { x, y }, 0.8, "center");
+        this.devCells.push({ url, x, y, button });
+      });
+    });
+    this.subTextCells.dev.push(
+      ...cellsOfRectSnapped({ minX: 7.15, minY: 2, maxX: 14.11, maxY: 7.95 }),
+    );
+    const devActionY = 9;
+    const devAll = document.createElement("button");
+    devAll.className = "key-binding";
+    devAll.textContent = "全部通关";
+    devAll.addEventListener("click", () => this.devSetAll(true), { signal });
+    devRoot.appendChild(devAll);
+    this.project(devAll, { x: 10.3, y: devActionY }, 1.9, "center");
+    this.devAll = devAll;
+    const devNone = document.createElement("button");
+    devNone.className = "key-binding";
+    devNone.textContent = "清空进度";
+    devNone.addEventListener("click", () => this.devSetAll(false), { signal });
+    devRoot.appendChild(devNone);
+    this.project(devNone, { x: 12.9, y: devActionY }, 1.9, "center");
+    this.devNone = devNone;
+    this.subTextCells.dev.push(
+      ...cellsOfRectSnapped({ minX: 9.35, minY: devActionY, maxX: 13.85, maxY: devActionY }),
+    );
     this.building = null;
-    this.subRoots = { volume: volumeRoot, display: displayRoot, keys: keysRoot };
+    this.subRoots = { volume: volumeRoot, display: displayRoot, keys: keysRoot, dev: devRoot };
 
     // 系统级退出全屏（如按 Esc）时回同步开关状态
     document.addEventListener(
@@ -384,6 +438,7 @@ export class SettingsPage extends Page {
     stage.world.removeBoxesExcept(keep);
     for (const slider of Object.values(this.sliders)) slider.refresh();
     this.gbScaleSlider.refresh();
+    this.refreshDevCells();
     this.applyPage(this.subPage, true);
   }
 
@@ -481,7 +536,7 @@ export class SettingsPage extends Page {
     this.subPage = page;
     this.applyPageObstacles(page);
     this.applyGameboySuspension(page);
-    for (const p of ["volume", "display", "keys"] as const) {
+    for (const p of ["volume", "display", "keys", "dev"] as const) {
       const visible = p === page;
       this.subRoots[p].classList.toggle("hidden", !visible);
       if (instant) {
@@ -542,7 +597,7 @@ export class SettingsPage extends Page {
         this.switchBlock.kbItem(),
         this.gameboySwitch.kbItem(),
       );
-    } else {
+    } else if (this.subPage === "keys") {
       for (const [rowIndex, row] of this.keyRows.entries()) {
         contentItems.push({
           hover: () => {
@@ -564,17 +619,42 @@ export class SettingsPage extends Page {
           pos: { x: 13.15, y: 2 + rowIndex * 0.85 },
         });
       }
+    } else if (this.subPage === "dev") {
+      for (const cell of this.devCells) {
+        contentItems.push({
+          hover: () => {
+            cell.button.classList.add("kb-focus");
+            this.stage.walkAround(rectAround({ x: Math.round(cell.x), y: Math.round(cell.y) }, 0));
+          },
+          leave: () => cell.button.classList.remove("kb-focus"),
+          click: () => this.toggleLevelCleared(cell.url),
+          pos: { x: cell.x, y: cell.y },
+        });
+      }
+      for (const button of [this.devAll, this.devNone]) {
+        if (!button) continue;
+        const x = button === this.devAll ? 10.3 : 12.9;
+        contentItems.push({
+          hover: () => {
+            button.classList.add("kb-focus");
+            this.stage.walkAround(rectAround({ x: Math.round(x), y: 9 }, 0));
+          },
+          leave: () => button.classList.remove("kb-focus"),
+          click: () => button.click(),
+          pos: { x, y: 9 },
+        });
+      }
     }
     // 两个键盘上下文：Tab 在侧栏与内容区之间切换（见 page.kbNavigate）
     this.kbContexts = [sidebarItems, contentItems];
   }
 
   /**
-   * 键位子页暂停 gameboy 模式（全屏取景、隐藏虚拟按键）：8 行密集列表
+   * 键位/开发子页暂停 gameboy 模式（全屏取景、隐藏虚拟按键）：密集列表
    * 在取景有效区里太挤，回到引入 gameboy 之前的呈现规格；触屏改用点击。
    */
   private applyGameboySuspension(page: SubPage): void {
-    setGameboySuspended(page === "keys");
+    setGameboySuspended(page === "keys" || page === "dev");
   }
 
   private clickSidebar(page: SubPage | "back"): void {
@@ -623,6 +703,38 @@ export class SettingsPage extends Page {
   private applyVirtualButtons(): void {
     this.settings.virtualButtons = !virtualButtonsActive(this.settings);
     saveSettings(this.settings);
+  }
+
+  // ---------- 开发页：通关进度调整 ----------
+
+  /** 切换单个关卡的通关状态，写活动存档并按章节规则重算解锁。 */
+  private toggleLevelCleared(url: string): void {
+    if (!this.active() || this.pageBusy) return;
+    const cleared = new Set(activeSlot()?.slot.cleared ?? []);
+    const done = cleared.has(url);
+    if (done) cleared.delete(url);
+    else cleared.add(url);
+    devSetCleared(cleared);
+    audio.play("keyRebindBound", { cooldown: 0.05 });
+    this.refreshDevCells();
+  }
+
+  /** 整体操作：全部通关 / 清空进度。 */
+  private devSetAll(cleared: boolean): void {
+    if (!this.active() || this.pageBusy) return;
+    const all = levelIndex().chapters.flatMap((chapter) => chapter.levels.map(levelUrl));
+    devSetCleared(cleared ? all : []);
+    audio.play("keyRebindBound", { cooldown: 0.05 });
+    this.refreshDevCells();
+    this.manager.toast(cleared ? "已标记全部关卡通关" : "已清空通关进度");
+  }
+
+  /** 关卡格子的点亮状态随活动存档刷新（换入与每次调整后调用）。 */
+  private refreshDevCells(): void {
+    const cleared = new Set(activeSlot()?.slot.cleared ?? []);
+    for (const cell of this.devCells) {
+      cell.button.classList.toggle("dev-cleared", cleared.has(cell.url));
+    }
   }
 
   // ---------- 键位捕获 ----------

@@ -629,6 +629,8 @@ export class WorldRenderer {
     // 回收或重建，残留物会指向旧纹理；特效材质也要在旧视框销毁前恢复基色
     this.clearScreenEffects();
     this.endTiling();
+    // layer 池复用编号：旧图的禁用位不得残留到新图（见 hideUnslottedFromPrimary）
+    this.rig.resetLayers();
     for (const view of this.mapViews.values()) disposeGroup(view.group);
     this.mapViews.clear();
     this.flagsGroups.clear();
@@ -1089,6 +1091,56 @@ export class WorldRenderer {
     }
   }
 
+  /**
+   * 把在槽地图的世界排布重新镜像到当前槽位布局（转场收拢前调用，见
+   *  ui/scene.ts go）：游玩中平铺成员是动态的（地图腾空离席/焦点切换会
+   *  重排槽位、改变格宽），而世界排布只在换入时镜像一次——漂移会破坏
+   *  收拢反投影（collapseFrame）依赖的「排布镜像槽位」不变式，把角色锚到
+   *  错误的网格位置（黑场中长途走位，读作飞场）。
+   *  按恒等式 origin = rect/s + 0.5 重排后槽投影 ≡ 直渲投影：地图与实体的
+   *  世界坐标同位移，屏幕内容逐像素不变（槽位本身不动）。返回各地图的
+   *  位移（舞台角色的逻辑位置按所属图平移用，见 Stage.translateCharsByMap）。
+   */
+  remirrorToSlots(): Map<string, Vec2> {
+    const deltas = new Map<string, Vec2>();
+    if (!this.tiling) return deltas;
+    const canvas = this.renderer.domElement;
+    const w = canvas.width / this.renderer.getPixelRatio();
+    const h = canvas.height / this.renderer.getPixelRatio();
+    for (const slot of this.layout.targetSlots()) {
+      const view = this.mapViews.get(slot.mapId);
+      if (!view || slot.scale <= 0) continue;
+      // 槽矩形 y 自底向上 → 布局 px（y 自顶向下），与 solveTiling 的 origin 恒等式一致
+      const origin = {
+        x: (slot.rect.x * w) / slot.scale + 0.5,
+        y: ((1 - slot.rect.y - slot.rect.h) * h) / slot.scale + 0.5,
+      };
+      const delta = { x: origin.x - view.origin.x, y: origin.y - view.origin.y };
+      if (Math.abs(delta.x) < 1e-6 && Math.abs(delta.y) < 1e-6) continue;
+      deltas.set(slot.mapId, delta);
+      view.origin = { ...origin };
+      view.group.position.set(origin.x, 0, origin.y);
+    }
+    // 不在槽的图对直渲相机隐藏（收拢/黑场走位不再出现幽灵地图）——与是否
+    // 发生位移无关，每次重镜像都按当前槽位重评（重新入槽的图随之恢复可见）
+    this.hideUnslottedFromPrimary();
+    if (deltas.size === 0) return deltas;
+    this.invalidateRecordings();
+    // 场景根实体不随视框组移动：随所属图同步平移（pos 与补间目标同位移，
+    // 两端点相同 ⇒ 补间全程屏幕位置不变）
+    for (const [id, entry] of this.entities) {
+      const delta = deltas.get(this.entityMap.get(id) ?? "");
+      if (!delta) continue;
+      entry.pos.x += delta.x;
+      entry.pos.y += delta.y;
+      if (entry.target) {
+        entry.target.x += delta.x;
+        entry.target.y += delta.y;
+      }
+    }
+    return deltas;
+  }
+
   /** 平铺拆回直渲时的等效取景框（世界格坐标）与格宽（px/格）：按 live 布局
    *  的目标格宽与当前有效屏幕区换算——收拢反投影用它，主镜头格宽与槽格宽
    *  连续，角色尺寸不跳变。非平铺或无槽时为 null。 */
@@ -1105,6 +1157,16 @@ export class WorldRenderer {
       },
       scale: s,
     };
+  }
+
+  /** 平铺无缝收拢为直渲（黑场之外的收拢，如终末之诗开场）：等效取景框在
+   *  拆平铺之前取出（endTiling 会清掉布局），调用方随后按它重锚角色。
+   *  非平铺时为 null。 */
+  collapseTiling(): { frame: Rect; scale: number } | null {
+    if (!this.tiling) return null;
+    const cf = this.collapseFrame();
+    this.endTiling();
+    return cf;
   }
 
   /** 屏幕（client）位置按等效取景框反投影到世界格坐标（收拢用；世界排布
@@ -1217,10 +1279,38 @@ export class WorldRenderer {
     return this.entityMap.get(id);
   }
 
+  /** 不在槽的图对直渲相机隐藏：游玩中被腾空离席的图停在原世界位置，收拢/
+   *  黑场走位的直渲里（主相机渲染所有 layer）会成为幽灵地图叠加。录制相机
+   *  各用自己的 layer，parabox 观测窗的实时纹理不受影响；layer 0 是场景
+   *  默认层（星空/黑场/未分派实体），永不隐藏。 */
+  private hideUnslottedFromPrimary(): void {
+    const slotted = new Set(this.layout.targetSlots().map((slot) => slot.mapId));
+    for (const mapId of this.mapViews.keys()) {
+      const layer = this.mapLayers.get(mapId);
+      if (!layer) continue;
+      this.rig.setLayerVisible(layer, slotted.has(mapId));
+    }
+  }
+
+  /** 全部地图内容对直渲相机隐藏（终末之诗落幕：角色与镜头平移回选关岛旁时，
+   *  留在原地的关卡地形不会闪回画面）。exceptEntityIds 中的实体（场上角色）
+   *  转回默认 layer 0，保持常亮可见。 */
+  hideAllMaps(exceptEntityIds: readonly string[] = []): void {
+    for (const mapId of this.mapViews.keys()) {
+      const layer = this.mapLayers.get(mapId);
+      if (layer) this.rig.setLayerVisible(layer, false);
+    }
+    for (const id of exceptEntityIds) {
+      const mesh = this.entities.get(id)?.object;
+      mesh?.traverse((obj) => obj.layers.set(0));
+    }
+  }
+
   /** 结束平铺：退回直渲，清掉槽四边形、缩略卡/切割碎片与钻箱叠加层
    *  （黑场掩护下调用）。 */
   private endTiling(): void {
     this.tiling = false;
+    this.hideUnslottedFromPrimary();
     this.layout.clear();
     this.lastPlans = [];
     this.clearThumbnailEffects();

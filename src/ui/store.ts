@@ -1,6 +1,6 @@
 /** 设置与进度的 localStorage 持久化。 */
 
-import { levelName } from "./levels";
+import { levelIndex, levelName, levelUrl } from "./levels";
 
 /** 可重绑定的动作。方向键永远是移动的备选键，不占用绑定槽。 */
 export type KeyAction =
@@ -313,7 +313,7 @@ export function setActiveSlot(index: number): void {
   saveData(data);
 }
 
-/** 最近更新的存档（主菜单「继续」用）。 */
+/** 最近更新的存档（主菜单「继续」在活动槽为空时的兜底、无存档判定用）。 */
 export function latestSave(): { index: number; slot: SaveSlot } | null {
   const { slots } = loadData();
   let best: { index: number; slot: SaveSlot } | null = null;
@@ -398,6 +398,39 @@ export function startNewGame(index: number, firstUrl: string): void {
     current: firstUrl,
     unlocked: [firstUrl],
     cleared: [],
+    updatedAt: Date.now(),
+  };
+  data.active = index;
+  saveData(data);
+}
+
+/**
+ * 开发用（设置页「开发」子页，仅开发模式可见）：把活动存档的通关集合整体
+ * 替换为给定集合，再按章节解锁规则重算——第一章始终解锁，其余章节要求上一章
+ * 全部通关；当前关取流程中第一个未通关的关卡（全部通关则停在最后一关）。
+ * 没有活动槽时写入兜底槽位（与 recordLevelStarted 同一规则）。
+ */
+export function devSetCleared(cleared: Iterable<string>): void {
+  const data = loadData();
+  const index = data.active ?? pickWriteIndex(data);
+  const clearedSet = new Set(cleared);
+  const chapters = levelIndex().chapters;
+  const unlocked: string[] = [];
+  let current: string | null = null;
+  chapters.forEach((chapter, i) => {
+    const chapterUnlocked =
+      i === 0 || chapters[i - 1].levels.every((file) => clearedSet.has(levelUrl(file)));
+    if (chapterUnlocked) unlocked.push(...chapter.levels.map(levelUrl));
+    for (const file of chapter.levels) {
+      const url = levelUrl(file);
+      if (current === null && !clearedSet.has(url)) current = url;
+    }
+  });
+  const all = chapters.flatMap((chapter) => chapter.levels.map(levelUrl));
+  data.slots[index] = {
+    current: current ?? all[all.length - 1],
+    unlocked,
+    cleared: [...clearedSet],
     updatedAt: Date.now(),
   };
   data.active = index;

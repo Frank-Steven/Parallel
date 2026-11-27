@@ -479,6 +479,41 @@ export class Stage {
   // ---------- 衔接点重锚（渲染连续的唯一事实来源：屏幕位置） ----------
 
   /**
+   * 角色逻辑位置随所属图平移（WorldRenderer.remirrorToSlots 重排世界排布后
+   * 调用：渲染侧实体已随图平移，这里只同步舞台坐标——两端同位移，屏幕
+   * 位置不变；锚点捕获（captureScreenAnchor）在其后进行，看到的屏幕位置
+   * 与重镜像前一致）。
+   */
+  translateCharsByMap(deltas: ReadonlyMap<string, Vec2>): void {
+    if (deltas.size === 0) return;
+    const now = performance.now();
+    for (const char of this.characters) {
+      const delta = deltas.get(this.world.mapOf(char.id) ?? "");
+      if (!delta) continue;
+      char.pos = { x: char.pos.x + delta.x, y: char.pos.y + delta.y };
+      char.path = [];
+      char.idleSince = now;
+    }
+  }
+
+  /** 终末之诗收场：把全体角色与镜头一起平移 delta（整数格，保持网格对齐）。
+   *  诗的滚动把角色带到远离各岛屿的世界深处，而各场景的地形都在原点附近的
+   *  固定坐标——不平移的话，转场的公共网格匹配会让角色长途跋涉回岛（读作
+   *  飞场）。角色与镜头同步移动，屏幕画面不变。 */
+  shiftChars(delta: Vec2): void {
+    if (delta.x === 0 && delta.y === 0) return;
+    const now = performance.now();
+    for (const char of this.characters) {
+      char.pos = { x: char.pos.x + delta.x, y: char.pos.y + delta.y };
+      char.path = [];
+      char.finalStep = null;
+      char.idleSince = now;
+      this.world.teleportEntity(char.id, char.pos);
+    }
+    this.world.setCameraTarget(() => this.charactersRect(), true);
+  }
+
+  /**
    * 捕获角色们的屏幕位置与反投影基准（渲染帧切换前调用）：
    * 平铺 = 槽投影，直渲 = 主镜头投影。多地图网格可能互不对齐，一切渲染帧
    * 切换（换岛/收拢/开平铺）都必须先把角色匹配到公共网格——屏幕位置是
@@ -626,6 +661,44 @@ export class Stage {
 
   charIds(): string[] {
     return this.characters.map((char) => char.id);
+  }
+
+  /**
+   * 终末之诗：把角色瞬移到世界坐标并清空走位（瞬移的两端都在画面外，
+   *  不可见；随后的走位由 trackStation 逐格补齐）。
+   */
+  enterChar(id: string, pos: Vec2): void {
+    const char = this.characters.find((c) => c.id === id);
+    if (!char) return;
+    char.pos = { ...pos };
+    char.path = [];
+    char.finalStep = null;
+    char.offstage = false;
+    char.idleSince = performance.now();
+    this.world.teleportEntity(id, pos);
+  }
+
+  /**
+   * 终末之诗的站位追踪：补直线走位（先横后纵；纵向只向下补、不向上回退）
+   *  使角色抵达站位——镜头匀速下移时站位随之下移，角色逐格向下走、相对
+   *  屏幕停在边距区。诗的舞台无墙（clearWalls）且边界豁免（traveling），
+   *  直线必通，无需寻路。
+   */
+  trackStation(id: string, station: Vec2): void {
+    const char = this.characters.find((c) => c.id === id);
+    if (!char) return;
+    const last = char.path.length > 0 ? char.path[char.path.length - 1] : char.pos;
+    const tx = Math.round(station.x);
+    const ty = Math.round(station.y);
+    let x = Math.round(last.x);
+    const y0 = Math.round(last.y);
+    const steps: Vec2[] = [];
+    while (x !== tx) {
+      x += Math.sign(tx - x);
+      steps.push({ x, y: y0 });
+    }
+    for (let y = y0 + 1; y <= ty; y++) steps.push({ x: tx, y });
+    if (steps.length > 0) char.path.push(...steps);
   }
 
   // ---------- 交互 ----------

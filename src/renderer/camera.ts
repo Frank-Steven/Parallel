@@ -218,6 +218,21 @@ export class CameraRig {
     }
   }
 
+  /** 直渲相机对某 layer 的可见性开关（收拢/黑场走位时隐藏不在槽的地图；
+   *  录制相机各用自己的 layer，不受影响）。 */
+  setLayerVisible(layer: number, visible: boolean): void {
+    for (const slot of this.slots) {
+      if (visible) slot.three.layers.enable(layer);
+      else slot.three.layers.disable(layer);
+    }
+  }
+
+  /** 重置为全部 layer 可见（换地形/新场景时：layer 池复用编号，不能残留
+   *  上一场转场收拢时写下的禁用位）。 */
+  resetLayers(): void {
+    for (const slot of this.slots) slot.three.layers.enableAll();
+  }
+
   /** 逐视口渲染场景。 */
   render(renderer: THREE.WebGLRenderer, scene: THREE.Scene, canvasW: number, canvasH: number): void {
     renderer.setScissorTest(this.slots.length > 1);

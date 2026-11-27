@@ -247,6 +247,15 @@ export class SceneManager {
     // 的有效屏幕区衔接（solveTiling/collapseFrame/槽位求解同源）；转场结束
     // 解冻后一次性重排，槽位平滑滑动到新布局（阶段四）
     this.stage.world.setLayoutFrozen(true);
+    // 平铺重镜像：游玩中槽位成员动态变化（地图腾空离席/焦点切换会重排槽位、
+    // 改变格宽），而世界排布只在换入时镜像一次槽位布局——漂移会破坏收拢
+    // 反投影依赖的不变式，把角色锚到错误的网格位置（黑场中长途走位读作飞场）。
+    // 先按当前槽布局重排世界（槽位不动，地图与实体同位移，屏幕内容不变），
+    // 再走锚点捕获/反投影流程——重锚退化为零位移恒等，走位从真实位置出发
+    if (this.stage.world.isTiling()) {
+      const deltas = this.stage.world.remirrorToSlots();
+      this.stage.translateCharsByMap(deltas);
+    }
     from?.onDepart?.();
     // 清理未完成的交互与排队任务（onCancel 平息控件的目标样式）
     this.stage.cancelInteraction();

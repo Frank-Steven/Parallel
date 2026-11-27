@@ -233,6 +233,18 @@ export class ViewportLayout {
     return null;
   }
 
+  /** 各在席槽的目标方案（mapId + 归一化目标矩形 + 目标格宽）：转场前把世界
+   *  排布重新镜像到当前槽布局用（见 WorldRenderer.remirrorToSlots）。 */
+  targetSlots(): { mapId: string; rect: ViewportRect; scale: number }[] {
+    const out: { mapId: string; rect: ViewportRect; scale: number }[] = [];
+    for (const slot of this.slots.values()) {
+      if (slot.targetAlpha > 0) {
+        out.push({ mapId: slot.mapId, rect: { ...slot.target }, scale: slot.targetScale });
+      }
+    }
+    return out;
+  }
+
   /** 画布尺寸（px）与有效屏幕区（px，y 自顶向下）变化：目标矩形立即重算，
    *  槽矩形/格宽由 tick 平滑趋近（布局变化时地图平滑移动过渡，含 resize
    *  与 gameboy 取景有效区切换）。 */

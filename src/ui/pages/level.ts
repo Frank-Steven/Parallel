@@ -36,6 +36,7 @@ import { assignBoxColors, CONFLICT_RED, CONFLICT_RED_CSS, KEY_COLORS, KEY_SHAPES
 import type { KeyShape } from "../../renderer/theme";
 import type { CharacterSpec } from "../character";
 import { Page, kbd } from "../page";
+import { EndPoem } from "../end-poem";
 import type { SceneManager } from "../scene";
 import type { Stage } from "../stage";
 import { keyName, loadSettings, recordLevelCleared, activeSlot } from "../store";
@@ -289,6 +290,8 @@ export class LevelPage extends Page {
   /** 弹窗面板（transform 缩放目标）与设计空间自然尺寸（测量缓存，关闭即失效） */
   private introPanel: HTMLElement | null = null;
   private introDesign: { w: number; h: number } | null = null;
+  /** 终末之诗（通关最后一关后进入；进行中拦截一切按键/点击，见 ui/end-poem.ts） */
+  private poem: EndPoem | null = null;
 
   constructor(
     private readonly level: LevelData,
@@ -473,6 +476,8 @@ export class LevelPage extends Page {
       }
     }
     this.updateThumbnailPlans();
+    // 终末之诗：滚动/文本投影/角色走位由镜头逐帧驱动
+    this.poem?.tick(performance.now());
   }
 
   /**
@@ -1369,7 +1374,7 @@ export class LevelPage extends Page {
             }
           }
         }
-        slotKey ??= `slot:${mapId}`;
+        slotKey ??= this.freeSlotKey(`slot:${mapId}`, taken);
         this.slotOf.set(mapId, slotKey);
       }
       taken.add(slotKey);
@@ -1388,14 +1393,24 @@ export class LevelPage extends Page {
       const key = this.slotOf.get(mapId);
       if (key && !taken.has(key)) exits.set(key, rect);
     }
-    // 离席图的槽若未被承接，回收登记（槽本身由布局器向屏幕边缘滑出回收）
-    for (const [mapId, key] of [...this.slotOf]) {
-      if (!membership.has(mapId) && !taken.has(key)) this.slotOf.delete(mapId);
+    // 离席图的槽登记一律回收：键已被承接的滞留登记会把同一 slotKey 留在
+    // 两张图名下，下次分配时 fallback `slot:${mapId}` 又与承接键撞名——
+    // 同一 slotKey 发出两条请求，布局器调和后只剩一个槽，另一张图凭空消失
+    for (const [mapId] of [...this.slotOf]) {
+      if (!membership.has(mapId)) this.slotOf.delete(mapId);
     }
     // 布局次序小的排最前：切分树布局上优先落在左/上——次序与游玩历史无关，
     // 同一成员集同一有效区比例下排列方案恒定
     requests.sort((a, b) => a.order - b.order);
     this.stage.world.setViewportRequests(requests, exits.size > 0 ? exits : undefined);
+  }
+
+  /** 生成不与本轮在席槽撞名的槽键：同名已被承接/占用时追加序号。
+   *  （撞名即同一 slotKey 发出两条请求，布局器只留一个槽——见 updateTiling） */
+  private freeSlotKey(base: string, taken: Set<string>): string {
+    let key = base;
+    for (let n = 2; taken.has(key); n++) key = `${base}#${n}`;
+    return key;
   }
 
   /**
@@ -1437,6 +1452,9 @@ export class LevelPage extends Page {
     if (!this.dive) return;
     this.dive = null;
     this.crossingDive = false;
+    // 页面已离场（转场中）：变焦登记随页面作废——不得驱动共享世界
+    // （updateTiling 会把旧关卡的槽位请求重新塞进布局器，干扰进行中的转场）
+    if (this.leaving) return;
     this.updateTiling(this.state);
     // 动量循环播放链可能仍在进行：锁只释放到它结束
     this.playing = this.chaining;
@@ -1705,6 +1723,8 @@ export class LevelPage extends Page {
 
   onDepart(): void {
     this.leaving = true;
+    this.poem?.dispose();
+    this.poem = null;
     this.stopLoopPresentation();
     this.loopLocked = false;
     this.clearShown = false;
@@ -1735,6 +1755,15 @@ export class LevelPage extends Page {
 
   onKey(event: KeyboardEvent): void {
     if (!this.manager.isActive(this)) return;
+    // 终末之诗：任意键切换常速/加速，选关键快进到诗尾（消费该键）
+    if (this.poem) {
+      event.preventDefault();
+      if (event.repeat) return;
+      const back = loadSettings().keymap.back;
+      if (event.key.toLowerCase() === back.toLowerCase()) this.poem.skip();
+      else this.poem.toggleSpeed();
+      return;
+    }
     // 入场弹窗打开中：任意键关闭弹窗（消费该键，不触发关卡操作）
     if (this.introEl) {
       event.preventDefault();
@@ -2131,12 +2160,58 @@ export class LevelPage extends Page {
     this.syncConveyor(this.state);
   }
 
-  /** 通关结算后的去向：同章还有下一关则连跳进入（不回选关页），否则返回选关。 */
+  /** 通关结算后的去向：同章还有下一关则连跳进入（不回选关页）；已是清单
+   *  最后一关则进入终末之诗；其余返回选关。 */
   private proceedAfterClear(): void {
+    if (this.poem) return;
     this.leaving = true;
     this.stopLoopPresentation();
     if (this.clearedNext) void this.manager.startLevel(this.clearedNext);
+    else if (nextLevel(this.url) === null) this.beginEndPoem();
     else this.exit();
+  }
+
+  /**
+   * 通关最后一关：进入终末之诗（ui/end-poem.ts）——地图随镜头缓慢上移
+   *  离场（不走黑场转场），诗文字幕式滚动，两个角色从两侧入场站边距；
+   *  诗结束后由 onDone 走标准转场回选关菜单。
+   */
+  private beginEndPoem(): void {
+    // 钻箱变焦/跨图转移还在播：等它落定再收拢平铺（收拢瞬时切换渲染帧）
+    if (this.crossing) {
+      this.later(() => this.beginEndPoem(), 120);
+      return;
+    }
+    this.clearShown = false;
+    document.getElementById("overlay")!.classList.remove("show");
+    this.hud.style.opacity = "0";
+    this.setHintsVisible(false);
+    const poem = new EndPoem(
+      this.stage,
+      this.layer,
+      this.level.maps.map((map) => map.id),
+      () => {
+        if (this.poem !== poem) return;
+        this.poem = null;
+        // 诗滚到哪里，选关岛就在哪里出现：把角色与镜头平移到选关岛旁（整数格
+        // 保持网格对齐），随后的转场走位只剩屏幕内的短程，不再长途回岛
+        const levelsScene = this.manager.sceneNamed("levels");
+        if (levelsScene) {
+          const bounds = levelsScene.bounds();
+          const charsRect = this.stage.charactersRect();
+          this.stage.shiftChars({
+            x: Math.round((bounds.minX + bounds.maxX) / 2 - (charsRect.minX + charsRect.maxX) / 2),
+            y: Math.round((bounds.minY + bounds.maxY) / 2 - (charsRect.minY + charsRect.maxY) / 2),
+          });
+        }
+        // 角色已平移到选关岛旁，而关卡地形还留在诗的位置：对直渲隐藏全部
+        // 地图（角色保持可见），否则黑场淡入期间会闪回原关卡场景
+        this.stage.world.hideAllMaps(this.stage.charIds());
+        this.exit();
+      },
+    );
+    this.poem = poem;
+    poem.begin();
   }
 
   /** 退出关卡回选关：与菜单切换完全同一套转场（黑场 → 换岛 → 走位 → 亮起）。 */
