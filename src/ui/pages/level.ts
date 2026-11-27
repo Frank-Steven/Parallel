@@ -27,7 +27,7 @@ import { Page, kbd } from "../page";
 import type { SceneManager } from "../scene";
 import type { Stage } from "../stage";
 import { keyName, loadSettings, recordLevelCleared, activeSlot } from "../store";
-import { nextLevel, sameChapter } from "../levels";
+import { levelTitle, nextLevel, sameChapter } from "../levels";
 import type { KeyAction } from "../store";
 
 /**
@@ -275,7 +275,7 @@ export class LevelPage extends Page {
     center.className = "level-center";
     const name = document.createElement("span");
     name.className = "level-name";
-    this.levelName = decodeURIComponent(url.split("/").pop() ?? url).replace(/\.json$/, "");
+    this.levelName = levelTitle(url);
     name.textContent = this.levelName;
     center.appendChild(name);
     if (level.conditions.length > 0) {

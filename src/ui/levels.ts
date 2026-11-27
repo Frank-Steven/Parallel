@@ -12,11 +12,14 @@ export interface ChapterInfo {
 
 export interface LevelIndex {
   chapters: ChapterInfo[];
+  /** 关卡文件名 → 关卡名（如 "1-1.json" → "醒来"）；缺失时只显示编号。 */
+  names: Record<string, string>;
 }
 
 /** 清单加载失败时的兜底：只有第一关。 */
 const FALLBACK: LevelIndex = {
   chapters: [{ id: "1", title: "第 1 章", levels: ["1-1.json"] }],
+  names: {},
 };
 
 let cached: LevelIndex | null = null;
@@ -40,6 +43,7 @@ function parseLevelIndex(data: unknown): LevelIndex {
   const chapters = (data as { chapters?: unknown }).chapters;
   if (!Array.isArray(chapters) || chapters.length === 0) throw new Error("清单缺少 chapters");
   return {
+    names: parseNames((data as { names?: unknown }).names),
     chapters: chapters.map((raw, i) => {
       if (typeof raw !== "object" || raw === null) throw new Error(`chapters[${i}] 必须是对象`);
       const chapter = raw as Record<string, unknown>;
@@ -61,6 +65,17 @@ function parseLevelIndex(data: unknown): LevelIndex {
   };
 }
 
+function parseNames(raw: unknown): Record<string, string> {
+  if (raw === undefined || raw === null) return {};
+  if (typeof raw !== "object") throw new Error("names 必须是对象");
+  const names: Record<string, string> = {};
+  for (const [file, name] of Object.entries(raw)) {
+    if (typeof name !== "string") throw new Error(`names["${file}"] 必须是字符串`);
+    names[file] = name;
+  }
+  return names;
+}
+
 /** 已缓存的清单（loadLevelIndex 之后可用）。 */
 export function levelIndex(): LevelIndex {
   if (!cached) throw new Error("关卡清单尚未加载（main.ts 启动时加载）");
@@ -75,6 +90,13 @@ export function levelUrl(file: string): string {
 /** 关卡 URL → 显示名（"/1-1.json" → "1-1"）。 */
 export function levelName(url: string): string {
   return decodeURIComponent(url.split("/").pop() ?? url).replace(/\.json$/, "");
+}
+
+/** 关卡 URL → 带名字的标题（"/2-3.json" → "2-3 · 借光"；无名字时退回 "2-3"）。 */
+export function levelTitle(url: string): string {
+  const name = levelName(url);
+  const title = levelIndex().names[`${name}.json`];
+  return title ? `${name} · ${title}` : name;
 }
 
 /** 流程上的全部关卡（按章节顺序展开的 URL 列表）。 */
