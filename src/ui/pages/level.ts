@@ -221,12 +221,13 @@ export class LevelPage extends Page {
     /** shrink 专用：收缩终点（源图内坐标，角色出界前所在格） */
     exit?: Vec2;
   } | null = null;
-  /** parabox 进出闸门：钻箱变焦在播（crossingDive）或跨图转移动画在播
-   *  （crossingTransfer > 0）时，操作（移动/撤销/重置）照常入队但不出队，
-   *  闸门结束由 flushQueue 依次放行（见 enqueueOrRun/flushQueue） */
+  /** 传送动画闸门：钻箱变焦在播（crossingDive）或传送动画在播
+   *  （crossingTransfer > 0，含跨图转移与同图跳变）时，操作（移动/撤销/
+   *  重置）照常入队但不出队，闸门结束由 flushQueue 依次放行
+   *  （见 enqueueOrRun/flushQueue） */
   private crossingDive = false;
   private crossingTransfer = 0;
-  /** parabox 进出动画在播（钻箱变焦/跨图转移）。 */
+  /** 传送动画在播（钻箱变焦/跨图转移/同图跳变）。 */
   private get crossing(): boolean {
     return this.crossingDive || this.crossingTransfer > 0;
   }
@@ -1084,16 +1085,7 @@ export class LevelPage extends Page {
           else if (entity.mapId.endsWith(":infinity")) audio.play("oracleInfinity", { cooldown: 0.2 });
         }
         const box = this.transferBox(prev.mapId, entity.mapId, prev.position);
-        if (box) {
-          // 进出闸门：parabox 跨图转移在播期间操作只入队不出队
-          // （时长与渲染层动画一致；钻箱变焦另有 crossingDive 覆盖），
-          // 闸门释放时 flushQueue 放行滞留动作
-          this.crossingTransfer++;
-          this.later(() => {
-            this.crossingTransfer--;
-            this.flushQueue();
-          }, TRANSFER_DURATION * 1000);
-        }
+        if (box) this.gateTransfer();
         const entry = box !== undefined && box.mapId === prev.mapId;
         // 进无穷大（shrink）：角色走出边界原地缩没，不锚定箱格
         const shrink =
@@ -1146,6 +1138,10 @@ export class LevelPage extends Page {
       );
       if (jump >= 2) {
         audio.play("portal", { cooldown: 0.08 });
+        // 同图跳变（自指 parabox/克隆、同图传送门）也要挡住排队操作：
+        // 动画期间新的状态同步会被动画结束时的落位覆盖，角色视觉停在
+        // 上一跳的目标格（4-8 连按 K 与克隆体重叠即由此而来）
+        this.gateTransfer();
         this.stage.world.playTransfer(
           entity.id,
           { position: prev.position, mapId: prev.mapId },
@@ -1153,6 +1149,16 @@ export class LevelPage extends Page {
         );
       }
     }
+  }
+
+  /** 传送动画闸门：动画在播期间操作只入队不出队（时长与渲染层动画一致）；
+   *  闸门释放时 flushQueue 放行滞留动作。跨图转移与同图跳变共用。 */
+  private gateTransfer(): void {
+    this.crossingTransfer++;
+    this.later(() => {
+      this.crossingTransfer--;
+      this.flushQueue();
+    }, TRANSFER_DURATION * 1000);
   }
 
   /** 跨图转移涉及的容器箱：两图之一中的 parabox/克隆，其 target 指向另一图
