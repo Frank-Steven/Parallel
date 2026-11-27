@@ -483,10 +483,10 @@ has-flag@^4.0.0:
   resolved "https://registry.yarnpkg.com/has-flag/-/has-flag-4.0.0.tgz#944771fd9c81c81265c4d6941860da06bb59479b"
   integrity sha512-EykJT/Q1KjTWctppgIAgfSO0tKVuZUjhgMr17kqTumMl6Afv3EISleU7qZUzoXDFTAHTDC4NOoG/ZxU3EvlMPQ==
 
-hound-tauri-build@^0.5.1:
-  version "0.5.1"
-  resolved "https://registry.yarnpkg.com/hound-tauri-build/-/hound-tauri-build-0.5.1.tgz#0844e96a4c5b2f934fb57fa89aa1b2d0920f1176"
-  integrity sha512-Hc6gy4t2pGkDVSzgALjSfGunHkXRIcT9C889cWxxQU3OOsSKWG0qXL8GYnNPYrCyjbcumi5EBwgB0MJfrA/dUQ==
+hound-tauri-build@^0.5.2:
+  version "0.5.2"
+  resolved "https://registry.yarnpkg.com/hound-tauri-build/-/hound-tauri-build-0.5.2.tgz#eb93b6bd69c8a6a376ccbf7830c1d7cd9d59bb97"
+  integrity sha512-Vxph60jSTF8/2i54zdbw9bi2Rf+MHcasdRt0Q+WgP3UZy398Uj0OHg1conk5rdcp/5tQb3UmRMZdR3l0vEIQcg==
   dependencies:
     chalk "^4.1.2"
     string-width "^4.2.3"
