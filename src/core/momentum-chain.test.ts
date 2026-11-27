@@ -230,7 +230,7 @@ describe("源第一跳（补充）", () => {
 });
 
 describe("传送门环路", () => {
-  it("链回到源：环路动量参与仲裁，双方都不动", () => {
+  it("链回到源：环路动量参与仲裁，双方各走一步并交换地图", () => {
     const state = loadMaps(
       [
         { id: "a", tiles: OPEN5 },
@@ -257,7 +257,12 @@ describe("传送门环路", () => {
 
     const next = step(state, Direction.East);
 
+    // A 的输入 east 是主动量；环路返回的 north 与它垂直，按 given 规则被舍去。
+    // 因此 A 保持 east 穿过 u1 落到 B 原来的格（map b），B 被推 west 穿过 u2
+    // 落到 A 原来的格（map a）：两人各走一步，坐标不变、地图互换。
+    expect(next.entities.get("A")?.mapId).toBe("b");
     expect(positionOf(next, "A")).toEqual({ x: 2, y: 2 });
+    expect(next.entities.get("B")?.mapId).toBe("a");
     expect(positionOf(next, "B")).toEqual({ x: 2, y: 2 });
   });
 });
