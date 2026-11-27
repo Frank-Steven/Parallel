@@ -222,6 +222,48 @@ export class Effects {
     }
   }
 
+  /**
+   * 场景切换：结束全部特效并把被动画的材质恢复到静止状态。
+   * 淡入淡出直接落位到目标；闪红/脉冲把材质恢复基色；红叉与指示器就地销毁。
+   * 共享的红叉纹理保留（module 级缓存，下一场景继续用）。
+   *
+   * 淡入淡出的完成回调仍补发一次：设置页用它解除子页面忙状态，丢弃会让
+   * 页面永久卡在 busy。先把旧条目整体摘下再回调——回调里重新登记的特效
+   * 属于新场景，不能被这次清理一并吞掉。回调异常单独隔离，不打断换场。
+   */
+  clear(): void {
+    const flashes = this.flashes.splice(0);
+    const pulses = this.pulses.splice(0);
+    const fades = this.fades.splice(0);
+    const marks = this.conflictMarks.splice(0);
+    for (const flash of flashes) flash.mat.color.copy(flash.base);
+    for (const pulse of pulses) pulse.mat.color.copy(pulse.base);
+    for (const fade of fades) {
+      for (const mat of fade.mats) mat.opacity = fade.target;
+      if (fade.target === 0) {
+        for (const obj of fade.objects) obj.visible = false;
+        for (const id of fade.entityIds) this.host.setEntityVisible(id, false);
+      }
+    }
+    this.slides.length = 0;
+    this.hideIndicator();
+    for (const mark of marks) {
+      mark.group.traverse((object) => {
+        const mesh = object as THREE.Mesh;
+        if (mesh.isMesh) mesh.geometry.dispose();
+      });
+      mark.mat.dispose();
+      mark.group.removeFromParent();
+    }
+    for (const fade of fades) {
+      try {
+        fade.onDone?.();
+      } catch (error) {
+        console.error("[Effects] 淡入淡出完成回调异常（已隔离，换场继续）", error);
+      }
+    }
+  }
+
   /** 本帧是否有进行中的特效（录制缓存用：特效归属不定，活跃时全图重录）。 */
   isActive(): boolean {
     return (

@@ -335,8 +335,9 @@ body {
    随短边线性增长、大屏文字同步放大）× 超宽收缩 fit（与按键提示同法）——
    合成器缩放不重排/不重光栅，缩放恒为向下采样，小屏平滑收缩（不再需要
    媒体查询断点）。
-   top 过渡在基础规则上（而非仅 gameboy 态）——否则移除布局类时新态没有
-   transition，HUD 会跳回默认位置；opacity 过渡同样在此（内联只切 opacity 值） */
+   顶缘不做过渡：HUD 与 computeTopInset 的主图顶部带同帧就位，gameboy
+   横竖切换时不会出现地图已跳、HUD 还在滑；标题/条件行跨模式由 FLIP
+   滑动，缩略卡由矩形补间。opacity 过渡在此（内联只切 opacity 值） */
 .level-hud {
   position: absolute;
   /* 顶缘距离按全局 UI 比例尺缩放（18px = 比例尺 1 时的值，见 ui/scale.ts） */
@@ -348,9 +349,7 @@ body {
   justify-content: center;
   padding: 0 16px;
   box-sizing: border-box;
-  transition:
-    opacity 0.3s,
-    top 0.3s ease;
+  transition: opacity 0.3s;
 }
 
 /* 宽屏首行：关卡名 + 固定宽度的缩略条槽位，作为一组居中。
@@ -997,7 +996,7 @@ body {
 
 /* 竖屏 gameboy：HUD 让开顶部预留区（取景框 y = 8%，见 ui/gameboy.ts 的
    GAMEBOY_FRAMING_PORTRAIT）——状态栏/摄像头挖孔在预留区内，HUD 顶到框缘；
-   top 过渡由基础规则提供，两个方向都平滑 */
+   顶缘不做过渡，与主图顶部带同帧就位 */
 .gameboy-portrait .level-hud {
   top: calc(8vh + 4px * var(--ui-scale, 1));
 }

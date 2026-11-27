@@ -40,8 +40,8 @@
 
 - **证据**：`viewport-layout.ts` 的 `treeMembers = [...keys].sort().join("")`
   （`enumerate` 的 memo id 同构）。slotKey 形如 `slot:4-8:a` 且含冒号，
-  `["a:b","c"]` 与 `["a","b:c"]` 拼出同一串——滞回会错误保留树形，
-  或 memo 缓存张冠李戴。
+  `["a:b","c"]` 与 `["a","b:c"]` 拼出同一串——会错误命中 memo
+  缓存、把不同成员集当成同一布局。
 - **修法**：不可出现在键中的分隔符（`\0`）连接。
 
 #### 1.4 `retarget` 求解失败时静默不更新
@@ -152,12 +152,12 @@ interface EntityRecord {
 
 ### 2.5 纯函数测试（对应可测试性）
 
-`viewport-layout.ts` 的 solve/enumerate/place/offscreen/滞回是纯函数，
+`viewport-layout.ts` 的 solve/enumerate/place/offscreen 与近阈值次序是纯函数，
 `Camera.fit/previewRect` 是纯数学，均不依赖 WebGL：
 
 - `viewport-layout.test.ts`：统一格宽约束（所有槽同 s*）、槽不重叠、
   次序小的槽在左/上、排列与请求到达顺序无关（同一成员集同一比例恒同
-  布局）、成员键含 `:` 不碰撞、滞回阈值内不换树、冷启动落位、
+  布局）、成员键含 `:` 不碰撞、近阈值内按固定次序取树、冷启动落位、
   offscreen 选最近边缘；
 - `camera.test.ts`：fit 的留白/最小追踪范围/framing 偏移、previewRect
   与 fit 一致、settled 阈值行为。
@@ -186,7 +186,7 @@ interface EntityRecord {
 
 ## 三、不变的既有契约（本次不改）
 
-- 录制/投影架构、统一格宽切分树求解、滞回、槽滑动补间：不动；
+- 录制/投影架构、统一格宽切分树求解、确定性布局次序、槽滑动补间：不动；
 - 黑场透明度打孔、星空 uDim、布局冻结/解冻、停放：不动；
 - theme.ts 的造型函数与 LAYER 常量：不动。
 
@@ -201,7 +201,7 @@ interface EntityRecord {
   收尾/拆台时经 `disposeDiveQuad` 回收）+ 2.4 dev 断言
   （`dev-warn.ts`：`setTerrains` 非黑场掩护 / `arrangeMaps` 无地形 /
   `playDive` 并发 / 非冻结期镜头未就位开平铺 / `mapViewFor` 静默回落）
-- [x] 1.3 键分隔符（`subsetId` 统一 `\0` 连接，滞回成员键与枚举 memo
+- [x] 1.3 键分隔符（`subsetId` 统一 `\0` 连接，成员键与枚举 memo
   同源）+ 1.4 兜底（`solve` 标准间距无解时间距让位到 0 重解并 dev 警告，
   返回值带实际间距，`place`/`evalTree` 沿用）与 `mapViewFor` 警告
 - [x] 2.5 纯函数测试（`viewport-layout.test.ts` 10 例：统一格宽/不重叠/

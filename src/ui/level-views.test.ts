@@ -176,8 +176,17 @@ describe("缩略卡布局", () => {
     ).toEqual([]);
   });
 
-  it("宽屏/竖屏模式按有效区比例切换", () => {
+  it("宽屏/竖屏模式按有效区比例与最小宽度切换", () => {
     expect(hudModeFor(1280, 720)).toBe("wide");
     expect(hudModeFor(390, 844)).toBe("stacked");
+    // 宽高比够但有效宽不足 640：小横屏走三行，不与缩略条互相挤压
+    expect(hudModeFor(600, 400)).toBe("stacked");
+    expect(hudModeFor(639, 500)).toBe("stacked");
+    expect(hudModeFor(640, 500)).toBe("wide");
+    // 有效宽够但宽高比不足：仍是竖屏三行
+    expect(hudModeFor(640, 600)).toBe("stacked");
+    // 最小宽度可覆盖（用于小屏专用布局）
+    expect(hudModeFor(400, 200, 320)).toBe("wide");
+    expect(hudModeFor(400, 200)).toBe("stacked");
   });
 });

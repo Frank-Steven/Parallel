@@ -114,7 +114,7 @@ interface ThumbnailQuad {
   map: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>;
   frame: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>;
   mapId: string;
-  /** 当前呈现矩形（归一化，向 target 补间；横/竖布局切换时卡片滑动） */
+  /** 当前呈现矩形（屏幕 px，原点左下、y 向上——与合成层坐标一致；向 target 补间） */
   rect: ViewportRect;
   target: ViewportRect;
   visible: boolean;
@@ -122,8 +122,12 @@ interface ThumbnailQuad {
 
 /** 缩略卡矩形/布局切换的趋近速度（指数趋近，与槽位补间同量级） */
 const THUMBNAIL_TWEEN_SPEED = 9;
+/** 缩略卡边框（tint 底板）每边的屏幕 px */
+const THUMBNAIL_BORDER = 2;
 
-/** 缩略卡被切：左右两半分离 + 红色切线，屏幕空间效果 */
+/** 缩略卡被切：左右两半分离 + 红色切线，屏幕空间效果。
+ *  每半由地图纹理（半张）与其下的 tint 边框/背板平板组成——切割开始时
+ *  正常卡的 frame 立即由碎片接替，不出现「边框先消失再出碎片」的闪烁。 */
 interface ThumbnailCutAnim {
   mapId: string;
   t: number;
@@ -132,9 +136,19 @@ interface ThumbnailCutAnim {
   pieces: {
     mesh: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>;
     mat: THREE.MeshBasicMaterial;
+    frame: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>;
+    frameMat: THREE.MeshBasicMaterial;
     vx: number;
     base: number;
   }[];
+}
+
+/** 实体切割：原体隐藏，碎块向两侧分离、烟雾四散并加速淡出。 */
+interface CutAnim {
+  t: number;
+  duration: number;
+  pieces: { obj: THREE.Object3D; mat: THREE.MeshBasicMaterial; base: number; vx: number; vy: number }[];
+  mapId: string | undefined;
 }
 
 const PLAYER_BODY_GEOMETRY = roundedRectGeometry(0.72, 0.72, 0.12);
@@ -318,7 +332,8 @@ export class WorldRenderer {
   private readonly compositeCamera = new THREE.OrthographicCamera();
   private readonly compositeBg: Background;
   private readonly quads = new Map<string, THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>>();
-  /** 顶部缩略条：当前要显示的整图卡片（屏幕空间，LevelPage 驱动） */
+  /** 顶部缩略条：当前要显示的整图卡片计划（归一化矩形，LevelPage 驱动；
+   *  四边形本身在 sync 时换算成屏幕 px 补间） */
   private thumbnailPlans: readonly ThumbnailPlan[] = [];
   private readonly thumbnailQuads = new Map<string, ThumbnailQuad>();
   /** 正在播缩略卡切割的图：正常卡先隐藏，碎片/切线在 composite 上播 */
@@ -399,12 +414,7 @@ export class WorldRenderer {
   /** 钻箱变焦的录制取景覆盖（boxMap → 本帧取景矩形，世界坐标；ensureRecorder 应用） */
   private readonly diveZooms = new Map<string, { cx: number; cy: number; hw: number; hh: number }>();
   /** 进行中的切割动画（碎块分离 + 粒子烟雾，见 playCut） */
-  private readonly cutAnims: {
-    t: number;
-    duration: number;
-    pieces: { obj: THREE.Object3D; mat: THREE.MeshBasicMaterial; base: number; vx: number; vy: number }[];
-    mapId: string | undefined;
-  }[] = [];
+  private readonly cutAnims: CutAnim[] = [];
   private readonly clock = new THREE.Clock();
   private readonly frameListeners = new Set<() => void>();
   private readonly container: HTMLElement;
@@ -615,6 +625,9 @@ export class WorldRenderer {
       this.mapViews.size > 0 && this.blackout.value() < 0.98,
       "setTerrains 在黑场未盖满时换地形（旧内容会被看见拆解）",
     );
+    // 先清跨场景的展示层临时对象：缩略卡/切割碎片引用的录制纹理随后会被
+    // 回收或重建，残留物会指向旧纹理；特效材质也要在旧视框销毁前恢复基色
+    this.clearScreenEffects();
     this.endTiling();
     for (const view of this.mapViews.values()) disposeGroup(view.group);
     this.mapViews.clear();
@@ -779,14 +792,35 @@ export class WorldRenderer {
     this.layout.setRequests(requests, exits);
   }
 
-  /** 顶部缩略条：LevelPage 传入当前卡片（屏幕矩形；空数组/ null 隐藏）。 */
+  /** 顶部缩略条：LevelPage 传入当前卡片（归一化屏幕矩形；空数组/ null 隐藏）。 */
   setThumbnailPlans(plans: readonly ThumbnailPlan[] | null): void {
     this.thumbnailPlans = plans ? [...plans] : [];
   }
 
+  /** 某图缩略卡当前呈现的归一化矩形（补间中的实际屏幕位置；无卡时 undefined）。
+   *  主区交接/切割的起点取观众实际看到的卡片位置，而不是新布局的目标矩形。 */
+  thumbnailCardRect(mapId: string): ViewportRect | undefined {
+    const quad = this.thumbnailQuads.get(mapId);
+    if (!quad) return undefined;
+    const w = this.container.clientWidth || 1;
+    const h = this.container.clientHeight || 1;
+    return { x: quad.rect.x / w, y: quad.rect.y / h, w: quad.rect.w / w, h: quad.rect.h / h };
+  }
+
+  /** 缩略卡的边框/背板色：显式 tint 优先，否则取地图地板色提亮一点。 */
+  private thumbnailFrameColor(mapId: string, tint?: number): THREE.Color {
+    return tint !== undefined
+      ? new THREE.Color(tint)
+      : (this.mapColors.get(mapId)?.clone() ?? new THREE.Color(0x161a2e)).lerp(
+          new THREE.Color(0xffffff),
+          0.22,
+        );
+  }
+
   /**
-   * 缩略卡被切：在卡片旧位置播放左右两半分离 + 红色切线，随后淡出。
-   * 正常缩略卡先隐藏；效果在 composite 层，不占布局槽位。
+   * 缩略卡被切：在卡片当前呈现位置播放左右两半（地图纹理 + tint 边框/背板）
+   * 分离 + 红色切线，随后淡出。正常缩略卡先隐藏；效果在 composite 层，
+   * 不占布局槽位。卡片正在横竖重排/缩放时以当前屏幕 px 矩形为准。
    */
   playThumbnailCut(mapId: string, rect: ViewportRect, tint?: number): void {
     if (this.thumbnailCutting.has(mapId)) return;
@@ -798,16 +832,18 @@ export class WorldRenderer {
     }
     const w = this.container.clientWidth || 1;
     const h = this.container.clientHeight || 1;
-    const cardW = rect.w * w;
-    const cardH = rect.h * h;
-    if (cardW < 1 || cardH < 1) {
+    // 有卡时用补间中的实际 px 矩形；没有卡时按传入的归一化矩形换算
+    const card = normal
+      ? { x: normal.rect.x, y: normal.rect.y, w: normal.rect.w, h: normal.rect.h }
+      : { x: rect.x * w, y: rect.y * h, w: rect.w * w, h: rect.h * h };
+    if (card.w < 1 || card.h < 1) {
       this.thumbnailCutting.delete(mapId);
       return;
     }
-    const cx = (rect.x + rect.w / 2) * w;
-    const cy = (rect.y + rect.h / 2) * h;
+    const cx = card.x + card.w / 2;
+    const cy = card.y + card.h / 2;
     const texture = this.recorders.get(mapId)?.target.texture ?? null;
-    const color = new THREE.Color(tint ?? this.mapColors.get(mapId)?.getHex() ?? 0x8b93b8);
+    const color = this.thumbnailFrameColor(mapId, tint);
     const pieces: ThumbnailCutAnim["pieces"] = [];
     for (const side of [-1, 1] as const) {
       const geometry = new THREE.PlaneGeometry(1, 1);
@@ -824,10 +860,21 @@ export class WorldRenderer {
         side: THREE.DoubleSide,
       });
       const mesh = new THREE.Mesh(geometry, mat);
-      mesh.position.set(cx + (side * cardW) / 4, cy, 0.06);
-      mesh.scale.set(cardW / 2, cardH, 1);
-      this.compositeScene.add(mesh);
-      pieces.push({ mesh, mat, vx: side * cardW * 1.4, base: 1 });
+      mesh.position.set(cx + (side * card.w) / 4, cy, 0.06);
+      mesh.scale.set(card.w / 2, card.h, 1);
+      // 卡片 tint 边框/背板：每半取正常卡边框的一半宽（外缘各留 2px），
+      // 两半拼起来恰好是切割前的整张边框，分离时随碎片一起走
+      const frameMat = new THREE.MeshBasicMaterial({
+        color: color.clone(),
+        transparent: true,
+        opacity: 0.85,
+        side: THREE.DoubleSide,
+      });
+      const frame = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), frameMat);
+      frame.position.set(cx + (side * card.w) / 4, cy, 0.055);
+      frame.scale.set(card.w / 2 + THUMBNAIL_BORDER, card.h + THUMBNAIL_BORDER * 2, 1);
+      this.compositeScene.add(frame, mesh);
+      pieces.push({ mesh, mat, frame, frameMat, vx: side * card.w * 1.4, base: 1 });
     }
     const slashMat = new THREE.MeshBasicMaterial({
       color: 0xf94144,
@@ -837,7 +884,7 @@ export class WorldRenderer {
     });
     const slash = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), slashMat);
     slash.position.set(cx, cy, 0.07);
-    slash.scale.set(Math.max(2, cardW * 0.035), cardH * 1.02, 1);
+    slash.scale.set(Math.max(2, card.w * 0.035), card.h * 1.02, 1);
     this.compositeScene.add(slash);
     this.thumbnailCuts.push({
       mapId,
@@ -853,24 +900,62 @@ export class WorldRenderer {
       const anim = this.thumbnailCuts[i];
       anim.t += dt;
       const p = Math.min(anim.t / anim.duration, 1);
+      const fade = 1 - p * p;
       for (const piece of anim.pieces) {
-        piece.mesh.position.x += piece.vx * dt;
-        piece.mat.opacity = piece.base * (1 - p * p);
+        const dx = piece.vx * dt;
+        piece.mesh.position.x += dx;
+        piece.frame.position.x += dx;
+        piece.mat.opacity = piece.base * fade;
+        piece.frameMat.opacity = 0.85 * fade;
       }
       anim.slash.mat.opacity = Math.max(0, 0.95 * (1 - p * 4));
       if (p >= 1) {
-        for (const piece of anim.pieces) {
-          piece.mesh.removeFromParent();
-          piece.mesh.geometry.dispose();
-          piece.mat.dispose();
-        }
-        anim.slash.mesh.removeFromParent();
-        anim.slash.mesh.geometry.dispose();
-        anim.slash.mat.dispose();
+        this.disposeThumbnailCut(anim);
         this.thumbnailCutting.delete(anim.mapId);
         this.thumbnailCuts.splice(i, 1);
       }
     }
+  }
+
+  /** 回收一次缩略卡切割的碎片与切线（播完/场景清理时调用）。 */
+  private disposeThumbnailCut(anim: ThumbnailCutAnim): void {
+    for (const piece of anim.pieces) {
+      piece.mesh.removeFromParent();
+      piece.mesh.geometry.dispose();
+      piece.mat.dispose();
+      piece.frame.removeFromParent();
+      piece.frame.geometry.dispose();
+      piece.frameMat.dispose();
+    }
+    anim.slash.mesh.removeFromParent();
+    anim.slash.mesh.geometry.dispose();
+    anim.slash.mat.dispose();
+  }
+
+  /** 跨场景特效统一清理：缩略卡/切割碎片/全部特效（在黑场掩护下调用）。
+   *  缩略条隐藏、卡片引用的录制纹理即将被回收或重建，残留物会指向旧纹理。 */
+  private clearScreenEffects(): void {
+    this.clearThumbnailEffects();
+    for (const anim of this.cutAnims) this.disposeCutAnim(anim);
+    this.cutAnims.length = 0;
+    this.effects.clear();
+  }
+
+  /** 清掉缩略卡与切割碎片（缩略条整组消失时调用；特效另由 Effects.clear 处理）。 */
+  private clearThumbnailEffects(): void {
+    this.thumbnailPlans = [];
+    this.thumbnailCutting.clear();
+    for (const quad of this.thumbnailQuads.values()) {
+      quad.map.removeFromParent();
+      quad.frame.removeFromParent();
+      quad.map.geometry.dispose();
+      quad.map.material.dispose();
+      quad.frame.geometry.dispose();
+      quad.frame.material.dispose();
+    }
+    this.thumbnailQuads.clear();
+    for (const anim of this.thumbnailCuts) this.disposeThumbnailCut(anim);
+    this.thumbnailCuts.length = 0;
   }
 
   /** 某图当前是否仍有主区槽（含正在退出、尚未移除的槽）。缩略卡在交接
@@ -1132,11 +1217,13 @@ export class WorldRenderer {
     return this.entityMap.get(id);
   }
 
-  /** 结束平铺：退回直渲，清掉槽四边形与钻箱叠加层（黑场掩护下调用）。 */
+  /** 结束平铺：退回直渲，清掉槽四边形、缩略卡/切割碎片与钻箱叠加层
+   *  （黑场掩护下调用）。 */
   private endTiling(): void {
     this.tiling = false;
     this.layout.clear();
     this.lastPlans = [];
+    this.clearThumbnailEffects();
     for (const anim of this.diveAnims) this.disposeDiveQuad(anim);
     this.diveAnims.length = 0;
     this.diveZooms.clear();
@@ -1938,6 +2025,15 @@ export class WorldRenderer {
     this.cutAnims.push({ t: -delay, duration: 0.45, pieces, mapId: this.entityMap.get(id) });
   }
 
+  /** 回收一次切割动画的碎块/烟雾（播完/场景清理时调用）。 */
+  private disposeCutAnim(anim: CutAnim): void {
+    for (const piece of anim.pieces) {
+      piece.obj.removeFromParent();
+      (piece.obj as THREE.Mesh).geometry?.dispose();
+      piece.mat.dispose();
+    }
+  }
+
   /** 显式改变角色的注视方向（移动或挤压时），并重置闲置计时。 */
   private setLook(rig: PlayerRig, dx: number, dy: number): void {
     const length = Math.hypot(dx, dy);
@@ -2413,11 +2509,7 @@ export class WorldRenderer {
         piece.mat.opacity = piece.base * fade;
       }
       if (p >= 1) {
-        for (const piece of anim.pieces) {
-          piece.obj.removeFromParent();
-          (piece.obj as THREE.Mesh).geometry?.dispose();
-          piece.mat.dispose();
-        }
+        this.disposeCutAnim(anim);
         this.cutAnims.splice(i, 1);
       }
     }
@@ -2565,7 +2657,11 @@ export class WorldRenderer {
     if (!view || !cells || layer === undefined || !color) return undefined;
     const wanted = Math.max(16, Math.min(192, Math.round(texel)));
     let rec = this.recorders.get(mapId);
-    if (rec && (rec.texel < wanted * 0.72 || rec.texel > wanted * 1.38)) {
+    // 同 id 跨关复用时地形尺寸/清屏色可能已变（如 "m"）：旧 target 的分辨率
+    // 与清屏色都不能沿用，必须按新地形重建
+    const sizeChanged = rec !== undefined && (rec.cells.w !== cells.w || rec.cells.h !== cells.h);
+    const texelChanged = rec !== undefined && (rec.texel < wanted * 0.72 || rec.texel > wanted * 1.38);
+    if (rec && (sizeChanged || !rec.color.equals(color) || texelChanged)) {
       rec.target.dispose();
       this.recorders.delete(mapId);
       rec = undefined;
@@ -2819,16 +2915,23 @@ export class WorldRenderer {
   }
 
   /** 顶部缩略条：每张卡一面贴本图录制纹理的屏幕空间四边形，外加一圈地图
-   *  tint 边框。卡片位置由 LevelPage 计算（弱版本重排），这里只做呈现。 */
+   *  tint 边框。卡片位置由 LevelPage 计算（弱版本重排），这里只做呈现。
+   *  补间在屏幕 px 上进行：画布尺寸变化时当前矩形保持不变（留在观众的
+   *  原屏幕位置），目标换算成新 px 后继续滑动，不随 w/h 比例瞬移。 */
   private syncThumbnailQuads(w: number, h: number, dt: number): void {
     const seen = new Set<string>();
-    const border = 2;
     const k = 1 - Math.exp(-THUMBNAIL_TWEEN_SPEED * dt);
     for (const plan of this.thumbnailPlans) {
       if (seen.has(plan.mapId)) continue;
       // 正在切割的卡交给 playThumbnailCut 的屏幕碎片，正常卡让位
       if (this.thumbnailCutting.has(plan.mapId)) continue;
       seen.add(plan.mapId);
+      const target = {
+        x: plan.rect.x * w,
+        y: plan.rect.y * h,
+        w: plan.rect.w * w,
+        h: plan.rect.h * h,
+      };
       let quad = this.thumbnailQuads.get(plan.mapId);
       const wasNew = !quad;
       if (!quad) {
@@ -2845,8 +2948,8 @@ export class WorldRenderer {
           map,
           frame,
           mapId: plan.mapId,
-          rect: { ...plan.rect },
-          target: { ...plan.rect },
+          rect: { ...target },
+          target: { ...target },
           visible: true,
         };
         this.thumbnailQuads.set(plan.mapId, quad);
@@ -2854,37 +2957,30 @@ export class WorldRenderer {
       const visible = plan.visible !== false;
       const wasVisible = quad.visible;
       quad.visible = visible;
-      quad.target = { ...plan.rect };
+      quad.target = { ...target };
       // 新建/重新出现/隐藏中的卡不做形变：直接落在目标；可见卡向新目标补间
       if (wasNew || !wasVisible || !visible) {
         quad.rect = { ...quad.target };
       } else {
         const rect = quad.rect;
-        const target = quad.target;
-        rect.x += (target.x - rect.x) * k;
-        rect.y += (target.y - rect.y) * k;
-        rect.w += (target.w - rect.w) * k;
-        rect.h += (target.h - rect.h) * k;
+        const targetRect = quad.target;
+        rect.x += (targetRect.x - rect.x) * k;
+        rect.y += (targetRect.y - rect.y) * k;
+        rect.w += (targetRect.w - rect.w) * k;
+        rect.h += (targetRect.h - rect.h) * k;
       }
       quad.map.visible = visible;
       quad.frame.visible = visible;
       if (!visible) continue;
       const rec = this.recorders.get(plan.mapId);
       const rect = quad.rect;
-      const pxW = rect.w * w;
-      const pxH = rect.h * h;
-      const cx = (rect.x + rect.w / 2) * w;
-      const cy = (rect.y + rect.h / 2) * h;
+      const pxW = rect.w;
+      const pxH = rect.h;
+      const cx = rect.x + pxW / 2;
+      const cy = rect.y + pxH / 2;
       quad.frame.position.set(cx, cy, 0.04);
-      quad.frame.scale.set(pxW + border * 2, pxH + border * 2, 1);
-      quad.frame.material.color.copy(
-        plan.tint !== undefined
-          ? new THREE.Color(plan.tint)
-          : (this.mapColors.get(plan.mapId)?.clone() ?? new THREE.Color(0x161a2e)).lerp(
-              new THREE.Color(0xffffff),
-              0.22,
-            ),
-      );
+      quad.frame.scale.set(pxW + THUMBNAIL_BORDER * 2, pxH + THUMBNAIL_BORDER * 2, 1);
+      quad.frame.material.color.copy(this.thumbnailFrameColor(plan.mapId, plan.tint));
       quad.map.visible = rec !== undefined;
       if (rec) {
         quad.map.position.set(cx, cy, 0.05);

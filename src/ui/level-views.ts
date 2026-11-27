@@ -30,8 +30,16 @@ export type HudMode = "wide" | "stacked";
 /** 宽/竖切换比例（初值；与 CSS 一起调）。 */
 export const HUD_WIDE_ASPECT = 1.1;
 
-export function hudModeFor(width: number, height: number): HudMode {
-  return width >= height * HUD_WIDE_ASPECT ? "wide" : "stacked";
+/** 宽屏布局的最小有效宽（CSS px，初值）：更窄的横屏也走三行，
+ *  HUD 与缩略条不互相挤压（gameboy 侧带/底部按键带已计入有效区）。 */
+export const HUD_MIN_WIDE_WIDTH = 640;
+
+export function hudModeFor(
+  width: number,
+  height: number,
+  minWidth = HUD_MIN_WIDE_WIDTH,
+): HudMode {
+  return width >= height * HUD_WIDE_ASPECT && width >= minWidth ? "wide" : "stacked";
 }
 
 /** 一张图的缩略卡（按输入顺序排列）。 */

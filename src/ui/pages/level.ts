@@ -196,7 +196,11 @@ export class LevelPage extends Page {
   private topInset = 0;
   /** 入场弹窗/离场时隐藏缩略卡（缩略条占位仍在） */
   private thumbnailsHidden = false;
-  /** 上次写入 HUD 的模式/条宽/条存在组合，避免逐帧改 CSS */
+  /** 上次写入 HUD 的形状组合（模式/条存在/条宽）：只有它变化才重启标题/
+   *  条件行的 FLIP；纯 resize 不重启动画 */
+  private viewShapeSignature = "";
+  /** 上次写入 HUD 的布局组合（有效区/比例尺/显示与缩略集合/条宽）：
+   *  变化时更新 DOM/顶部带/卡片目标，但不影响标题/条件过渡 */
   private viewLayoutSignature = "";
   /** 上次写入 WorldRenderer 的缩略计划签名 */
   private thumbPlanSignature = "";
@@ -337,7 +341,7 @@ export class LevelPage extends Page {
     hud.append(center);
     this.hudCenter = center;
     // 黑场掩护下淡入（onSwapIn 时置回 1），不等角色进场走完；
-    // transition 在 CSS 基础规则上（含 top——gameboy 预留区切换时平滑移动）
+    // transition 在 CSS 基础规则上（只有 opacity——顶缘同帧就位，见 ui.css）
     hud.style.opacity = "0";
     this.hud = hud;
     this.layer.append(hud);
@@ -472,9 +476,9 @@ export class LevelPage extends Page {
   }
 
   /**
-   * HUD 标题/条件行的 FLIP：布局类/条区宽度变化后，先量新位置，再用一个
-   * 反向 translate 把它们临时放回旧屏幕位置，随后过渡到 0。translate 在
-   * `.level-center` 的 scale 内，需要按 hudScale 折算成屏幕像素。
+   * HUD 标题/条件行的 FLIP：形状组合（模式/条存在/条宽）变化后，先量新位置，
+   * 再用一个反向 translate 把它们临时放回旧屏幕位置，随后过渡到 0。translate
+   * 在 `.level-center` 的 scale 内，需要按 hudScale 折算成屏幕像素。
    */
   private playHudFlip(hudScale: number): void {
     const from = this.hudFlipFrom;
@@ -541,9 +545,13 @@ export class LevelPage extends Page {
     return Math.max(0, this.hudTopPx() + contentH * base + mapGap - area.y);
   }
 
-  /** 计算 HUD 模式/缩略集合/顶部保留带；只在组合变化时改 DOM 与世界内缩。 */
+  /** 计算 HUD 模式/缩略集合/顶部保留带；只在组合变化时改 DOM 与世界内缩。
+   *  形状组合（模式/条存在/条宽）变化才重启标题/条件行的 FLIP；纯 resize
+   *  只更新 HUD fit、顶部带与缩略卡目标，不打断正在进行的过渡。 */
   private refreshViewLayout(force = false): void {
     const area = this.stage.world.contentAreaWithInset(0);
+    // 宽/竖判定用有效宽（gameboy 侧带/底部按键带已计入）；不足最小宽度时
+    // 即使横屏也走三行，见 hudModeFor
     const mode = hudModeFor(area.w, area.h);
     const display = displayMaps(this.state.rules, this.state);
     const main = mainMaps(this.state, this.focusMap, this.state.rules);
@@ -577,10 +585,13 @@ export class LevelPage extends Page {
               cardPad * 2,
           )
         : 0;
-    const signature = [
-      mode,
-      hasStrip ? 1 : 0,
-      Math.round(wideW),
+    // 形状组合：只有它会移动标题/条件行。显示集合变化若不影响条存在与
+    // 条宽（宽屏固定条区、竖屏条在独立第三行），标题/条件位置不变，
+    // 不重启 FLIP。
+    const shapeKey = [mode, hasStrip ? 1 : 0, Math.round(wideW)].join("|");
+    // 布局组合：有效区/比例尺/两套集合/竖屏条宽——只驱动 fit、顶部带与
+    // 缩略卡目标；tallW 随宽度变化，不触发标题 FLIP。
+    const layoutKey = [
       Math.round(tallW),
       Math.round(uiScale() * 1000),
       Math.round(area.w),
@@ -588,31 +599,36 @@ export class LevelPage extends Page {
       display.join(","),
       thumbs.join(","),
     ].join("|");
-    if (!force && signature === this.viewLayoutSignature) return;
-    // 布局组合变化：先记下标题/条件行的屏幕矩形，再换模式；fit 更新后
-    // 由 playHudFlip 用 FLIP 把它们从旧位置滑到新位置。
-    if (
-      this.viewLayoutSignature !== "" &&
-      this.active() &&
-      this.hud.style.opacity !== "0"
-    ) {
-      this.hudFlipFrom = {
-        title: this.hudName.getBoundingClientRect(),
-        conds: this.condsEl?.getBoundingClientRect() ?? null,
-      };
-      if (this.hudFlipTimer !== null) {
-        window.clearTimeout(this.hudFlipTimer);
-        this.hudFlipTimer = null;
+    const shapeChanged = shapeKey !== this.viewShapeSignature;
+    if (!force && !shapeChanged && layoutKey === this.viewLayoutSignature) return;
+    // 形状变化：先记下标题/条件行的屏幕矩形，再换模式；fit 更新后由
+    // playHudFlip 用 FLIP 把它们从旧位置滑到新位置。HUD 不可见/不在活跃
+    // 场景（入场黑场、弹窗打开中）时不做 FLIP。
+    if (shapeChanged) {
+      if (
+        this.viewShapeSignature !== "" &&
+        this.active() &&
+        this.hud.style.opacity !== "0"
+      ) {
+        this.hudFlipFrom = {
+          title: this.hudName.getBoundingClientRect(),
+          conds: this.condsEl?.getBoundingClientRect() ?? null,
+        };
+        if (this.hudFlipTimer !== null) {
+          window.clearTimeout(this.hudFlipTimer);
+          this.hudFlipTimer = null;
+        }
+        for (const el of [this.hudName, this.condsEl]) {
+          if (!el) continue;
+          el.style.transition = "none";
+          el.style.transform = "";
+        }
+      } else {
+        this.hudFlipFrom = null;
       }
-      for (const el of [this.hudName, this.condsEl]) {
-        if (!el) continue;
-        el.style.transition = "none";
-        el.style.transform = "";
-      }
-    } else {
-      this.hudFlipFrom = null;
     }
-    this.viewLayoutSignature = signature;
+    this.viewShapeSignature = shapeKey;
+    this.viewLayoutSignature = layoutKey;
     this.thumbs = thumbs;
     this.hudMode = mode;
     this.hud.classList.toggle("mode-wide", mode === "wide");
@@ -986,14 +1002,13 @@ export class LevelPage extends Page {
     for (const mapId of after.cutMaps) {
       if (before.cutMaps.has(mapId)) continue;
       mapCut = true;
-      // 被切图当前是缩略卡：卡面也播切割（主图被切仍由实体切割表达）
-      const card = this.thumbCardRects.get(mapId);
-      if (card) {
-        this.stage.world.playThumbnailCut(
-          mapId,
-          this.toViewportRect(card),
-          this.tints.get(mapId),
-        );
+      // 被切图当前是缩略卡：卡面也播切割（主图被切仍由实体切割表达）。
+      // 切位优先取卡片当前（补间中的）屏幕矩形，取不到才退回上次布局的目标位
+      const current = this.stage.world.thumbnailCardRect(mapId);
+      const target = current ? undefined : this.thumbCardRects.get(mapId);
+      const rect = current ?? (target ? this.toViewportRect(target) : undefined);
+      if (rect) {
+        this.stage.world.playThumbnailCut(mapId, rect, this.tints.get(mapId));
       }
     }
     if (mapCut) audio.play("mapCut", { cooldown: 0.2 });
@@ -1046,9 +1061,9 @@ export class LevelPage extends Page {
               ? { mesh: { position: this.windowPoint(box.position, entity.mapId, entity.position), mapId: prev.mapId } }
               : { ghost: { position: this.windowPoint(box.position, prev.mapId, prev.position), mapId: entity.mapId } }
             : undefined,
-          // 本体/克隆是同一个箱子：同族箱格上同步复制呈现同一段动画（纯视觉），
-          // 回声锚点同样是各箱格观测窗内的对应映射点
-          box && !shrink
+          // 角色不从同族克隆箱复制出现：只有实际进入/退出的那个箱格播动画。
+          // 箱子仍在同族箱格上回声（同一箱子共享目标空间）。
+          box && !shrink && entity.type !== "player"
             ? this.echoBoxes(box, entry ? prev.mapId : entity.mapId).map((echo) => ({
                 position: entry
                   ? this.windowPoint(echo.position, entity.mapId, entity.position)
@@ -1223,8 +1238,18 @@ export class LevelPage extends Page {
           const oracle = entity.mapId.startsWith("oracle:") ? entity.mapId.split(":")[2] : undefined;
           const kind: DiveKind =
             oracle === "epsilon" ? "magnify" : oracle === "infinity" ? "shrink" : "normal";
+          // 目标图已在顶部缩略条（有卡可承接）：走主/缩略卡位交接（从卡
+          // 展开），不让钻箱变焦在结束时用同一槽直接换图——那会跳过展开
+          // 动画，也会吞掉主区的其他地图。钻箱变焦只用于条上没有卡的入口
+          // （如空 Oracle）。
+          const targetCard = oldThumbSet.includes(entity.mapId);
           // 目标图已在可视（有槽）：角色直接进，不做钻箱变焦
-          if (box && (sourceCount === 1 || kind !== "normal") && !this.slotOf.has(entity.mapId)) {
+          if (
+            box &&
+            !targetCard &&
+            (sourceCount === 1 || kind !== "normal") &&
+            !this.slotOf.has(entity.mapId)
+          ) {
             const direction = box.mapId === before.mapId ? "in" : "out";
             // 单角色图的进入/放大：变焦期间槽留在来源图直到变焦完成
             const hold = sourceCount === 1 && (direction === "in" || kind === "magnify");
@@ -1303,8 +1328,12 @@ export class LevelPage extends Page {
     );
     const enterRects = new Map<string, ViewportRect>();
     for (const mapId of promoted) {
+      // 优先取卡片当前（补间中的）屏幕矩形：横/竖重排或缩放进行中时，
+      // 主槽从观众实际看到的位置起跳；尚无卡片时才退回上次布局的目标位
+      const current = this.stage.world.thumbnailCardRect(mapId);
       const card = oldCards.get(mapId);
-      if (card) enterRects.set(mapId, this.toViewportRect(card));
+      const rect = current ?? (card ? this.toViewportRect(card) : undefined);
+      if (rect) enterRects.set(mapId, rect);
     }
     const exitByMap = new Map<string, ViewportRect>();
     for (const mapId of demoted) {

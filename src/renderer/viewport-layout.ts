@@ -10,9 +10,11 @@ import type { ViewportRect } from "./camera";
  * - 所有槽统一格宽 s*（px/格），目标是在互不重叠的约束下最大化 s*；
  * - 枚举全部二叉切分树（内部节点 = 一刀横切/竖切，叶子 = 一张图），
  *   子树需求尺寸（s = 1 时的 px 尺寸 + 固定间距）自底向上封闭计算，
- *   按叶子子集记忆化并做支配剪枝；取 s* 最大者；
+ *   按叶子子集记忆化并做支配剪枝；取 s* 最大者，近阈值（0.5%）内改按
+ *   枚举固定次序取先发射者；
  * - 目标布局是纯函数：同一成员集、同一有效区、同一稳定次序下必定得到
- *   同一树形（不做历史滞回），动画只负责从前一布局补间到该目标；
+ *   同一树形（不做历史滞回，近阈值 tie-break 也不参考上一帧），动画只
+ *   负责从前一布局补间到该目标；
  * - 重排与 resize 都走指数趋近补间（布局变化时地图平滑移动过渡）；
  * - 槽进出可视空间：新槽默认从最近的屏幕边缘滑入，可指定进入矩形
  *   （主图从缩略卡位置展开）；冷启动（关卡揭示，全部槽新建）直接落在
@@ -64,6 +66,13 @@ const GAP_RATIO = 0.02;
 const MARGIN_RATIO = 0.05;
 /** 每个叶子子集保留的非支配候选上限（N ≤ 6 时远用不到，防御性截断） */
 const CANDIDATE_CAP = 64;
+/**
+ * 近阈值 tie-break：候选格宽与最优相差不超过该比例时，改按枚举固定次序
+ * 取先发射者（keys[0] 优先排在左/上）。阈值带内不会因格宽的微小变化改选，
+ * 只有候选进出该带时才换树；结果只取决于输入，不参考上一帧/历史。
+ * 初值 0.5%，可按实机拖拽手感调整。
+ */
+const NEAR_TIE_RATIO = 0.005;
 
 /** 切分树：内部节点 = 一刀竖切（v，左右并排）或横切（h，上下叠放），叶子 = 槽。 */
 type Tree =
@@ -107,7 +116,7 @@ interface Area {
 
 export class ViewportLayout {
   /** 一次布局的静态解（px，y 自顶向下）：与 setRequests/resize 的求解完全
-   *  同源（外边距/切分树/槽位分配——冷启动无滞回，树形必为最优解），
+   *  同源（外边距/切分树/槽位分配——无滞回，近阈值内按固定次序取解），
    *  供「把将平铺的关卡预先按最终槽位排布到世界里」用（docs 6.6）。 */
   static solve(
     entries: { key: string; cells: { w: number; h: number }; order: number }[],
@@ -184,18 +193,20 @@ export class ViewportLayout {
     for (const slot of this.slots.values()) {
       if (seen.has(slot.key)) continue;
       slot.targetAlpha = 0;
-      slot.exitRect = exits?.get(slot.key);
+      // 交接只在降级那一帧提供 exitRect；后续 updateTiling 帧不重复提供，
+      // 不能把它清空改回屏幕边缘，否则大图会中途改道/瞬移。
+      const exit = exits?.get(slot.key);
+      if (exit) slot.exitRect = exit;
     }
     this.retarget();
-    // 新槽起始位置：冷启动（关卡揭示）直接落在最终布局——揭示全程黑场
-    // 掩护，地图亮出时已排在最终位置（不做可见滑动）；指定了进入矩形
-    // （缩略卡）就从那里展开；否则从最近的屏幕边缘滑入
+    // 新槽起始位置：指定了进入矩形（缩略卡）就从那里展开，优先于冷启动；
+    // 冷启动（无卡可承接的关卡揭示）直接落在最终布局；否则从屏幕边缘滑入。
     for (const slot of fresh) {
-      if (cold) {
-        slot.rect = { ...slot.target };
-        slot.scale = slot.targetScale;
-      } else if (slot.enterRect) {
+      if (slot.enterRect) {
         slot.rect = { ...slot.enterRect };
+        slot.scale = slot.targetScale;
+      } else if (cold) {
+        slot.rect = { ...slot.target };
         slot.scale = slot.targetScale;
       } else {
         slot.rect = offscreen(slot.target);
@@ -263,7 +274,8 @@ export class ViewportLayout {
     return plans;
   }
 
-  /** 目标分配：切分树求解（统一格宽 s* 最大化，纯函数），退出槽走向指定终点。 */
+  /** 目标分配：切分树求解（统一格宽 s* 最大化 + 近阈值固定次序，纯函数），
+   *  退出槽走向指定终点。 */
   private retarget(): void {
     // 布局次序小的优先：同级候选树形取 keys[0] 在左/上者（见 enumerate 的
     // 去重）；次序是稳定输入（关卡声明顺序），同一成员集同一长宽比下排列
@@ -309,7 +321,7 @@ export class ViewportLayout {
   }
 }
 
-/** 成员集的稳定标识（滞回/memo 用）：\0 分隔——slotKey 含冒号，
+/** 成员集的稳定标识（memo 用）：\0 分隔——slotKey 含冒号，
  *  空串拼接会把不同成员集（["a:b","c"] 与 ["a","b:c"]）拼成同一串。 */
 export function subsetId(keys: string[]): string {
   return [...keys].sort().join("\0");
@@ -423,7 +435,8 @@ function evalTree(
   return Math.min(availW / req.wc, availH / req.hc);
 }
 
-/** 切分树求解：枚举全部树形，取统一格宽 s* 最大者（平局取总占用面积大的）。
+/** 切分树求解：枚举全部树形，取统一格宽 s* 最大者；与最优相差不超过
+ *  NEAR_TIE_RATIO 的候选按枚举固定次序取先发射者（见 NEAR_TIE_RATIO）。
  *  输入输出都在调用方的归一化空间（短边 = 1）：间距是比例量、格宽可以
  *  任意缩小，因此恒可解（求解尺度不变，见 GAP_RATIO 注释）。 */
 function solve(
@@ -434,24 +447,22 @@ function solve(
   gap: number,
 ): { tree: Tree; s: number; gap: number } | null {
   const candidates = enumerate(keys, cellsOf, new Map());
-  const leafCells = keys.reduce((sum, key) => {
-    const cells = cellsOf.get(key)!;
-    return sum + cells.w * cells.h;
-  }, 0);
-  let best: { tree: Tree; s: number; waste: number } | null = null;
+  // 先求最优格宽：阈值取相对量，归一化空间里仍是尺度不变的
+  let maxS = 0;
+  const feasible: { tree: Tree; s: number }[] = [];
   for (const candidate of candidates) {
     const s = evalTree(candidate.tree, cellsOf, w, h, gap);
     if (s === null) continue;
-    const waste = w * h - s * s * leafCells;
-    if (
-      !best ||
-      s > best.s + 1e-6 ||
-      (Math.abs(s - best.s) <= 1e-6 && waste < best.waste)
-    ) {
-      best = { tree: candidate.tree, s, waste };
-    }
+    feasible.push({ tree: candidate.tree, s });
+    maxS = Math.max(maxS, s);
   }
-  return best ? { ...best, gap } : null;
+  // 阈值带内取枚举先发射者：固定次序 = keys[0] 优先在左/上（见 enumerate）；
+  // 带内不比较 s 的细微大小，换树只发生在候选进出该带时
+  const cutoff = maxS * (1 - NEAR_TIE_RATIO);
+  for (const candidate of feasible) {
+    if (candidate.s >= cutoff) return { ...candidate, gap };
+  }
+  return null;
 }
 
 /** 子树需求尺寸（自底向上；求解后每节点都会用到，直接重算，规模 ≤6 叶子）。 */
