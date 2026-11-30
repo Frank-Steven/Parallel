@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+
 #include "cli/terminal.h"
 
 #include <cstdio>

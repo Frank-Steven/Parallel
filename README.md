@@ -193,4 +193,6 @@ ctest --test-dir solver/build --output-on-failure
 
 ## 许可
 
-本仓库目前为私有仓库，代码与素材保留所有权利；未经作者许可，请勿复制、分发或用于商业用途。音效等第三方素材的来源与许可见 [音效系统](src/audio/README.md)。
+- 项目整体遵循 **GPL-3.0-only**（见 [LICENSE](LICENSE)）
+- `solver/` 以 **MIT** 发布（见 [solver/LICENSE](solver/LICENSE)）；对 solver 的贡献默认按 MIT 接收
+- 音效等第三方素材的来源与许可见 [音效系统](src/audio/README.md)

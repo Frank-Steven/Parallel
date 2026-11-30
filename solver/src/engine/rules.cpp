@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+
 #include "engine/rules.h"
 
 #include <algorithm>

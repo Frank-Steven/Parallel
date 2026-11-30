@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+
 #include "search/heuristic.h"
 
 #include <algorithm>

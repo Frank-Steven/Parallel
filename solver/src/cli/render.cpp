@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+
 #include "cli/render.h"
 
 #include "cli/text.h"

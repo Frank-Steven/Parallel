@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+
 #include "harness.h"
 #include "search/search.h"
 #include "test-util.h"

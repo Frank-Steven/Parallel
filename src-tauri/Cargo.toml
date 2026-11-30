@@ -3,6 +3,7 @@ name = "Parallel"
 version = "0.1.0"
 description = ""
 authors = ["Frank Steven", "Zhou Chenyu"]
+license = "GPL-3.0"
 repository = "https://github.com/Frank-Steven/parallel.git"
 edition = "2024"
 rust-version = "1.90"

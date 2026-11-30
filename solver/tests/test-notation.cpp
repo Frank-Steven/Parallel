@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+
 #include "harness.h"
 #include "cli/notation.h"
 

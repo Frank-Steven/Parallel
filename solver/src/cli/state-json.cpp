@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+
 #include "cli/state-json.h"
 
 #include "engine/direction.h"

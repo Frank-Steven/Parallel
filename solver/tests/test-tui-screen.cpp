@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+
 #include "cli/tui/screen.h"
 
 #include "harness.h"

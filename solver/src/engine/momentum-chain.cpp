@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+
 #include "engine/momentum-chain.h"
 
 #include <algorithm>

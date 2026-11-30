@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+
 #include "cli/tui/frame.h"
 
 #include "cli/render.h"

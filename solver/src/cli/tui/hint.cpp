@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+
 #include "cli/tui/hint.h"
 
 #include "search/search.h"

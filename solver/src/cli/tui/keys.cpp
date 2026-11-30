@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+
 #include "cli/tui/keys.h"
 
 namespace parallel::tui {

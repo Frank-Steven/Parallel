@@ -14,7 +14,7 @@
       "email": "FrankStevenTool@outlook.com"
     }
   ],
-  "license": "UNLICENSED",
+  "license": "GPL-3.0-only",
   "scripts": {
     "deps": "yarn",
     "icon": "htb icon all",
@@ -69,6 +69,7 @@
     "bench:worker": "node benchmarks/worker-rpc.bench.js",
     "bench:render": "node benchmarks/worker-render.bench.js",
     "bench:chunk": "node benchmarks/chunk-rebuild.bench.js",
+    "check:license": "node scripts/ci/check-solver-license.mjs",
     "check:rust": "cargo test --manifest-path src-tauri/Cargo.toml",
     "prepare": "husky",
     "dev": "node node_modules/vite/bin/vite.js",

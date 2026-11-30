@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+
 #include "engine/turn.h"
 
 #include "engine/signals.h"

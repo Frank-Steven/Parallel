@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+
 #include "search/search.h"
 
 #include <algorithm>

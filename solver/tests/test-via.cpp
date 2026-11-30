@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+
 #include "cli/cli.h"
 #include "cli/session.h"
 #include "engine/level.h"

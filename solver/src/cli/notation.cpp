@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+
 #include "cli/notation.h"
 
 #include "cli/text.h"

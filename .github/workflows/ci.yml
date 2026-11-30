@@ -19,6 +19,9 @@ jobs:
       - name: 安装依赖
         run: yarn install --frozen-lockfile
 
+      - name: 许可证头检查
+        run: yarn check:license
+
       - name: 类型检查
         run: yarn tsc --noEmit
 
