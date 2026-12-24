@@ -161,7 +161,7 @@ interface PlayOptions {
   cooldown?: number;
 }
 
-class AudioSystem {
+export class AudioSystem {
   private ctx: AudioContext | null = null;
   private buses: Record<"music" | "sfx" | "ui", GainNode> | null = null;
   private readonly buffers = new Map<string, AudioBuffer>();
@@ -172,6 +172,10 @@ class AudioSystem {
   private conveyor: { source: AudioBufferSourceNode; gain: GainNode } | null = null;
   private conveyorDucked = false;
   private unlockInstalled = false;
+  /** 页面/应用处于后台（AudioContext 已原地挂起）：期间禁止恢复播放 */
+  private backgrounded = false;
+  private lifecycleInstalled = false;
+  private resumeGestureCleanup: (() => void) | null = null;
 
   /** 背景音乐：按需解码缓存、当前声部与待启动曲目（自动播放策略） */
   private readonly musicBuffers = new Map<string, AudioBuffer>();
@@ -187,6 +191,7 @@ class AudioSystem {
   /** 启动：创建（或准备）AudioContext，装好首次手势解锁；重复调用安全。 */
   init(): void {
     if (typeof window === "undefined") return;
+    this.installLifecycle();
     this.installUnlock();
     void this.ensure();
   }
@@ -422,8 +427,91 @@ class AudioSystem {
     window.addEventListener("touchstart", unlock, { once: true, capture: true });
   }
 
+  /** 前后台生命周期：后台挂起整个 AudioContext（音乐与循环音效原地暂停，进度保留），
+   *  回前台恢复；处理移动端 WebView 后台仍持续播放音乐的问题。 */
+  private installLifecycle(): void {
+    if (this.lifecycleInstalled || typeof window === "undefined") return;
+    this.lifecycleInstalled = true;
+    const syncVisibility = () => {
+      this.setBackgrounded(typeof document !== "undefined" ? document.hidden : false);
+    };
+    document.addEventListener("visibilitychange", syncVisibility);
+    window.addEventListener("pagehide", () => this.setBackgrounded(true));
+    window.addEventListener("pageshow", syncVisibility);
+    // Tauri 原生移动端暂停/恢复事件作兜底（部分 WebView 后台不派发 visibilitychange）
+    const listen = window.__TAURI__?.event?.listen;
+    if (listen) {
+      void listen("tauri://pause", () => this.setBackgrounded(true)).catch(() => {});
+      void listen("tauri://resume", () => {
+        if (typeof document === "undefined" || !document.hidden) this.setBackgrounded(false);
+      }).catch(() => {});
+    }
+  }
+
+  private setBackgrounded(backgrounded: boolean): void {
+    if (this.backgrounded === backgrounded) return;
+    this.backgrounded = backgrounded;
+    if (backgrounded) {
+      this.clearResumeGesture();
+      const ctx = this.ctx;
+      if (ctx && ctx.state !== "closed") void ctx.suspend().catch(() => {});
+      return;
+    }
+    this.resumeFromBackground();
+  }
+
+  private resumeFromBackground(): void {
+    if (this.backgrounded) return;
+    if (!this.ctx) {
+      void this.ensure();
+      return;
+    }
+    const ctx = this.ctx;
+    if (ctx.state === "closed") return;
+    if (ctx.state === "running") {
+      this.flushPendingMusic();
+      return;
+    }
+    void ctx
+      .resume()
+      .then(() => {
+        if (this.backgrounded) return;
+        if (ctx.state === "running") this.flushPendingMusic();
+        else this.armResumeOnGesture();
+      })
+      .catch(() => this.armResumeOnGesture());
+  }
+
+  /** 浏览器自动播放策略拒绝自动 resume 时，等下一次用户手势恢复 */
+  private armResumeOnGesture(): void {
+    this.clearResumeGesture();
+    if (typeof window === "undefined" || this.backgrounded) return;
+    const handler = () => {
+      this.clearResumeGesture();
+      void this.ensure();
+    };
+    window.addEventListener("pointerdown", handler, true);
+    window.addEventListener("keydown", handler, true);
+    window.addEventListener("touchstart", handler, true);
+    this.resumeGestureCleanup = () => {
+      window.removeEventListener("pointerdown", handler, true);
+      window.removeEventListener("keydown", handler, true);
+      window.removeEventListener("touchstart", handler, true);
+    };
+  }
+
+  private clearResumeGesture(): void {
+    if (!this.resumeGestureCleanup) return;
+    this.resumeGestureCleanup();
+    this.resumeGestureCleanup = null;
+  }
+
   private ensure(): Promise<void> {
     if (typeof window === "undefined") return Promise.resolve();
+    // 后台（或 document 已隐藏但尚未处理事件）绝不创建/恢复 AudioContext
+    if (this.backgrounded || (typeof document !== "undefined" && document.hidden)) {
+      return this.loadPromise ?? Promise.resolve();
+    }
     if (!this.ctx) {
       const Ctor =
         window.AudioContext ??
@@ -440,8 +528,12 @@ class AudioSystem {
     if (this.ctx.state === "suspended") {
       void this.ctx
         .resume()
-        .then(() => this.flushPendingMusic())
+        .then(() => {
+          if (!this.backgrounded) this.flushPendingMusic();
+        })
         .catch(() => {});
+    } else if (this.ctx.state === "running") {
+      this.flushPendingMusic();
     }
     return this.loadPromise ?? Promise.resolve();
   }
