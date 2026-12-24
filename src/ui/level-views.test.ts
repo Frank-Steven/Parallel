@@ -7,6 +7,7 @@ import {
   hudModeFor,
   isEmptyOracle,
   layoutThumbnailCards,
+  layoutThumbnailOverlayRect,
   mainMaps,
   thumbMaps,
 } from "./level-views";
@@ -188,5 +189,26 @@ describe("缩略卡布局", () => {
     // 最小宽度可覆盖（用于小屏专用布局）
     expect(hudModeFor(400, 200, 320)).toBe("wide");
     expect(hudModeFor(400, 200)).toBe("stacked");
+  });
+});
+
+describe("缩略卡放大预览布局", () => {
+  it("宽图受宽度上限约束且保持宽高比居中", () => {
+    const rect = layoutThumbnailOverlayRect({ x: 0, y: 100, w: 1000, h: 800 }, { w: 10, h: 5 }, 0.65);
+    expect(rect.w).toBeCloseTo(650);
+    expect(rect.h).toBeCloseTo(325);
+    expect(rect.x + rect.w / 2).toBeCloseTo(500);
+    expect(rect.y + rect.h / 2).toBeCloseTo(500);
+  });
+
+  it("高图受高度上限约束且不超出可视区", () => {
+    const area = { x: 40, y: 120, w: 600, h: 900 };
+    const rect = layoutThumbnailOverlayRect(area, { w: 4, h: 8 }, 0.5);
+    expect(rect.h).toBeCloseTo(450);
+    expect(rect.w).toBeCloseTo(225);
+    expect(rect.x).toBeGreaterThanOrEqual(area.x);
+    expect(rect.y).toBeGreaterThanOrEqual(area.y);
+    expect(rect.x + rect.w).toBeLessThanOrEqual(area.x + area.w);
+    expect(rect.y + rect.h).toBeLessThanOrEqual(area.y + area.h);
   });
 });

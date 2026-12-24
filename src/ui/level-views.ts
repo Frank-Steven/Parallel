@@ -162,3 +162,26 @@ export function layoutThumbnailCards(
     return { mapId: map.mapId, rect };
   });
 }
+
+/** 缩略卡放大预览的外框：在可视区域 area 内不超过 maxFrac 占比，保持地图宽高比并居中。 */
+export function layoutThumbnailOverlayRect(
+  area: PxRect,
+  cells: { w: number; h: number },
+  maxFrac = 0.65,
+): PxRect {
+  const maxW = Math.max(area.w * maxFrac, 1);
+  const maxH = Math.max(area.h * maxFrac, 1);
+  const aspect = Math.max(cells.w, 1) / Math.max(cells.h, 1);
+  let w = maxW;
+  let h = w / aspect;
+  if (h > maxH) {
+    h = maxH;
+    w = h * aspect;
+  }
+  return {
+    x: area.x + (area.w - w) / 2,
+    y: area.y + (area.h - h) / 2,
+    w,
+    h,
+  };
+}
