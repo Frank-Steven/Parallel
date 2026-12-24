@@ -18,7 +18,6 @@ import {
   displayMaps,
   emptyConflictCells,
   hudModeFor,
-  isBoxLike,
   layoutThumbnailCards,
   layoutThumbnailOverlayRect,
   mainMaps,
@@ -33,7 +32,7 @@ import { uiScale, uiSpace } from "../scale";
 import type { Rect } from "../../renderer/geometry";
 import { insetRect } from "../../renderer/geometry";
 import type { TerrainSpec } from "../../renderer/map-view";
-import { assignBoxColors, CONFLICT_RED_CSS, KEY_COLORS, KEY_SHAPES, LAMP_MULTI_COLOR, MAP_TINTS, PARABOX_WINDOW, SIGNAL_COLORS, makeTerrain, PORTAL_COLORS } from "../../renderer/theme";
+import { assignBoxColors, assignParaboxSeriesColors, CONFLICT_RED_CSS, KEY_COLORS, KEY_SHAPES, LAMP_MULTI_COLOR, MAP_TINTS, PARABOX_WINDOW, SIGNAL_COLORS, makeTerrain, PORTAL_COLORS } from "../../renderer/theme";
 import type { KeyShape } from "../../renderer/theme";
 import type { CharacterSpec } from "../character";
 import { Page, kbd } from "../page";
@@ -878,8 +877,8 @@ export class LevelPage extends Page {
         this.conveyorCells.add(`${entity.mapId}:${entity.position.x},${entity.position.y}`);
       }
     }
-    // 箱子配色：被条件引用的箱子（match / entity-cut / enter-oracle）都算唯一，
-    // 保留原顺序取到的颜色；其余箱子统一用中性灰蓝，避免一屏杂色。
+    // 普通箱子配色：被条件引用的普通箱子（match / entity-cut / enter-oracle）
+    // 各占身份色，其余用中性灰蓝；parabox/clone 不占普通箱色位，改走同系列配色。
     const playerCount = entities.filter((e) => e.type === "player").length;
     const uniqueBoxes = new Set<string>();
     for (const condition of this.level.conditions) {
@@ -893,9 +892,21 @@ export class LevelPage extends Page {
     }
     const boxColors = this.boxColors;
     boxColors.clear();
-    const boxIds = entities.filter(isBoxLike).map((entity) => entity.id);
+    const boxIds = entities.filter((e) => e.type === "box").map((entity) => entity.id);
     for (const [id, color] of assignBoxColors(playerCount, boxIds, uniqueBoxes)) {
       boxColors.set(id, color);
+    }
+    // parabox/clone 同系列色：按 target 地图分组取目标图染色色相的系列变体
+    // （外圈标识色贴合观测窗地图色，父箱与克隆同系列）；被条件引用的身份色
+    // 同步进 boxColors，供 HUD 条件图标与绑定目标圆环取到同一颜色。
+    const paraboxSeries = assignParaboxSeriesColors(
+      entities
+        .filter((e) => e.type === "parabox" || e.type === "clone")
+        .map((e) => ({ id: e.id, target: e.target, clone: e.type === "clone" })),
+      (mapId) => this.tintOf(mapId),
+    );
+    for (const [id, color] of paraboxSeries) {
+      if (uniqueBoxes.has(id)) boxColors.set(id, color);
     }
     stage.world.setBoxes(
       entities

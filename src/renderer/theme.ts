@@ -101,6 +101,55 @@ export const PORTAL_COLORS = [0xff4fd8, 0x4d7dff, 0xe8f4ff, 0xb6ff4d, 0xc7d2e8];
  */
 export const MAP_TINTS = [0x8fb0ff, 0x7fd8c0, 0xe0a4c0, 0xd8c690, 0xb6a4e8, 0x9fc8e8];
 
+/** parabox 同系列配色的饱和度/明度槽位：0 为父箱基础色，其后依次为克隆体槽位 */
+const PARABOX_SERIES_SHADES = [
+  { s: 0.8, l: 0.5 },
+  { s: 0.72, l: 0.68 },
+  { s: 0.85, l: 0.36 },
+  { s: 0.85, l: 0.8 },
+] as const;
+
+/**
+ * 取目标地图染色对应的 parabox 系列色：色相严格沿用目标地图 tint 的色相
+ * （外圈标识色与观测窗内地图色同族，不偏离地图颜色）；同族内用饱和/明度
+ * 梯度区分父箱与不同克隆；不同地图 tint 色相间隔大，跨系列区分度高。
+ * variant 超出槽位数时以固定步长外推明度并保持同色相。
+ */
+export function paraboxSeriesColor(tint: number, variant: number): number {
+  const hsl = { h: 0, s: 0, l: 0 };
+  new THREE.Color(tint).getHSL(hsl);
+  const index = Math.max(0, Math.floor(variant));
+  const shade = PARABOX_SERIES_SHADES[index % PARABOX_SERIES_SHADES.length];
+  const cycle = Math.floor(index / PARABOX_SERIES_SHADES.length);
+  const l =
+    cycle === 0
+      ? shade.l
+      : Math.min(0.88, Math.max(0.32, shade.l + (cycle % 2 === 1 ? 0.05 * cycle : -0.04 * cycle)));
+  return new THREE.Color().setHSL(hsl.h, shade.s, l).getHex();
+}
+
+/**
+ * 按目标地图分组分配 parabox/clone 同系列色：每张地图至多一个真 parabox，
+ * 父箱固定取 variant 0，同目标的所有 clone 依次取同系列后续变体；与声明顺序无关。
+ */
+export function assignParaboxSeriesColors(
+  entries: readonly { id: string; target: string; clone: boolean }[],
+  tintOf: (mapId: string) => number,
+): Map<string, number> {
+  const variantByTarget = new Map<string, number>();
+  const colors = new Map<string, number>();
+  // 先真 parabox 后克隆，保证父箱恒占系列首色，不被克隆声明在前挤掉
+  for (const pass of [false, true]) {
+    for (const entry of entries) {
+      if (entry.clone !== pass) continue;
+      const variant = variantByTarget.get(entry.target) ?? 0;
+      variantByTarget.set(entry.target, variant + 1);
+      colors.set(entry.id, paraboxSeriesColor(tintOf(entry.target), variant));
+    }
+  }
+  return colors;
+}
+
 /** 地板的染色（tint 缺省为原色）：低饱和，只染约一成。 */
 export function tintedFloor(tint?: number): THREE.Color {
   const floor = new THREE.Color(FLOOR_COLOR);

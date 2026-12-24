@@ -1,7 +1,15 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { assignBoxColors, BOX_COLOR, PLAYER_COLORS } from "./theme";
+import * as THREE from "three";
+import {
+  assignBoxColors,
+  assignParaboxSeriesColors,
+  BOX_COLOR,
+  MAP_TINTS,
+  PLAYER_COLORS,
+  paraboxSeriesColor,
+} from "./theme";
 
 /**
  * 箱子配色契约：被 match / entity-cut / enter-oracle 引用的 box-like 实体
@@ -140,6 +148,61 @@ describe("箱子身份配色", () => {
         .filter((object) => BOX_LIKE_TYPES.has(object.type))
         .map((object) => object.id);
       expectColorContract(file, playerCount, boxIds, referencedIds(level));
+    }
+  });
+});
+
+function hueOf(color: number): number {
+  const hsl = { h: 0, s: 0, l: 0 };
+  new THREE.Color(color).getHSL(hsl);
+  return hsl.h * 360;
+}
+
+function hueDistance(a: number, b: number): number {
+  const d = Math.abs(a - b) % 360;
+  return d > 180 ? 360 - d : d;
+}
+
+describe("parabox/clone 同系列配色", () => {
+  it("系列色色相严格贴合目标地图染色，槽位之间色值互不相同", () => {
+    for (const tint of MAP_TINTS) {
+      const colors = [0, 1, 2, 3].map((v) => paraboxSeriesColor(tint, v));
+      expect(new Set(colors).size).toBe(4);
+      for (const c of colors) {
+        expect(hueDistance(hueOf(c), hueOf(tint))).toBeLessThan(2);
+      }
+    }
+  });
+
+  it("不同地图染色的系列之间色相区分度足够高", () => {
+    const primaryTints = MAP_TINTS.slice(0, 3);
+    for (let i = 0; i < primaryTints.length; i++) {
+      for (let j = i + 1; j < primaryTints.length; j++) {
+        expect(hueDistance(hueOf(primaryTints[i]), hueOf(primaryTints[j]))).toBeGreaterThan(50);
+      }
+    }
+  });
+
+  it("父箱固定占系列首色，同 target 的 clone 按顺序取同族后续槽位，不随声明交错改变", () => {
+    const tintOf = (mapId: string) => (mapId === "t" ? MAP_TINTS[1] : MAP_TINTS[0]);
+    const colors = assignParaboxSeriesColors(
+      [
+        { id: "c1", target: "t", clone: true },
+        { id: "p", target: "t", clone: false },
+        { id: "c2", target: "t", clone: true },
+        { id: "p2", target: "u", clone: false },
+      ],
+      tintOf,
+    );
+    expect(colors.get("p")).toBe(paraboxSeriesColor(MAP_TINTS[1], 0));
+    expect(colors.get("c1")).toBe(paraboxSeriesColor(MAP_TINTS[1], 1));
+    expect(colors.get("c2")).toBe(paraboxSeriesColor(MAP_TINTS[1], 2));
+    expect(colors.get("p2")).toBe(paraboxSeriesColor(MAP_TINTS[0], 0));
+    // 同族 hue 一致、色值互异，且不与玩家默认前两色相同
+    const playerSet = new Set([PLAYER_COLORS[0], PLAYER_COLORS[1]]);
+    for (const id of ["p", "c1", "c2"]) {
+      expect(hueDistance(hueOf(colors.get(id)!), hueOf(MAP_TINTS[1]))).toBeLessThan(2);
+      expect(playerSet.has(colors.get(id)!)).toBe(false);
     }
   });
 });
