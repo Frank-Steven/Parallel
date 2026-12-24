@@ -1,4 +1,5 @@
 import {
+  DIRECTION_BY_NAME,
   Direction,
   applyOrientation,
   composeOrientation,
@@ -13,6 +14,41 @@ import { isClone, isParabox } from "./entity";
 import type { Entity } from "./entity";
 import type { OracleKind } from "./level";
 import type { GameRules } from "./rules";
+
+/** 经传送门折叠（或普通相邻）迈出一步的结果 */
+export interface PortalStep {
+  cell: Cell;
+  direction: Direction;
+  viaPortal: boolean;
+}
+
+/**
+ * 从 `from` 朝 `direction` 迈出一步，若命中传送门表面则折到出口工作格
+ * @description 仅做空间几何与传送门折叠，不检查地形阻挡与传送带规则。
+ */
+export function stepPortal(
+  rules: GameRules,
+  from: Cell,
+  direction: Direction,
+): PortalStep {
+  const target: Cell = {
+    mapId: from.mapId,
+    position: step(from.position, direction),
+  };
+  const exit = rules.portalExit(target, direction);
+  if (exit) {
+    const exitDirection = DIRECTION_BY_NAME[exit.direction];
+    return {
+      cell: {
+        mapId: exit.mapId,
+        position: step(exit.position, exitDirection),
+      },
+      direction: exitDirection,
+      viaPortal: true,
+    };
+  }
+  return { cell: target, direction, viaPortal: false };
+}
 
 /**
  * 进入者移动方向对应的箱子侧
@@ -72,64 +108,69 @@ export function exitSide(box: Entity, outwardDirection: Direction): Direction {
   );
 }
 
-/** 自指父箱的边界离开结果 */
-export type SameMapExit =
+/** 从容器边界向外迈出一步的结果（统一普通父箱与自指父箱，含传送门折叠） */
+export type ExitStep =
   | { kind: "blocked" }
-  | { kind: "infinity" }
-  | { kind: "landing"; landing: Cell; landingDirection: Direction };
+  | { kind: "out-of-bounds"; mapId: string; direction: Direction }
+  | {
+      kind: "landing";
+      landing: Cell;
+      landingDirection: Direction;
+      viaPortal: boolean;
+    };
 
 /**
- * 计算自指父箱的边界离开结果
- * @description 先算父箱外侧落点：越界才是无限退出；墙或缺失地图则离开不成立；
- * 空地的落点交给转移链按普通落点继续处理。
+ * 计算从容器内部 `outwardDirection` 离开父箱外侧一步的结果
+ * @description 先经 `stepPortal` 做传送门折叠：
+ * - 命中传送门表面时，折到配对出口工作格并检查目标图是否被切/撞墙；
+ * - 未命中传送门时，越界返回 `out-of-bounds`（自指父箱走 infinity，嵌套父箱可继续向外层父箱连出），
+ *   撞墙返回 `blocked`，其余返回 `landing`。
  */
-export function sameMapExit(
+export function exitStep(
   rules: GameRules,
   cutMaps: ReadonlySet<string>,
   box: Entity,
   outwardDirection: Direction,
-): SameMapExit {
+): ExitStep {
   if (cutMaps.has(box.mapId)) return { kind: "blocked" };
   const map = rules.maps.get(box.mapId);
   if (!map) return { kind: "blocked" };
-  const landingDirection = exitSide(box, outwardDirection);
-  const position = step(box.position, landingDirection);
-  if (
-    position.x < 0 ||
-    position.y < 0 ||
-    position.x >= map.width ||
-    position.y >= map.height
-  ) {
-    return { kind: "infinity" };
-  }
-  const landing: Cell = { mapId: box.mapId, position };
-  if (isBlockedByTerrain(rules.maps, landing)) return { kind: "blocked" };
-  return { kind: "landing", landing, landingDirection };
-}
-
-/**
- * 计算从容器内部 `outwardDirection` 离开后的落点
- * @param rules - 静态规则
- * @param cutMaps - 已被切掉的地图
- * @param box - 容器的父箱
- * @param outwardDirection - 离开者在内部地图的实际移动方向
- * @returns 父箱外侧的落点；越界、墙或地图被切时为 `undefined`
- */
-export function exitLanding(
-  rules: GameRules,
-  cutMaps: ReadonlySet<string>,
-  box: Entity,
-  outwardDirection: Direction,
-): Cell | undefined {
-  if (cutMaps.has(box.mapId)) return undefined;
 
   const outerSide = exitSide(box, outwardDirection);
-  const cell: Cell = {
-    mapId: box.mapId,
-    position: step(box.position, outerSide),
+  const stepped = stepPortal(
+    rules,
+    { mapId: box.mapId, position: box.position },
+    outerSide,
+  );
+
+  if (stepped.viaPortal) {
+    if (
+      cutMaps.has(stepped.cell.mapId) ||
+      isBlockedByTerrain(rules.maps, stepped.cell)
+    ) {
+      return { kind: "blocked" };
+    }
+    return {
+      kind: "landing",
+      landing: stepped.cell,
+      landingDirection: stepped.direction,
+      viaPortal: true,
+    };
+  }
+
+  const { x, y } = stepped.cell.position;
+  if (x < 0 || y < 0 || x >= map.width || y >= map.height) {
+    return { kind: "out-of-bounds", mapId: box.mapId, direction: outerSide };
+  }
+  if (isBlockedByTerrain(rules.maps, stepped.cell)) {
+    return { kind: "blocked" };
+  }
+  return {
+    kind: "landing",
+    landing: stepped.cell,
+    landingDirection: outerSide,
+    viaPortal: false,
   };
-  if (isBlockedByTerrain(rules.maps, cell)) return undefined;
-  return cell;
 }
 
 /**

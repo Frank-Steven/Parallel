@@ -1,8 +1,6 @@
 import {
-  DIRECTION_BY_NAME,
   Direction,
   applyOrientation,
-  step,
 } from "./direction";
 import type { Orientation } from "./direction";
 import { cellKey, entityCell, isBoundaryCell } from "./cell";
@@ -11,23 +9,24 @@ import { isDoor, isSwitch } from "./entity";
 import type { Entity } from "./entity";
 import { compareArrivalKey } from "./momentum";
 import type { Momentum, MoveType, MoveVia } from "./momentum";
-import { conveyorEntry, resolveMomentumChains } from "./momentum-chain";
+import { resolveMomentumChains } from "./momentum-chain";
 import {
   blocksCell,
   blocksTerrain,
   canMove,
   containerParent,
+  conveyorEntry,
   getEntityAt,
   isParaboxLike,
+  stepEdge,
 } from "./queries";
 import {
   enterOrientation,
   entryLanding,
-  exitLanding,
   exitOrientation,
-  exitSide,
+  exitStep,
   oracleSpawn,
-  sameMapExit,
+  stepPortal,
 } from "./parabox";
 import { cutClosedDoors } from "./signals";
 import type { GameState, MovementResult } from "./state";
@@ -50,9 +49,13 @@ interface MovePlan {
 
 interface Transfer {
   entity: Entity;
-  kind: "enter" | "exit" | "infinity";
+  kind: "enter" | "exit" | "exit-oob" | "infinity";
   landing?: Cell;
   landingDirection?: Direction;
+  /** `kind === "exit-oob"` 时，刚刚越界的那张地图 */
+  oobMapId?: string;
+  /** 离开落点落在父图边界格上时，是否允许继续沿父图向外连出（自指回落本图或经传送门折叠时为 `false`） */
+  allowBoundaryContinue?: boolean;
   box?: Entity;
   parent?: Entity;
   direction: Direction;
@@ -100,16 +103,16 @@ function hasMomentum(momentums: Momentums): boolean {
 }
 
 /**
- * 统计本轮挤压开关的动量
+ * 统计本轮挤压开关的动量（经 `stepPortal` 支持跨传送门顶开关）
  * @description 抵消后每个实体最多只有一个方向；计数为奇数的开关需要切换。
  * @param state - 当前状态
  * @param momentums - 抵消后的动量表
- * @returns 需要切换的开关 id
+ * @returns 每个开关本轮收到的挤压次数
  */
-function collectSwitchToggles(
+function collectSwitchPresses(
   state: GameState,
   momentums: Momentums,
-): Set<string> {
+): Map<string, number> {
   const presses = new Map<string, number>();
 
   for (const [entity, momentum] of momentums) {
@@ -117,16 +120,20 @@ function collectSwitchToggles(
     const direction = momentum.on.keys().next().value;
     if (direction === undefined) continue;
 
-    const target: Cell = {
-      mapId: entity.mapId,
-      position: step(entity.position, direction),
-    };
-    for (const occupant of getEntityAt(state, target)) {
+    const stepped = stepPortal(state.rules, entityCell(entity), direction);
+    for (const occupant of getEntityAt(state, stepped.cell)) {
       if (!isSwitch(occupant)) continue;
       presses.set(occupant.id, (presses.get(occupant.id) ?? 0) + 1);
     }
   }
 
+  return presses;
+}
+
+/** 从挤压次数表算出本轮需要切换的开关 id（奇数次切换） */
+function switchTogglesFromPresses(
+  presses: ReadonlyMap<string, number>,
+): Set<string> {
   const toggles = new Set<string>();
   for (const [id, count] of presses) {
     if (count % 2 === 1) toggles.add(id);
@@ -153,7 +160,7 @@ function applySwitchToggles(
   return state.withLatches(latches);
 }
 
-/** 单独应用一个动量，求出末位置与移动类型 */
+/** 单独应用一个动量，经统一原语 `stepEdge` 求出末位置与移动类型 */
 function planMove(state: GameState, from: Cell, momentum: Momentum): MovePlan {
   const entry = momentum.on.entries().next();
   if (momentum.on.size !== 1 || entry.done) {
@@ -161,29 +168,18 @@ function planMove(state: GameState, from: Cell, momentum: Momentum): MovePlan {
   }
 
   const [direction, type] = entry.value;
-  const target: Cell = {
-    mapId: from.mapId,
-    position: step(from.position, direction),
-  };
-
-  // 传送门：目标格上有正对着来处的表面，就把落点换成配对出口的工作格
-  const exit = state.rules.portalExit(target, direction);
-  if (exit) {
-    const exitDirection = DIRECTION_BY_NAME[exit.direction];
-    const landing: Cell = {
-      mapId: exit.mapId,
-      position: step(exit.position, exitDirection),
-    };
-    // 经过传送门的移动一律算被动，不会因为落点是传送带而变成「挤进去」
-    if (conveyorEntry(state, landing, exitDirection) === "blocked") {
-      return { cell: from, type: "blocked" };
-    }
-    return { cell: landing, type: "passive", direction: exitDirection };
+  const edge = stepEdge(state, from, direction);
+  if (edge.conveyor === "blocked") {
+    return { cell: from, type: "blocked" };
   }
-
-  const entering = conveyorEntry(state, target, direction);
-  if (entering === "blocked") return { cell: from, type: "blocked" };
-  return { cell: target, type: entering ?? type, direction };
+  if (edge.viaPortal) {
+    return { cell: edge.cell, type: "passive", direction: edge.direction };
+  }
+  return {
+    cell: edge.cell,
+    type: edge.conveyor ?? type,
+    direction: edge.direction,
+  };
 }
 
 /**
@@ -248,6 +244,7 @@ function arbitrateArrivals(
   moved: Set<Entity>,
   doors: ReadonlySet<string>,
   conflicts: ConflictSink,
+  pushedByTransfer?: ReadonlyMap<Entity, readonly Entity[]>,
 ): void {
   const occupies = (entity: Entity): boolean =>
     isDoor(entity) ? !doors.has(entity.id) : blocksCell(state, entity);
@@ -289,6 +286,19 @@ function arbitrateArrivals(
       moved.delete(entity);
       final.set(entity, { cell: entityCell(entity), type: "blocked" });
       changed = true;
+
+      // 转移主体落败时，同步回滚其附属推箱链，杜绝「人未出来、箱被推走」的幽灵推箱
+      const pushed = pushedByTransfer?.get(entity);
+      if (pushed) {
+        for (const pushedEntity of pushed) {
+          if (!moved.has(pushedEntity)) continue;
+          moved.delete(pushedEntity);
+          final.set(pushedEntity, {
+            cell: entityCell(pushedEntity),
+            type: "blocked",
+          });
+        }
+      }
     }
   }
 }
@@ -383,6 +393,7 @@ function oraclePlan(
   state: GameState,
   final: ReadonlyMap<Entity, MovePlan>,
   moved: ReadonlySet<Entity>,
+  transferEntities: ReadonlySet<Entity>,
   doors: ReadonlySet<string>,
   entity: Entity,
   direction: Direction,
@@ -398,7 +409,12 @@ function oraclePlan(
     mapId: oracleId,
     position: oracleSpawn(kind, direction),
   };
-  if (blocksTerrain(state, spawn)) return undefined;
+  if (
+    blocksTerrain(state, spawn) ||
+    conveyorEntry(state, spawn, direction) === "blocked"
+  ) {
+    return undefined;
+  }
 
   const occupants = stationaryOccupants(
     state,
@@ -410,33 +426,20 @@ function oraclePlan(
   );
   if (occupants.length > 1) return undefined;
 
-  const pushed: [Entity, MovePlan][] = [];
+  let pushed: [Entity, MovePlan][] = [];
   if (occupants.length === 1) {
-    const occupant = occupants[0];
-    if (!canMove(state, occupant) || final.get(occupant)?.type !== "blocked") {
-      return undefined;
-    }
-
-    const pushCell: Cell = {
-      mapId: spawn.mapId,
-      position: step(spawn.position, direction),
-    };
-    if (blocksTerrain(state, pushCell)) return undefined;
-    if (
-      stationaryOccupants(state, final, moved, pushCell, entity, doors).length >
-      0
-    ) {
-      return undefined;
-    }
-
-    pushed.push([
-      occupant,
-      {
-        cell: pushCell,
-        type: "pushed",
-        direction,
-      },
-    ]);
+    const chain = collectPushChain(
+      state,
+      final,
+      moved,
+      transferEntities,
+      doors,
+      occupants[0],
+      direction,
+      entity,
+    );
+    if (!chain) return undefined;
+    pushed = chain;
   }
 
   return {
@@ -506,14 +509,10 @@ function collectTransfers(
         ? exitOrientation(entity.orientation, parent)
         : undefined;
 
-    if (parent.mapId === entity.mapId) {
-      const exit = sameMapExit(
-        state.rules,
-        state.cutMaps,
-        parent,
-        plan.direction,
-      );
-      if (exit.kind === "infinity") {
+    const exit = exitStep(state.rules, state.cutMaps, parent, plan.direction);
+    if (exit.kind === "blocked") continue;
+    if (exit.kind === "out-of-bounds") {
+      if (parent.mapId === entity.mapId) {
         transfers.push({
           entity,
           kind: "infinity",
@@ -522,12 +521,12 @@ function collectTransfers(
           base: plan.type,
           orientation,
         });
-      } else if (exit.kind === "landing") {
+      } else {
         transfers.push({
           entity,
-          kind: "exit",
-          landing: exit.landing,
-          landingDirection: exit.landingDirection,
+          kind: "exit-oob",
+          oobMapId: exit.mapId,
+          landingDirection: exit.direction,
           parent,
           direction: plan.direction,
           base: plan.type,
@@ -537,21 +536,18 @@ function collectTransfers(
       continue;
     }
 
-    const landing = exitLanding(
-      state.rules,
-      state.cutMaps,
-      parent,
-      plan.direction,
-    );
-    if (!landing) continue;
+    if (conveyorEntry(state, exit.landing, exit.landingDirection) === "blocked") {
+      continue;
+    }
     transfers.push({
       entity,
       kind: "exit",
-      landing,
-      landingDirection: exitSide(parent, plan.direction),
+      landing: exit.landing,
+      landingDirection: exit.landingDirection,
+      allowBoundaryContinue: !exit.viaPortal && parent.mapId !== entity.mapId,
       parent,
       direction: plan.direction,
-      base: plan.type,
+      base: exit.viaPortal ? "passive" : plan.type,
       orientation,
     });
   }
@@ -559,8 +555,8 @@ function collectTransfers(
 }
 
 /**
- * 沿同一方向收集一条推箱链：首个实体先动，后面的实体依次补位。
- * 链尾必须是空地；任何一格是墙、多于一个实体、或含本轮已在转移的
+ * 沿同一方向经统一原语 `stepEdge` 收集一条推箱链：首个实体先动，后面的实体依次补位。
+ * 支持经传送门继续传递，遵守传送带出口阻挡；任何一格被阻挡、多于一个实体、形成环或含本轮已在转移的
  * 实体，整条链失败。
  */
 function collectPushChain(
@@ -574,8 +570,10 @@ function collectPushChain(
   movingEntity: Entity,
 ): [Entity, MovePlan][] | undefined {
   if (transferEntities.has(first)) return undefined;
-  const chain: Entity[] = [];
+  const result: [Entity, MovePlan][] = [];
+  const visited = new Set<string>();
   let current = first;
+  let heading = direction;
   while (true) {
     if (
       !canMove(state, current) ||
@@ -583,17 +581,26 @@ function collectPushChain(
     ) {
       return undefined;
     }
-    chain.push(current);
-    const nextCell: Cell = {
-      mapId: current.mapId,
-      position: step(current.position, direction),
-    };
-    if (blocksTerrain(state, nextCell)) return undefined;
+    const visitKey = `${current.id}:${heading}`;
+    if (visited.has(visitKey)) return undefined;
+    visited.add(visitKey);
+
+    const edge = stepEdge(state, entityCell(current), heading);
+    if (edge.blocked) return undefined;
+    result.push([
+      current,
+      {
+        cell: edge.cell,
+        type: edge.viaPortal ? "passive" : (edge.conveyor ?? "pushed"),
+        direction: edge.direction,
+      },
+    ]);
+
     const occupants = stationaryOccupants(
       state,
       final,
       moved,
-      nextCell,
+      edge.cell,
       movingEntity,
       doors,
     );
@@ -602,18 +609,9 @@ function collectPushChain(
     const next = occupants[0];
     if (transferEntities.has(next)) return undefined;
     current = next;
+    heading = edge.direction;
   }
-  return chain.map((entity) => [
-    entity,
-    {
-      cell: {
-        mapId: entity.mapId,
-        position: step(entity.position, direction),
-      },
-      type: "pushed",
-      direction,
-    },
-  ]);
+  return result;
 }
 
 /**
@@ -635,23 +633,27 @@ function resolveTransferChain(
   moved: ReadonlySet<Entity>,
   transferEntities: ReadonlySet<Entity>,
   doors: ReadonlySet<string>,
+  switchPresses: Map<string, number>,
 ): { plan: MovePlan; pushed: [Entity, MovePlan][] } | undefined {
   const entity = initial.entity;
-  const base = initial.base;
+  let base = initial.base;
   let orientation = initial.orientation ?? entity.orientation;
   let direction = initial.direction;
   let action: "enter" | "exit" =
     initial.kind === "enter" ? "enter" : "exit";
   let landing = initial.landing;
   let landingDirection = initial.landingDirection ?? initial.direction;
+  let allowBoundaryContinue = initial.allowBoundaryContinue ?? false;
   let targetId = initial.box?.id ?? initial.parent?.id;
   const visited = new Set<string>();
+  const oobVisited = new Set<string>();
 
   if (initial.kind === "infinity") {
     return oraclePlan(
       state,
       final,
       moved,
+      transferEntities,
       doors,
       entity,
       direction,
@@ -660,6 +662,89 @@ function resolveTransferChain(
       "infinity",
       entity.mapId,
     );
+  }
+
+  /**
+   * 沿外层父箱链离开 `fromMapId`（处理嵌套边界连出、自指回落与传送门折叠）
+   * @returns `"landing"` 表示更新了 `landing`；`"infinity"` 表示触发无限退出；`"blocked"` 表示无法离开
+   */
+  const advanceOutOfMap = (
+    fromMapId: string,
+    outwardDir: Direction,
+  ):
+    | { kind: "landing" }
+    | { kind: "blocked" }
+    | { kind: "infinity"; sourceMap: string; direction: Direction } => {
+    let mapId = fromMapId;
+    let outward = outwardDir;
+    while (true) {
+      const parentId = state.rules.parentOfMap(mapId);
+      if (parentId === undefined) return { kind: "blocked" };
+      const parent = state.entities.get(parentId);
+      if (
+        !parent ||
+        !isParaboxLike(state, parent) ||
+        final.get(parent)?.type !== "blocked"
+      ) {
+        return { kind: "blocked" };
+      }
+      if (parent.mapId === mapId && parent.id === entity.id) {
+        return { kind: "blocked" };
+      }
+
+      const exit = exitStep(state.rules, state.cutMaps, parent, outward);
+      if (exit.kind === "blocked") return { kind: "blocked" };
+
+      if (exit.kind === "out-of-bounds") {
+        if (parent.mapId === mapId) {
+          return { kind: "infinity", sourceMap: mapId, direction: outward };
+        }
+        const oobKey = `${mapId}:${outward}`;
+        if (oobVisited.has(oobKey)) {
+          return { kind: "infinity", sourceMap: mapId, direction: outward };
+        }
+        oobVisited.add(oobKey);
+        orientation = exitOrientation(orientation, parent);
+        targetId = parent.id;
+        mapId = exit.mapId;
+        outward = exit.direction;
+        continue;
+      }
+
+      if (
+        conveyorEntry(state, exit.landing, exit.landingDirection) === "blocked"
+      ) {
+        return { kind: "blocked" };
+      }
+      orientation = exitOrientation(orientation, parent);
+      if (exit.viaPortal) base = "passive";
+      direction = exit.viaPortal ? exit.landingDirection : outward;
+      landing = exit.landing;
+      landingDirection = exit.landingDirection;
+      allowBoundaryContinue = !exit.viaPortal && parent.mapId !== mapId;
+      targetId = parent.id;
+      return { kind: "landing" };
+    }
+  };
+
+  if (initial.kind === "exit-oob" && initial.oobMapId !== undefined) {
+    const stepped = advanceOutOfMap(initial.oobMapId, landingDirection);
+    if (stepped.kind === "blocked") return undefined;
+    if (stepped.kind === "infinity") {
+      return oraclePlan(
+        state,
+        final,
+        moved,
+        transferEntities,
+        doors,
+        entity,
+        stepped.direction,
+        base,
+        orientation,
+        "infinity",
+        stepped.sourceMap,
+      );
+    }
   }
 
   while (landing) {
@@ -679,6 +764,7 @@ function resolveTransferChain(
         state,
         final,
         moved,
+        transferEntities,
         doors,
         entity,
         moveDirection,
@@ -690,8 +776,8 @@ function resolveTransferChain(
     }
     visited.add(key);
 
-    // 离开落点正好在父层的边界上：继续往外出，直到落到内部格或自指 infinity
-    if (action === "exit") {
+    // 离开落点正好在父层的边界上：继续往外出，直到落到内部格、经传送门折叠或触发 infinity
+    if (action === "exit" && allowBoundaryContinue) {
       const landingMap = state.rules.maps.get(landing.mapId);
       if (
         landingMap &&
@@ -713,52 +799,23 @@ function resolveTransferChain(
             isParaboxLike(state, parent) &&
             final.get(parent)?.type === "blocked"
           ) {
-            if (parent.mapId === landing.mapId) {
-              // 父箱自己不能离开自己的空间；其余实体先算外侧落点
-              if (parent.id === entity.id) return undefined;
-              const exit = sameMapExit(
-                state.rules,
-                state.cutMaps,
-                parent,
-                landingDirection,
+            const stepped = advanceOutOfMap(landing.mapId, landingDirection);
+            if (stepped.kind === "blocked") return undefined;
+            if (stepped.kind === "infinity") {
+              return oraclePlan(
+                state,
+                final,
+                moved,
+                transferEntities,
+                doors,
+                entity,
+                stepped.direction,
+                base,
+                orientation,
+                "infinity",
+                stepped.sourceMap,
               );
-              if (exit.kind === "infinity") {
-                return oraclePlan(
-                  state,
-                  final,
-                  moved,
-                  doors,
-                  entity,
-                  landingDirection,
-                  base,
-                  orientation,
-                  "infinity",
-                  landing.mapId,
-                );
-              }
-              if (exit.kind === "blocked") return undefined;
-              orientation = exitOrientation(orientation, parent);
-              direction = exit.landingDirection;
-              landing = exit.landing;
-              landingDirection = exit.landingDirection;
-              targetId = parent.id;
-              // 已经落回地图内部，按普通落点处理；改记为 enter 链，
-              // 避免同一格再次被当成边界出口。
-              action = "enter";
-              continue;
             }
-            const nextLanding = exitLanding(
-              state.rules,
-              state.cutMaps,
-              parent,
-              landingDirection,
-            );
-            if (!nextLanding) return undefined;
-            orientation = exitOrientation(orientation, parent);
-            direction = landingDirection;
-            landing = nextLanding;
-            landingDirection = exitSide(parent, landingDirection);
-            targetId = parent.id;
             continue;
           }
         }
@@ -787,6 +844,11 @@ function resolveTransferChain(
         },
         pushed: [],
       };
+    }
+
+    if (isSwitch(occupant)) {
+      switchPresses.set(occupant.id, (switchPresses.get(occupant.id) ?? 0) + 1);
+      return undefined;
     }
 
     const blocked = final.get(occupant)?.type === "blocked";
@@ -830,9 +892,13 @@ function resolveTransferChain(
         moveDirection,
       );
       if (!nextLanding) return undefined;
+      if (conveyorEntry(state, nextLanding, moveDirection) === "blocked") {
+        return undefined;
+      }
       direction = moveDirection;
       landing = nextLanding;
       action = "enter";
+      allowBoundaryContinue = false;
       targetId = occupant.id;
       continue;
     }
@@ -918,12 +984,14 @@ function applyTransfers(
   moved: Set<Entity>,
   doors: ReadonlySet<string>,
   transfers: readonly Transfer[],
-): void {
+  switchPresses: Map<string, number>,
+): Map<Entity, Entity[]> {
   const byEntity = new Map(
     transfers.map((transfer) => [transfer.entity, transfer]),
   );
   const outcomes = new Map<Entity, "moved" | "stay">();
   const resolving = new Set<Entity>();
+  const pushedByTransfer = new Map<Entity, Entity[]>();
 
   /**
    * 容器本轮转移走后，把进入者的 attempted 目标当普通落点移动
@@ -992,6 +1060,7 @@ function applyTransfers(
       moved,
       new Set(byEntity.keys()),
       doors,
+      switchPresses,
     );
     if (!result) {
       outcomes.set(transfer.entity, "stay");
@@ -999,6 +1068,12 @@ function applyTransfers(
       return "stay";
     }
 
+    if (result.pushed.length > 0) {
+      pushedByTransfer.set(
+        transfer.entity,
+        result.pushed.map(([entity]) => entity),
+      );
+    }
     for (const [entity, plan] of result.pushed) {
       final.set(entity, plan);
       moved.add(entity);
@@ -1011,6 +1086,7 @@ function applyTransfers(
   };
 
   for (const transfer of transfers) resolve(transfer);
+  return pushedByTransfer;
 }
 
 /** 把仲裁后的末位置提交为新状态；只复制本帧的可移动实体 */
@@ -1145,8 +1221,8 @@ export function runTurn(start: GameState, direction: Direction): MovementResult 
     resolveMomentumChains(state, momentums);
     if (!hasMomentum(momentums)) return finish(undefined);
 
-    // 开关状态：仲裁前计算，本轮提交后应用
-    const switchToggles = collectSwitchToggles(state, momentums);
+    // 开关状态：动量链仲裁后先统计直接/跨传送门挤压，转移落点挤压会在 applyTransfers 中追加
+    const switchPresses = collectSwitchPresses(state, momentums);
 
     // 应用动量：求出末位置并处理落点冲突
     const { final, moved } = planMoves(state, momentums);
@@ -1156,10 +1232,26 @@ export function runTurn(start: GameState, direction: Direction): MovementResult 
 
     // 只对最终 blocked 的容器处理进/出
     const transfers = collectTransfers(state, attempted, final, moved);
-    applyTransfers(state, attempted, final, moved, doors, transfers);
+    const pushedByTransfer = applyTransfers(
+      state,
+      attempted,
+      final,
+      moved,
+      doors,
+      transfers,
+      switchPresses,
+    );
 
-    // 转移落点可能与普通移动或其它转移抢格；用同一套颜色规则再仲裁一次
-    arbitrateArrivals(state, final, moved, doors, frameConflicts);
+    // 转移落点可能与普通移动或其它转移抢格；用同一套颜色规则再仲裁一次，
+    // 转移主体落败时同步回滚其附属推箱链
+    arbitrateArrivals(
+      state,
+      final,
+      moved,
+      doors,
+      frameConflicts,
+      pushedByTransfer,
+    );
 
     // 转移后统一重试被挡的 attempted 移动
     retryBlockedMoves(
@@ -1172,7 +1264,7 @@ export function runTurn(start: GameState, direction: Direction): MovementResult 
     );
 
     let next = commit(state, final, moved);
-    next = applySwitchToggles(next, switchToggles);
+    next = applySwitchToggles(next, switchTogglesFromPresses(switchPresses));
     const hash = stateHash(next);
     const loopFrom = seen.get(hash);
     if (loopFrom !== undefined) return finish(loopFrom);

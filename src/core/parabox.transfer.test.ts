@@ -1847,3 +1847,108 @@ describe("parabox 动量传递的三个落点", () => {
     expect(positionOf(next, "O")).toEqual({ x: 0, y: 2 });
   });
 });
+
+describe("转移原子性、自指朝向与边界收口", () => {
+  it("幽灵推箱回归：两个转移在箱子格平局落败时，附属推箱链同步回滚", () => {
+    const state = load(
+      [
+        { id: "m", tiles: HALL7 },
+        { id: "t1", tiles: ["WWW", "W..", "WWW"] },
+        { id: "t2", tiles: ["WWW", "..W", "WWW"] },
+      ],
+      [
+        { type: "parabox", id: "Q1", map: "m", position: { x: 2, y: 2 }, target: "t1" },
+        { type: "parabox", id: "Q2", map: "m", position: { x: 4, y: 2 }, target: "t2" },
+        { type: "player", id: "A1", map: "t1", position: { x: 2, y: 1 } },
+        {
+          type: "player",
+          id: "A2",
+          map: "t2",
+          position: { x: 0, y: 1 },
+          orientation: { rotation: 2 },
+        },
+        // B 位于 (3,2)，两方同时离开 Q1/Q2 落到 (3,2) 平局；B 绝不能被幽灵推走
+        { type: "box", id: "B", map: "m", position: { x: 3, y: 2 } },
+      ],
+    );
+
+    const next = step(state, Direction.East);
+    expect(next.entities.get("A1")?.mapId).toBe("t1");
+    expect(next.entities.get("A2")?.mapId).toBe("t2");
+    expect(positionOf(next, "B")).toEqual({ x: 3, y: 2 });
+  });
+
+  it("旋转自指父箱离边界 1 格：离开一次只应用一次 exitOrientation", () => {
+    const state = load(
+      [{ id: "m", tiles: OPEN5 }],
+      [
+        // 自指父箱旋转 90° 顺时针，位于 (3, 2)（离东边界 x=4 差 1 格）
+        {
+          type: "parabox",
+          id: "P",
+          map: "m",
+          position: { x: 3, y: 2 },
+          target: "m",
+          orientation: { rotation: 1 },
+        },
+        // 玩家在南边界 (2, 4) 向南离开：exitSide(rot=1, South) = East -> 落点 (4, 2)（正是东边界格！）
+        { type: "player", id: "A", map: "m", position: { x: 2, y: 4 } },
+      ],
+    );
+
+    const next = step(state, Direction.South);
+    expect(next.entities.get("A")?.mapId).toBe("m");
+    expect(positionOf(next, "A")).toEqual({ x: 4, y: 2 });
+    // 只应用一次 inverse(rot=1) = rot=3，而不是两次（rot=2）
+    expect(next.entities.get("A")?.orientation).toEqual({
+      rotation: 3,
+      mirrored: false,
+    });
+  });
+
+  it("转移落点推箱遇到传送带出口侧：被阻挡，整体不动", () => {
+    const state = load(
+      [
+        { id: "m", tiles: HALL7 },
+        { id: "t", tiles: ["WWW", "W..", "WWW"] },
+      ],
+      [
+        { type: "parabox", id: "Q", map: "m", position: { x: 2, y: 2 }, target: "t" },
+        { type: "player", id: "A", map: "t", position: { x: 2, y: 1 } },
+        { type: "box", id: "B", map: "m", position: { x: 3, y: 2 } },
+        {
+          type: "conveyor",
+          id: "cv",
+          map: "m",
+          position: { x: 4, y: 2 },
+          entrance: "east",
+          exit: "west",
+        },
+      ],
+    );
+
+    const next = step(state, Direction.East);
+    expect(next.entities.get("A")?.mapId).toBe("t");
+    expect(positionOf(next, "A")).toEqual({ x: 2, y: 1 });
+    expect(positionOf(next, "B")).toEqual({ x: 3, y: 2 });
+  });
+
+  it("进出容器落点顶到开关：开关正确切换", () => {
+    const state = load(
+      [
+        { id: "m", tiles: HALL7 },
+        { id: "t", tiles: ["WWW", "W..", "WWW"] },
+      ],
+      [
+        { type: "parabox", id: "Q", map: "m", position: { x: 2, y: 2 }, target: "t" },
+        { type: "player", id: "A", map: "t", position: { x: 2, y: 1 } },
+        { type: "switch", id: "sw", map: "m", position: { x: 3, y: 2 } },
+      ],
+    );
+
+    expect(state.switchActive("sw")).toBe(false);
+    const next = step(state, Direction.East);
+    expect(next.switchActive("sw")).toBe(true);
+    expect(next.entities.get("A")?.mapId).toBe("t");
+  });
+});

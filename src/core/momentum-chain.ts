@@ -1,10 +1,8 @@
 import {
-  DIRECTION_BY_NAME,
   Direction,
   opposite,
   rotateDirectionCCW,
   rotateDirectionCW,
-  step,
 } from "./direction";
 import { entityCell } from "./cell";
 import type { Cell } from "./cell";
@@ -12,30 +10,18 @@ import { isConveyor } from "./entity";
 import type { Entity } from "./entity";
 import { moveTypePriority } from "./momentum";
 import type { Momentum, MoveType } from "./momentum";
-import { acceptsMomentum, canMove, conveyorAt, getEntityAt } from "./queries";
+import {
+  acceptsMomentum,
+  canMove,
+  conveyorEntry,
+  getEntityAt,
+  stepEdge,
+} from "./queries";
+import type { ConveyorEntry } from "./queries";
 import type { GameState } from "./state";
 
-/** 传送带落点的进入方式；`undefined` 表示落点不是传送带 */
-export type ConveyorEntry = "blocked" | "passive" | "insert" | undefined;
-
-/**
- * 落到 `cell`、朝 `direction` 时的传送带规则
- * @description 从出口那一侧进不去；从主入口那一侧进来算被动；其余方向只是挤进去。
- * @param state - 当前状态
- * @param cell - 落点
- * @param direction - 进入方向
- * @returns 进入方式；落点不是传送带时为 `undefined`
- */
-export function conveyorEntry(
-  state: GameState,
-  cell: Cell,
-  direction: Direction,
-): ConveyorEntry {
-  const conveyor = conveyorAt(state, cell);
-  if (!conveyor) return undefined;
-  if (direction === opposite(conveyor.exit)) return "blocked";
-  return direction === opposite(conveyor.entrance) ? "passive" : "insert";
-}
+export { conveyorEntry };
+export type { ConveyorEntry };
 
 /** 链上的一节：实体、前进方向，以及到达与继续传递的动量类型 */
 interface ChainMember {
@@ -52,21 +38,35 @@ interface Chain {
   members: ChainMember[];
 }
 
-/** 波前跑完后的结果 */
+/** 投递到实体上的一条链贡献 */
+interface DeliveredToken {
+  chainIndex: number;
+  memberIndex: number;
+  direction: Direction;
+  type: MoveType;
+}
+
+/** 一趟同步波前跑完后的结果 */
 interface WavefrontResult {
   /** 每个实体仲裁后的方向表 */
   on: Map<Entity, Map<Direction, MoveType>>;
-  /** 每个实体收到的链贡献，用于判断源是否被第一跳目标之外的链抵消 */
-  contributors: Map<Entity, { chainIndex: number; direction: Direction }[]>;
+  /** 每个实体收到的全部链贡献 */
+  delivered: Map<Entity, DeliveredToken[]>;
+  /** 本趟实际向下游投递过的边 (chainIndex, memberIndex -> memberIndex + 1) */
+  sentEdges: { chainIndex: number; memberIndex: number }[];
 }
 
 type Momentums = Map<Entity, Momentum>;
 
+const edgeKey = (chainIndex: number, memberIndex: number): string =>
+  `${chainIndex}:${memberIndex}`;
+
 /**
  * 用动量链重算本轮的动量分布
  * @description
- * 先按完整链跑波前，找出“源自己的动量被第一跳目标之外的链抵消”的链；
- * 这些链的第一跳是幻影，截断后重跑，直到不再变化。同一链回到同一实体的环路贡献也参与仲裁。
+ * 按跳数 `hop = 0, 1, 2...` 同步推进所有链，使任意距离的迎面互推都在相遇点自然抵消。
+ * 若某节点向下游投递后，在后续跳数被非对向波（第三方链或垂直挤压）抵消，则单调禁用该出边并重跑；
+ * 禁用集合只增不减，必然在有限趟内收敛，无死锁与奇偶震荡。
  * @param state - 当前状态
  * @param momentums - 本轮的动量表；函数会重写每个实体的 `on`
  */
@@ -75,34 +75,43 @@ export function resolveMomentumChains(
   momentums: Momentums,
 ): void {
   const chains = buildChains(state, momentums);
-  let phantom = new Set<number>();
-  let result: WavefrontResult = { on: new Map(), contributors: new Map() };
+  const disabled = new Set<string>();
+  let result: WavefrontResult = {
+    on: new Map(),
+    delivered: new Map(),
+    sentEdges: [],
+  };
 
-  for (let pass = 0; pass <= chains.length; pass++) {
-    result = runWavefront(momentums, chains, phantom);
-    const next = new Set<number>();
+  while (true) {
+    result = runSynchronousWavefront(momentums, chains, disabled);
+    let added = false;
 
-    for (let index = 0; index < chains.length; index++) {
-      const chain = chains[index];
-      const source = chain.members[0];
-      const on = result.on.get(source.entity);
-      if (on?.has(source.direction)) continue;
-      if (chain.members.length < 2) continue;
+    for (const { chainIndex, memberIndex } of result.sentEdges) {
+      const chain = chains[chainIndex];
+      const sender = chain.members[memberIndex];
+      const receiver = chain.members[memberIndex + 1];
+      const finalOn = result.on.get(sender.entity);
+      if (finalOn?.has(sender.direction)) continue;
 
-      const target = chain.members[1].entity;
-      const mutual =
-        result.contributors.get(source.entity)?.some(
-          (token) =>
-            token.direction === opposite(source.direction) &&
-            (token.chainIndex === index ||
-              chains[token.chainIndex].members[0].entity === target),
-        ) ?? false;
-
-      if (!mutual) next.add(index);
+      const tokens = result.delivered.get(sender.entity) ?? [];
+      const counterWave = tokens.some(
+        (token) =>
+          token.direction === opposite(sender.direction) &&
+          (token.chainIndex === chainIndex ||
+            (token.memberIndex > 0 &&
+              chains[token.chainIndex].members[token.memberIndex - 1].entity ===
+                receiver.entity)),
+      );
+      if (!counterWave) {
+        const key = edgeKey(chainIndex, memberIndex);
+        if (!disabled.has(key)) {
+          disabled.add(key);
+          added = true;
+        }
+      }
     }
 
-    if (sameIndices(next, phantom)) break;
-    phantom = next;
+    if (!added) break;
   }
 
   for (const [entity, momentum] of momentums) {
@@ -111,164 +120,88 @@ export function resolveMomentumChains(
 }
 
 /**
- * 在给定的幻影链集合下跑一次波前
+ * 按跳数同步推进一次波前
  * @param momentums - 本轮的动量表
  * @param chains - 完整链
- * @param phantom - 第一跳被截断的链下标
- * @returns 仲裁结果与贡献者
+ * @param disabled - 已被单调禁用的出边
  */
-function runWavefront(
+function runSynchronousWavefront(
   momentums: Momentums,
   chains: readonly Chain[],
-  phantom: ReadonlySet<number>,
+  disabled: ReadonlySet<string>,
 ): WavefrontResult {
-  const active: readonly Chain[] = chains.map((chain, index) =>
-    phantom.has(index) && chain.members.length > 1
-      ? { members: [chain.members[0]] }
-      : chain,
-  );
-  const incoming = new Map<Entity, Set<number>>();
-  active.forEach((chain, index) => {
-    for (const member of chain.members) {
-      const set = incoming.get(member.entity) ?? new Set<number>();
-      set.add(index);
-      incoming.set(member.entity, set);
-    }
-  });
-
-  const delivered = new Map<Entity, Map<number, number[]>>();
-  const stopped = new Set<number>();
-  const finished = new Set<number>();
-  const frontier = active.map(() => 0);
-  const settled = new Set<Entity>();
+  const active = chains.map((chain) => chain.members.length > 0);
+  const delivered = new Map<Entity, DeliveredToken[]>();
   const results = new Map<Entity, Map<Direction, MoveType>>();
-
-  const deliver = (
-    entity: Entity,
-    chainIndex: number,
-    memberIndex: number,
-  ): void => {
-    const byChain = delivered.get(entity) ?? new Map<number, number[]>();
-    const members = byChain.get(chainIndex) ?? [];
-    if (!members.includes(memberIndex)) members.push(memberIndex);
-    byChain.set(chainIndex, members);
-    delivered.set(entity, byChain);
-    frontier[chainIndex] = Math.max(frontier[chainIndex], memberIndex);
-    settled.delete(entity);
-  };
-
-  for (const [index, chain] of active.entries()) {
-    deliver(chain.members[0].entity, index, 0);
-    if (chain.members.length > 1) {
-      deliver(chain.members[1].entity, index, 1);
-    } else {
-      finished.add(index);
-    }
-  }
-
-  const isReady = (entity: Entity): boolean => {
-    if (settled.has(entity)) return false;
-    const set = incoming.get(entity);
-    if (!set) return false;
-    for (const index of set) {
-      if (stopped.has(index) || finished.has(index)) continue;
-      if (delivered.get(entity)?.has(index)) continue;
-      return false;
-    }
-    return true;
-  };
+  const sentEdges: { chainIndex: number; memberIndex: number }[] = [];
 
   const contributionsAt = (entity: Entity): Map<Direction, MoveType> => {
     const on = new Map<Direction, MoveType>();
-    for (const [index, members] of delivered.get(entity) ?? []) {
-      for (const memberIndex of members) {
-        const member = active[index].members[memberIndex];
-        if (!member) continue;
-        const current = on.get(member.direction);
-        if (
-          current === undefined ||
-          moveTypePriority(current) < moveTypePriority(member.type)
-        ) {
-          on.set(member.direction, member.type);
-        }
+    for (const token of delivered.get(entity) ?? []) {
+      const current = on.get(token.direction);
+      if (
+        current === undefined ||
+        moveTypePriority(current) < moveTypePriority(token.type)
+      ) {
+        on.set(token.direction, token.type);
       }
     }
     return on;
   };
 
-  const enqueueReady = (queue: Entity[]): void => {
-    for (const entity of incoming.keys()) {
-      if (isReady(entity)) queue.push(entity);
-    }
-  };
+  let hop = 0;
+  while (true) {
+    const touched = new Set<Entity>();
+    let anyActive = false;
 
-  const queue: Entity[] = [];
-  enqueueReady(queue);
-
-  while (queue.length > 0) {
-    const entity = queue.shift()!;
-    if (!isReady(entity)) continue;
-    settled.add(entity);
-
-    const on = contributionsAt(entity);
-    arbitrate(on, momentums.get(entity)?.given);
-    results.set(entity, on);
-
-    for (const index of incoming.get(entity) ?? []) {
-      if (!delivered.get(entity)?.has(index)) continue;
-      const chain = active[index];
-      const memberIndex = frontier[index];
-      const member = chain.members[memberIndex];
-      if (!member || member.entity !== entity) continue;
-      if (!on.has(member.direction)) {
-        stopped.add(index);
+    for (let chainIndex = 0; chainIndex < chains.length; chainIndex++) {
+      if (!active[chainIndex]) continue;
+      const chain = chains[chainIndex];
+      if (hop >= chain.members.length) {
+        active[chainIndex] = false;
         continue;
       }
-      if (stopped.has(index) || finished.has(index)) continue;
-
-      const nextIndex = memberIndex + 1;
-      if (nextIndex < chain.members.length) {
-        deliver(chain.members[nextIndex].entity, index, nextIndex);
-      } else {
-        finished.add(index);
-      }
+      anyActive = true;
+      const member = chain.members[hop];
+      const list = delivered.get(member.entity) ?? [];
+      list.push({
+        chainIndex,
+        memberIndex: hop,
+        direction: member.direction,
+        type: member.type,
+      });
+      delivered.set(member.entity, list);
+      touched.add(member.entity);
     }
 
-    enqueueReady(queue);
-  }
+    if (!anyActive) break;
 
-  const contributors = new Map<
-    Entity,
-    { chainIndex: number; direction: Direction }[]
-  >();
-  for (const [entity, byChain] of delivered) {
-    const list: { chainIndex: number; direction: Direction }[] = [];
-    for (const [chainIndex, members] of byChain) {
-      for (const memberIndex of members) {
-        const member = active[chainIndex].members[memberIndex];
-        if (member) {
-          list.push({ chainIndex, direction: member.direction });
-        }
-      }
+    for (const entity of touched) {
+      const on = contributionsAt(entity);
+      arbitrate(on, momentums.get(entity)?.given);
+      results.set(entity, on);
     }
-    contributors.set(entity, list);
+
+    for (let chainIndex = 0; chainIndex < chains.length; chainIndex++) {
+      if (!active[chainIndex]) continue;
+      const chain = chains[chainIndex];
+      const member = chain.members[hop];
+      const on = results.get(member.entity);
+      if (
+        !on?.has(member.direction) ||
+        hop + 1 >= chain.members.length ||
+        disabled.has(edgeKey(chainIndex, hop))
+      ) {
+        active[chainIndex] = false;
+        continue;
+      }
+      sentEdges.push({ chainIndex, memberIndex: hop });
+    }
+
+    hop++;
   }
 
-  return { on: results, contributors };
-}
-
-/**
- * 两个下标集合是否相同
- * @param a - 第一个集合
- * @param b - 第二个集合
- * @returns 元素完全相同时为 `true`
- */
-function sameIndices(a: ReadonlySet<number>, b: ReadonlySet<number>): boolean {
-  if (a.size !== b.size) return false;
-  for (const index of a) {
-    if (!b.has(index)) return false;
-  }
-  return true;
+  return { on: results, delivered, sentEdges };
 }
 
 /**
@@ -300,7 +233,8 @@ function buildChains(state: GameState, momentums: Momentums): Chain[] {
 
 /**
  * 从 `start` 沿 `direction` 铺一条链
- * @description 下一跳按接触格找可移动且接收动量的实体；相邻格是传送门表面时改从出口工作格继续，类型重置为 `passive`。出口被传送带出口侧挡住或落点无人时链结束。
+ * @description 通过统一原语 `stepEdge` 延展：经传送门时从出口工作格继续、类型重置为 `passive`；
+ * 遇地形/传送带出口阻挡或落点无人接收动量时链结束。
  * @param state - 当前状态
  * @param start - 链的起点
  * @param direction - 起点前进方向
@@ -333,32 +267,19 @@ function walkChain(
       nextType: passType,
     });
 
-    const target: Cell = {
-      mapId: entity.mapId,
-      position: step(entity.position, heading),
-    };
-    const exit = state.rules.portalExit(target, heading);
-    if (exit) {
-      const exitDirection = DIRECTION_BY_NAME[exit.direction];
-      const landing: Cell = {
-        mapId: exit.mapId,
-        position: step(exit.position, exitDirection),
-      };
-      if (conveyorEntry(state, landing, exitDirection) === "blocked") break;
+    const edge = stepEdge(state, entityCell(entity), heading);
+    if (edge.blocked) break;
 
-      const neighbor = firstMover(state, landing);
-      if (!neighbor) break;
-      entity = neighbor;
-      heading = exitDirection;
-      memberType = "passive";
-      passType = "passive";
-      continue;
-    }
-
-    const neighbor = firstMover(state, target);
+    const neighbor = firstMover(state, edge.cell);
     if (!neighbor) break;
     entity = neighbor;
-    memberType = passType;
+    heading = edge.direction;
+    if (edge.viaPortal) {
+      memberType = "passive";
+      passType = "passive";
+    } else {
+      memberType = passType;
+    }
   }
 
   return { members };

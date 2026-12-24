@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { Direction } from "./direction";
 import { parseLevel } from "./level";
+import { sealedEdges } from "./queries";
 import { cutClosedDoors } from "./signals";
 import { GameState } from "./state";
 
@@ -408,5 +409,79 @@ describe("传送门与切割", () => {
 
     expect(mapIdOf(next, "B")).toBe("m");
     expect(positionOf(next, "B")).toEqual({ x: 4, y: 3 });
+  });
+});
+
+describe("离开容器直接命中传送门（统一 stepEdge）", () => {
+  it("父箱外侧贴着传送门表面：从内部边界离开直接经传送门钻出，且不报警戒线", () => {
+    const state = load(
+      [
+        { id: "m", tiles: withWalls(HALL9, [[8, 2]]) },
+        { id: "t", tiles: ["WWWWW", "W...W", "W.W.W", "W...W", "WWWWW"] },
+        { id: "s", tiles: ["WWW", "W..", "WWW"] },
+      ],
+      [
+        { type: "player", id: "B", map: "s", position: { x: 2, y: 1 } },
+        { type: "parabox", id: "Q", map: "t", position: { x: 3, y: 2 }, target: "s" },
+        {
+          type: "portal",
+          id: "pp",
+          a: { mapId: "m", position: { x: 8, y: 2 }, direction: "west" },
+          b: { mapId: "t", position: { x: 4, y: 2 }, direction: "west" },
+        },
+      ],
+    );
+
+    expect(sealedEdges(state, "s")).toEqual([]);
+
+    const next = step(state, Direction.East);
+    expect(mapIdOf(next, "B")).toBe("m");
+    expect(positionOf(next, "B")).toEqual({ x: 7, y: 2 });
+  });
+
+  it("跨传送门顶开关：开关正确切换", () => {
+    const state = load(
+      [{ id: "m", tiles: withWalls(HALL9, [[3, 2], [7, 2]]) }],
+      [
+        { type: "player", id: "A", map: "m", position: { x: 2, y: 2 } },
+        { type: "switch", id: "sw", map: "m", position: { x: 6, y: 2 } },
+        {
+          type: "portal",
+          id: "u",
+          a: { mapId: "m", position: { x: 3, y: 2 }, direction: "west" },
+          b: { mapId: "m", position: { x: 7, y: 2 }, direction: "west" },
+        },
+      ],
+    );
+
+    expect(state.switchActive("sw")).toBe(false);
+    const next = step(state, Direction.East);
+    expect(next.switchActive("sw")).toBe(true);
+    expect(positionOf(next, "A")).toEqual({ x: 2, y: 2 });
+  });
+
+  it("离开容器落点推箱穿过传送门：箱子经传送门弹出", () => {
+    const state = load(
+      [
+        { id: "m", tiles: withWalls(HALL9, [[5, 2], [7, 1]]) },
+        { id: "s", tiles: ["WWW", "W..", "WWW"] },
+      ],
+      [
+        { type: "player", id: "B", map: "s", position: { x: 2, y: 1 } },
+        { type: "parabox", id: "Q", map: "m", position: { x: 3, y: 2 }, target: "s" },
+        { type: "box", id: "X", map: "m", position: { x: 4, y: 2 } },
+        {
+          type: "portal",
+          id: "u",
+          a: { mapId: "m", position: { x: 5, y: 2 }, direction: "west" },
+          b: { mapId: "m", position: { x: 7, y: 1 }, direction: "west" },
+        },
+      ],
+    );
+
+    const next = step(state, Direction.East);
+    expect(mapIdOf(next, "B")).toBe("m");
+    expect(positionOf(next, "B")).toEqual({ x: 4, y: 2 });
+    expect(positionOf(next, "X")).toEqual({ x: 6, y: 1 });
   });
 });

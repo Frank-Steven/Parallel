@@ -1,8 +1,8 @@
 import { entityCell, isBlockedByTerrain } from "./cell";
 import type { Cell } from "./cell";
-import { Direction, sameCell, step } from "./direction";
+import { Direction, opposite, sameCell } from "./direction";
 import type { Vec2 } from "./direction";
-import { exitLanding, exitSide, sameMapExit } from "./parabox";
+import { exitStep, stepPortal } from "./parabox";
 import {
   isClone,
   isConveyor,
@@ -14,6 +14,58 @@ import {
 } from "./entity";
 import type { Entity } from "./entity";
 import type { GameState } from "./state";
+
+/** 传送带落点的进入方式；`undefined` 表示落点不是传送带 */
+export type ConveyorEntry = "blocked" | "passive" | "insert" | undefined;
+
+/**
+ * 落到 `cell`、朝 `direction` 时的传送带规则
+ * @description 从出口那一侧进不去；从主入口那一侧进来算被动；其余方向只是挤进去。
+ * @param state - 当前状态
+ * @param cell - 落点
+ * @param direction - 进入方向
+ * @returns 进入方式；落点不是传送带时为 `undefined`
+ */
+export function conveyorEntry(
+  state: GameState,
+  cell: Cell,
+  direction: Direction,
+): ConveyorEntry {
+  const conveyor = conveyorAt(state, cell);
+  if (!conveyor) return undefined;
+  if (direction === opposite(conveyor.exit)) return "blocked";
+  return direction === opposite(conveyor.entrance) ? "passive" : "insert";
+}
+
+/** 从一格朝某方向迈出一步的统一结果（含传送门折叠、传送带入口与地形阻挡） */
+export interface EdgeStep {
+  cell: Cell;
+  direction: Direction;
+  viaPortal: boolean;
+  conveyor: ConveyorEntry;
+  blocked: boolean;
+}
+
+/**
+ * 从 `from` 朝 `direction` 迈出一步的统一空间原语
+ * @description 先经传送门折叠，再检查传送带出口阻挡与地形阻挡。
+ */
+export function stepEdge(
+  state: GameState,
+  from: Cell,
+  direction: Direction,
+): EdgeStep {
+  const stepped = stepPortal(state.rules, from, direction);
+  const conveyor = conveyorEntry(state, stepped.cell, stepped.direction);
+  const blocked = conveyor === "blocked" || blocksTerrain(state, stepped.cell);
+  return {
+    cell: stepped.cell,
+    direction: stepped.direction,
+    viaPortal: stepped.viaPortal,
+    conveyor,
+    blocked,
+  };
+}
 
 /**
  * 返回落在 `cell` 上的所有实体
@@ -165,15 +217,18 @@ function edgeCells(
 }
 
 /**
- * 转移落点能否真正落位（与 resolveTransferChain 的「落点按普通移动处理」一致）：
- * 空则落；有静止容器则进入（同样离开了本图）；恰有一个可推物体则推一格——
- * 推格越界或被占则出不去；被静态机关/关着的门/推不动的物体占据即阻挡。
+ * 转移落点能否真正落位（与 resolveTransferChain / collectPushChain 一致）：
+ * 落点不可从传送带出口进入；空则落；有静止容器则进入（同样离开了本图）；
+ * 恰有一个可推物体则沿 `stepEdge` 延展推箱链直到空地（经传送门折叠、遵守传送带出口阻挡）。
  */
 function landingOpen(
   state: GameState,
   landing: Cell,
   landingDirection: Direction,
 ): boolean {
+  if (conveyorEntry(state, landing, landingDirection) === "blocked") {
+    return false;
+  }
   const doors = state.openDoors();
   const blocking = (cell: Cell): Entity[] =>
     getEntityAt(state, cell).filter(
@@ -184,12 +239,58 @@ function landingOpen(
   if (occupants.length === 0) return true;
   if (occupants.some((entity) => isParaboxLike(state, entity))) return true;
   if (occupants.length !== 1 || !canMove(state, occupants[0])) return false;
-  const pushTo: Cell = {
-    mapId: landing.mapId,
-    position: step(landing.position, landingDirection),
-  };
-  if (blocksTerrain(state, pushTo)) return false;
-  return blocking(pushTo).length === 0;
+
+  const visited = new Set<string>();
+  let current = occupants[0];
+  let heading = landingDirection;
+  while (true) {
+    if (!canMove(state, current)) return false;
+    const visitKey = `${current.id}:${heading}`;
+    if (visited.has(visitKey)) return false;
+    visited.add(visitKey);
+
+    const edge = stepEdge(state, entityCell(current), heading);
+    if (edge.blocked) return false;
+    const nextOccupants = blocking(edge.cell);
+    if (nextOccupants.length === 0) return true;
+    if (nextOccupants.length > 1) return false;
+    current = nextOccupants[0];
+    heading = edge.direction;
+  }
+}
+
+/**
+ * 沿父箱链检查从 `mapId` 朝 `direction` 离开是否可行（用于警戒线判定）
+ */
+function canExitMap(
+  state: GameState,
+  mapId: string,
+  direction: Direction,
+): boolean {
+  const visited = new Set<string>();
+  let currentMap = mapId;
+  let outward = direction;
+
+  while (true) {
+    const key = `${currentMap}:${outward}`;
+    if (visited.has(key)) return true;
+    visited.add(key);
+
+    const parentId = state.rules.parentOfMap(currentMap);
+    if (parentId === undefined) return false;
+    const parent = state.entities.get(parentId);
+    if (parent === undefined || !isParaboxLike(state, parent)) return false;
+
+    const exit = exitStep(state.rules, state.cutMaps, parent, outward);
+    if (exit.kind === "blocked") return false;
+    if (exit.kind === "out-of-bounds") {
+      if (parent.mapId === currentMap) return true;
+      currentMap = exit.mapId;
+      outward = exit.direction;
+      continue;
+    }
+    return landingOpen(state, exit.landing, exit.landingDirection);
+  }
 }
 
 /**
@@ -198,48 +299,31 @@ function landingOpen(
  * 状态逐帧求值：
  * - 没有父箱（不是 parabox 内图）返回 `undefined`；
  * - 父箱缺失/退化：四边全部封闭；
- * - 父箱外侧落点是墙、所在地图被切或地图缺失：该边封闭（自指父箱越界进
- *   infinity 视为可离开，不封闭）；
- * - 落点被占据且无法腾挪（静态装置、关着的门、推格被堵或不可推的物体）：
- *   该边封闭；落点是静止容器（进入它同样离开了本图）或可推走的物体则不封闭；
+ * - 父箱外侧（含传送门折叠）是墙、传送带出口侧、所在地图被切或地图缺失：该边封闭
+ *   （自指父箱越界进 infinity 视为可离开，不封闭；嵌套父箱越界时继续沿外层父箱检查）；
+ * - 落点被占据且无法腾挪（静态装置、关着的门、推箱链被堵或不可推的物体）：
+ *   该边封闭；落点是静止容器（进入它同样离开了本图）或可推走的箱链则不封闭；
  * - 边缘整排是墙（没有可站立的开口）的边不报告——墙上不需要警戒线。
  * @param state - 当前状态
  * @param mapId - 待判断的地图
  * @returns 封闭边列表；不是 parabox 内图时为 `undefined`
  */
-export function sealedEdges(state: GameState, mapId: string): Direction[] | undefined {
+export function sealedEdges(
+  state: GameState,
+  mapId: string,
+): Direction[] | undefined {
   const parentId = state.rules.parentOfMap(mapId);
   if (parentId === undefined) return undefined;
   const map = state.rules.maps.get(mapId);
   if (!map) return undefined;
-  const parent = state.entities.get(parentId);
   const sealed: Direction[] = [];
   for (const direction of EDGE_DIRECTIONS) {
     const open = edgeCells(map, direction).some(
       (position) => !isBlockedByTerrain(state.rules.maps, { mapId, position }),
     );
     if (!open) continue;
-    if (parent === undefined || !isParaboxLike(state, parent)) {
+    if (!canExitMap(state, mapId, direction)) {
       sealed.push(direction);
-      continue;
-    }
-    if (parent.mapId === mapId) {
-      const exit = sameMapExit(state.rules, state.cutMaps, parent, direction);
-      if (
-        exit.kind === "blocked" ||
-        (exit.kind === "landing" &&
-          !landingOpen(state, exit.landing, exit.landingDirection))
-      ) {
-        sealed.push(direction);
-      }
-    } else {
-      const landing = exitLanding(state.rules, state.cutMaps, parent, direction);
-      if (
-        landing === undefined ||
-        !landingOpen(state, landing, exitSide(parent, direction))
-      ) {
-        sealed.push(direction);
-      }
     }
   }
   return sealed;

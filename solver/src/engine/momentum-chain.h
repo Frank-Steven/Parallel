@@ -7,7 +7,6 @@
 #include "engine/world.h"
 
 #include <cstdint>
-#include <vector>
 
 namespace parallel {
 
@@ -24,6 +23,30 @@ namespace parallel {
     ConveyorEntry conveyorEntry(const RuleSet &rules, const World &world,
                                 const Cell &cell, Direction direction);
 
+    /** 经传送门折叠（或普通相邻）迈出一步的结果 */
+    struct PortalStep {
+        Cell cell;
+        Direction direction = Direction::North;
+        bool viaPortal = false;
+    };
+
+    /** 从 `from` 朝 `direction` 迈出一步，若命中传送门表面则折到出口工作格 */
+    PortalStep stepPortal(const RuleSet &rules, const Cell &from,
+                          Direction direction);
+
+    /** 从一格朝某方向迈出一步的统一结果（含传送门折叠、传送带入口与地形阻挡） */
+    struct EdgeStep {
+        Cell cell;
+        Direction direction = Direction::North;
+        bool viaPortal = false;
+        ConveyorEntry conveyor = ConveyorEntry::None;
+        bool blocked = false;
+    };
+
+    /** 从 `from` 朝 `direction` 迈出一步的统一空间原语 */
+    EdgeStep stepEdge(const RuleSet &rules, const World &world,
+                      const Cell &from, Direction direction);
+
     struct ChainMember {
         int16_t entity = -1;
         uint8_t direction = 0;
@@ -35,45 +58,34 @@ namespace parallel {
         int end = 0;
     };
 
-    /** 动量链与波前的工作区；复用容量，避免每轮分配 */
+    /** 动量链与同步波前的工作区；复用容量，避免每轮分配 */
     struct ChainScratch {
         Chain chains[kMaxChains];
         ChainMember members[kMaxChainMembers];
         int chainCount = 0;
         int memberCount = 0;
 
-        uint16_t incoming[kMaxEntities][kMaxChains] = {};
-        uint16_t incomingCount[kMaxEntities] = {};
-        int16_t incomingLast[kMaxEntities] = {};
-        uint16_t incomingOrder[kMaxEntities] = {};
-        uint16_t incomingOrderCount = 0;
-
-        uint64_t deliveredFlag[kMaxChains] = {};
-        struct Delivery {
-            uint16_t chain;
-            uint16_t member;
-            int16_t next;
-        };
-        Delivery deliveries[kMaxChainMembers];
-        int16_t deliveryHead[kMaxEntities] = {};
-        int deliveryCount = 0;
-
         struct Token {
             uint16_t chain;
+            uint16_t memberOffset;
             uint8_t direction;
+            uint8_t type;
             int16_t next;
         };
         Token tokens[kMaxChainMembers];
         int16_t tokenHead[kMaxEntities] = {};
         int tokenCount = 0;
 
-        uint16_t frontier[kMaxChains] = {};
-        uint16_t activeEnd[kMaxChains] = {};
-        bool stopped[kMaxChains] = {};
-        bool finished[kMaxChains] = {};
-        bool settled[kMaxEntities] = {};
+        struct SentEdge {
+            uint16_t chain;
+            uint16_t memberOffset;
+        };
+        SentEdge sentEdges[kMaxChainMembers];
+        int sentEdgeCount = 0;
+
+        bool active[kMaxChains] = {};
+        bool disabled[kMaxChainMembers] = {};
         Momentum on[kMaxEntities];
-        std::vector<int> queue;
     };
 
     /** 为本轮输入建立动量表：玩家拿到按朝向变换后的主动量 */
@@ -88,7 +100,7 @@ namespace parallel {
 
     /**
      * 用动量链重算本轮的动量分布
-     * @description 逐函数移植 core 的 buildChains / runWavefront / 幻影链重跑；
+     * @description 与 core 同步：按跳数同步推进波前 + 非对向抵消单调禁用出边；
      * 会重写每个实体的 `on`，保留 `given`。
      */
     void resolveMomentumChains(const RuleSet &rules, const World &world,

@@ -303,3 +303,46 @@ describe("传送门环路", () => {
     expect(positionOf(next, "B")).toEqual({ x: 2, y: 2 });
   });
 });
+
+describe("远距离迎面互推与奇偶无关性", () => {
+  it("A -> B1 -> B2 <- C 中间隔两只箱子：无论总链数奇偶都稳定抵消且无死锁", () => {
+    const baseObjects = [
+      { type: "player", id: "A", map: "m", position: { x: 1, y: 2 } },
+      { type: "parabox", id: "B1", map: "m", position: { x: 2, y: 2 }, target: "t1" },
+      { type: "parabox", id: "B2", map: "m", position: { x: 3, y: 2 }, target: "t2" },
+      {
+        type: "player",
+        id: "C",
+        map: "m",
+        position: { x: 4, y: 2 },
+        orientation: { rotation: 2 },
+      },
+    ];
+    const maps = [
+      { id: "m", tiles: [".......", ".......", ".......", ".......", "......."] },
+      { id: "t1", tiles: ["...", "...", "..."] },
+      { id: "t2", tiles: ["...", "...", "..."] },
+    ];
+
+    // 2 条链（偶数）
+    const evenNext = step(loadMaps(maps, baseObjects), Direction.East);
+    // 3 条链（奇数：在角落多放一个毫不相干的玩家）
+    const oddNext = step(
+      loadMaps(maps, [
+        ...baseObjects,
+        { type: "player", id: "D", map: "m", position: { x: 0, y: 0 } },
+      ]),
+      Direction.East,
+    );
+
+    // B1 与 B2 在相遇处互消保持静止，A 进入 B1、C 进入 B2，与总链数奇偶无关
+    for (const next of [evenNext, oddNext]) {
+      expect(next.entities.get("A")?.mapId).toBe("t1");
+      expect(positionOf(next, "A")).toEqual({ x: 0, y: 1 });
+      expect(next.entities.get("C")?.mapId).toBe("t2");
+      expect(positionOf(next, "C")).toEqual({ x: 2, y: 1 });
+      expect(positionOf(next, "B1")).toEqual({ x: 2, y: 2 });
+      expect(positionOf(next, "B2")).toEqual({ x: 3, y: 2 });
+    }
+  });
+});

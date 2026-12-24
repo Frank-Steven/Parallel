@@ -47,11 +47,14 @@ namespace parallel {
         int entity = -1;
         enum class Kind : uint8_t { Enter,
                                     Exit,
+                                    ExitOob,
                                     Infinity } kind = Kind::Enter;
         bool hasLanding = false;
         Cell landing;
         bool hasLandingDirection = false;
         Direction landingDirection = Direction::North;
+        int oobMap = -1;
+        bool allowBoundaryContinue = false;
         int box = -1;
         int parent = -1;
         Direction direction = Direction::North;
@@ -76,6 +79,8 @@ namespace parallel {
 
         Transfer transfers[kMaxEntities];
         int transferCount = 0;
+        /** 每个转移主体在本轮推走的箱子位掩码（仲裁落败时级联回滚） */
+        uint64_t pushedByTransfer[kMaxEntities] = {};
 
         std::vector<std::pair<Key, int>> seenFrames;
         World lastFrame;

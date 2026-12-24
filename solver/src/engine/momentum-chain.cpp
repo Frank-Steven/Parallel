@@ -2,8 +2,6 @@
 
 #include "engine/momentum-chain.h"
 
-#include <algorithm>
-#include <cassert>
 #include <cstring>
 
 namespace parallel {
@@ -48,37 +46,22 @@ namespace parallel {
                                 static_cast<uint8_t>(heading),
                                 static_cast<uint8_t>(memberType)};
 
-                const Cell target = stepCell(world.cell[entity], heading);
-                const int link = rules.hasPortals
-                                     ? rules.portalExit(target, heading)
-                                     : -1;
-                if (link >= 0) {
-                    const PortalLink &portal =
-                        rules.portalLinks[static_cast<size_t>(link)];
-                    const Direction exitDirection = portal.toNormal;
-                    Cell landing{static_cast<int16_t>(portal.toMap),
-                                 static_cast<int16_t>(portal.toX),
-                                 static_cast<int16_t>(portal.toY)};
-                    landing = stepCell(landing, exitDirection);
-                    if (conveyorEntry(rules, world, landing, exitDirection) ==
-                        ConveyorEntry::Blocked) {
-                        break;
-                    }
-                    const int neighbor = firstMover(rules, world, landing);
-                    if (neighbor < 0)
-                        break;
-                    entity = neighbor;
-                    heading = exitDirection;
-                    memberType = MoveType::Passive;
-                    passType = MoveType::Passive;
-                    continue;
-                }
+                const EdgeStep edge =
+                    stepEdge(rules, world, world.cell[entity], heading);
+                if (edge.blocked)
+                    break;
 
-                const int neighbor = firstMover(rules, world, target);
+                const int neighbor = firstMover(rules, world, edge.cell);
                 if (neighbor < 0)
                     break;
                 entity = neighbor;
-                memberType = passType;
+                heading = edge.direction;
+                if (edge.viaPortal) {
+                    memberType = MoveType::Passive;
+                    passType = MoveType::Passive;
+                } else {
+                    memberType = passType;
+                }
             }
 
             return Chain{begin, scratch.memberCount};
@@ -101,177 +84,107 @@ namespace parallel {
                 on.clear();
         }
 
-        /**
-         * 在给定的幻影链集合下跑一次波前
-         * @description 与 core 的 runWavefront 逐语句对应：FIFO 队列、incoming 首现顺序、
-         * 重新送达时允许实体重新结算、链在某方向缺失时截断。
-         */
-        void runWavefront(const RuleSet &rules, const World &world,
-                          const Momentum *momentums, ChainScratch &scratch,
-                          const bool *phantom) {
-            (void)world;
+        /** 按跳数同步推进一次波前（与 core 的 runSynchronousWavefront 逐语句对应） */
+        void runSynchronousWavefront(const RuleSet &rules,
+                                     const Momentum *momentums,
+                                     ChainScratch &scratch) {
             const int chainCount = scratch.chainCount;
-
             for (int entity = 0; entity < rules.entityCount; ++entity) {
-                scratch.incomingCount[entity] = 0;
-                scratch.incomingLast[entity] = -1;
-                scratch.deliveryHead[entity] = -1;
                 scratch.tokenHead[entity] = -1;
-                scratch.settled[entity] = false;
                 scratch.on[entity].clear();
             }
-            scratch.incomingOrderCount = 0;
-            scratch.deliveryCount = 0;
             scratch.tokenCount = 0;
+            scratch.sentEdgeCount = 0;
 
             for (int index = 0; index < chainCount; ++index) {
                 const Chain &chain = scratch.chains[index];
-                const int length = chain.end - chain.begin;
-                scratch.activeEnd[index] =
-                    (phantom[index] && length > 1) ? chain.begin + 1 : chain.end;
-                scratch.deliveredFlag[index] = 0;
-                scratch.stopped[index] = false;
-                scratch.finished[index] = false;
-                scratch.frontier[index] = 0;
-
-                for (int member = chain.begin; member < scratch.activeEnd[index];
-                     ++member) {
-                    const int entity = scratch.members[member].entity;
-                    if (scratch.incomingLast[entity] == index)
-                        continue;
-                    scratch.incomingLast[entity] = static_cast<int16_t>(index);
-                    const uint16_t count = scratch.incomingCount[entity];
-                    if (count == 0) {
-                        scratch.incomingOrder[scratch.incomingOrderCount++] =
-                            static_cast<uint16_t>(entity);
-                    }
-                    if (count < kMaxChains) {
-                        scratch.incoming[entity][count] = static_cast<uint16_t>(index);
-                        scratch.incomingCount[entity] =
-                            static_cast<uint16_t>(count + 1);
-                    }
-                }
+                scratch.active[index] = chain.end > chain.begin;
             }
-
-            const auto deliver = [&](int entity, int chain, int member) {
-                if (scratch.deliveryCount < kMaxChainMembers) {
-                    scratch.deliveries[scratch.deliveryCount] =
-                        ChainScratch::Delivery{static_cast<uint16_t>(chain),
-                                               static_cast<uint16_t>(member),
-                                               scratch.deliveryHead[entity]};
-                    scratch.deliveryHead[entity] =
-                        static_cast<int16_t>(scratch.deliveryCount);
-                    ++scratch.deliveryCount;
-                }
-                if (scratch.tokenCount < kMaxChainMembers) {
-                    scratch.tokens[scratch.tokenCount] = ChainScratch::Token{
-                        static_cast<uint16_t>(chain),
-                        scratch.members[member].direction,
-                        scratch.tokenHead[entity]};
-                    scratch.tokenHead[entity] =
-                        static_cast<int16_t>(scratch.tokenCount);
-                    ++scratch.tokenCount;
-                }
-                scratch.deliveredFlag[chain] |= uint64_t{1}
-                                                << static_cast<uint64_t>(entity);
-                if (member > scratch.frontier[chain]) {
-                    scratch.frontier[chain] = static_cast<uint16_t>(member);
-                }
-                scratch.settled[entity] = false;
-            };
-
-            for (int index = 0; index < chainCount; ++index) {
-                const Chain &chain = scratch.chains[index];
-                deliver(scratch.members[chain.begin].entity, index, chain.begin);
-                if (chain.begin + 1 < scratch.activeEnd[index]) {
-                    deliver(scratch.members[chain.begin + 1].entity, index,
-                            chain.begin + 1);
-                } else {
-                    scratch.finished[index] = true;
-                }
-            }
-
-            const auto isReady = [&](int entity) {
-                if (scratch.settled[entity])
-                    return false;
-                const uint16_t count = scratch.incomingCount[entity];
-                if (count == 0)
-                    return false;
-                for (int k = 0; k < count; ++k) {
-                    const int chain = scratch.incoming[entity][k];
-                    if (scratch.stopped[chain] || scratch.finished[chain])
-                        continue;
-                    if (((scratch.deliveredFlag[chain] >> entity) & 1) != 0)
-                        continue;
-                    return false;
-                }
-                return true;
-            };
 
             const auto contributionsAt = [&](int entity) {
                 Momentum on;
-                for (int delivery = scratch.deliveryHead[entity]; delivery != -1;
-                     delivery = scratch.deliveries[delivery].next) {
-                    const ChainMember &member = scratch.members
-                                                    [scratch.deliveries[delivery].member];
-                    const Direction direction = static_cast<Direction>(member.direction);
-                    const MoveType type = static_cast<MoveType>(member.type);
-                    if (moveTypePriority(on.at(direction)) < moveTypePriority(type)) {
+                for (int token = scratch.tokenHead[entity]; token != -1;
+                     token = scratch.tokens[token].next) {
+                    const ChainScratch::Token &entry = scratch.tokens[token];
+                    const Direction direction =
+                        static_cast<Direction>(entry.direction);
+                    const MoveType type = static_cast<MoveType>(entry.type);
+                    if (moveTypePriority(on.at(direction)) <
+                        moveTypePriority(type)) {
                         on.set(direction, type);
                     }
                 }
                 return on;
             };
 
-            scratch.queue.clear();
-            size_t head = 0;
-            const auto enqueueReady = [&]() {
-                for (int i = 0; i < scratch.incomingOrderCount; ++i) {
-                    const int entity = scratch.incomingOrder[i];
-                    if (isReady(entity))
-                        scratch.queue.push_back(entity);
-                }
-            };
+            int hop = 0;
+            while (true) {
+                uint64_t touchedMask = 0;
+                int touchedList[kMaxEntities];
+                int touchedCount = 0;
+                bool anyActive = false;
 
-            enqueueReady();
-
-            while (head < scratch.queue.size()) {
-                const int entity = scratch.queue[head++];
-                if (!isReady(entity))
-                    continue;
-                scratch.settled[entity] = true;
-
-                Momentum on = contributionsAt(entity);
-                arbitrate(on, momentums[entity].given);
-                scratch.on[entity] = on;
-
-                const uint16_t incomingCount = scratch.incomingCount[entity];
-                for (int k = 0; k < incomingCount; ++k) {
-                    const int index = scratch.incoming[entity][k];
-                    if (((scratch.deliveredFlag[index] >> entity) & 1) == 0)
+                for (int chainIndex = 0; chainIndex < chainCount; ++chainIndex) {
+                    if (!scratch.active[chainIndex])
                         continue;
-                    const int memberIndex = scratch.frontier[index];
-                    if (memberIndex >= scratch.activeEnd[index])
-                        continue;
-                    const ChainMember &member = scratch.members[memberIndex];
-                    if (member.entity != entity)
-                        continue;
-                    if (!on.has(static_cast<Direction>(member.direction))) {
-                        scratch.stopped[index] = true;
+                    const Chain &chain = scratch.chains[chainIndex];
+                    const int globalIndex = chain.begin + hop;
+                    if (globalIndex >= chain.end) {
+                        scratch.active[chainIndex] = false;
                         continue;
                     }
-                    if (scratch.stopped[index] || scratch.finished[index])
-                        continue;
-
-                    const int nextIndex = memberIndex + 1;
-                    if (nextIndex < scratch.activeEnd[index]) {
-                        deliver(scratch.members[nextIndex].entity, index, nextIndex);
-                    } else {
-                        scratch.finished[index] = true;
+                    anyActive = true;
+                    const ChainMember &member = scratch.members[globalIndex];
+                    const int entity = member.entity;
+                    if (scratch.tokenCount < kMaxChainMembers) {
+                        scratch.tokens[scratch.tokenCount] = ChainScratch::Token{
+                            static_cast<uint16_t>(chainIndex),
+                            static_cast<uint16_t>(hop), member.direction,
+                            member.type, scratch.tokenHead[entity]};
+                        scratch.tokenHead[entity] =
+                            static_cast<int16_t>(scratch.tokenCount);
+                        ++scratch.tokenCount;
+                    }
+                    const uint64_t bit =
+                        uint64_t{1} << static_cast<uint64_t>(entity);
+                    if ((touchedMask & bit) == 0) {
+                        touchedMask |= bit;
+                        touchedList[touchedCount++] = entity;
                     }
                 }
 
-                enqueueReady();
+                if (!anyActive)
+                    break;
+
+                for (int i = 0; i < touchedCount; ++i) {
+                    const int entity = touchedList[i];
+                    Momentum on = contributionsAt(entity);
+                    arbitrate(on, momentums[entity].given);
+                    scratch.on[entity] = on;
+                }
+
+                for (int chainIndex = 0; chainIndex < chainCount; ++chainIndex) {
+                    if (!scratch.active[chainIndex])
+                        continue;
+                    const Chain &chain = scratch.chains[chainIndex];
+                    const int globalIndex = chain.begin + hop;
+                    const ChainMember &member = scratch.members[globalIndex];
+                    const Momentum &on = scratch.on[member.entity];
+                    if (!on.has(static_cast<Direction>(member.direction)) ||
+                        globalIndex + 1 >= chain.end ||
+                        scratch.disabled[globalIndex]) {
+                        scratch.active[chainIndex] = false;
+                        continue;
+                    }
+                    if (scratch.sentEdgeCount < kMaxChainMembers) {
+                        scratch.sentEdges[scratch.sentEdgeCount++] =
+                            ChainScratch::SentEdge{
+                                static_cast<uint16_t>(chainIndex),
+                                static_cast<uint16_t>(hop)};
+                    }
+                }
+
+                ++hop;
             }
         }
 
@@ -331,6 +244,35 @@ namespace parallel {
         return ConveyorEntry::Insert;
     }
 
+    PortalStep stepPortal(const RuleSet &rules, const Cell &from,
+                          Direction direction) {
+        const Cell target = stepCell(from, direction);
+        const int link = rules.hasPortals ? rules.portalExit(target, direction)
+                                          : -1;
+        if (link >= 0) {
+            const PortalLink &portal =
+                rules.portalLinks[static_cast<size_t>(link)];
+            const Direction exitDirection = portal.toNormal;
+            Cell landing{static_cast<int16_t>(portal.toMap),
+                         static_cast<int16_t>(portal.toX),
+                         static_cast<int16_t>(portal.toY)};
+            landing = stepCell(landing, exitDirection);
+            return PortalStep{landing, exitDirection, true};
+        }
+        return PortalStep{target, direction, false};
+    }
+
+    EdgeStep stepEdge(const RuleSet &rules, const World &world,
+                      const Cell &from, Direction direction) {
+        const PortalStep stepped = stepPortal(rules, from, direction);
+        const ConveyorEntry entering =
+            conveyorEntry(rules, world, stepped.cell, stepped.direction);
+        const bool blocked = entering == ConveyorEntry::Blocked ||
+                             blocksTerrain(rules, world, stepped.cell);
+        return EdgeStep{stepped.cell, stepped.direction, stepped.viaPortal,
+                        entering, blocked};
+    }
+
     void seedMomentums(const RuleSet &rules, const World &world, Direction input,
                        Momentum *momentums) {
         for (int slot : rules.dynamicSlots) {
@@ -364,62 +306,59 @@ namespace parallel {
                                Momentum *momentums, ChainScratch &scratch) {
         buildChains(rules, world, momentums, scratch);
 
-        bool phantom[kMaxChains] = {};
-        for (int pass = 0; pass <= scratch.chainCount; ++pass) {
-            runWavefront(rules, world, momentums, scratch, phantom);
+        if (scratch.memberCount > 0) {
+            std::memset(scratch.disabled, 0,
+                        static_cast<size_t>(scratch.memberCount) * sizeof(bool));
+        }
 
-            bool next[kMaxChains] = {};
-            int nextCount = 0;
-            for (int index = 0; index < scratch.chainCount; ++index) {
-                const Chain &chain = scratch.chains[index];
-                const ChainMember &source = scratch.members[chain.begin];
-                const Momentum &on = scratch.on[source.entity];
-                if (on.has(static_cast<Direction>(source.direction)))
-                    continue;
-                if (chain.end - chain.begin < 2)
+        while (true) {
+            runSynchronousWavefront(rules, momentums, scratch);
+            bool added = false;
+
+            for (int i = 0; i < scratch.sentEdgeCount; ++i) {
+                const int chainIndex = scratch.sentEdges[i].chain;
+                const int memberOffset = scratch.sentEdges[i].memberOffset;
+                const Chain &chain = scratch.chains[chainIndex];
+                const int globalIndex = chain.begin + memberOffset;
+                const ChainMember &sender = scratch.members[globalIndex];
+                const ChainMember &receiver = scratch.members[globalIndex + 1];
+                const Momentum &finalOn = scratch.on[sender.entity];
+                if (finalOn.has(static_cast<Direction>(sender.direction)))
                     continue;
 
-                const int target = scratch.members[chain.begin + 1].entity;
-                bool mutual = false;
-                for (int token = scratch.tokenHead[source.entity]; token != -1;
+                const uint8_t oppDir = static_cast<uint8_t>(
+                    opposite(static_cast<Direction>(sender.direction)));
+                bool counterWave = false;
+                for (int token = scratch.tokenHead[sender.entity]; token != -1;
                      token = scratch.tokens[token].next) {
                     const ChainScratch::Token &entry = scratch.tokens[token];
-                    if (entry.direction != static_cast<uint8_t>(opposite(
-                                               static_cast<Direction>(
-                                                   source.direction)))) {
+                    if (entry.direction != oppDir)
                         continue;
-                    }
-                    const int contributingChain = entry.chain;
-                    if (contributingChain == index ||
-                        scratch.members[scratch.chains[contributingChain].begin]
-                                .entity == target) {
-                        mutual = true;
+                    if (entry.chain == chainIndex) {
+                        counterWave = true;
                         break;
                     }
+                    if (entry.memberOffset > 0) {
+                        const Chain &otherChain = scratch.chains[entry.chain];
+                        const int prevEntity =
+                            scratch.members[otherChain.begin +
+                                            entry.memberOffset - 1]
+                                .entity;
+                        if (prevEntity == receiver.entity) {
+                            counterWave = true;
+                            break;
+                        }
+                    }
                 }
-                if (!mutual) {
-                    next[index] = true;
-                    ++nextCount;
+
+                if (!counterWave && !scratch.disabled[globalIndex]) {
+                    scratch.disabled[globalIndex] = true;
+                    added = true;
                 }
             }
 
-            int phantomCount = 0;
-            for (int index = 0; index < scratch.chainCount; ++index) {
-                if (phantom[index])
-                    ++phantomCount;
-            }
-            bool same = nextCount == phantomCount;
-            if (same) {
-                for (int index = 0; index < scratch.chainCount; ++index) {
-                    if (next[index] != phantom[index]) {
-                        same = false;
-                        break;
-                    }
-                }
-            }
-            if (same)
+            if (!added)
                 break;
-            std::memcpy(phantom, next, sizeof(bool) * static_cast<size_t>(kMaxChains));
         }
 
         for (int slot : rules.dynamicSlots) {
