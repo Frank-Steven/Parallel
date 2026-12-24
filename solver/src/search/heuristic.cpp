@@ -89,6 +89,8 @@ namespace parallel {
         bool addCutTriggerRoots(const RuleSet &rules, int mapIndex,
                                 std::vector<int> &roots) {
             std::vector<uint8_t> visited(rules.maps.size(), 0);
+            const bool canMoveCrossMap =
+                rules.hasPortals || rules.hasContainers;
             bool found = false;
             int current = mapIndex;
             while (current >= 0 &&
@@ -103,18 +105,21 @@ namespace parallel {
                 for (int slot = 0; slot < rules.entityCount; ++slot) {
                     const EntityDef &door =
                         rules.entities[static_cast<size_t>(slot)];
-                    if (!door.isDoor || door.home.map != box.home.map)
+                    if (!door.isDoor)
                         continue;
-                    // 可移动父箱能被推到同图的任意门格上；只有静态父箱
-                    // 才必须死在原格。漏掉这条会把可解状态误判成 dead。
-                    const bool onHome = door.home.x == box.home.x &&
+                    if (door.home.map != box.home.map &&
+                        !(box.movable && canMoveCrossMap)) {
+                        continue;
+                    }
+                    // 可移动父箱能被推到同图或跨图（经传送门/容器）的任意门格上；
+                    // 只有静态父箱才必须死在原格。漏掉这条会把可解状态误判成 dead。
+                    const bool onHome = door.home.map == box.home.map &&
+                                        door.home.x == box.home.x &&
                                         door.home.y == box.home.y;
                     if (!onHome && !box.movable)
                         continue;
-                    const size_t before = roots.size();
                     addSignalSources(rules, door, roots);
-                    if (roots.size() > before)
-                        found = true;
+                    found = true;
                 }
                 current = box.home.map;
             }
@@ -830,6 +835,25 @@ namespace parallel {
                 }
             }
 
+            // 推手既可以站在箱子背后相邻空地，也可以经由箱子背后墙面上的传送门穿墙推箱
+            const auto canPushFrom = [&](const Cell &box, Direction back) {
+                const Cell pusher = stepCell(box, back);
+                if (walkable(rules_, pusher))
+                    return true;
+                if (!rules_.hasPortals)
+                    return false;
+                const int link = rules_.portalExit(pusher, back);
+                if (link < 0)
+                    return false;
+                const PortalLink &portal =
+                    rules_.portalLinks[static_cast<size_t>(link)];
+                Cell remote{static_cast<int16_t>(portal.toMap),
+                            static_cast<int16_t>(portal.toX),
+                            static_cast<int16_t>(portal.toY)};
+                remote = stepCell(remote, portal.toNormal);
+                return walkable(rules_, remote);
+            };
+
             const auto buildReversePush = [&](int flagId, bool withPortals) {
                 std::vector<int> distance(static_cast<size_t>(totalCells), -1);
                 std::deque<int> queue;
@@ -846,9 +870,8 @@ namespace parallel {
                     for (Direction direction : kDirections) {
                         const Direction back = opposite(direction);
                         const Cell box = stepCell(cell, back);
-                        const Cell pusher = stepCell(box, back);
                         if (!walkable(rules_, box) ||
-                            !walkable(rules_, pusher)) {
+                            !canPushFrom(box, back)) {
                             continue;
                         }
                         const int boxId = rules_.cellId(box);
@@ -895,9 +918,8 @@ namespace parallel {
                     for (Direction direction : kDirections) {
                         const Direction back = opposite(direction);
                         const Cell box = stepCell(cell, back);
-                        const Cell pusher = stepCell(box, back);
                         if (!walkable(rules_, box) ||
-                            !walkable(rules_, pusher)) {
+                            !canPushFrom(box, back)) {
                             continue;
                         }
                         add(rules_.cellId(box));
@@ -1059,19 +1081,40 @@ namespace parallel {
                             .home.map;
                     int map = subject.map;
                     bool ancestor = false;
-                    for (int guard = 0; map >= 0 && guard < 16; ++guard) {
+                    uint32_t seenAncestor = 0;
+                    while (map >= 0 &&
+                           map < static_cast<int>(rules_.maps.size()) &&
+                           ((seenAncestor >> static_cast<uint32_t>(map)) & 1) ==
+                               0) {
                         if (map == flagMap) {
                             ancestor = true;
                             break;
                         }
-                        map = rules_.parentOfMap(map);
+                        seenAncestor |=
+                            uint32_t{1} << static_cast<uint32_t>(map);
+                        const int parent = rules_.parentOfMap(map);
+                        if (parent < 0 || !world.visible(rules_, parent))
+                            break;
+                        map = world.cell[parent].map;
                     }
                     if (ancestor) {
                         int bound = 0;
                         Cell current = subject;
                         int currentMap = current.map;
+                        uint32_t seenClimb = 0;
                         bool ok = true;
                         while (currentMap != flagMap) {
+                            if (currentMap < 0 ||
+                                currentMap >=
+                                    static_cast<int>(rules_.maps.size()) ||
+                                ((seenClimb >>
+                                  static_cast<uint32_t>(currentMap)) &
+                                 1) != 0) {
+                                ok = false;
+                                break;
+                            }
+                            seenClimb |=
+                                uint32_t{1} << static_cast<uint32_t>(currentMap);
                             const int id = rules_.cellId(current);
                             const int boundary =
                                 id >= 0 ? boundaryDistances_[static_cast<size_t>(id)]
@@ -1082,7 +1125,7 @@ namespace parallel {
                             }
                             bound += boundary + 1;
                             const int parent = rules_.parentOfMap(currentMap);
-                            if (parent < 0) {
+                            if (parent < 0 || !world.visible(rules_, parent)) {
                                 ok = false;
                                 break;
                             }

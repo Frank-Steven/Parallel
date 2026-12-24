@@ -378,3 +378,76 @@ TEST(astar_不可能条件剪枝) {
             Heuristic(rules, Heuristic::Mode::Fast).dead(World::initial(rules)));
     }
 }
+
+TEST(astar_自指与互含容器安全启发式不死循环) {
+    // 槽位 0 是自指父箱（目标图 1），flag 在图 0；此前 map = parentOfMap(map) 会把槽位 0 当地图 0 触发死循环
+    const RuleSet rules = parseRules(R"({
+        "maps": [
+            {"id": "m0", "tiles": ["WWWWW", "W...W", "WWWWW"]},
+            {"id": "m1", "tiles": [".....", ".....", "....."]}
+        ],
+        "objects": [
+            {"type": "parabox", "id": "p1", "map": "m1", "position": {"x": 2, "y": 1}, "target": "m1"},
+            {"type": "player", "id": "A", "map": "m1", "position": {"x": 1, "y": 1}},
+            {"type": "flag", "id": "f", "map": "m0", "position": {"x": 3, "y": 1}}
+        ],
+        "conditions": [{"type": "match", "player": "A", "flag": "f"}]
+    })");
+    const Heuristic safe(rules, Heuristic::Mode::Safe);
+    const int h = safe.estimate(World::initial(rules));
+    EXPECT_TRUE(h >= 0);
+}
+
+TEST(astar_靠传送门墙面的箱子可穿墙推动不误判死局) {
+    const RuleSet rules = parseRules(R"({
+        "maps": [{"id": "m", "tiles": ["WWWWWWW", "W.....W", "W..W..W", "W.....W", "WWWWWWW"]}],
+        "objects": [
+            {"type": "player", "id": "A", "map": "m", "position": {"x": 2, "y": 2}},
+            {"type": "box", "id": "B", "map": "m", "position": {"x": 4, "y": 2}},
+            {"type": "flag", "id": "f", "map": "m", "position": {"x": 5, "y": 2}},
+            {"type": "portal", "id": "pt",
+             "a": {"mapId": "m", "position": {"x": 3, "y": 2}, "direction": "west"},
+             "b": {"mapId": "m", "position": {"x": 3, "y": 2}, "direction": "east"}}
+        ],
+        "conditions": [{"type": "match", "player": "B", "flag": "f"}]
+    })");
+    const World start = World::initial(rules);
+    EXPECT_FALSE(Heuristic(rules, Heuristic::Mode::Safe).dead(start));
+
+    Solver solver(rules);
+    SearchOptions safeOpts;
+    safeOpts.astar = true;
+    safeOpts.safeHeuristic = true;
+    const SearchResult solved = solver.solve(safeOpts);
+    EXPECT_TRUE(solved.solved);
+    EXPECT_EQ(solved.length, 1);
+}
+
+TEST(astar_父箱经传送门跨图被门切不误判死局) {
+    const RuleSet rules = parseRules(R"({
+        "maps": [
+            {"id": "m1", "tiles": ["WWWWW", "W...W", "W...W", "W...W", "WWWWW"]},
+            {"id": "m2", "tiles": ["WWWWW", "W...W", "WWWWW"]},
+            {"id": "t", "tiles": ["WWW", "W.W", "WWW"]}
+        ],
+        "objects": [
+            {"type": "switch", "id": "s", "map": "m1", "position": {"x": 1, "y": 1}, "active": true},
+            {"type": "player", "id": "A", "map": "m1", "position": {"x": 1, "y": 2}},
+            {"type": "parabox", "id": "P", "map": "m1", "position": {"x": 2, "y": 2}, "target": "t"},
+            {"type": "door", "id": "d", "map": "m2", "position": {"x": 1, "y": 1}, "signals": ["s"]},
+            {"type": "portal", "id": "pt",
+             "a": {"mapId": "m1", "position": {"x": 4, "y": 2}, "direction": "west"},
+             "b": {"mapId": "m2", "position": {"x": 0, "y": 1}, "direction": "east"}}
+        ],
+        "conditions": [{"type": "map-cut", "map": "t"}]
+    })");
+    const World start = World::initial(rules);
+    EXPECT_FALSE(Heuristic(rules, Heuristic::Mode::Safe).dead(start));
+
+    Solver solver(rules);
+    SearchOptions safeOpts;
+    safeOpts.astar = true;
+    safeOpts.safeHeuristic = true;
+    const SearchResult solved = solver.solve(safeOpts);
+    EXPECT_TRUE(solved.solved);
+}
