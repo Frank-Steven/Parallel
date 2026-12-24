@@ -739,11 +739,21 @@ export class WorldRenderer {
     return this.mapLayers.get(mapId ?? this.defaultMapId) ?? 0;
   }
 
-  /** 录制缓存：标记某图本帧有视觉活动（需重录）。归属不明时宁可全图重录，
-   *  也不冒纹理滞留的风险（漏标 = 安静图显示过期内容）。 */
+  /** 录制缓存：标记某图本帧有视觉活动（需重录），并沿观测窗依赖向上传播——
+   *  本图重录会改变引用本图的 parabox 观测窗内容，父图若跳过重录，窗面就会
+   *  一直停留在旧帧直到 RECORD_REFRESH_FRAMES 兜底。传播键与 recordMaps 的
+   *  visit 拓扑排序一致（parabox 的 entityMap），保证父图在目标图之后录制。
+   *  归属不明时宁可全图重录，也不冒纹理滞留的风险。 */
   private markMapActive(mapId: string | undefined): void {
-    if (mapId === undefined) this.recordAllMaps = true;
-    else this.recordActiveMaps.add(mapId);
+    if (mapId === undefined) {
+      this.recordAllMaps = true;
+      return;
+    }
+    if (this.recordActiveMaps.has(mapId)) return;
+    this.recordActiveMaps.add(mapId);
+    for (const [id, parabox] of this.paraboxRigs) {
+      if (parabox.target === mapId) this.markMapActive(this.entityMap.get(id));
+    }
   }
 
   /** 结构性视觉变更（换地形/换位/朝向/机关重建等）：强制全图重录两帧——
