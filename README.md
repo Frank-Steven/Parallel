@@ -105,6 +105,19 @@ yarn tauri dev     # 桌面应用开发（Tauri）
 
 构建成功后，构建工具 htb（hound-tauri-build）会把产物收集到 `release/<platform>/`。移动端构建需要对应的 Android SDK / Xcode 环境；仓库本身不包含构建产物。
 
+### 发布
+
+版本号需要同步修改三处：`package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`；改完执行 `cargo check --manifest-path src-tauri/Cargo.toml` 让 `Cargo.lock` 跟上，然后提交并 push 到 `main`。
+
+```bash
+yarn release win win-portable web   # 构建指定平台并发布
+yarn release mac-universal --draft  # 先发草稿，检查产物后再手动发布
+yarn release win --skip-build       # 复用 release/ 现有产物，重试上传
+yarn release win --dry-run          # 只打印计划，不构建也不发布
+```
+
+脚本会校验三处版本号、工作区与远端同步状态，调用 `htb ship` 构建到 `release/<platform>/`，打 annotated tag `v<version>` 并推送，最后用 `gh release create --generate-notes` 创建 Release。`.app` 和 web 产物会自动打成 zip。草稿和预发布分别用 `--draft`、`--prerelease`。
+
 ## 开发
 
 ```bash

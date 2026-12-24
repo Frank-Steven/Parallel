@@ -55,6 +55,7 @@
     "demo:web": "node scripts/serve-demo.mjs",
     "test": "node node_modules/vitest/vitest.mjs run --passWithNoTests",
     "ship": "htb ship",
+    "release": "node scripts/release.mjs",
     "ship:win": "htb ship win",
     "ship:mac": "htb ship mac",
     "ship:linux": "htb ship linux",
