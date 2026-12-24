@@ -6,6 +6,7 @@ import { normalizeOrientation } from "../../core/level";
 import type { LevelData, WinCondition } from "../../core/level";
 import { GameState } from "../../core/state";
 import type { MovementResult } from "../../core/state";
+import { gameStateJson } from "../../core/state-json";
 import { audio } from "../../audio";
 import { musicForLevel, type MusicKey } from "../../audio/music";
 import { isConveyor } from "../../core/entity";
@@ -1814,6 +1815,11 @@ export class LevelPage extends Page {
         .filter((e) => e.type === "player")
         .map((e) => [e.id, this.stage.world.mapToWorld(e.position, e.mapId)]),
     );
+  }
+
+  /** 导出当前游戏状态为可回读的关卡 JSON（dev 调试函数使用）。 */
+  stateJson(): string {
+    return gameStateJson(this.state, this.level);
   }
 
   onKey(event: KeyboardEvent): void {
