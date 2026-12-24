@@ -3,6 +3,8 @@
 #include "engine/momentum-chain.h"
 
 #include <cstring>
+#include <stdexcept>
+#include <string>
 
 namespace parallel {
 
@@ -39,8 +41,11 @@ namespace parallel {
                     break;
                 visited[key] = true;
 
-                if (scratch.memberCount >= kMaxChainMembers)
-                    break;
+                if (scratch.memberCount >= kMaxChainMembers) {
+                    throw std::runtime_error(
+                        "动量链成员数超过上限 " +
+                        std::to_string(kMaxChainMembers));
+                }
                 scratch.members[scratch.memberCount++] =
                     ChainMember{static_cast<int16_t>(entity),
                                 static_cast<uint8_t>(heading),
@@ -97,8 +102,7 @@ namespace parallel {
             scratch.sentEdgeCount = 0;
 
             for (int index = 0; index < chainCount; ++index) {
-                const Chain &chain = scratch.chains[index];
-                scratch.active[index] = chain.end > chain.begin;
+                scratch.nextIndex[index] = 0;
             }
 
             const auto contributionsAt = [&](int entity) {
@@ -117,44 +121,76 @@ namespace parallel {
                 return on;
             };
 
-            int hop = 0;
+            int toDeliver[kMaxChains];
             while (true) {
+                int deliverCount = 0;
+
+                for (int chainIndex = 0; chainIndex < chainCount; ++chainIndex) {
+                    const int idx = scratch.nextIndex[chainIndex];
+                    const Chain &chain = scratch.chains[chainIndex];
+                    const int length = chain.end - chain.begin;
+                    if (idx >= length)
+                        continue;
+                    if (idx == 0) {
+                        toDeliver[deliverCount++] = chainIndex;
+                        continue;
+                    }
+                    const int prevGlobal = chain.begin + idx - 1;
+                    const ChainMember &prev = scratch.members[prevGlobal];
+                    const Momentum &prevOn = scratch.on[prev.entity];
+                    if (prevOn.has(static_cast<Direction>(prev.direction)) &&
+                        !scratch.disabled[prevGlobal]) {
+                        toDeliver[deliverCount++] = chainIndex;
+                    }
+                }
+
+                if (deliverCount == 0)
+                    break;
+
                 uint64_t touchedMask = 0;
                 int touchedList[kMaxEntities];
                 int touchedCount = 0;
-                bool anyActive = false;
 
-                for (int chainIndex = 0; chainIndex < chainCount; ++chainIndex) {
-                    if (!scratch.active[chainIndex])
-                        continue;
+                for (int i = 0; i < deliverCount; ++i) {
+                    const int chainIndex = toDeliver[i];
+                    const int idx = scratch.nextIndex[chainIndex];
                     const Chain &chain = scratch.chains[chainIndex];
-                    const int globalIndex = chain.begin + hop;
-                    if (globalIndex >= chain.end) {
-                        scratch.active[chainIndex] = false;
-                        continue;
+                    if (idx > 0) {
+                        if (scratch.sentEdgeCount >= kMaxChainMembers) {
+                            throw std::runtime_error(
+                                "动量链边数超过上限 " +
+                                std::to_string(kMaxChainMembers));
+                        }
+                        scratch.sentEdges[scratch.sentEdgeCount++] =
+                            ChainScratch::SentEdge{
+                                static_cast<uint16_t>(chainIndex),
+                                static_cast<uint16_t>(idx - 1)};
                     }
-                    anyActive = true;
-                    const ChainMember &member = scratch.members[globalIndex];
+                    const ChainMember &member =
+                        scratch.members[chain.begin + idx];
                     const int entity = member.entity;
-                    if (scratch.tokenCount < kMaxChainMembers) {
-                        scratch.tokens[scratch.tokenCount] = ChainScratch::Token{
-                            static_cast<uint16_t>(chainIndex),
-                            static_cast<uint16_t>(hop), member.direction,
-                            member.type, scratch.tokenHead[entity]};
-                        scratch.tokenHead[entity] =
-                            static_cast<int16_t>(scratch.tokenCount);
-                        ++scratch.tokenCount;
+                    if (scratch.tokenCount >= kMaxChainMembers) {
+                        throw std::runtime_error(
+                            "动量链投递数超过上限 " +
+                            std::to_string(kMaxChainMembers));
                     }
+                    scratch.tokens[scratch.tokenCount] = ChainScratch::Token{
+                        static_cast<uint16_t>(chainIndex),
+                        static_cast<uint16_t>(idx), member.direction,
+                        member.type, scratch.tokenHead[entity]};
+                    scratch.tokenHead[entity] =
+                        static_cast<int16_t>(scratch.tokenCount);
+                    ++scratch.tokenCount;
+
                     const uint64_t bit =
                         uint64_t{1} << static_cast<uint64_t>(entity);
                     if ((touchedMask & bit) == 0) {
                         touchedMask |= bit;
                         touchedList[touchedCount++] = entity;
                     }
+                    scratch.nextIndex[chainIndex] =
+                        static_cast<uint16_t>(idx + 1);
                 }
-
-                if (!anyActive)
-                    break;
 
                 for (int i = 0; i < touchedCount; ++i) {
                     const int entity = touchedList[i];
@@ -162,29 +198,6 @@ namespace parallel {
                     arbitrate(on, momentums[entity].given);
                     scratch.on[entity] = on;
                 }
-
-                for (int chainIndex = 0; chainIndex < chainCount; ++chainIndex) {
-                    if (!scratch.active[chainIndex])
-                        continue;
-                    const Chain &chain = scratch.chains[chainIndex];
-                    const int globalIndex = chain.begin + hop;
-                    const ChainMember &member = scratch.members[globalIndex];
-                    const Momentum &on = scratch.on[member.entity];
-                    if (!on.has(static_cast<Direction>(member.direction)) ||
-                        globalIndex + 1 >= chain.end ||
-                        scratch.disabled[globalIndex]) {
-                        scratch.active[chainIndex] = false;
-                        continue;
-                    }
-                    if (scratch.sentEdgeCount < kMaxChainMembers) {
-                        scratch.sentEdges[scratch.sentEdgeCount++] =
-                            ChainScratch::SentEdge{
-                                static_cast<uint16_t>(chainIndex),
-                                static_cast<uint16_t>(hop)};
-                    }
-                }
-
-                ++hop;
             }
         }
 
@@ -198,8 +211,10 @@ namespace parallel {
                     continue;
                 if (!acceptsMomentum(rules, world, slot))
                     continue;
-                if (scratch.chainCount >= kMaxChains)
-                    break;
+                if (scratch.chainCount >= kMaxChains) {
+                    throw std::runtime_error(
+                        "动量链数超过上限 " + std::to_string(kMaxChains));
+                }
                 scratch.chains[scratch.chainCount++] = walkChain(
                     rules, world, scratch, slot,
                     static_cast<Direction>(momentums[slot].given),

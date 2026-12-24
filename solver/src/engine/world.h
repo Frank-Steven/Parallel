@@ -104,6 +104,9 @@ namespace parallel {
     /** 离开者在父箱外侧的出口方向 */
     Direction exitSide(const RuleSet &rules, const World &world, int boxSlot,
                        Direction outwardDirection);
+    /** 进入者在目标空间内的运动方向 */
+    Direction enterDirection(const RuleSet &rules, int boxSlot,
+                             Direction moveDirection);
     /** Oracle map 中的 spawn 格（5×5 模板）；epsilon 在运动方向反侧，infinity 沿运动方向 */
     Cell oracleSpawn(bool epsilon, Direction direction);
 

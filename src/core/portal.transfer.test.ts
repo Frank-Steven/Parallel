@@ -484,4 +484,31 @@ describe("离开容器直接命中传送门（统一 stepEdge）", () => {
     expect(positionOf(next, "B")).toEqual({ x: 4, y: 2 });
     expect(positionOf(next, "X")).toEqual({ x: 6, y: 1 });
   });
+
+  it("边界格走进被阻挡的传送门时不会误用出口法线触发离开父箱", () => {
+    const state = load(
+      [
+        { id: "m", tiles: OPEN5 },
+        { id: "t", tiles: [".W...", ".....", "....."] },
+        { id: "u", tiles: ["WWWWW", "W...W", "WWWWW"] },
+      ],
+      [
+        { type: "parabox", id: "P", map: "m", position: { x: 2, y: 2 }, target: "t" },
+        // A 在 t 西北角 (0,0)，向东走进 (1,0) 的传送门，出口在 u 朝北且被箱子+墙堵住；
+        // 绝不能因出口方向是 North 且 (0,0) 在 t 北边界而误从 P 北侧离开！
+        { type: "player", id: "A", map: "t", position: { x: 0, y: 0 } },
+        { type: "box", id: "X", map: "u", position: { x: 2, y: 1 } },
+        {
+          type: "portal",
+          id: "pt",
+          a: { mapId: "t", position: { x: 1, y: 0 }, direction: "west" },
+          b: { mapId: "u", position: { x: 2, y: 2 }, direction: "north" },
+        },
+      ],
+    );
+
+    const next = step(state, Direction.East);
+    expect(mapIdOf(next, "A")).toBe("t");
+    expect(positionOf(next, "A")).toEqual({ x: 0, y: 0 });
+  });
 });

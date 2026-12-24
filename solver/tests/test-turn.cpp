@@ -683,3 +683,148 @@ TEST(turn_parabox与t里的箱子都被挡住时全部不动) {
     EXPECT_EQ(world.cell[slotOf(rules, "1")].x, int16_t{2});
     EXPECT_EQ(world.cell[slotOf(rules, "O")].x, int16_t{0});
 }
+
+TEST(turn_波前先消后复活继续推下游) {
+    const RuleSet rules = parseRules(R"({
+        "maps": [{"id": "m", "tiles": [".......", ".......", ".......", ".......", "......."]}],
+        "objects": [
+            {"type": "player", "id": "A", "map": "m", "position": {"x": 1, "y": 2}},
+            {"type": "box", "id": "B", "map": "m", "position": {"x": 2, "y": 2}},
+            {"type": "box", "id": "C", "map": "m", "position": {"x": 3, "y": 2}},
+            {"type": "player", "id": "D", "map": "m", "position": {"x": 4, "y": 2},
+             "orientation": {"rotation": 2}},
+            {"type": "player", "id": "E", "map": "m", "position": {"x": 2, "y": 1},
+             "orientation": {"rotation": 1}},
+            {"type": "box", "id": "F", "map": "m", "position": {"x": 2, "y": 3}}
+        ],
+        "conditions": []
+    })");
+    World world = World::initial(rules);
+    TurnScratch scratch;
+    runTurn(rules, world, Direction::East, scratch);
+
+    EXPECT_EQ(world.cell[slotOf(rules, "B")].y, int16_t{3});
+    EXPECT_EQ(world.cell[slotOf(rules, "F")].y, int16_t{4});
+}
+
+TEST(turn_进入旋转与镜像容器按内部方向推箱) {
+    const RuleSet rules = parseRules(R"({
+        "maps": [
+            {"id": "m", "tiles": ["WWWWW", "WWWWW", "W..WW", "WWWWW", "WWWWW"]},
+            {"id": "t", "tiles": [".....", ".....", ".....", ".....", "....."]}
+        ],
+        "objects": [
+            {"type": "player", "id": "A", "map": "m", "position": {"x": 1, "y": 2}},
+            {"type": "parabox", "id": "P", "map": "m", "position": {"x": 2, "y": 2},
+             "target": "t", "orientation": {"rotation": 1}},
+            {"type": "box", "id": "B", "map": "t", "position": {"x": 2, "y": 0}}
+        ],
+        "conditions": []
+    })");
+    World world = World::initial(rules);
+    TurnScratch scratch;
+    runTurn(rules, world, Direction::East, scratch);
+
+    EXPECT_EQ(world.cell[slotOf(rules, "A")].map, int16_t{1});
+    EXPECT_EQ(world.cell[slotOf(rules, "A")].x, int16_t{2});
+    EXPECT_EQ(world.cell[slotOf(rules, "A")].y, int16_t{0});
+    EXPECT_EQ(world.cell[slotOf(rules, "B")].x, int16_t{2});
+    EXPECT_EQ(world.cell[slotOf(rules, "B")].y, int16_t{1});
+}
+
+TEST(turn_连锁进入旋转容器不改写parabox朝向且key往返一致) {
+    const RuleSet rules = parseRules(R"({
+        "maps": [
+            {"id": "m", "tiles": ["WWWWW", "WWWWW", "W...W", "WWWWW", "WWWWW"]},
+            {"id": "t1", "tiles": ["WWWWW", "WWWWW", ".W...", "WWWWW", "WWWWW"]},
+            {"id": "t2", "tiles": [".....", ".....", ".....", ".....", "....."]},
+            {"id": "t3", "tiles": [".....", ".....", ".....", ".....", "....."]}
+        ],
+        "objects": [
+            {"type": "player", "id": "A", "map": "m", "position": {"x": 1, "y": 2}},
+            {"type": "parabox", "id": "P2", "map": "m", "position": {"x": 2, "y": 2}, "target": "t3"},
+            {"type": "parabox", "id": "P1", "map": "m", "position": {"x": 3, "y": 2}, "target": "t1"},
+            {"type": "parabox", "id": "Q", "map": "t1", "position": {"x": 0, "y": 2},
+             "target": "t2", "orientation": {"rotation": 1}}
+        ],
+        "conditions": []
+    })");
+    World world = World::initial(rules);
+    TurnScratch scratch;
+    runTurn(rules, world, Direction::East, scratch);
+
+    const int p2 = slotOf(rules, "P2");
+    EXPECT_EQ(world.cell[p2].map, int16_t{2});
+    EXPECT_EQ(world.orient[p2], uint8_t{0});
+
+    World roundtrip;
+    unpackKey(rules, packKey(rules, world), roundtrip);
+    EXPECT_EQ(roundtrip.orient[p2], world.orient[p2]);
+}
+
+TEST(turn_边界格走进受阻传送门不误退父箱) {
+    const RuleSet rules = parseRules(R"({
+        "maps": [
+            {"id": "m", "tiles": [".....", ".....", ".....", ".....", "....."]},
+            {"id": "t", "tiles": [".W...", ".....", "....."]},
+            {"id": "u", "tiles": ["WWWWW", "W...W", "WWWWW"]}
+        ],
+        "objects": [
+            {"type": "parabox", "id": "P", "map": "m", "position": {"x": 2, "y": 2}, "target": "t"},
+            {"type": "player", "id": "A", "map": "t", "position": {"x": 0, "y": 0}},
+            {"type": "box", "id": "X", "map": "u", "position": {"x": 2, "y": 1}},
+            {"type": "portal", "id": "pt",
+             "a": {"mapId": "t", "position": {"x": 1, "y": 0}, "direction": "west"},
+             "b": {"mapId": "u", "position": {"x": 2, "y": 2}, "direction": "north"}}
+        ],
+        "conditions": []
+    })");
+    World world = World::initial(rules);
+    TurnScratch scratch;
+    runTurn(rules, world, Direction::East, scratch);
+
+    EXPECT_EQ(world.cell[slotOf(rules, "A")].map, int16_t{1});
+    EXPECT_EQ(world.cell[slotOf(rules, "A")].x, int16_t{0});
+    EXPECT_EQ(world.cell[slotOf(rules, "A")].y, int16_t{0});
+}
+
+TEST(turn_retryBlockedMoves级联回滚转移推箱链) {
+    const RuleSet rules = parseRules(R"({
+        "maps": [
+            {"id": "m", "tiles": ["WWWWW", "WWWWW", "W..WW", "WWWWW", "WWWWW"]},
+            {"id": "t", "tiles": ["WWWWW", ".W..W", "....W", ".W..W", "WWWWW"]}
+        ],
+        "objects": [
+            {"type": "player", "id": "C", "map": "m", "position": {"x": 1, "y": 2}},
+            {"type": "parabox", "id": "P", "map": "m", "position": {"x": 2, "y": 2}, "target": "t"},
+            {"type": "player", "id": "A", "map": "t", "position": {"x": 0, "y": 1},
+             "orientation": {"rotation": 1}},
+            {"type": "conveyor", "id": "cvD", "map": "t", "position": {"x": 0, "y": 3},
+             "entrance": "south", "exit": "north"},
+            {"type": "box", "id": "D", "map": "t", "position": {"x": 0, "y": 3}},
+            {"type": "box", "id": "B", "map": "t", "position": {"x": 0, "y": 2}}
+        ],
+        "conditions": []
+    })");
+    World world = World::initial(rules);
+    TurnScratch scratch;
+    runTurn(rules, world, Direction::East, scratch);
+
+    EXPECT_EQ(world.cell[slotOf(rules, "C")].map, int16_t{0});
+    EXPECT_EQ(world.cell[slotOf(rules, "B")].x, int16_t{0});
+    EXPECT_EQ(world.cell[slotOf(rules, "A")].y, int16_t{1});
+}
+
+TEST(turn_signalAll含未知信号源与core一致判关) {
+    const RuleSet rules = parseRules(R"({
+        "maps": [{"id": "m", "tiles": ["WWWWW", "W...W", "WWWWW"]}],
+        "objects": [
+            {"type": "player", "id": "A", "map": "m", "position": {"x": 1, "y": 1}},
+            {"type": "door", "id": "d", "map": "m", "position": {"x": 2, "y": 1},
+             "signals": ["missing"], "signalMode": "all"}
+        ],
+        "conditions": []
+    })");
+    const World world = World::initial(rules);
+    EXPECT_EQ((world.openDoors(rules) >> slotOf(rules, "d")) & 1, uint64_t{0});
+}

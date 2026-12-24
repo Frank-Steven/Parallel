@@ -96,6 +96,20 @@ export function entryLanding(
 }
 
 /**
+ * 进入容器后在目标空间内的运动方向
+ * @description 容器有旋转/镜像时，外层的 `moveDirection` 需按容器朝向变换为内部方向。
+ * @param box - 被进入的 parabox/克隆
+ * @param moveDirection - 进入者在外层的移动方向
+ * @returns 进入者在目标空间内的移动方向
+ */
+export function enterDirection(
+  box: Entity,
+  moveDirection: Direction,
+): Direction {
+  return applyOrientation(box.orientation, moveDirection);
+}
+
+/**
  * 离开者在父箱所在 map 的移动方向
  * @param box - 容器的父箱
  * @param outwardDirection - 离开者在内部地图的实际移动方向

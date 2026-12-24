@@ -38,6 +38,7 @@ namespace parallel {
         /** -1 表示没有单一动量方向 */
         int8_t direction = -1;
         bool via = false;
+        bool viaPortal = false;
         uint8_t orientation = 0;
         bool hasOrientation = false;
     };
@@ -55,6 +56,7 @@ namespace parallel {
         Direction landingDirection = Direction::North;
         int oobMap = -1;
         bool allowBoundaryContinue = false;
+        bool viaPortal = false;
         int box = -1;
         int parent = -1;
         Direction direction = Direction::North;

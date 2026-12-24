@@ -1,8 +1,8 @@
-import { entityCell, isBlockedByTerrain } from "./cell";
+import { entityCell, isBlockedByTerrain, isBoundaryCell } from "./cell";
 import type { Cell } from "./cell";
 import { Direction, opposite, sameCell } from "./direction";
 import type { Vec2 } from "./direction";
-import { exitStep, stepPortal } from "./parabox";
+import { enterDirection, entryLanding, exitStep, stepPortal } from "./parabox";
 import {
   isClone,
   isConveyor,
@@ -217,9 +217,22 @@ function edgeCells(
 }
 
 /**
+ * `cell` 上当前会阻挡落点的实体（考虑动态门开合）
+ */
+function blockingAt(
+  state: GameState,
+  doors: ReadonlySet<string>,
+  cell: Cell,
+): Entity[] {
+  return getEntityAt(state, cell).filter((entity) =>
+    isDoor(entity) ? !doors.has(entity.id) : blocksCell(state, entity),
+  );
+}
+
+/**
  * 转移落点能否真正落位（与 resolveTransferChain / collectPushChain 一致）：
- * 落点不可从传送带出口进入；空则落；有静止容器则进入（同样离开了本图）；
- * 恰有一个可推物体则沿 `stepEdge` 延展推箱链直到空地（经传送门折叠、遵守传送带出口阻挡）。
+ * 落点不可从传送带出口进入；空则落；有静止可推物体时沿 `stepEdge` 延展推箱链直到空地
+ * （经传送门折叠、遵守传送带出口阻挡与 `acceptsMomentum`）；推不动时若为容器则检查入口是否可用。
  */
 function landingOpen(
   state: GameState,
@@ -230,33 +243,44 @@ function landingOpen(
     return false;
   }
   const doors = state.openDoors();
-  const blocking = (cell: Cell): Entity[] =>
-    getEntityAt(state, cell).filter(
-      (entity) =>
-        isDoor(entity) ? !doors.has(entity.id) : blocksCell(state, entity),
-    );
-  const occupants = blocking(landing);
+  const occupants = blockingAt(state, doors, landing);
   if (occupants.length === 0) return true;
-  if (occupants.some((entity) => isParaboxLike(state, entity))) return true;
-  if (occupants.length !== 1 || !canMove(state, occupants[0])) return false;
+  if (occupants.length > 1) return false;
 
-  const visited = new Set<string>();
-  let current = occupants[0];
-  let heading = landingDirection;
-  while (true) {
-    if (!canMove(state, current)) return false;
-    const visitKey = `${current.id}:${heading}`;
-    if (visited.has(visitKey)) return false;
-    visited.add(visitKey);
+  const first = occupants[0];
+  if (canMove(state, first) && acceptsMomentum(state, first)) {
+    const visited = new Set<string>();
+    let current = first;
+    let heading = landingDirection;
+    while (true) {
+      if (!canMove(state, current) || !acceptsMomentum(state, current)) break;
+      const visitKey = `${current.id}:${heading}`;
+      if (visited.has(visitKey)) break;
+      visited.add(visitKey);
 
-    const edge = stepEdge(state, entityCell(current), heading);
-    if (edge.blocked) return false;
-    const nextOccupants = blocking(edge.cell);
-    if (nextOccupants.length === 0) return true;
-    if (nextOccupants.length > 1) return false;
-    current = nextOccupants[0];
-    heading = edge.direction;
+      const edge = stepEdge(state, entityCell(current), heading);
+      if (edge.blocked) break;
+      const nextOccupants = blockingAt(state, doors, edge.cell);
+      if (nextOccupants.length === 0) return true;
+      if (nextOccupants.length > 1) break;
+      current = nextOccupants[0];
+      heading = edge.direction;
+    }
   }
+
+  if (isParaboxLike(state, first)) {
+    const innerLanding = entryLanding(
+      state.rules,
+      state.cutMaps,
+      first,
+      landingDirection,
+    );
+    if (!innerLanding) return false;
+    const innerDirection = enterDirection(first, landingDirection);
+    return conveyorEntry(state, innerLanding, innerDirection) !== "blocked";
+  }
+
+  return false;
 }
 
 /**
@@ -268,6 +292,7 @@ function canExitMap(
   direction: Direction,
 ): boolean {
   const visited = new Set<string>();
+  const doors = state.openDoors();
   let currentMap = mapId;
   let outward = direction;
 
@@ -289,6 +314,33 @@ function canExitMap(
       outward = exit.direction;
       continue;
     }
+
+    if (
+      conveyorEntry(state, exit.landing, exit.landingDirection) === "blocked"
+    ) {
+      return false;
+    }
+
+    if (!exit.viaPortal && parent.mapId !== currentMap) {
+      const landingMap = state.rules.maps.get(exit.landing.mapId);
+      if (
+        landingMap &&
+        isBoundaryCell(landingMap, exit.landing.position, exit.landingDirection) &&
+        blockingAt(state, doors, exit.landing).length === 0
+      ) {
+        const outerParentId = state.rules.parentOfMap(exit.landing.mapId);
+        const outerParent =
+          outerParentId !== undefined
+            ? state.entities.get(outerParentId)
+            : undefined;
+        if (outerParent && isParaboxLike(state, outerParent)) {
+          currentMap = exit.landing.mapId;
+          outward = exit.landingDirection;
+          continue;
+        }
+      }
+    }
+
     return landingOpen(state, exit.landing, exit.landingDirection);
   }
 }

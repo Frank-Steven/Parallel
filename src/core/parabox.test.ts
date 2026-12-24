@@ -673,15 +673,13 @@ describe("转移链与 Oracle", () => {
     expect(parabox.mapId).not.toBe(oracle);
   });
 
-  it("在目标空间里进入自指父箱且落点是自己：进 epsilon", () => {
-    const state = GameState.fromLevel(
+  it("在目标空间里进入旋转自指父箱：内部方向按容器朝向变换", () => {
+    // p 位于西边界 (0,2) 且顺时针旋转 270°（rot=3）：
+    // A 从 (0,1) 向南进入 p -> 落点是西边中心 (0,2)（即 p 自身），内部运动方向变为向东；
+    // 1) 若 (1,2) 是空地，向东推开 p 并落到 (0,2)
+    const openState = GameState.fromLevel(
       parseLevel({
-        maps: [
-          {
-            id: "m",
-            tiles: [".....", ".....", ".....", "W....", "....."],
-          },
-        ],
+        maps: [{ id: "m", tiles: [".....", ".....", ".....", "W....", "....."] }],
         objects: [
           {
             type: "parabox",
@@ -692,6 +690,48 @@ describe("转移链与 Oracle", () => {
             orientation: { rotation: 3 },
           },
           { type: "player", id: "A", map: "m", position: { x: 0, y: 1 } },
+        ],
+        conditions: [],
+      }),
+    );
+    const pushed = openState.applyMovement(Direction.South).states.at(-1) ?? openState;
+    expect(pushed.entities.get("A")?.mapId).toBe("m");
+    expect(pushed.entities.get("A")?.position).toEqual({ x: 0, y: 2 });
+    expect(pushed.entities.get("p")?.position).toEqual({ x: 1, y: 2 });
+    expect(pushed.entities.get("A")?.orientation.rotation).toBe(3);
+
+    // 2) 若 (0,3) 和 (1,2) 都是墙：首轮推不动 p，进入后向东也推不动 p，再次向东进入 p -> 落到南边中心 (2,4)，朝向累加为 rot=2
+    const blockedState = GameState.fromLevel(
+      parseLevel({
+        maps: [{ id: "m", tiles: [".....", ".....", ".W...", "W....", "....."] }],
+        objects: [
+          {
+            type: "parabox",
+            id: "p",
+            map: "m",
+            position: { x: 0, y: 2 },
+            target: "m",
+            orientation: { rotation: 3 },
+          },
+          { type: "player", id: "A", map: "m", position: { x: 0, y: 1 } },
+        ],
+        conditions: [],
+      }),
+    );
+    const entered = blockedState.applyMovement(Direction.South).states.at(-1) ?? blockedState;
+    expect(entered.entities.get("A")?.mapId).toBe("m");
+    expect(entered.entities.get("A")?.position).toEqual({ x: 2, y: 4 });
+    expect(entered.entities.get("A")?.orientation.rotation).toBe(2);
+  });
+
+  it("在目标空间里经克隆进入自指父箱且落点是父箱自身被墙挡住：进 epsilon", () => {
+    const state = GameState.fromLevel(
+      parseLevel({
+        maps: [{ id: "m", tiles: [".....", "..W..", ".....", ".....", "..W.."] }],
+        objects: [
+          { type: "parabox", id: "p", map: "m", position: { x: 2, y: 0 }, target: "m" },
+          { type: "clone", id: "c", of: "p", map: "m", position: { x: 2, y: 3 } },
+          { type: "player", id: "A", map: "m", position: { x: 2, y: 2 } },
         ],
         conditions: [],
       }),
@@ -1008,6 +1048,46 @@ describe("sealedEdges 边缘警戒线", () => {
           [
             { id: "m", tiles: OPEN },
             { id: "t", tiles: OPEN },
+          ],
+        ),
+      ),
+    );
+    expect(sealedEdges(state, "t")).toEqual([Direction.East]);
+  });
+
+  it("嵌套父箱外侧空落点位于外层边界且外层父箱被墙封死：该边封闭", () => {
+    const state = GameState.fromLevel(
+      parseLevel(
+        rawLevel(
+          [
+            { type: "parabox", id: "outer", map: "m", position: { x: 1, y: 2 }, target: "s" },
+            { type: "parabox", id: "inner", map: "s", position: { x: 1, y: 2 }, target: "t" },
+            { type: "player", id: "A", map: "t", position: { x: 2, y: 2 } },
+          ],
+          [
+            { id: "m", tiles: [".....", ".....", "W....", ".....", "....."] },
+            { id: "s", tiles: OPEN },
+            { id: "t", tiles: OPEN },
+          ],
+        ),
+      ),
+    );
+    expect(sealedEdges(state, "t")).toEqual([Direction.West]);
+  });
+
+  it("落点是不可推且入口被墙封死的容器：该边封闭", () => {
+    const state = GameState.fromLevel(
+      parseLevel(
+        rawLevel(
+          [
+            { type: "parabox", id: "p", map: "m", position: { x: 2, y: 2 }, target: "t" },
+            { type: "parabox", id: "q", map: "m", position: { x: 3, y: 2 }, target: "u" },
+            { type: "player", id: "A", map: "t", position: { x: 2, y: 2 } },
+          ],
+          [
+            { id: "m", tiles: [".....", ".....", "....W", ".....", "....."] },
+            { id: "t", tiles: OPEN },
+            { id: "u", tiles: ["WWWWW", "WWWWW", "W....", "WWWWW", "WWWWW"] },
           ],
         ),
       ),

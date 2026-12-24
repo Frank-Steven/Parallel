@@ -165,6 +165,7 @@ namespace parallel {
                             ? MoveType::Passive
                             : moveTypeForConveyor(edge.conveyor, type);
             plan.direction = static_cast<int8_t>(edge.direction);
+            plan.viaPortal = edge.viaPortal;
             return plan;
         }
 
@@ -182,7 +183,7 @@ namespace parallel {
                 if (def.movable) {
                     scratch.final[slot] =
                         planMove(rules, world, slot, scratch.momentums[slot]);
-                    if (scratch.momentums[slot].count() == 1) {
+                    if (scratch.final[slot].direction >= 0) {
                         addMoved(scratch, slot);
                     }
                 } else {
@@ -385,7 +386,8 @@ namespace parallel {
         bool planPushChain(const RuleSet &rules, const World &world,
                            const TurnScratch &scratch, int first,
                            Direction direction, int movingEntity, uint64_t doors,
-                           uint64_t transferEntities, ChainOutcome &out) {
+                           uint64_t transferEntities, uint8_t *presses,
+                           ChainOutcome &out) {
             if (((transferEntities >> first) & 1) != 0)
                 return false;
 
@@ -396,6 +398,7 @@ namespace parallel {
 
             while (true) {
                 if (!canMove(rules, world, current) ||
+                    !acceptsMomentum(rules, world, current) ||
                     scratch.final[current].type != MoveType::Blocked) {
                     return false;
                 }
@@ -420,6 +423,7 @@ namespace parallel {
                         : moveTypeForConveyor(edge.conveyor, MoveType::Pushed),
                     static_cast<int8_t>(edge.direction),
                     false,
+                    edge.viaPortal,
                     0,
                     false};
                 ++count;
@@ -433,6 +437,10 @@ namespace parallel {
                 if (found == 0)
                     break;
                 const int next = occupants[0];
+                if (rules.entities[static_cast<size_t>(next)].isSwitch) {
+                    ++presses[next];
+                    return false;
+                }
                 if (((transferEntities >> next) & 1) != 0)
                     return false;
                 current = next;
@@ -451,16 +459,18 @@ namespace parallel {
                         const TurnScratch &scratch, int entity, Direction direction,
                         MoveType base, Orientation orientation, bool epsilon,
                         int sourceMap, uint64_t doors,
-                        uint64_t transferEntities, ChainOutcome &out) {
+                        uint64_t transferEntities, uint8_t *presses,
+                        ChainOutcome &out) {
             const int oracleId = rules.oracleOf(sourceMap, epsilon);
             if (oracleId < 0)
                 return false;
 
             Cell spawn = oracleSpawn(epsilon, direction);
             spawn.map = static_cast<int16_t>(oracleId);
+            const ConveyorEntry entering =
+                conveyorEntry(rules, world, spawn, direction);
             if (blocksTerrain(rules, world, spawn) ||
-                conveyorEntry(rules, world, spawn, direction) ==
-                    ConveyorEntry::Blocked) {
+                entering == ConveyorEntry::Blocked) {
                 return false;
             }
 
@@ -473,19 +483,26 @@ namespace parallel {
 
             out.pushedCount = 0;
             if (count == 1) {
+                if (rules.entities[static_cast<size_t>(occupants[0])].isSwitch) {
+                    ++presses[occupants[0]];
+                    return false;
+                }
                 if (!planPushChain(rules, world, scratch, occupants[0],
                                    direction, entity, doors, transferEntities,
-                                   out)) {
+                                   presses, out)) {
                     return false;
                 }
             }
 
+            const bool isPlayer =
+                rules.entities[static_cast<size_t>(entity)].isPlayer;
             out.plan = MovePlan{spawn,
-                                base,
+                                moveTypeForConveyor(entering, base),
                                 static_cast<int8_t>(direction),
                                 true,
+                                false,
                                 orientation.index,
-                                true};
+                                isPlayer};
             return true;
         }
 
@@ -500,6 +517,8 @@ namespace parallel {
                                   uint64_t transferEntities, uint8_t *presses,
                                   ChainOutcome &out) {
             const int entity = initial.entity;
+            const bool isPlayer =
+                rules.entities[static_cast<size_t>(entity)].isPlayer;
             MoveType base = initial.base;
             Orientation orientation = initial.hasOrientation
                                           ? Orientation{initial.orientation}
@@ -512,13 +531,14 @@ namespace parallel {
                                              ? initial.landingDirection
                                              : initial.direction;
             bool allowBoundaryContinue = initial.allowBoundaryContinue;
+            bool viaPortal = initial.viaPortal;
             int targetSlot = initial.kind == Transfer::Kind::Enter ? initial.box
                                                                    : initial.parent;
 
             if (initial.kind == Transfer::Kind::Infinity) {
                 return oraclePlan(rules, world, scratch, entity, direction, base,
                                   orientation, false, world.cell[entity].map,
-                                  doors, transferEntities, out);
+                                  doors, transferEntities, presses, out);
             }
 
             std::vector<std::string> visited;
@@ -545,7 +565,7 @@ namespace parallel {
                         scratch.final[parent].type != MoveType::Blocked) {
                         return AdvanceResult{AdvanceKind::Blocked, -1, outward};
                     }
-                    if (world.cell[parent].map == mapId && parent == entity) {
+                    if (parent == entity) {
                         return AdvanceResult{AdvanceKind::Blocked, -1, outward};
                     }
 
@@ -567,8 +587,10 @@ namespace parallel {
                                                  outward};
                         }
                         oobVisited.push_back(oobKey);
-                        orientation =
-                            exitOrientation(orientation, rules, parent);
+                        if (isPlayer) {
+                            orientation =
+                                exitOrientation(orientation, rules, parent);
+                        }
                         targetSlot = parent;
                         mapId = exit.oobMap;
                         outward = exit.landingDirection;
@@ -580,9 +602,13 @@ namespace parallel {
                         ConveyorEntry::Blocked) {
                         return AdvanceResult{AdvanceKind::Blocked, -1, outward};
                     }
-                    orientation = exitOrientation(orientation, rules, parent);
+                    if (isPlayer) {
+                        orientation =
+                            exitOrientation(orientation, rules, parent);
+                    }
                     if (exit.viaPortal)
                         base = MoveType::Passive;
+                    viaPortal = exit.viaPortal;
                     direction =
                         exit.viaPortal ? exit.landingDirection : outward;
                     landing = exit.landing;
@@ -597,6 +623,8 @@ namespace parallel {
 
             if (initial.kind == Transfer::Kind::ExitOob &&
                 initial.oobMap >= 0) {
+                oobVisited.emplace_back(world.cell[entity].map,
+                                        initial.direction);
                 const AdvanceResult stepped =
                     advanceOutOfMap(initial.oobMap, landingDirection);
                 if (stepped.kind == AdvanceKind::Blocked)
@@ -605,7 +633,7 @@ namespace parallel {
                     return oraclePlan(rules, world, scratch, entity,
                                       stepped.direction, base, orientation,
                                       false, stepped.sourceMap, doors,
-                                      transferEntities, out);
+                                      transferEntities, presses, out);
                 }
             }
 
@@ -619,7 +647,8 @@ namespace parallel {
                     visited.end()) {
                     return oraclePlan(rules, world, scratch, entity,
                                       moveDirection, base, orientation, entering,
-                                      landing.map, doors, transferEntities, out);
+                                      landing.map, doors, transferEntities,
+                                      presses, out);
                 }
                 visited.push_back(key);
 
@@ -642,7 +671,7 @@ namespace parallel {
                                     rules, world, scratch, entity,
                                     stepped.direction, base, orientation, false,
                                     stepped.sourceMap, doors, transferEntities,
-                                    out);
+                                    presses, out);
                             }
                             continue;
                         }
@@ -653,10 +682,22 @@ namespace parallel {
                                                 entity, doors, occupants);
                 if (count > 1)
                     return false;
+
+                const MoveType landingType =
+                    viaPortal
+                        ? MoveType::Passive
+                        : moveTypeForConveyor(
+                              conveyorEntry(rules, world, landing, moveDirection),
+                              base);
+
                 if (count == 0) {
-                    out.plan = MovePlan{landing, base,
-                                        static_cast<int8_t>(moveDirection), true,
-                                        orientation.index, true};
+                    out.plan = MovePlan{landing,
+                                        landingType,
+                                        static_cast<int8_t>(moveDirection),
+                                        true,
+                                        viaPortal,
+                                        orientation.index,
+                                        isPlayer};
                     out.pushedCount = 0;
                     return true;
                 }
@@ -675,10 +716,14 @@ namespace parallel {
                 if (blocked && canMove(rules, world, occupant)) {
                     if (planPushChain(rules, world, scratch, occupant,
                                       moveDirection, entity, doors,
-                                      transferEntities, out)) {
-                        out.plan = MovePlan{landing, base,
+                                      transferEntities, presses, out)) {
+                        out.plan = MovePlan{landing,
+                                            landingType,
                                             static_cast<int8_t>(moveDirection),
-                                            true, orientation.index, true};
+                                            true,
+                                            viaPortal,
+                                            orientation.index,
+                                            isPlayer};
                         return true;
                     }
                     if (!container)
@@ -686,21 +731,27 @@ namespace parallel {
                 }
 
                 if (container && blocked) {
-                    orientation = enterOrientation(orientation, rules, occupant);
+                    const Direction innerDirection =
+                        enterDirection(rules, occupant, moveDirection);
+                    if (isPlayer) {
+                        orientation =
+                            enterOrientation(orientation, rules, occupant);
+                    }
                     Cell nextLanding;
                     if (!entryLanding(rules, world, occupant, moveDirection,
                                       nextLanding)) {
                         return false;
                     }
                     if (conveyorEntry(rules, world, nextLanding,
-                                      moveDirection) ==
+                                      innerDirection) ==
                         ConveyorEntry::Blocked) {
                         return false;
                     }
-                    direction = moveDirection;
+                    direction = innerDirection;
                     landing = nextLanding;
                     entering = true;
                     allowBoundaryContinue = false;
+                    viaPortal = false;
                     targetSlot = occupant;
                     continue;
                 }
@@ -742,15 +793,20 @@ namespace parallel {
 
                 if (box >= 0 && scratch.final[box].type == MoveType::Blocked) {
                     Cell landing;
-                    if (entryLanding(rules, world, box, direction, landing)) {
+                    const Direction innerDirection =
+                        enterDirection(rules, box, direction);
+                    if (entryLanding(rules, world, box, direction, landing) &&
+                        conveyorEntry(rules, world, landing, innerDirection) !=
+                            ConveyorEntry::Blocked) {
                         Transfer &transfer = scratch.transfers[scratch.transferCount++];
                         transfer = Transfer{};
                         transfer.entity = slot;
                         transfer.kind = Transfer::Kind::Enter;
                         transfer.hasLanding = true;
                         transfer.landing = landing;
+                        transfer.viaPortal = false;
                         transfer.box = box;
-                        transfer.direction = direction;
+                        transfer.direction = innerDirection;
                         transfer.base = plan.type;
                         if (def.isPlayer) {
                             transfer.hasOrientation = true;
@@ -762,6 +818,9 @@ namespace parallel {
                     }
                     continue;
                 }
+
+                if (plan.viaPortal)
+                    continue;
 
                 const Cell &position = world.cell[slot];
                 if (position.map < 0 || !rules.boundaryCell(position, direction)) {
@@ -819,13 +878,16 @@ namespace parallel {
                 transfer.landingDirection = exit.landingDirection;
                 transfer.allowBoundaryContinue =
                     !exit.viaPortal && world.cell[parent].map != position.map;
+                transfer.viaPortal = exit.viaPortal;
                 if (exit.viaPortal)
                     transfer.base = MoveType::Passive;
             }
             return scratch.transferCount;
         }
 
-        /** 应用转移链：链成功才提交它和被推的箱子，并记录附属推箱掩码供仲裁级联回滚 */
+        /**
+         * 应用转移链：分「快照解析 -> 对称预仲裁 -> 提交」三阶段，消除对象声明顺序依赖。
+         */
         void applyTransfers(const RuleSet &rules, const World &world,
                             TurnScratch &scratch, uint64_t doors,
                             uint8_t *presses) {
@@ -847,26 +909,39 @@ namespace parallel {
                     uint64_t{1} << static_cast<uint64_t>(transfer.entity);
             }
 
+            // Phase 1: 在不改写 scratch.final、且仅将转移主体自身记入 moved 的快照下解析各链
+            const uint64_t baseMoved = scratch.moved;
+            const int baseMovedCount = scratch.movedCount;
+            int baseMovedOrder[kMaxEntities];
+            for (int i = 0; i < baseMovedCount; ++i)
+                baseMovedOrder[i] = scratch.movedOrder[i];
+
+            ChainOutcome staged[kMaxEntities];
+            uint64_t stagedMask = 0;
+
             // -1 = 未知，0 = stay，1 = moved
             int8_t outcomes[kMaxEntities];
             for (int slot = 0; slot < rules.entityCount; ++slot)
                 outcomes[slot] = -1;
             bool resolving[kMaxEntities] = {};
 
-            const auto moveToAttempted = [&](int entity) {
+            const auto stageAttempted = [&](int entity) {
                 const MovePlan &plan = scratch.attempted[entity];
                 if (plan.direction < 0)
                     return false;
                 if (blocksTerrain(rules, world, plan.cell))
                     return false;
                 int occupants[kMaxEntities];
-                if (stationaryOccupants(rules, world, scratch, plan.cell, entity, doors,
-                                        occupants) > 0) {
+                if (stationaryOccupants(rules, world, scratch, plan.cell, entity,
+                                        doors, occupants) > 0) {
                     return false;
                 }
-                scratch.final[entity] = MovePlan{plan.cell, plan.type, plan.direction,
-                                                 false, 0, false};
-                addMoved(scratch, entity);
+                staged[entity].plan = MovePlan{
+                    plan.cell, plan.type, plan.direction, false, plan.viaPortal,
+                    0, false};
+                staged[entity].pushedCount = 0;
+                stagedMask |= uint64_t{1} << static_cast<uint64_t>(entity);
+                scratch.moved |= uint64_t{1} << static_cast<uint64_t>(entity);
                 return true;
             };
 
@@ -888,7 +963,8 @@ namespace parallel {
                         const int outcome = self(self, dependencyTransfer);
                         if (outcome == 1) {
                             if (transfer.kind == Transfer::Kind::Enter) {
-                                const int result = moveToAttempted(entity) ? 1 : 0;
+                                const int result =
+                                    stageAttempted(entity) ? 1 : 0;
                                 outcomes[entity] = static_cast<int8_t>(result);
                                 resolving[entity] = false;
                                 return result;
@@ -921,18 +997,9 @@ namespace parallel {
                     return 0;
                 }
 
-                uint64_t pushedMask = 0;
-                for (int i = 0; i < result.pushedCount; ++i) {
-                    scratch.final[result.pushed[i].entity] =
-                        result.pushed[i].plan;
-                    addMoved(scratch, result.pushed[i].entity);
-                    pushedMask |=
-                        uint64_t{1}
-                        << static_cast<uint64_t>(result.pushed[i].entity);
-                }
-                scratch.pushedByTransfer[entity] = pushedMask;
-                scratch.final[entity] = result.plan;
-                addMoved(scratch, entity);
+                staged[entity] = result;
+                stagedMask |= uint64_t{1} << static_cast<uint64_t>(entity);
+                scratch.moved |= uint64_t{1} << static_cast<uint64_t>(entity);
                 outcomes[entity] = 1;
                 resolving[entity] = false;
                 return 1;
@@ -940,9 +1007,92 @@ namespace parallel {
 
             for (int i = 0; i < transferCount; ++i)
                 resolve(resolve, i);
+
+            // 恢复 Phase 1 前的 moved 状态，准备 Phase 2/3
+            scratch.moved = baseMoved;
+            scratch.movedCount = baseMovedCount;
+            for (int i = 0; i < baseMovedCount; ++i)
+                scratch.movedOrder[i] = baseMovedOrder[i];
+
+            // Phase 2a: 对落点相同的暂存转移按颜色规则对称仲裁，剔除输家与平局
+            uint64_t dropMask = 0;
+            for (int i = 0; i < transferCount; ++i) {
+                const int entity = scratch.transfers[i].entity;
+                if (((stagedMask >> entity) & 1) == 0)
+                    continue;
+                const MovePlan &plan = staged[entity].plan;
+                const ArrivalKey myKey = arrivalKey(plan.type, plan.via);
+                ArrivalKey top = myKey;
+                int winnerCount = 0;
+                for (int j = 0; j < transferCount; ++j) {
+                    const int other = scratch.transfers[j].entity;
+                    if (((stagedMask >> other) & 1) == 0)
+                        continue;
+                    if (!(staged[other].plan.cell == plan.cell))
+                        continue;
+                    const ArrivalKey otherKey =
+                        arrivalKey(staged[other].plan.type,
+                                   staged[other].plan.via);
+                    if (otherKey > top) {
+                        top = otherKey;
+                        winnerCount = 1;
+                    } else if (otherKey == top) {
+                        ++winnerCount;
+                    }
+                }
+                if (!(myKey == top) || winnerCount != 1) {
+                    dropMask |= uint64_t{1} << static_cast<uint64_t>(entity);
+                }
+            }
+            stagedMask &= ~dropMask;
+
+            // Phase 2b: 若多个存活转移争抢推动同一个箱子，全部作废
+            uint8_t pushClaims[kMaxEntities] = {};
+            for (int i = 0; i < transferCount; ++i) {
+                const int entity = scratch.transfers[i].entity;
+                if (((stagedMask >> entity) & 1) == 0)
+                    continue;
+                for (int k = 0; k < staged[entity].pushedCount; ++k) {
+                    ++pushClaims[staged[entity].pushed[k].entity];
+                }
+            }
+            uint64_t contestedDrop = 0;
+            for (int i = 0; i < transferCount; ++i) {
+                const int entity = scratch.transfers[i].entity;
+                if (((stagedMask >> entity) & 1) == 0)
+                    continue;
+                for (int k = 0; k < staged[entity].pushedCount; ++k) {
+                    if (pushClaims[staged[entity].pushed[k].entity] >= 2) {
+                        contestedDrop |=
+                            uint64_t{1} << static_cast<uint64_t>(entity);
+                        break;
+                    }
+                }
+            }
+            stagedMask &= ~contestedDrop;
+
+            // Phase 3: 提交所有存活转移与附属推箱链
+            for (int i = 0; i < transferCount; ++i) {
+                const int entity = scratch.transfers[i].entity;
+                if (((stagedMask >> entity) & 1) == 0)
+                    continue;
+                const ChainOutcome &result = staged[entity];
+                uint64_t pushedMask = 0;
+                for (int k = 0; k < result.pushedCount; ++k) {
+                    scratch.final[result.pushed[k].entity] =
+                        result.pushed[k].plan;
+                    addMoved(scratch, result.pushed[k].entity);
+                    pushedMask |=
+                        uint64_t{1}
+                        << static_cast<uint64_t>(result.pushed[k].entity);
+                }
+                scratch.pushedByTransfer[entity] = pushedMask;
+                scratch.final[entity] = result.plan;
+                addMoved(scratch, entity);
+            }
         }
 
-        /** 转移结算后，重试所有仍被挡住的 attempted 移动 */
+        /** 转移结算后，重试所有仍被挡住的 attempted 移动（含转移推箱链级联回滚） */
         void retryBlockedMoves(const RuleSet &rules, const World &world,
                                TurnScratch &scratch, uint64_t doors) {
             uint64_t tried = 0;
@@ -969,8 +1119,13 @@ namespace parallel {
                         continue;
                     }
 
-                    scratch.final[slot] = MovePlan{plan.cell, plan.type,
-                                                   plan.direction, false, 0, false};
+                    scratch.final[slot] = MovePlan{plan.cell,
+                                                   plan.type,
+                                                   plan.direction,
+                                                   false,
+                                                   plan.viaPortal,
+                                                   0,
+                                                   false};
                     addMoved(scratch, slot);
                     changed = true;
                 }
@@ -979,7 +1134,7 @@ namespace parallel {
                     break;
 
                 const uint64_t before = scratch.moved;
-                arbitrateArrivals(rules, world, scratch, doors);
+                arbitrateArrivals(rules, world, scratch, doors, true);
                 tried |= before & ~scratch.moved;
             }
         }

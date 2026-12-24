@@ -348,8 +348,12 @@ namespace parallel {
                        object.type == ObjectType::Lamp) {
                 for (const std::string &signal : object.signals) {
                     auto it = rules.slotById.find(signal);
-                    if (it == rules.slotById.end())
+                    if (it == rules.slotById.end() ||
+                        !rules.entities[static_cast<size_t>(it->second)]
+                             .isSignalSource) {
+                        def.hasInvalidSignal = true;
                         continue;
+                    }
                     def.signalMask |= uint64_t{1} << static_cast<uint64_t>(
                                           it->second);
                 }

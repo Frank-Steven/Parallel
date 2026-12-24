@@ -148,7 +148,9 @@ namespace parallel {
                 continue;
             }
             const uint64_t hit = active & def.signalMask;
-            const bool on = def.signalAll ? (hit == def.signalMask) : (hit != 0);
+            const bool on =
+                def.signalAll ? (!def.hasInvalidSignal && hit == def.signalMask)
+                              : (hit != 0);
             if (on)
                 open |= uint64_t{1} << static_cast<uint64_t>(slot);
         }
@@ -168,7 +170,9 @@ namespace parallel {
                 continue;
             }
             const uint64_t hit = active & def.signalMask;
-            const bool on = def.signalAll ? (hit == def.signalMask) : (hit != 0);
+            const bool on =
+                def.signalAll ? (!def.hasInvalidSignal && hit == def.signalMask)
+                              : (hit != 0);
             if (on)
                 lit |= uint64_t{1} << static_cast<uint64_t>(slot);
         }
@@ -636,8 +640,8 @@ namespace parallel {
             return false;
         if (((world.cut >> target) & 1) != 0)
             return false;
-        const Direction innerSide = applyOrientation(
-            Orientation{world.orient[boxSlot]}, opposite(moveDirection));
+        const Direction innerSide =
+            applyOrientation(box.orientation, opposite(moveDirection));
         const Cell cell = rules.centerCell(target, innerSide);
         if (rules.blocked(cell))
             return false;
@@ -663,10 +667,18 @@ namespace parallel {
 
     Direction exitSide(const RuleSet &rules, const World &world, int boxSlot,
                        Direction outwardDirection) {
-        (void)rules;
+        (void)world;
         return applyOrientation(
-            inverseOrientation(Orientation{world.orient[boxSlot]}),
+            inverseOrientation(
+                rules.entities[static_cast<size_t>(boxSlot)].orientation),
             outwardDirection);
+    }
+
+    Direction enterDirection(const RuleSet &rules, int boxSlot,
+                             Direction moveDirection) {
+        return applyOrientation(
+            rules.entities[static_cast<size_t>(boxSlot)].orientation,
+            moveDirection);
     }
 
     Cell oracleSpawn(bool epsilon, Direction direction) {

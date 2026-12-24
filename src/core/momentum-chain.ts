@@ -121,6 +121,10 @@ export function resolveMomentumChains(
 
 /**
  * 按跳数同步推进一次波前
+ * @description
+ * 每轮 tick 先根据上一轮的 `results` 快照找出所有可推进一格的链，同步投递并重新仲裁。
+ * 某节点被临时冲突清空或压制时，链停留在当前下标等待；若后续跳数抵消原冲突使方向复活，
+ * 该链会在下一 tick 自动恢复向下游投递。
  * @param momentums - 本轮的动量表
  * @param chains - 完整链
  * @param disabled - 已被单调禁用的出边
@@ -130,7 +134,7 @@ function runSynchronousWavefront(
   chains: readonly Chain[],
   disabled: ReadonlySet<string>,
 ): WavefrontResult {
-  const active = chains.map((chain) => chain.members.length > 0);
+  const nextIndex = chains.map(() => 0);
   const delivered = new Map<Entity, DeliveredToken[]>();
   const results = new Map<Entity, Map<Direction, MoveType>>();
   const sentEdges: { chainIndex: number; memberIndex: number }[] = [];
@@ -149,56 +153,53 @@ function runSynchronousWavefront(
     return on;
   };
 
-  let hop = 0;
   while (true) {
-    const touched = new Set<Entity>();
-    let anyActive = false;
+    const toDeliver: number[] = [];
 
     for (let chainIndex = 0; chainIndex < chains.length; chainIndex++) {
-      if (!active[chainIndex]) continue;
+      const idx = nextIndex[chainIndex];
       const chain = chains[chainIndex];
-      if (hop >= chain.members.length) {
-        active[chainIndex] = false;
+      if (idx >= chain.members.length) continue;
+      if (idx === 0) {
+        toDeliver.push(chainIndex);
         continue;
       }
-      anyActive = true;
-      const member = chain.members[hop];
+      const prev = chain.members[idx - 1];
+      const prevOn = results.get(prev.entity);
+      if (
+        prevOn?.has(prev.direction) &&
+        !disabled.has(edgeKey(chainIndex, idx - 1))
+      ) {
+        toDeliver.push(chainIndex);
+      }
+    }
+
+    if (toDeliver.length === 0) break;
+
+    const touched = new Set<Entity>();
+    for (const chainIndex of toDeliver) {
+      const idx = nextIndex[chainIndex];
+      if (idx > 0) {
+        sentEdges.push({ chainIndex, memberIndex: idx - 1 });
+      }
+      const member = chains[chainIndex].members[idx];
       const list = delivered.get(member.entity) ?? [];
       list.push({
         chainIndex,
-        memberIndex: hop,
+        memberIndex: idx,
         direction: member.direction,
         type: member.type,
       });
       delivered.set(member.entity, list);
       touched.add(member.entity);
+      nextIndex[chainIndex] = idx + 1;
     }
-
-    if (!anyActive) break;
 
     for (const entity of touched) {
       const on = contributionsAt(entity);
       arbitrate(on, momentums.get(entity)?.given);
       results.set(entity, on);
     }
-
-    for (let chainIndex = 0; chainIndex < chains.length; chainIndex++) {
-      if (!active[chainIndex]) continue;
-      const chain = chains[chainIndex];
-      const member = chain.members[hop];
-      const on = results.get(member.entity);
-      if (
-        !on?.has(member.direction) ||
-        hop + 1 >= chain.members.length ||
-        disabled.has(edgeKey(chainIndex, hop))
-      ) {
-        active[chainIndex] = false;
-        continue;
-      }
-      sentEdges.push({ chainIndex, memberIndex: hop });
-    }
-
-    hop++;
   }
 
   return { on: results, delivered, sentEdges };

@@ -79,6 +79,8 @@ namespace parallel {
         uint64_t signalMask = 0;
         bool signalAll = false;
         bool hasSignals = false;
+        /** 是否绑定了不存在或非信号源的 id（signalAll 模式下恒为不满足，与 core 对齐） */
+        bool hasInvalidSignal = false;
 
         /**
          * 动态实体在 key 中的位宽布局

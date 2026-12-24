@@ -11,7 +11,7 @@
 namespace parallel {
 
     constexpr int kMaxChains = 256;
-    constexpr int kMaxChainMembers = 1024;
+    constexpr int kMaxChainMembers = 4096;
 
     /** 传送带落点的进入方式 */
     enum class ConveyorEntry : uint8_t { None,
@@ -83,7 +83,7 @@ namespace parallel {
         SentEdge sentEdges[kMaxChainMembers];
         int sentEdgeCount = 0;
 
-        bool active[kMaxChains] = {};
+        uint16_t nextIndex[kMaxChains] = {};
         bool disabled[kMaxChainMembers] = {};
         Momentum on[kMaxEntities];
     };

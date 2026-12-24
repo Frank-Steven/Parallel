@@ -345,4 +345,46 @@ describe("远距离迎面互推与奇偶无关性", () => {
       expect(positionOf(next, "B2")).toEqual({ x: 3, y: 2 });
     }
   });
+
+  it("波前先消后复活：B 在 hop=1 被垂直挤压清空，hop=2 被对向波抵消复活后继续推动 F", () => {
+    const state = loadMaps(
+      [
+        {
+          id: "m",
+          tiles: [
+            ".......",
+            ".......",
+            ".......",
+            ".......",
+            ".......",
+          ],
+        },
+      ],
+      [
+        { type: "player", id: "A", map: "m", position: { x: 1, y: 2 } },
+        { type: "box", id: "B", map: "m", position: { x: 2, y: 2 } },
+        { type: "box", id: "C", map: "m", position: { x: 3, y: 2 } },
+        {
+          type: "player",
+          id: "D",
+          map: "m",
+          position: { x: 4, y: 2 },
+          orientation: { rotation: 2 },
+        },
+        {
+          type: "player",
+          id: "E",
+          map: "m",
+          position: { x: 2, y: 1 },
+          orientation: { rotation: 1 },
+        },
+        { type: "box", id: "F", map: "m", position: { x: 2, y: 3 } },
+      ],
+    );
+
+    const next = step(state, Direction.East);
+    // A(East) 与 C<-D(West) 在 B 处抵消，E(South) 复活并继续经 B 推动 F 向南移动
+    expect(positionOf(next, "B")).toEqual({ x: 2, y: 3 });
+    expect(positionOf(next, "F")).toEqual({ x: 2, y: 4 });
+  });
 });

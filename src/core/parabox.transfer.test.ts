@@ -1951,4 +1951,369 @@ describe("转移原子性、自指朝向与边界收口", () => {
     expect(next.switchActive("sw")).toBe(true);
     expect(next.entities.get("A")?.mapId).toBe("t");
   });
+
+  it("进入旋转与镜像容器落点有箱子：按变换后的内部方向推动箱子", () => {
+    // 顺时针 90°：向东进入落北边中心 (2,0)，内部方向为南 -> 把 (2,0) 箱子推到 (2,1)
+    const rotated = load(
+      [
+        { id: "m", tiles: ["WWWWW", "WWWWW", "W..WW", "WWWWW", "WWWWW"] },
+        { id: "t", tiles: OPEN5 },
+      ],
+      [
+        { type: "player", id: "A", map: "m", position: { x: 1, y: 2 } },
+        {
+          type: "parabox",
+          id: "P",
+          map: "m",
+          position: { x: 2, y: 2 },
+          target: "t",
+          orientation: { rotation: 1 },
+        },
+        { type: "box", id: "B", map: "t", position: { x: 2, y: 0 } },
+      ],
+    );
+    const afterRot = step(rotated, Direction.East);
+    expect(afterRot.entities.get("A")?.mapId).toBe("t");
+    expect(positionOf(afterRot, "A")).toEqual({ x: 2, y: 0 });
+    expect(positionOf(afterRot, "B")).toEqual({ x: 2, y: 1 });
+
+    // 水平镜像：向东进入落东边中心 (4,2)，内部方向为西 -> 把 (4,2) 箱子推到 (3,2)
+    const mirrored = load(
+      [
+        { id: "m", tiles: ["WWWWW", "WWWWW", "W..WW", "WWWWW", "WWWWW"] },
+        { id: "t", tiles: OPEN5 },
+      ],
+      [
+        { type: "player", id: "A", map: "m", position: { x: 1, y: 2 } },
+        {
+          type: "parabox",
+          id: "P",
+          map: "m",
+          position: { x: 2, y: 2 },
+          target: "t",
+          orientation: { mirrored: true },
+        },
+        { type: "box", id: "B", map: "t", position: { x: 4, y: 2 } },
+      ],
+    );
+    const afterMirror = step(mirrored, Direction.East);
+    expect(afterMirror.entities.get("A")?.mapId).toBe("t");
+    expect(positionOf(afterMirror, "A")).toEqual({ x: 4, y: 2 });
+    expect(positionOf(afterMirror, "B")).toEqual({ x: 3, y: 2 });
+  });
+
+  it("连锁进入旋转容器时非玩家 parabox 的 orientation 保持不变", () => {
+    const state = load(
+      [
+        { id: "m", tiles: ["WWWWW", "WWWWW", "W...W", "WWWWW", "WWWWW"] },
+        { id: "t1", tiles: ["WWWWW", "WWWWW", ".W...", "WWWWW", "WWWWW"] },
+        { id: "t2", tiles: OPEN5 },
+        { id: "t3", tiles: OPEN5 },
+      ],
+      [
+        { type: "player", id: "A", map: "m", position: { x: 1, y: 2 } },
+        { type: "parabox", id: "P2", map: "m", position: { x: 2, y: 2 }, target: "t3" },
+        { type: "parabox", id: "P1", map: "m", position: { x: 3, y: 2 }, target: "t1" },
+        {
+          type: "parabox",
+          id: "Q",
+          map: "t1",
+          position: { x: 0, y: 2 },
+          target: "t2",
+          orientation: { rotation: 1 },
+        },
+      ],
+    );
+
+    const next = step(state, Direction.East);
+    expect(next.entities.get("P2")?.mapId).toBe("t2");
+    expect(positionOf(next, "P2")).toEqual({ x: 2, y: 0 });
+    expect(next.entities.get("P2")?.orientation).toEqual({
+      rotation: 0,
+      mirrored: false,
+    });
+  });
+
+  it("retryBlockedMoves 击败带推箱链的转移时级联回滚附属箱子（无幽灵推箱）", () => {
+    // 在 t 中：B(0,2) 收到 A(0,1,South,operated) 与 D(0,3,North,passive 传送带) 对向抵消，首轮 blocked；
+    // C 进入 P 落 t:(0,2) 把 B 推向东到 (1,2)；
+    // 随后 retryBlockedMoves 中无 via 的 A(operated) 击败有 via 的 C，C 回滚，B 必须级联回滚到 (0,2)
+    const retryState = load(
+      [
+        { id: "m", tiles: ["WWWWW", "WWWWW", "W..WW", "WWWWW", "WWWWW"] },
+        { id: "t", tiles: ["WWWWW", ".W..W", "....W", ".W..W", "WWWWW"] },
+      ],
+      [
+        { type: "player", id: "C", map: "m", position: { x: 1, y: 2 } },
+        { type: "parabox", id: "P", map: "m", position: { x: 2, y: 2 }, target: "t" },
+        {
+          type: "player",
+          id: "A",
+          map: "t",
+          position: { x: 0, y: 1 },
+          orientation: { rotation: 1 },
+        },
+        {
+          type: "conveyor",
+          id: "cvD",
+          map: "t",
+          position: { x: 0, y: 3 },
+          entrance: "south",
+          exit: "north",
+        },
+        { type: "box", id: "D", map: "t", position: { x: 0, y: 3 } },
+        { type: "box", id: "B", map: "t", position: { x: 0, y: 2 } },
+      ],
+    );
+
+    const next = step(retryState, Direction.East);
+    expect(next.entities.get("C")?.mapId).toBe("m");
+    expect(positionOf(next, "C")).toEqual({ x: 1, y: 2 });
+    expect(positionOf(next, "B")).toEqual({ x: 0, y: 2 });
+    expect(positionOf(next, "A")).toEqual({ x: 0, y: 1 });
+  });
+
+  it("applyTransfers 顺序无关：两转移争抢同一含箱落点，交换声明顺序结果一致", () => {
+    const make = (t1First: boolean) => {
+      const c1 = { type: "box", id: "C1", map: "t1", position: { x: 2, y: 1 } };
+      const c2 = {
+        type: "player",
+        id: "C2",
+        map: "t2",
+        position: { x: 1, y: 2 },
+        orientation: { rotation: 1 },
+      };
+      return load(
+        [
+          {
+            id: "m",
+            tiles: [
+              "WWWWWWW",
+              "W.....W",
+              "W.....W",
+              "W..W..W",
+              "WWWWWWW",
+            ],
+          },
+          { id: "t1", tiles: ["WWW", "W..", "WWW"] },
+          { id: "t2", tiles: ["WWW", "W.W", "W.W"] },
+        ],
+        [
+          { type: "parabox", id: "Q1", map: "m", position: { x: 2, y: 2 }, target: "t1" },
+          { type: "parabox", id: "Q2", map: "m", position: { x: 3, y: 1 }, target: "t2" },
+          // C1 在 t1 传送带上（passive）向东离开 Q1 落 (3,2)，推 B 向东到空地 (4,2)
+          {
+            type: "conveyor",
+            id: "cv1",
+            map: "t1",
+            position: { x: 2, y: 1 },
+            entrance: "west",
+            exit: "east",
+          },
+          // C2（operated）向南离开 Q2 落 (3,2)，试图推 B 向南撞墙 (3,3) 应失败
+          ...(t1First ? [c1, c2] : [c2, c1]),
+          { type: "box", id: "B", map: "m", position: { x: 3, y: 2 } },
+        ],
+      );
+    };
+
+    for (const t1First of [true, false]) {
+      const next = step(make(t1First), Direction.East);
+      expect(next.entities.get("C1")?.mapId).toBe("m");
+      expect(positionOf(next, "C1")).toEqual({ x: 3, y: 2 });
+      expect(positionOf(next, "B")).toEqual({ x: 4, y: 2 });
+      expect(next.entities.get("C2")?.mapId).toBe("t2");
+    }
+  });
+
+  it("planMoves 撞传送带出口的静止实体不隐身：转移落点仍可正常推动它", () => {
+    const state = load(
+      [
+        { id: "m", tiles: HALL7 },
+        { id: "t", tiles: ["WWW", "W.W", "W.W"] },
+      ],
+      [
+        // B 是玩家位于 (3,2)，向东撞传送带出口 (4,2,exit=west) -> 首轮 blocked 不动；
+        // C 从 Q(3,1) 向南离开落 (3,2) 应把静止的 B 向南推到 (3,3)
+        { type: "player", id: "B", map: "m", position: { x: 3, y: 2 } },
+        {
+          type: "conveyor",
+          id: "cv",
+          map: "m",
+          position: { x: 4, y: 2 },
+          entrance: "east",
+          exit: "west",
+        },
+        { type: "parabox", id: "Q", map: "m", position: { x: 3, y: 1 }, target: "t" },
+        {
+          type: "player",
+          id: "C",
+          map: "t",
+          position: { x: 1, y: 2 },
+          orientation: { rotation: 1 },
+        },
+      ],
+    );
+
+    const next = step(state, Direction.East);
+    expect(next.entities.get("C")?.mapId).toBe("m");
+    expect(positionOf(next, "C")).toEqual({ x: 3, y: 2 });
+    expect(positionOf(next, "B")).toEqual({ x: 3, y: 3 });
+  });
+
+  it("首次进入容器落点撞传送带出口侧被拒；转移推箱链不能把传送带上卡死的箱子侧推下来", () => {
+    // 1) 首次进入容器落点是传送带出口侧
+    const blockedEnter = load(
+      [
+        { id: "m", tiles: ["WWWWW", "WWWWW", "W..WW", "WWWWW", "WWWWW"] },
+        { id: "t", tiles: OPEN5 },
+      ],
+      [
+        { type: "player", id: "A", map: "m", position: { x: 1, y: 2 } },
+        { type: "parabox", id: "P", map: "m", position: { x: 2, y: 2 }, target: "t" },
+        {
+          type: "conveyor",
+          id: "cv",
+          map: "t",
+          position: { x: 0, y: 2 },
+          entrance: "east",
+          exit: "west",
+        },
+      ],
+    );
+    const afterEnter = step(blockedEnter, Direction.East);
+    expect(afterEnter.entities.get("A")?.mapId).toBe("m");
+    expect(positionOf(afterEnter, "A")).toEqual({ x: 1, y: 2 });
+
+    // 2) 传送带上卡死撞墙的箱子不可被转移落点侧推
+    const onConveyor = load(
+      [
+        {
+          id: "m",
+          tiles: [
+            "WWWWWWW",
+            "W..W..W",
+            "W.....W",
+            "W.....W",
+            "WWWWWWW",
+          ],
+        },
+        { id: "t", tiles: ["WWW", "W..", "WWW"] },
+      ],
+      [
+        { type: "parabox", id: "Q", map: "m", position: { x: 2, y: 2 }, target: "t" },
+        { type: "player", id: "A", map: "t", position: { x: 2, y: 1 } },
+        {
+          type: "conveyor",
+          id: "cv",
+          map: "m",
+          position: { x: 3, y: 2 },
+          entrance: "south",
+          exit: "north",
+        },
+        { type: "box", id: "B", map: "m", position: { x: 3, y: 2 } },
+      ],
+    );
+    const afterPush = step(onConveyor, Direction.East);
+    expect(afterPush.entities.get("A")?.mapId).toBe("t");
+    expect(positionOf(afterPush, "B")).toEqual({ x: 3, y: 2 });
+  });
+
+  it("双转移竞争同一传送带：主入口胜侧面挤入；转移推箱链撞开关会切换开关", () => {
+    // 1) 主入口(passive) vs 侧面(insert)
+    const compete = load(
+      [
+        { id: "m", tiles: HALL7 },
+        { id: "t1", tiles: ["WWW", "W..", "WWW"] },
+        { id: "t2", tiles: ["WWW", "W.W", "W.W"] },
+      ],
+      [
+        { type: "parabox", id: "Q1", map: "m", position: { x: 2, y: 2 }, target: "t1" },
+        { type: "parabox", id: "Q2", map: "m", position: { x: 3, y: 1 }, target: "t2" },
+        {
+          type: "conveyor",
+          id: "cv",
+          map: "m",
+          position: { x: 3, y: 2 },
+          entrance: "west",
+          exit: "east",
+        },
+        { type: "player", id: "A1", map: "t1", position: { x: 2, y: 1 } },
+        {
+          type: "player",
+          id: "A2",
+          map: "t2",
+          position: { x: 1, y: 2 },
+          orientation: { rotation: 1 },
+        },
+      ],
+    );
+    const firstFrame = compete.applyMovement(Direction.East).states[0]!;
+    expect(firstFrame.entities.get("A1")?.mapId).toBe("m");
+    expect(positionOf(firstFrame, "A1")).toEqual({ x: 3, y: 2 });
+    expect(firstFrame.entities.get("A2")?.mapId).toBe("t2");
+
+    // 2) 转移落点推箱顶到开关：箱子不动，开关切换
+    const pushSwitch = load(
+      [
+        { id: "m", tiles: HALL7 },
+        { id: "t", tiles: ["WWW", "W..", "WWW"] },
+      ],
+      [
+        { type: "parabox", id: "Q", map: "m", position: { x: 2, y: 2 }, target: "t" },
+        { type: "player", id: "A", map: "t", position: { x: 2, y: 1 } },
+        { type: "box", id: "B", map: "m", position: { x: 3, y: 2 } },
+        { type: "switch", id: "sw", map: "m", position: { x: 4, y: 2 } },
+      ],
+    );
+    expect(pushSwitch.switchActive("sw")).toBe(false);
+    const afterSwitch = step(pushSwitch, Direction.East);
+    expect(afterSwitch.switchActive("sw")).toBe(true);
+    expect(afterSwitch.entities.get("A")?.mapId).toBe("t");
+    expect(positionOf(afterSwitch, "B")).toEqual({ x: 3, y: 2 });
+  });
+
+  it("互含容器多层越界：父箱不能自穿，普通实体回环进入起始图 infinity", () => {
+    // 1) 父箱 q 位于 t:(0,2) 且 p 位于 m:(1,2)：A 推 q 向西出 t 落 m:(0,2)，q 不能经自己离开 m
+    const selfBlock = load(
+      [
+        { id: "m", tiles: OPEN5 },
+        { id: "t", tiles: OPEN5 },
+      ],
+      [
+        { type: "parabox", id: "p", map: "m", position: { x: 1, y: 2 }, target: "t" },
+        { type: "parabox", id: "q", map: "t", position: { x: 0, y: 2 }, target: "m" },
+        {
+          type: "player",
+          id: "A",
+          map: "t",
+          position: { x: 1, y: 2 },
+          orientation: { rotation: 2 },
+        },
+      ],
+    );
+    const afterBlock = step(selfBlock, Direction.East);
+    expect(afterBlock.entities.get("q")?.mapId).toBe("t");
+    expect(positionOf(afterBlock, "q")).toEqual({ x: 0, y: 2 });
+    expect(afterBlock.entities.get("A")?.mapId).toBe("m");
+    expect(positionOf(afterBlock, "A")).toEqual({ x: 4, y: 2 });
+
+    // 2) 互含越界环：p 在 m:(0,2)，q 在 t:(0,2)，A 在 t:(0,1) 向西离开 t -> 应直接进 oracle:t:infinity
+    const oobLoop = load(
+      [
+        { id: "m", tiles: OPEN5 },
+        { id: "t", tiles: OPEN5 },
+      ],
+      [
+        { type: "parabox", id: "p", map: "m", position: { x: 0, y: 2 }, target: "t" },
+        { type: "parabox", id: "q", map: "t", position: { x: 0, y: 2 }, target: "m" },
+        { type: "player", id: "A", map: "t", position: { x: 0, y: 1 } },
+      ],
+    );
+    const afterOob = step(oobLoop, Direction.West);
+    expect(afterOob.entities.get("A")?.mapId).toBe(
+      afterOob.rules.oracleOf("t", "infinity"),
+    );
+    expect(positionOf(afterOob, "A")).toEqual({ x: 1, y: 2 });
+  });
 });
