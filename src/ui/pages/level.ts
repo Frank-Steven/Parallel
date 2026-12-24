@@ -32,7 +32,7 @@ import { uiScale, uiSpace } from "../scale";
 import type { Rect } from "../../renderer/geometry";
 import { insetRect } from "../../renderer/geometry";
 import type { TerrainSpec } from "../../renderer/map-view";
-import { assignBoxColors, assignParaboxSeriesColors, CONFLICT_RED_CSS, KEY_COLORS, KEY_SHAPES, LAMP_MULTI_COLOR, MAP_TINTS, PARABOX_WINDOW, SIGNAL_COLORS, makeTerrain, PORTAL_COLORS } from "../../renderer/theme";
+import { assignIdentityColors, CONFLICT_RED_CSS, KEY_COLORS, KEY_SHAPES, LAMP_MULTI_COLOR, MAP_TINTS, PARABOX_WINDOW, SIGNAL_COLORS, makeTerrain, PORTAL_COLORS } from "../../renderer/theme";
 import type { KeyShape } from "../../renderer/theme";
 import type { CharacterSpec } from "../character";
 import { Page, kbd } from "../page";
@@ -877,9 +877,8 @@ export class LevelPage extends Page {
         this.conveyorCells.add(`${entity.mapId}:${entity.position.x},${entity.position.y}`);
       }
     }
-    // 普通箱子配色：被条件引用的普通箱子（match / entity-cut / enter-oracle）
-    // 各占身份色，其余用中性灰蓝；parabox/clone 不占普通箱色位，改走同系列配色。
-    const playerCount = entities.filter((e) => e.type === "player").length;
+    // 统一身份配色：不同玩家、唯一普通箱、不同悖论盒系列之间保持最小感知色差；
+    // 悖论盒与它的克隆同系列并尽量贴目标地图染色色相；普通箱未引用仍用中性灰蓝。
     const uniqueBoxes = new Set<string>();
     for (const condition of this.level.conditions) {
       if (
@@ -892,21 +891,16 @@ export class LevelPage extends Page {
     }
     const boxColors = this.boxColors;
     boxColors.clear();
-    const boxIds = entities.filter((e) => e.type === "box").map((entity) => entity.id);
-    for (const [id, color] of assignBoxColors(playerCount, boxIds, uniqueBoxes)) {
-      boxColors.set(id, color);
-    }
-    // parabox/clone 同系列色：按 target 地图分组取目标图染色色相的系列变体
-    // （外圈标识色贴合观测窗地图色，父箱与克隆同系列）；被条件引用的身份色
-    // 同步进 boxColors，供 HUD 条件图标与绑定目标圆环取到同一颜色。
-    const paraboxSeries = assignParaboxSeriesColors(
-      entities
+    for (const [id, color] of assignIdentityColors({
+      playerColors: entities.filter((e) => e.type === "player").map((e) => stage.charColor(e.id)),
+      boxIds: entities.filter((e) => e.type === "box").map((entity) => entity.id),
+      paraboxEntries: entities
         .filter((e) => e.type === "parabox" || e.type === "clone")
         .map((e) => ({ id: e.id, target: e.target, clone: e.type === "clone" })),
-      (mapId) => this.tintOf(mapId),
-    );
-    for (const [id, color] of paraboxSeries) {
-      if (uniqueBoxes.has(id)) boxColors.set(id, color);
+      uniqueIds: uniqueBoxes,
+      mapTintOf: (mapId) => this.tintOf(mapId),
+    })) {
+      boxColors.set(id, color);
     }
     stage.world.setBoxes(
       entities
