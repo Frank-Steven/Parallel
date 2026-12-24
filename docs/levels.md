@@ -2,7 +2,7 @@
 
 > 64 关（8 章 × 8 关）的清单、逐关数据、章节 brief 与设计标准。关卡 JSON 的字段、加载期校验与状态快照见 [关卡 JSON 格式](level-format.md)。
 
-- 状态：**64 / 64 可解**；已知最短步数合计 **1615**。
+- 状态：**64 / 64 可解**；已知最短步数合计 **1602**。
 - 验证：51 关以 BFS 求最短；8 关由可采纳 A*（`--astar-safe`）证明最短；5 关仍是 witness / A* reopen（`3-8`、`5-8`、`6-5`、`8-3`、`8-8`）。
 - `L` = 已知最短步数。完整 64 条解见 `solver/tests/witnesses.txt`，CI 逐关 `--verify`。
 - 全量 A* reopen（60 步 / 60M 状态）64/64 有解：expanded 12,768,936，visited 16,530,260，71.7s。
@@ -88,7 +88,7 @@
 | `5-5` | 拥挤 |  26 | `self-contain+match`                                   | BFS                 |
 | `5-6` | 目送 |  28 | `match+loop`                                           | BFS                 |
 | `5-7` | 阁楼 |  30 | `loop+self-contain+map-cut+match`                      | BFS                 |
-| `5-8` | 接力 |  45 | `match+loop`                                           | A\* reopen          |
+| `5-8` | 接力 |  43 | `match+loop`                                           | witness             |
 | `6-1` | 对岸 |  20 | `match`                                                | BFS                 |
 | `6-2` | 长夜 |  23 | `match+lamps off`                                      | BFS                 |
 | `6-3` | 空屋 |  22 | `map-cut+match`                                        | BFS                 |
@@ -107,12 +107,12 @@
 | `7-8` | 余音 |  28 | `self-contain+map-cut+match`                           | witness+A\* safe    |
 | `8-1` | 渡口 |  20 | `enter-oracle+entity-cut+lamps off+match`              | BFS                 |
 | `8-2` | 余温 |  30 | `loop+map-cut+lamps on+match`                          | A\* safe            |
-| `8-3` | 缓行 |  50 | `match+entity-cut`                                     | A\* reopen          |
+| `8-3` | 缓行 |  45 | `match+entity-cut`                                     | witness             |
 | `8-4` | 入夜 |  33 | `map-cut+match+lamps off`                              | A\* safe            |
 | `8-5` | 自影 |  32 | `match+self-contain+lamps off`                         | BFS                 |
 | `8-6` | 定影 |  27 | `loop+self-contain+enter-oracle+match`                 | BFS                 |
 | `8-7` | 两难 |  45 | `entity-cut+map-cut+match`                             | BFS                 |
-| `8-8` | 谢幕 |  32 | `self-contain+map-cut+entity-cut+match`                | witness             |
+| `8-8` | 谢幕 |  26 | `self-contain+map-cut+entity-cut+match`                | witness             |
 
 ## 章节 brief
 
@@ -134,7 +134,7 @@
 
 ### 第 5 章 · 循环（8）
 
-`5-1` loop 教学：B 先把箱子推进洞里站定，A 再把箱子推上环（4 步，唯一最短解）；`5-2` 连锁：切 clone → 松板 → 关门 → 切父箱 → 切图（20 步）；`5-3` loop 机器（23 步）；`5-4` 反锁：把 parabox 推进传送门让它自含，同时堵死传送门（25 步）；`5-5` self-contain via clone（26 步）；`5-6` 4box + 双板（28 步）；`5-7` 章末，loop + 传送门自含 + 切图（30 步）；`5-8` loop relay，全章峰值（45 步，A\* reopen）。
+`5-1` loop 教学：B 先把箱子推进洞里站定，A 再把箱子推上环（4 步，唯一最短解）；`5-2` 连锁：切 clone → 松板 → 关门 → 切父箱 → 切图（20 步）；`5-3` loop 机器（23 步）；`5-4` 反锁：把 parabox 推进传送门让它自含，同时堵死传送门（25 步）；`5-5` self-contain via clone（26 步）；`5-6` 4box + 双板（28 步）；`5-7` 章末，loop + 传送门自含 + 切图（30 步）；`5-8` loop relay，全章峰值（43 步，witness）。
 
 ### 第 6 章 · 合流（8）
 
@@ -169,13 +169,13 @@
 
 ```text
 3-8    41 步  NNSWSSSSWSSNESWWWWWWSSSEEEENESEEESSWWWWWW
-5-8    45 步  WENWWWEESEEENWWWSWSSSSWWWNWWWNNESWSESENESEEES
+5-8    43 步  WENWWWEESEEENWWWSWSSSSWWWNWWWNNEWSESSEEEEES
 6-5    48 步  WNNNWWWWSEEEENESSSWSEEENWWNNNEEENSWWWWNWNESSSEES
-8-3    50 步  SEENNEEEENESSESWWWWWWWWESENNEEEESWWWWENWSESWNNNNNS
-8-8    32 步  EWWWSENNWWWSSWSESSESENNNNNNSSSSS
+8-3    45 步  SEENNEEEENESSESWWWWWWWWSEENNEEESESWWWWESWNNNN
+8-8    26 步  EEENNNWWWWSSSESSESENNSSSSS
 ```
 
-`5-8`、`8-3` 的已知最好解来自 A* reopen；`3-8`、`6-5`、`8-8` 是已验证 witness。loop 关以 `--verify` 为准，A* 对 loop 可能返回假解。
+`3-8`、`5-8`、`6-5`、`8-3`、`8-8` 均为已验证 witness。loop 关以 `--verify` 为准，A* 对 loop 可能返回假解。
 
 ## 复现
 
