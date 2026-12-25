@@ -32,6 +32,8 @@ const BEAT_MS = 90;
 const TRAVEL_MAX_CELLS_PER_SEC = 10;
 /** 挤压交互的生效拍数：到位后在拍点上挤一下，数拍后操作才生效 */
 const EFFECT_BEATS = 4;
+/** 点击交互接近等待上限（毫秒）：超时不再被远处游走/受阻角色拖住，先停步挤压生效 */
+const INTERACT_APPROACH_TIMEOUT_MS = 1000;
 /** 脚步间隔（毫秒）换算为拍数（至少一拍） */
 const beatsOf = (interval: number): number => Math.max(1, Math.round(interval / BEAT_MS));
 /** 被其他角色挡住多久后绕行（毫秒） */
@@ -116,7 +118,7 @@ export class Stage {
   private lastBeat = -1;
   /** 待生效的挤压交互与其生效拍号（挤压在拍点上开始，数拍后生效） */
   private pendingEffect: { atBeat: number; effect: () => void } | null = null;
-  private pendingInteraction: { rect: Rect; effect: () => void; onCancel?: () => void } | null = null;
+  private pendingInteraction: { rect: Rect; effect: () => void; onCancel?: () => void; startedAt: number } | null = null;
   /** 排队的交互任务（如连续点击多个踏板；当前交互完成后依次执行） */
   private readonly jobs: (() => void)[] = [];
   private readonly idleCallbacks: (() => void)[] = [];
@@ -784,7 +786,12 @@ export class Stage {
         const cost = path.length - spread * 0.6;
         if (!best || cost < best.cost) best = { station, path, cost };
       }
-      if (!best) continue;
+      if (!best) {
+        // 未分配到可达站位的角色直接停下游走，绝不让旧游走路径混入待交互的 idle 等待
+        char.path = [];
+        char.idleSince = now;
+        continue;
+      }
       assigned.push(best.station);
       char.path = best.path;
       char.idleSince = now;
@@ -835,6 +842,7 @@ export class Stage {
         effect();
       },
       onCancel,
+      startedAt: performance.now(),
     };
     this.effects.showIndicator(rectCenter(rect));
   }
@@ -1003,7 +1011,12 @@ export class Stage {
             char.onPushDone?.();
             char.onPushDone = null;
           }
-        } else if (!this.traveling && now - char.idleSince > WANDER_AFTER + char.stepInterval * 10) {
+        } else if (
+          !this.traveling &&
+          !this.pendingInteraction &&
+          !this.pendingEffect &&
+          now - char.idleSince > WANDER_AFTER + char.stepInterval * 10
+        ) {
           // 闲置时随意走动（转场走位中不游走：边界未设防，可能走出画面）
           const target = this.randomFreeCell(char, others);
           if (target) char.path = findPath((x, y) => this.blocked(x, y), char.pos, target);
@@ -1068,10 +1081,17 @@ export class Stage {
       }
     }
 
-    // 交互序列：角色到位 →（拍点上）挤压 → 数拍后生效
-    if (onBeat && this.pendingInteraction && this.characters.every((c) => !c.busy)) {
+    // 交互序列：接近的角色到位（或超过接近超时上限）→（拍点上）挤压 → 数拍后生效。
+    // 超时兜底保证不被远处游走、绕远路或对向挡路的无关角色无限期拖住按钮响应。
+    if (
+      onBeat &&
+      this.pendingInteraction &&
+      (this.characters.every((c) => !c.busy) ||
+        now - this.pendingInteraction.startedAt >= INTERACT_APPROACH_TIMEOUT_MS)
+    ) {
       const { rect, effect } = this.pendingInteraction;
       this.pendingInteraction = null;
+      for (const c of this.characters) c.path = [];
       this.squeezing = true;
       audio.play("squeeze", { cooldown: 0.05 });
       this.squeezeTowards(rect);
