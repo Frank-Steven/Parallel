@@ -8,8 +8,8 @@ export interface MarginStation {
 }
 
 const DEFAULT_STATIONS: readonly [MarginStation, MarginStation] = [
-  { fx: 0.1, fy: 0.42 },
-  { fx: 0.9, fy: 0.58 },
+  { fx: 0.1, fy: 0.5 },
+  { fx: 0.9, fy: 0.5 },
 ];
 
 const WATCHING_STATIONS: readonly [MarginStation, MarginStation] = [
@@ -18,8 +18,8 @@ const WATCHING_STATIONS: readonly [MarginStation, MarginStation] = [
 ];
 
 const EMBRACE_STATIONS: readonly [MarginStation, MarginStation] = [
-  { fx: 0.14, fy: 0.46 },
-  { fx: 0.86, fy: 0.54 },
+  { fx: 0.14, fy: 0.5 },
+  { fx: 0.86, fy: 0.5 },
 ];
 
 const CURTAIN_STATIONS: readonly [MarginStation, MarginStation] = [
