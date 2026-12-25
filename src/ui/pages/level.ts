@@ -2117,12 +2117,20 @@ export class LevelPage extends Page {
       this.closeIntro();
       return;
     }
-    // 通关后按任意键继续：同章连跳下一关（跨章或没有下一关则返回选关）。
+    // 通关结算：连续通关（有下一关连跳）时按确认键继续、退出键回选关；返回选关型结算按任意键都返回选关。
     // 浮层延迟出现的窗口期不响应（见 showClear 的 0.5s 延迟）
     if (
       this.clearShown &&
       document.getElementById("overlay")!.classList.contains("show")
     ) {
+      event.preventDefault();
+      if (this.clearedNext) {
+        const km = loadSettings().keymap;
+        const key = event.key.toLowerCase();
+        if (key === km.confirm.toLowerCase()) this.proceedAfterClear();
+        else if (key === km.back.toLowerCase()) this.exit();
+        return;
+      }
       this.proceedAfterClear();
       return;
     }
@@ -2524,7 +2532,18 @@ export class LevelPage extends Page {
     if (stats) stats.textContent = `${this.steps} 步 · ${this.undos} 次撤销`;
     const hint = document.getElementById("overlay-hint");
     if (hint) {
-      hint.textContent = this.clearedNext ? "点击或按任意键进入下一关" : "点击或按任意键返回选关";
+      if (this.clearedNext) {
+        const km = loadSettings().keymap;
+        hint.replaceChildren(
+          "点击或按 ",
+          kbd(keyName(km.confirm)),
+          " 进入下一关 · 按 ",
+          kbd(keyName(km.back)),
+          " 返回选关",
+        );
+      } else {
+        hint.textContent = "点击或按任意键返回选关";
+      }
     }
     // 浮层延迟 0.5s 出现：给「条件达成」的瞬间留一拍呼吸，不糊脸；
     // 期间撤销/重置（clearShown 复位）或离场则不再出现

@@ -29,12 +29,20 @@ function makeLevelPage(opts: {
   overlayShown?: boolean;
 } = {}) {
   const overlay = makeOverlay(opts.overlayShown ?? false);
+  const makeHintEl = () => ({
+    textContent: "",
+    replaceChildren(...nodes: unknown[]) {
+      this.textContent = nodes.map((n) => (typeof n === "string" ? n : String((n as { textContent?: string }).textContent ?? ""))).join("");
+    },
+  });
+  const hintEl = makeHintEl();
   vi.stubGlobal("document", {
     getElementById: (id: string) => {
       if (id === "overlay") return overlay;
-      if (id === "overlay-stats" || id === "overlay-hint") return { textContent: "" };
+      if (id === "overlay-stats" || id === "overlay-hint") return hintEl;
       return null;
     },
+    createElement: () => ({ className: "", textContent: "" }),
   });
   vi.stubGlobal("window", globalThis);
   vi.stubGlobal("localStorage", {

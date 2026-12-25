@@ -83,6 +83,8 @@ interface QueuedGuide {
   confirmReasons?: readonly GuideDismissReason[];
   /** 同组链标识：用户跳过（back 键/非前进键）时同组未播项一并略过本次（不记确认，下次还会再出） */
   chainGroup?: string;
+  /** chainable=false 时，确认本项是否同时清掉同组后续队列项（终局类引导如关闭面板用；选完未读不清，关闭引导接着播） */
+  clearGroupOnConfirm?: boolean;
   /** 是否允许结束本项时原地接续下一个引导（默认 true）；穿透点击真实 UI 完成操作的引导设为 false，让本层正常淡出关闭 */
   chainable?: boolean;
   canShow: () => boolean;
@@ -328,8 +330,8 @@ export class GuideManager {
     });
   }
 
-  notifySavesArrive(canShow: () => boolean, pickingNewGame: boolean): void {
-    if (!pickingNewGame) {
+  notifySavesArrive(canShow: () => boolean, isPickingNewGame: () => boolean): void {
+    if (!isPickingNewGame()) {
       this.awaitingNewGameSlot = false;
       return;
     }
@@ -337,7 +339,7 @@ export class GuideManager {
       key: "new-game-slot",
       id: "new-game-save",
       confirmId: "new-game-save",
-      canShow: () => canShow() && pickingNewGame && !hasSeenGuide("new-game-save"),
+      canShow: () => canShow() && isPickingNewGame() && !hasSeenGuide("new-game-save"),
       buildOptions: () => {
         this.awaitingNewGameSlot = false;
         const km = loadSettings().keymap;
@@ -455,6 +457,7 @@ export class GuideManager {
       confirmId: "collectible-close",
       chainGroup: "collectible-modal",
       chainable: false,
+      clearGroupOnConfirm: true,
       canShow: () => canShow() && !hasSeenGuide("collectible-close") && findInModal(".collectible-close-btn") !== null,
       buildOptions: () => this.buildCloseGuideOptions(),
     });
@@ -775,7 +778,13 @@ export class GuideManager {
   private wrapOptions(item: QueuedGuide, getOverlay: () => GuideOverlay, raw: GuideOverlayOptions): GuideOverlayOptions {
     return {
       ...raw,
-      onTryDismiss: (reason) => this.handleTryChain(getOverlay(), item, reason),
+      onTryDismiss: (reason) => {
+        const chained = this.handleTryChain(getOverlay(), item, reason);
+        // 不原地接续、进入淡出关闭时立即落库确认状态（finishItem 幂等），不等 190ms 淡出结束：
+        // 否则淡出中弹窗立即 dispose / 场景切换清掉 fadeOutTimer 会丢失已确认标记导致下次重弹
+        if (!chained) this.finishItem(item, reason);
+        return chained;
+      },
       onDismiss: (reason) => {
         if (this.current !== getOverlay()) return;
         this.current = null;
@@ -788,10 +797,12 @@ export class GuideManager {
 
   /** 链式接续判定：仅确认/前进类原因接下一个立即可播项；back 键等跳过不记确认并略过同组本次剩余项。 */
   private handleTryChain(overlay: GuideOverlay, item: QueuedGuide, reason: GuideDismissReason): boolean {
-    // 穿透点击真实 UI 元素完成任务的引导：不原地变形接续；确认完成时把同链组剩余项本次清出队列
-    // （不标确认，下次开面板仍可独立播），让本层彻底淡出消失，而不是刚消失又紧跟着弹下一个引导。
+    // 穿透点击真实 UI 的引导（chainable=false）：不原地变形接续，本层淡出关闭后由 drain 按队列自然接续。
+    // 确认时仅在 clearGroupOnConfirm（如关闭面板终局引导）下清掉同组剩余项（如未读选完要保留关闭引导）；
+    // 非确认跳过（如 back）必须略过同组本次剩余项，避免玩家刚跳过一段又立刻弹出下一段。
     if (item.chainable === false) {
-      if (isGuideConfirmReason(reason, item.confirmReasons) && item.chainGroup) {
+      const confirmed = isGuideConfirmReason(reason, item.confirmReasons);
+      if (item.chainGroup && (!confirmed || item.clearGroupOnConfirm)) {
         for (let i = this.queue.length - 1; i >= 0; i--) {
           const q = this.queue[i];
           if (q.chainGroup !== item.chainGroup) continue;

@@ -212,3 +212,86 @@ describe("新手引导全局只被确认一次记录", () => {
     }
   });
 });
+
+describe("引导接续/跳过/落库一致性回归", () => {
+  type RawQ = {
+    key: string;
+    confirmId?: any;
+    chainGroup?: string;
+    chainable?: boolean;
+    clearGroupOnConfirm?: boolean;
+    canShow: () => boolean;
+    buildOptions: () => any;
+    finished?: boolean;
+  };
+
+  function makeManager(items: RawQ[]) {
+    const gm = Object.create(GuideManager.prototype) as GuideManager;
+    const queue = [...items];
+    Object.assign(gm, { queue, current: null, currentItem: null, timer: null, scheduleDrain: () => {} });
+    const internals = gm as unknown as {
+      handleTryChain: (ov: unknown, item: RawQ, reason: any) => boolean;
+      wrapOptions: (item: RawQ, getOv: () => unknown, raw: unknown) => { onTryDismiss: (r: any) => boolean; onDismiss: (r: any) => void };
+      disposeCurrentSilently: () => void;
+      notifySavesArrive: (canShow: () => boolean, isPicking: () => boolean) => void;
+      queue: RawQ[];
+      currentItem: RawQ | null;
+    };
+    return { gm, internals, queue };
+  }
+
+  it("未读引导确认保留关闭引导在队列中（不在本次静默丢掉），关闭引导确认才清同组剩余", () => {
+    const closeItem: RawQ = { key: "collectible-close", confirmId: "collectible-close", chainGroup: "collectible-modal", chainable: false, clearGroupOnConfirm: true, canShow: () => true, buildOptions: () => ({}) };
+    const unreadItem: RawQ = { key: "collectible-unread", confirmId: "unread-collectible", chainGroup: "collectible-modal", chainable: false, canShow: () => true, buildOptions: () => ({}) };
+    const { internals, queue } = makeManager([closeItem]);
+    const ov = { updateOptions: () => {} };
+
+    // 未读确认：关闭引导仍在队列
+    expect(internals.handleTryChain(ov, unreadItem, "pass")).toBe(false);
+    expect(queue.map((q) => q.key)).toEqual(["collectible-close"]);
+
+    // 关闭引导确认：清掉同组剩余项
+    const leftoverTour: RawQ = { key: "collectible-tour-0", chainGroup: "collectible-modal", canShow: () => true, buildOptions: () => ({}) };
+    queue.push(leftoverTour);
+    expect(internals.handleTryChain(ov, closeItem, "target")).toBe(false);
+    expect(queue.length).toBe(0);
+  });
+
+  it("未读引导按 back 非确认跳过：略过同组剩余关闭引导本次，且未读本身不记确认", () => {
+    const closeItem: RawQ = { key: "collectible-close", confirmId: "collectible-close", chainGroup: "collectible-modal", chainable: false, clearGroupOnConfirm: true, canShow: () => true, buildOptions: () => ({}) };
+    const unreadItem: RawQ = { key: "collectible-unread", confirmId: "unread-collectible", chainGroup: "collectible-modal", chainable: false, canShow: () => true, buildOptions: () => ({}) };
+    const { internals, queue } = makeManager([closeItem]);
+    const wrapped = internals.wrapOptions(unreadItem, () => fakeOverlay, {});
+    expect(wrapped.onTryDismiss("key")).toBe(false);
+    expect(queue.length).toBe(0);
+    expect(hasSeenGuide("unread-collectible")).toBe(false);
+
+    function fakeOverlay() {}
+  });
+
+  it("非接续关闭在 onTryDismiss 立即落库 seen；随后立刻静默 dispose 也不会丢失确认", () => {
+    const closeItem: RawQ = { key: "collectible-close", confirmId: "collectible-close", chainGroup: "collectible-modal", chainable: false, clearGroupOnConfirm: true, canShow: () => true, buildOptions: () => ({}) };
+    const { gm, internals } = makeManager([]);
+    const fakeOverlay = { dispose: vi.fn() };
+    internals.currentItem = closeItem;
+    Object.assign(gm, { current: fakeOverlay });
+    const wrapped = internals.wrapOptions(closeItem, () => fakeOverlay, {});
+    // 模拟淡出开始 → 紧接弹窗 dispose / 关窗清场（在 onDismiss 前）
+    expect(wrapped.onTryDismiss("target")).toBe(false);
+    expect(hasSeenGuide("collectible-close")).toBe(true);
+    internals.disposeCurrentSilently();
+    wrapped.onDismiss("target"); // 即使晚到回调也幂等
+    expect(hasSeenGuide("collectible-close")).toBe(true);
+  });
+
+  it("存档页选槽引导 canShow 实时读 picking 状态，取消选槽后不再从队列弹出", () => {
+    let picking = true;
+    const { internals } = makeManager([]);
+    internals.notifySavesArrive(() => true, () => picking);
+    expect(internals.queue.length).toBe(1);
+    const slotItem = internals.queue[0];
+    expect(slotItem.canShow()).toBe(true);
+    picking = false; // 玩家在排程窗口内按返回取消选槽
+    expect(slotItem.canShow()).toBe(false);
+  });
+});
