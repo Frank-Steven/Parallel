@@ -253,9 +253,7 @@ export interface CollectibleListInput {
   chapters: readonly ChapterInfo[];
   isChapterUnlocked: (chapterIndex: number) => boolean;
   cleared: Iterable<string>;
-  /** 已读卡片 id 集合（未读白灯依据；已读本身不再等于已盖印） */
-  readIds?: Iterable<string>;
-  /** 已盖印章的卡片 id 集合（stampEarned 直接取该集合；盖章时机由 canStampCollectible 决定） */
+  /** 已盖印章的卡片 id 集合（stampEarned 取该集合；已读/未读白灯另由 readCollectibles 决定） */
   stampedIds?: Iterable<string>;
   /** 文件名 → 关卡名（缺省时退回文件名编号） */
   names?: Record<string, string>;
@@ -331,17 +329,39 @@ export function listCollectibles(input: CollectibleListInput): CollectibleItem[]
 }
 
 /**
- * 卡片何时具备盖章资格：
- * - 特殊卡：未读变已读即可盖章（不要求清章）；
- * - 主线卡：必须本章主线全通且本卡已读——已读但章未清通不盖，清章后才盖。
+ * 盖章条件（是否到了该盖这枚章的阶段）：
+ * - 特殊卡：始终可盖（阅读即盖）；
+ * - 主线卡：本章主线全通后才可盖。
  */
-export function canStampCollectible(
+export function canStampCollectible(kind: "main" | "special", chapterMainlineCleared: boolean): boolean {
+  return kind === "main" ? chapterMainlineCleared : true;
+}
+
+/**
+ * 盖印指示灯是否显示为盖印色：已盖印，或已满足盖章条件（将印未印/当前可盖）时显示。
+ * 主线章未清通且未盖印时指示灯为暗色。
+ */
+export function isStampIndicatorEarned(
+  isStamped: boolean,
   kind: "main" | "special",
   chapterMainlineCleared: boolean,
-  isRead: boolean,
 ): boolean {
-  if (!isRead) return false;
-  return kind === "main" ? chapterMainlineCleared : true;
+  return isStamped || canStampCollectible(kind, chapterMainlineCleared);
+}
+
+/**
+ * 未读白灯是否点亮（与已盖印章独立推导）：
+ * - 已盖印：白灯灭（已读）；
+ * - 未盖印但当前已满足盖章条件（将印未印）：白灯亮——清章后即使之前已读过，也会重新亮灯提示可盖；
+ * - 未盖印且未满足条件（如主线未清章）：白灯随是否已读（已读保持白灯灭）。
+ */
+export function isCollectibleLampOn(
+  isStamped: boolean,
+  isRead: boolean,
+  kind: "main" | "special",
+  chapterMainlineCleared: boolean,
+): boolean {
+  return !isStamped && (canStampCollectible(kind, chapterMainlineCleared) || !isRead);
 }
 
 /**

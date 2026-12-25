@@ -26,6 +26,7 @@ export const GUIDE_IDS = [
   "collectible-toast",
   "unread-collectible",
   "next-chapter-select",
+  "chapter2-challenge",
 ] as const;
 export type GuideId = (typeof GUIDE_IDS)[number];
 
@@ -82,6 +83,8 @@ interface QueuedGuide {
   confirmReasons?: readonly GuideDismissReason[];
   /** 同组链标识：用户跳过（Esc/非前进键）时同组未播项一并略过本次（不记确认，下次还会再出） */
   chainGroup?: string;
+  /** 是否允许结束本项时原地接续下一个引导（默认 true）；穿透点击真实 UI 完成操作的引导设为 false，让本层正常淡出关闭 */
+  chainable?: boolean;
   canShow: () => boolean;
   buildOptions: () => GuideOverlayOptions;
   /** 从未播被丢弃时的清理回调（如释放 toast pin） */
@@ -179,6 +182,18 @@ export const GUIDE_COPY = {
     `新章节「${chapterTitle}」已经开启。选关页仍停在上一章，点击左侧亮起的章节格即可切过去。`,
   ],
   nextChapterFootnote: ["点击高亮的新章节继续 · 按", k("back"), "暂时跳过"] as readonly GuideToken[],
+  chapter2Challenge: {
+    text: [
+      "本章的挑战关 ★ 已经全部开启。它们不阻塞主线，也不用现在就去打。想试试可以稍后点进任意挑战关，现在点击或按确认键就能继续逛选关。",
+    ] as readonly GuideToken[],
+    footnote: [
+      "点击任意处或按",
+      k("confirm"),
+      "知道了 · 不会强制进入挑战（按",
+      k("back"),
+      "同样关闭）",
+    ] as readonly GuideToken[],
+  },
   levelSelect: {
     text: ["挑一关出发吧。暖金格是主线，紫色 ★ 是挑战，左侧可切换章节，亮起的格子都能直接进入。"] as readonly GuideToken[],
     footnote: ["点击高亮关卡进入 · 按", k("back"), "暂时跳过"] as readonly GuideToken[],
@@ -232,6 +247,25 @@ function findInModal(selector: string): HTMLElement | null {
 
 function toastUnionRect(): Box | null {
   const els = [...document.querySelectorAll<HTMLElement>(".collectible-toast")].filter(isShownInDom);
+  if (els.length === 0) return null;
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const el of els) {
+    const r = el.getBoundingClientRect();
+    minX = Math.min(minX, r.left);
+    minY = Math.min(minY, r.top);
+    maxX = Math.max(maxX, r.right);
+    maxY = Math.max(maxY, r.bottom);
+  }
+  return { x: minX, y: minY, width: Math.max(1, maxX - minX), height: Math.max(1, maxY - minY) };
+}
+
+function chapterChallengesUnionRect(): Box | null {
+  const els = [...document.querySelectorAll<HTMLButtonElement>('[data-btn-id^="challenge:"]')].filter(
+    (el) => isShownInDom(el) && !el.disabled,
+  );
   if (els.length === 0) return null;
   let minX = Infinity;
   let minY = Infinity;
@@ -408,6 +442,7 @@ export class GuideManager {
       id: "collectible-close",
       confirmId: "collectible-close",
       chainGroup: "collectible-modal",
+      chainable: false,
       canShow: () => canShow() && !hasSeenGuide("collectible-close") && findInModal(".collectible-close-btn") !== null,
       buildOptions: () => this.buildCloseGuideOptions(),
     });
@@ -420,6 +455,7 @@ export class GuideManager {
       id: "unread-collectible",
       confirmId: "unread-collectible",
       chainGroup: "collectible-modal",
+      chainable: false,
       canShow: () => canShow() && !hasSeenGuide("unread-collectible") && findUnreadRow() !== null,
       buildOptions: () => {
         const km = loadSettings().keymap;
@@ -463,6 +499,8 @@ export class GuideManager {
   /** 收藏 toast 引导：引导排队/显示期间钉住 toast，原实例接续其他引导时 onDispose 自动释放 pin */
   notifyCollectibleToast(acquirePin: () => () => void): void {
     if (hasSeenGuide("collectible-toast")) return;
+    // 收藏品弹窗内落印/解锁的 toast 不再触发 toast 引导（避免刚关掉弹窗内引导又弹 toast 引导）；弹窗外关卡 toast 照常
+    if (document.querySelector(".collectible-modal")) return;
     const releasePin = acquirePin();
     let pinDone = false;
     const releaseOnce = () => {
@@ -474,7 +512,8 @@ export class GuideManager {
       key: "collectible-toast",
       id: "collectible-toast",
       confirmId: "collectible-toast",
-      canShow: () => !hasSeenGuide("collectible-toast") && toastUnionRect() !== null,
+      canShow: () =>
+        !hasSeenGuide("collectible-toast") && !document.querySelector(".collectible-modal") && toastUnionRect() !== null,
       onDrop: releaseOnce,
       buildOptions: () => {
         const km = loadSettings().keymap;
@@ -529,6 +568,42 @@ export class GuideManager {
           dismissOnAnyKey: false,
           skipKeys: backKeys(km),
           placement: "right",
+        };
+      },
+    });
+  }
+
+  /** 第二章清章后提示挑战关开放：高亮本章挑战按钮区，点击任意处只关提示不进入挑战 */
+  notifyChapter2Challenge(canShow: () => boolean): void {
+    if (hasSeenGuide("chapter2-challenge")) return;
+    this.enqueue({
+      key: "chapter2-challenge",
+      id: "chapter2-challenge",
+      confirmId: "chapter2-challenge",
+      chainable: false,
+      canShow: () => canShow() && !hasSeenGuide("chapter2-challenge") && chapterChallengesUnionRect() !== null,
+      buildOptions: () => {
+        const km = loadSettings().keymap;
+        return {
+          shape: {
+            kind: "rect",
+            rect: chapterChallengesUnionRect() ?? { x: window.innerWidth * 0.55, y: window.innerHeight * 0.5, width: 360, height: 120 },
+            padding: 8,
+          },
+          getShape: () => {
+            const r = chapterChallengesUnionRect();
+            return r ? { kind: "rect", rect: r, padding: 8 } : { kind: "none" };
+          },
+          text: renderGuideTokens(GUIDE_COPY.chapter2Challenge.text, km),
+          footnote: renderGuideTokens(GUIDE_COPY.chapter2Challenge.footnote, km),
+          // 屏蔽所有点击直接关掉提示：点击镂空也不会穿透去进挑战关，绝不强制进入
+          holeClick: { block: true, dismiss: true },
+          maskClick: { block: true, dismiss: true },
+          advanceKeys: confirmKeys(km),
+          skipKeys: backKeys(km),
+          confirmReasons: ["target", "mask", "advance", "pass", "key"],
+          dismissOnAnyKey: false,
+          placement: "bottom",
         };
       },
     });
@@ -690,6 +765,19 @@ export class GuideManager {
 
   /** 链式接续判定：仅确认/前进类原因接下一个立即可播项；Esc 等跳过不记确认并略过同组本次剩余项。 */
   private handleTryChain(overlay: GuideOverlay, item: QueuedGuide, reason: GuideDismissReason): boolean {
+    // 穿透点击真实 UI 元素完成任务的引导：不原地变形接续；确认完成时把同链组剩余项本次清出队列
+    // （不标确认，下次开面板仍可独立播），让本层彻底淡出消失，而不是刚消失又紧跟着弹下一个引导。
+    if (item.chainable === false) {
+      if (isGuideConfirmReason(reason, item.confirmReasons) && item.chainGroup) {
+        for (let i = this.queue.length - 1; i >= 0; i--) {
+          const q = this.queue[i];
+          if (q.chainGroup !== item.chainGroup) continue;
+          q.onDrop?.();
+          this.queue.splice(i, 1);
+        }
+      }
+      return false;
+    }
     if (isGuideConfirmReason(reason, item.confirmReasons)) {
       const next = this.takeNextReady();
       if (!next) return false;

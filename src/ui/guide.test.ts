@@ -87,8 +87,8 @@ describe("新手引导全局只被确认一次记录", () => {
     expect(isGuideConfirmReason("pass", custom)).toBe(false);
   });
 
-  it("九个引导 id 独立记录、跨读取持久，且只用同一个全局 localStorage 键", () => {
-    expect(GUIDE_IDS).toHaveLength(9);
+  it("十个引导 id 独立记录、跨读取持久，且只用同一个全局 localStorage 键", () => {
+    expect(GUIDE_IDS).toHaveLength(10);
     for (const id of GUIDE_IDS) expect(hasSeenGuide(id)).toBe(false);
     markGuideSeen("new-game-save");
     markGuideSeen("move");
@@ -126,6 +126,8 @@ describe("新手引导全局只被确认一次记录", () => {
       GUIDE_COPY.collectibleToast.footnote,
       GUIDE_COPY.nextChapterSelect("镜面"),
       GUIDE_COPY.nextChapterFootnote,
+      GUIDE_COPY.chapter2Challenge.text,
+      GUIDE_COPY.chapter2Challenge.footnote,
       GUIDE_COPY.levelSelect.text,
       GUIDE_COPY.levelSelect.footnote,
       GUIDE_COPY.move.text,

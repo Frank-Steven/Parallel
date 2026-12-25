@@ -137,7 +137,7 @@ export interface SaveSlot {
   collectibleSeen?: string[];
   /** 已做过「主线通关印章盖下仪式」的章节 id（解锁下一章时的盖章+新卡入册流程） */
   stampedChapters?: string[];
-  /** 已读过的收藏品卡片 id（未在列表中的卡片显示白色小灯未读标记） */
+  /** 已读过的收藏品卡片 id（白灯依据；与已盖印章集合独立，未盖印主线卡也可已读） */
   readCollectibles?: string[];
   /** 已盖下印章的收藏品卡片 id（特殊卡在未读变已读时入列；主线卡在本章清通且卡已读时入列） */
   stampedCollectibles?: string[];

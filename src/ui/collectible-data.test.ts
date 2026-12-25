@@ -12,6 +12,8 @@ import {
   listCollectibles,
   resolvePassiveItemIndex,
   canStampCollectible,
+  isStampIndicatorEarned,
+  isCollectibleLampOn,
 } from "./collectible-data";
 import { levelUrl, type ChapterInfo } from "./levels";
 import { isChapterUnlocked } from "./progression";
@@ -62,7 +64,6 @@ describe("章节收藏品与特殊事件列表规则", () => {
       chapters: manifest.chapters,
       isChapterUnlocked: (i) => isChapterUnlocked(manifest.chapters, i, full1),
       cleared: full1,
-      readIds: ["main:1"],
       names: manifest.names,
     });
     expect(after2NoStamp.find((it) => it.id === "main:1")!.stampEarned).toBe(false);
@@ -268,18 +269,29 @@ describe("被动弹窗初始定位：最近获得 → 上次退出 → 章节主
   });
 });
 
-describe("盖章资格：主线须清章后才盖，特殊卡已读即盖", () => {
-  it("主线卡必须本章主线全通且已读；未读或章未清通都不盖", () => {
-    expect(canStampCollectible("main", false, false)).toBe(false);
-    expect(canStampCollectible("main", false, true)).toBe(false); // 已读但未清章：不盖
-    expect(canStampCollectible("main", true, false)).toBe(false); // 已清章但未读：不盖
-    expect(canStampCollectible("main", true, true)).toBe(true); // 清章且已读：盖
+describe("盖章条件与将印未印状态", () => {
+  it("盖章条件：主线须本章清通，特殊卡始终可盖", () => {
+    expect(canStampCollectible("main", false)).toBe(false);
+    expect(canStampCollectible("main", true)).toBe(true);
+    expect(canStampCollectible("special", false)).toBe(true);
+    expect(canStampCollectible("special", true)).toBe(true);
   });
 
-  it("特殊卡只看已读，不要求清章", () => {
-    expect(canStampCollectible("special", false, false)).toBe(false);
-    expect(canStampCollectible("special", false, true)).toBe(true);
-    expect(canStampCollectible("special", true, false)).toBe(false);
-    expect(canStampCollectible("special", true, true)).toBe(true);
+  it("指示灯与白灯独立推导：将印未印亮盖印灯+白灯；清章前已读保持白灯灭；清章后重亮白灯", () => {
+    // 主线未清章、未读：灯亮、指示灯暗（普通未读）
+    expect(isCollectibleLampOn(false, false, "main", false)).toBe(true);
+    expect(isStampIndicatorEarned(false, "main", false)).toBe(false);
+    // 主线未清章、已读：灯灭、指示灯暗（保持已读）
+    expect(isCollectibleLampOn(false, true, "main", false)).toBe(false);
+    expect(isStampIndicatorEarned(false, "main", false)).toBe(false);
+    // 主线清章后、即使之前已读过：白灯重新亮 + 指示灯盖印色（将印未印）
+    expect(isCollectibleLampOn(false, true, "main", true)).toBe(true);
+    expect(isStampIndicatorEarned(false, "main", true)).toBe(true);
+    // 未读特殊卡（可盖）：白灯亮 + 指示灯盖印色（将印未印）
+    expect(isCollectibleLampOn(false, false, "special", false)).toBe(true);
+    expect(isStampIndicatorEarned(false, "special", false)).toBe(true);
+    // 已盖印：白灯灭 + 指示灯盖印色
+    expect(isCollectibleLampOn(true, true, "main", true)).toBe(false);
+    expect(isStampIndicatorEarned(true, "main", true)).toBe(true);
   });
 });

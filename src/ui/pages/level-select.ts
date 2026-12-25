@@ -20,6 +20,7 @@ import {
 } from "../store";
 import {
   chapterProgress,
+  isChapterMainlineCleared,
   isChallengeUnlocked,
   isChapterUnlocked,
   isMainlineUnlocked,
@@ -262,6 +263,7 @@ export class LevelSelectPage extends Page {
     audio.play("chapter", { cooldown: 0.08 });
     this.chapter = i;
     this.refreshContent();
+    this.maybeNotifyChapter2ChallengeGuide();
   }
 
   private clickMain(i: number): void {
@@ -307,6 +309,24 @@ export class LevelSelectPage extends Page {
       button.setDisabled(!isChapterUnlocked(index.chapters, i, this.clearedList()));
       button.refresh();
     });
+  }
+
+  /** 第二章主线清章后提示挑战关已开放（不强制进入）：只在当前正在看第二章且弹窗未开时挂出 */
+  private maybeNotifyChapter2ChallengeGuide(): void {
+    if (this.collectible) return;
+    const chapters = levelIndex().chapters;
+    const found = chapters.findIndex((c) => c.id === "2");
+    const ch2Idx = found >= 0 ? found : Math.min(1, chapters.length - 1);
+    if (ch2Idx < 0 || !chapters[ch2Idx]) return;
+    if (!isChapterMainlineCleared(chapters[ch2Idx], this.clearedList())) return;
+    guide.notifyChapter2Challenge(() =>
+      Boolean(
+        this.active() &&
+          !this.collectible &&
+          this.chapter === ch2Idx &&
+          isChapterMainlineCleared(chapters[ch2Idx], this.clearedList()),
+      ),
+    );
   }
 
   /** 只消费到达前显式登记的被动自动打开指令；无指令（如手动点「收藏品」）按本章主线卡浏览。 */
@@ -359,6 +379,7 @@ export class LevelSelectPage extends Page {
         }
         this.refreshContent();
         guide.notifyLevelSelectReady(() => this.active() && !this.collectible);
+        this.maybeNotifyChapter2ChallengeGuide();
         if (nextGuideIdx !== null && chapters[nextGuideIdx]) {
           const ch = chapters[nextGuideIdx];
           guide.notifyNextChapterGuide(ch.id, ch.title, () =>
@@ -430,7 +451,13 @@ export class LevelSelectPage extends Page {
     stage.world.removeBoxesExcept(new Set());
     stage.world.setConveyors([]);
     stage.world.setFlags([]);
-    this.chapter = this.chapterOfCurrent();
+    // 带被动弹窗指令回选关时直接落在请求章节：slot.current 可能已被 recordLevelCleared 推到下一章，
+    // 先用它会导致清章后选关页短暂跳到下一章、关窗又恢复
+    const reqChapter = this.pendingAutoOpen?.chapterIndex;
+    this.chapter =
+      reqChapter !== undefined && levelIndex().chapters[reqChapter]
+        ? reqChapter
+        : this.chapterOfCurrent();
     this.refreshContent();
   }
 
@@ -451,6 +478,7 @@ export class LevelSelectPage extends Page {
     this.kbContexts = [this.kbButtonList().map((button) => button.kbItem())];
     this.consumePendingAutoOpen();
     guide.notifyLevelSelectReady(() => this.active() && !this.collectible);
+    this.maybeNotifyChapter2ChallengeGuide();
   }
 
   onDepart(): void {
