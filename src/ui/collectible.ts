@@ -283,8 +283,7 @@ export class CollectibleModal {
       this.stampSealEl.classList.remove("armed");
       this.stampSealEl.classList.add("stamping", "earned");
       this.stampCaptionEl.textContent = "已盖印";
-      audio.play("squeeze", { cooldown: 0 });
-      audio.play("saveConfirm", { cooldown: 0 });
+      audio.play("stamp", { cooldown: 0 });
 
       this.impactTimer = window.setTimeout(() => this.finishStampToLibrary(), 140);
     }, 460);

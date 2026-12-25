@@ -64,7 +64,9 @@ export type SoundKey =
   | "transitionIn"
   | "subpage"
   | "chapter"
-  | "saveConfirm";
+  | "saveConfirm"
+  | "collectibleToast"
+  | "stamp";
 
 /** 事件 → 候选文件名（同族的多个文件随机轮换；lamp/slider 按音高索引取）。 */
 const SOUNDS = {
@@ -129,6 +131,8 @@ const SOUNDS = {
   subpage: ["subpage-swish__freesound-877976__02.wav"],
   chapter: ["chapter-switch__freesound-528561__01.wav"],
   saveConfirm: ["save-confirm__mixkit-2867__01.wav"],
+  collectibleToast: ["collectible-toast__synth-chime__01.wav"],
+  stamp: ["stamp__synth-seal__01.wav"],
 } as const satisfies Record<string, readonly string[]>;
 
 type Bus = "sfx" | "ui";
@@ -152,6 +156,8 @@ const UI_KEYS: ReadonlySet<SoundKey> = new Set<SoundKey>([
   "chapter",
   "saveConfirm",
   "toast",
+  "collectibleToast",
+  "stamp",
 ]);
 
 interface PlayOptions {
@@ -396,6 +402,8 @@ export class AudioSystem {
     const ctx = this.ctx;
     const buses = this.buses;
     if (!ctx || !buses || ctx.state !== "running") return;
+    const bus = opts.bus ?? (UI_KEYS.has(key) ? "ui" : "sfx");
+    if (this.volumes[bus] <= 0) return;
     const now = ctx.currentTime;
     const cooldown = opts.cooldown ?? 0;
     const last = this.lastPlayed.get(key) ?? -Infinity;
@@ -409,7 +417,7 @@ export class AudioSystem {
     source.playbackRate.value = opts.rate ?? 1;
     const gain = ctx.createGain();
     gain.gain.value = opts.gain ?? 1;
-    source.connect(gain).connect(buses[opts.bus ?? (UI_KEYS.has(key) ? "ui" : "sfx")]);
+    source.connect(gain).connect(buses[bus]);
     this.active++;
     source.onended = () => {
       this.active = Math.max(0, this.active - 1);
@@ -563,9 +571,18 @@ export class AudioSystem {
   private applyVolumes(): void {
     if (!this.buses) return;
     const curve = (value: number) => Math.min(1, Math.max(0, value / 100) ** 2 * 1.15);
-    this.buses.music.gain.value = curve(this.volumes.music);
-    this.buses.sfx.gain.value = curve(this.volumes.sfx);
-    this.buses.ui.gain.value = curve(this.volumes.ui);
+    const setBus = (node: GainNode, value: number) => {
+      const target = curve(value);
+      if (this.ctx) {
+        const now = this.ctx.currentTime;
+        node.gain.cancelScheduledValues(now);
+        node.gain.setValueAtTime(target, now);
+      }
+      node.gain.value = target;
+    };
+    setBus(this.buses.music, this.volumes.music);
+    setBus(this.buses.sfx, this.volumes.sfx);
+    setBus(this.buses.ui, this.volumes.ui);
   }
 
   private async loadAll(): Promise<void> {
