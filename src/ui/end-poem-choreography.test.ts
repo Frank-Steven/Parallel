@@ -20,16 +20,16 @@ describe("EndPoemChoreography 边距轻演出与终幕谢幕", () => {
     const choreo = new EndPoemChoreography(stage, ["A", "B"]);
 
     expect(choreo.stationsForProgress("default")).toEqual([
-      { fx: 0.1, fy: 0.42 },
-      { fx: 0.9, fy: 0.58 },
+      { fx: 0.1, fy: 0.5 },
+      { fx: 0.9, fy: 0.5 },
     ]);
     expect(choreo.stationsForProgress("watching")).toEqual([
       { fx: 0.09, fy: 0.5 },
       { fx: 0.91, fy: 0.5 },
     ]);
     expect(choreo.stationsForProgress("embrace")).toEqual([
-      { fx: 0.14, fy: 0.46 },
-      { fx: 0.86, fy: 0.54 },
+      { fx: 0.14, fy: 0.5 },
+      { fx: 0.86, fy: 0.5 },
     ]);
     expect(choreo.stationsForProgress("curtain")).toEqual([
       { fx: 0.22, fy: 0.5 },
