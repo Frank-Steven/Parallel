@@ -1,6 +1,67 @@
 import { audio } from "../audio";
+import { guide } from "./guide";
 
 let stackEl: HTMLDivElement | null = null;
+let pins = 0;
+
+interface ToastRecord {
+  el: HTMLDivElement;
+  hideTimer: number | null;
+  removeTimer: number | null;
+  hiding: boolean;
+}
+
+const records = new Set<ToastRecord>();
+
+function removeRecord(rec: ToastRecord): void {
+  if (rec.hideTimer !== null) window.clearTimeout(rec.hideTimer);
+  if (rec.removeTimer !== null) window.clearTimeout(rec.removeTimer);
+  records.delete(rec);
+  rec.el.remove();
+  if (stackEl && stackEl.children.length === 0) {
+    stackEl.remove();
+    stackEl = null;
+  }
+}
+
+function scheduleFade(rec: ToastRecord, delayHideMs: number): void {
+  if (rec.hiding || rec.hideTimer !== null) return;
+  rec.hideTimer = window.setTimeout(() => {
+    rec.hiding = true;
+    rec.el.classList.remove("show");
+    rec.el.classList.add("hide");
+  }, delayHideMs);
+  rec.removeTimer = window.setTimeout(() => removeRecord(rec), delayHideMs + 550);
+}
+
+/**
+ * 钉住当前（及钉住期间新产生的）收藏 toast：暂停自动淡出消失，让引导能在镂空里展示。
+ * 返回解钉函数（幂等，带 30s 自释放兜底）；全部解钉后给存活 toast 延长 2.5s 再淡出。
+ */
+export function pinCollectibleToasts(): () => void {
+  pins++;
+  if (pins > 0) {
+    for (const rec of records) {
+      if (rec.hiding) continue;
+      if (rec.hideTimer !== null) window.clearTimeout(rec.hideTimer);
+      if (rec.removeTimer !== null) window.clearTimeout(rec.removeTimer);
+      rec.hideTimer = null;
+      rec.removeTimer = null;
+    }
+  }
+  let released = false;
+  const safety = window.setTimeout(() => release(), 30000);
+  const release = () => {
+    if (released) return;
+    released = true;
+    window.clearTimeout(safety);
+    pins = Math.max(0, pins - 1);
+    if (pins === 0) {
+      for (const rec of records) scheduleFade(rec, 2500);
+    }
+  };
+  return release;
+}
 
 /**
  * 解锁收藏品 / 盖章的全局 toast：挂在 document.body 最高层，避免被通关遮罩
@@ -28,16 +89,10 @@ export function showCollectibleToast(title: string, kind: "collectible" | "stamp
     stackEl.firstElementChild?.remove();
   }
 
+  const rec: ToastRecord = { el: item, hideTimer: null, removeTimer: null, hiding: false };
+  records.add(rec);
   window.setTimeout(() => item.classList.add("show"), 20);
-  window.setTimeout(() => {
-    item.classList.remove("show");
-    item.classList.add("hide");
-  }, 3300);
-  window.setTimeout(() => {
-    item.remove();
-    if (stackEl && stackEl.children.length === 0) {
-      stackEl.remove();
-      stackEl = null;
-    }
-  }, 3850);
+  if (pins === 0) scheduleFade(rec, 3300);
+
+  guide.notifyCollectibleToast(pinCollectibleToasts);
 }

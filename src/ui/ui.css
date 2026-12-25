@@ -1572,3 +1572,132 @@ body {
 .collectible-toast.stamp .collectible-toast-mark {
   background: #d45a4f;
 }
+
+/* 新手引导点击叠层（全屏淡遮罩 + SVG 镂空 + 尖角色块提示卡；只在引导开启时挂载） */
+.guide-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 100000;
+  pointer-events: none;
+  font-family: system-ui, -apple-system, sans-serif;
+  user-select: none;
+}
+.guide-svg {
+  position: fixed;
+  left: 0;
+  top: 0;
+  width: 100vw;
+  height: 100vh;
+  pointer-events: none;
+}
+.guide-mask-fill {
+  fill: rgba(7, 10, 20, 0.45);
+}
+.guide-ring {
+  position: fixed;
+  border: 2px solid #ffd166;
+  box-shadow: 0 0 0 4px rgba(255, 209, 102, 0.16);
+  pointer-events: none;
+  box-sizing: border-box;
+}
+.guide-card {
+  position: fixed;
+  width: 420px;
+  max-width: calc(100vw - 32px);
+  background: #1d2540;
+  border-left: 4px solid #ffd166;
+  padding: 16px 20px 14px;
+  pointer-events: auto;
+  box-sizing: border-box;
+}
+.guide-card-text {
+  font-size: 15px;
+  line-height: 1.7;
+  color: #e8ecff;
+  letter-spacing: 0.02em;
+}
+.guide-card-foot {
+  margin-top: 10px;
+  font-size: 12px;
+  color: #9aa5c8;
+  letter-spacing: 0.03em;
+}
+
+/* 连续确认弹窗（删除存档等不可撤销操作：尖角纯色块） */
+.confirm-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 90000;
+  background: rgba(7, 10, 20, 0.72);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: system-ui, -apple-system, sans-serif;
+  user-select: none;
+}
+.confirm-panel {
+  width: 500px;
+  max-width: calc(100vw - 32px);
+  background: #12172a;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  box-sizing: border-box;
+}
+.confirm-head {
+  background: #1d2540;
+  padding: 14px 18px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.confirm-title {
+  font-size: 19px;
+  font-weight: 600;
+  color: #e8ecff;
+}
+.confirm-step-tag {
+  font-size: 13px;
+  color: #ffd166;
+}
+.confirm-text {
+  background: #1a2138;
+  padding: 16px 18px;
+  font-size: 15px;
+  line-height: 1.7;
+  color: #d5dcf2;
+}
+.confirm-btn-row {
+  display: flex;
+  gap: 12px;
+}
+.confirm-btn {
+  flex: 1;
+  padding: 13px 12px;
+  font-family: inherit;
+  font-size: 15px;
+  border: none;
+  border-radius: 0;
+  cursor: pointer;
+  background: #252f4f;
+  color: #d5dcf2;
+}
+.confirm-btn.selected {
+  background: #3a487a;
+  color: #ffffff;
+  outline: 2px solid #ffd166;
+  outline-offset: -2px;
+}
+.confirm-btn.confirm {
+  background: #38406b;
+}
+.confirm-btn.danger {
+  background: #c85248;
+  color: #171b2e;
+  font-weight: 600;
+}
+.confirm-btn.danger.selected {
+  background: #e0655a;
+  color: #171b2e;
+}

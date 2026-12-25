@@ -10,6 +10,7 @@ import type { SceneManager } from "../scene";
 import type { Stage } from "../stage";
 import { activeSaveLabel, activeSlot, keyName, latestSave, loadSettings, setActiveSlot } from "../store";
 import { allLevelUrls } from "../levels";
+import { guide } from "../guide";
 import type { SavesPage } from "./saves";
 import { ButtonBlock } from "../blocks/button";
 import { audio } from "../../audio";
@@ -153,9 +154,11 @@ export class MainMenuPage extends Page {
     this.kbIndex = null;
     this.syncKbdMode();
     this.kbContexts = [this.buttons.map((button) => button.kbItem())];
+    guide.notifyMenuArrive(() => this.active(), activeSlot() !== null || latestSave() !== null);
   }
 
   onDepart(): void {
+    guide.dismissForSceneChange();
     this.buttonGroup.clearPending();
     for (const button of this.buttons) button.resetHover();
   }

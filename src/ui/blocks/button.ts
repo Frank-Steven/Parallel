@@ -71,6 +71,7 @@ export class ButtonBlock extends Block {
     // 文字即点击区：覆盖整个块（块有多大，点哪里都行）
     const textEl = document.createElement("button");
     textEl.className = "menu-option";
+    textEl.dataset.btnId = def.id;
     const textSpan = document.createElement("span");
     textSpan.textContent = def.text;
     textEl.appendChild(textSpan);

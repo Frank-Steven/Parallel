@@ -1,0 +1,434 @@
+/**
+ * 引导点击叠层（纯展示组件，不绑定具体业务或存档）：
+ * - 全屏淡遮罩，镂空区域支持矩形 / 圆形 / 无（SVG mask 精确挖孔，跨 WebView 一致）；
+ * - 镂空（holeClick）与非镂空遮罩（maskClick）分开配置点击策略：
+ *   · block: true 屏蔽点击（吞掉 pointerdown/mousedown/mouseup/click 整条链，不到下方元素）
+ *   · block: false 穿透点击（事件原样直达下方元素）
+ *   · onClick 点击事件回调（可用于精准推进步骤，如「必须点镂空区域才进入下一步」）
+ *   · dismiss 点击后是否关闭本层叠层（默认 true；onClick 若已自行替换叠层则不会重复关）
+ * - 键盘在捕获阶段处理；passThroughKeys 中的按键关闭叠层但不拦截（透传给底层）；
+ *   advanceKeys 中的按键被吞掉并调用 onAdvance（分段导览推进）。
+ */
+
+export interface Box {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export type GuideHoleSpec =
+  | { kind: "rect"; rect: Box; padding?: number }
+  | { kind: "circle"; cx: number; cy: number; r: number }
+  | { kind: "none" };
+
+export interface GuideZoneClick {
+  /** true = 屏蔽点击（拦截不穿透）；false = 穿透点击（事件直达下方元素） */
+  block: boolean;
+  /** 点击事件回调（在 dismiss 之前执行） */
+  onClick?: () => void;
+  /** 点击后是否关闭本层叠层（默认 true） */
+  dismiss?: boolean;
+}
+
+export interface NormalizedHole {
+  kind: "rect" | "circle" | "none";
+  /** 包围盒（屏幕 px；circle 的包围正方形） */
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  /** 圆心与半径（仅 circle 有意义） */
+  cx: number;
+  cy: number;
+  r: number;
+}
+
+export type GuideCardPlacement = "auto" | "center" | "top" | "bottom" | "left" | "right";
+export type GuideDismissReason = "target" | "mask" | "key" | "programmatic";
+
+export function normalizeHole(spec: GuideHoleSpec, vpW: number, vpH: number): NormalizedHole {
+  if (spec.kind === "none") {
+    return { kind: "none", x: 0, y: 0, width: 0, height: 0, cx: vpW / 2, cy: vpH / 2, r: 0 };
+  }
+  if (spec.kind === "circle") {
+    const r = Math.max(1, spec.r);
+    return { kind: "circle", x: spec.cx - r, y: spec.cy - r, width: r * 2, height: r * 2, cx: spec.cx, cy: spec.cy, r };
+  }
+  const pad = spec.padding ?? 0;
+  const x = Math.max(0, spec.rect.x - pad);
+  const y = Math.max(0, spec.rect.y - pad);
+  const right = Math.min(vpW, spec.rect.x + spec.rect.width + pad);
+  const bottom = Math.min(vpH, spec.rect.y + spec.rect.height + pad);
+  const width = Math.max(1, right - x);
+  const height = Math.max(1, bottom - y);
+  return { kind: "rect", x, y, width, height, cx: x + width / 2, cy: y + height / 2, r: Math.max(width, height) / 2 };
+}
+
+/** 点是否落在镂空内（rect 用包围矩形、circle 用半径判定；none 恒 false）。 */
+export function isPointInHole(hole: NormalizedHole, x: number, y: number): boolean {
+  if (hole.kind === "none") return false;
+  if (hole.kind === "circle") {
+    return Math.hypot(x - hole.cx, y - hole.cy) <= hole.r;
+  }
+  return x >= hole.x && x <= hole.x + hole.width && y >= hole.y && y <= hole.y + hole.height;
+}
+
+function rectsOverlap(a: Box, b: Box): boolean {
+  return a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y;
+}
+
+/**
+ * 计算文字提示卡左上角（屏幕 px）：优先避开镂空且不重叠、不越界；
+ * 四周都放不下时选与镂空重叠面积最小者并夹回视口内；none 恒居中。
+ */
+export function layoutGuideCard(
+  hole: NormalizedHole,
+  cardW: number,
+  cardH: number,
+  vpW: number,
+  vpH: number,
+  placement: GuideCardPlacement = "auto",
+): { left: number; top: number } {
+  const margin = 20;
+  const gap = 24;
+  if (hole.kind === "none" || placement === "center") {
+    return {
+      left: Math.round(Math.max(margin, (vpW - cardW) / 2)),
+      top: Math.round(Math.max(margin, (vpH - cardH) / 2)),
+    };
+  }
+  const box: Box = { x: hole.x, y: hole.y, width: hole.width, height: hole.height };
+  const candidates: { kind: Exclude<GuideCardPlacement, "auto" | "center">; left: number; top: number }[] = [
+    { kind: "bottom", left: hole.cx - cardW / 2, top: hole.y + hole.height + gap },
+    { kind: "top", left: hole.cx - cardW / 2, top: hole.y - gap - cardH },
+    { kind: "right", left: hole.x + hole.width + gap, top: hole.cy - cardH / 2 },
+    { kind: "left", left: hole.x - gap - cardW, top: hole.cy - cardH / 2 },
+  ];
+  if (placement !== "auto") {
+    candidates.sort((a, b) => (a.kind === placement ? -1 : b.kind === placement ? 1 : 0));
+  }
+  const clampX = (v: number) => Math.min(Math.max(margin, v), Math.max(margin, vpW - cardW - margin));
+  const clampY = (v: number) => Math.min(Math.max(margin, v), Math.max(margin, vpH - cardH - margin));
+  const overlapArea = (left: number, top: number): number => {
+    const w = Math.min(left + cardW, box.x + box.width) - Math.max(left, box.x);
+    const h = Math.min(top + cardH, box.y + box.height) - Math.max(top, box.y);
+    return Math.max(0, w) * Math.max(0, h);
+  };
+  const fitsViewport = (left: number, top: number) =>
+    left >= margin && top >= margin && left + cardW <= vpW - margin && top + cardH <= vpH - margin;
+
+  for (const c of candidates) {
+    const left = clampX(c.left);
+    const top = clampY(c.top);
+    if (fitsViewport(left, top) && !rectsOverlap({ x: left, y: top, width: cardW, height: cardH }, box)) {
+      return { left: Math.round(left), top: Math.round(top) };
+    }
+  }
+  let best = { left: clampX(candidates[0].left), top: clampY(candidates[0].top), score: Infinity };
+  for (const c of candidates) {
+    const left = clampX(c.left);
+    const top = clampY(c.top);
+    const area = overlapArea(left, top);
+    if (area < best.score) best = { left, top, score: area };
+  }
+  return { left: Math.round(best.left), top: Math.round(best.top) };
+}
+
+export interface GuideOverlayOptions {
+  shape: GuideHoleSpec;
+  text: string;
+  /** 卡片底部一行小字提示 */
+  footnote?: string;
+  placement?: GuideCardPlacement;
+  /** 镂空区域点击策略（默认：穿透点击并关闭叠层） */
+  holeClick?: GuideZoneClick;
+  /** 非镂空区域（遮罩与提示卡）点击策略（默认：屏蔽点击并关闭叠层） */
+  maskClick?: GuideZoneClick;
+  /** 这些按键关闭叠层但不拦截（透传给底层，如方向键） */
+  passThroughKeys?: readonly string[];
+  /** 这些按键被拦截并调用 onAdvance（不关闭叠层，由回调决定下一步） */
+  advanceKeys?: readonly string[];
+  onAdvance?: () => void;
+  /** 刻意跳过键：吞掉按键并关闭叠层（如 Esc；不会误触底层返回/继续） */
+  skipKeys?: readonly string[];
+  /** 默认 false（不轻易跳过）：未指定的其余按键吞掉但不关闭叠层 */
+  dismissOnAnyKey?: boolean;
+  /** dispose 时必定触发一次（无论 dismiss 还是直接 dispose，用于释放 pin 等资源） */
+  onDispose?: () => void;
+  /** 动态形状提供器（如跟随角色/区域刷新） */
+  getShape?: () => GuideHoleSpec;
+  onDismiss?: (reason: GuideDismissReason) => void;
+}
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+const DEFAULT_HOLE_CLICK: GuideZoneClick = { block: false, dismiss: true };
+const DEFAULT_MASK_CLICK: GuideZoneClick = { block: true, dismiss: true };
+let guideSeq = 1;
+
+export class GuideOverlay {
+  private readonly root: HTMLDivElement;
+  private readonly svg: SVGSVGElement;
+  private readonly mask: SVGElement;
+  private readonly maskRect: SVGRectElement;
+  private readonly card: HTMLDivElement;
+  private readonly cardText: HTMLDivElement;
+  private readonly cardFoot: HTMLDivElement;
+  private readonly ring: HTMLDivElement;
+  private readonly holeCfg: GuideZoneClick;
+  private readonly maskCfg: GuideZoneClick;
+  private shape: GuideHoleSpec;
+  private hole: NormalizedHole;
+  private disposed = false;
+  private rafId: number | null = null;
+  private readonly opts: GuideOverlayOptions;
+
+  constructor(opts: GuideOverlayOptions) {
+    this.opts = opts;
+    this.holeCfg = opts.holeClick ?? DEFAULT_HOLE_CLICK;
+    this.maskCfg = opts.maskClick ?? DEFAULT_MASK_CLICK;
+    this.shape = opts.shape;
+    this.hole = normalizeHole(this.shape, window.innerWidth, window.innerHeight);
+
+    const root = document.createElement("div");
+    root.className = "guide-overlay";
+    root.dataset.testid = "guide-overlay";
+    this.root = root;
+
+    const svg = document.createElementNS(SVG_NS, "svg");
+    svg.setAttribute("class", "guide-svg");
+    svg.setAttribute("preserveAspectRatio", "none");
+    const defs = document.createElementNS(SVG_NS, "defs");
+    const mask = document.createElementNS(SVG_NS, "mask");
+    const maskId = `guide-hole-mask-${guideSeq++}`;
+    mask.setAttribute("id", maskId);
+    mask.setAttribute("maskUnits", "userSpaceOnUse");
+    mask.setAttribute("maskContentUnits", "userSpaceOnUse");
+    mask.setAttribute("mask-type", "luminance");
+    const maskRect = document.createElementNS(SVG_NS, "rect");
+    this.maskRect = maskRect;
+    defs.appendChild(mask);
+    svg.appendChild(defs);
+    const fillRect = document.createElementNS(SVG_NS, "rect");
+    fillRect.setAttribute("class", "guide-mask-fill");
+    fillRect.setAttribute("mask", `url(#${maskId})`);
+    svg.appendChild(fillRect);
+    this.svg = svg;
+    this.mask = mask;
+
+    const ring = document.createElement("div");
+    ring.className = "guide-ring";
+    this.ring = ring;
+
+    const card = document.createElement("div");
+    card.className = "guide-card";
+    card.setAttribute("role", "dialog");
+    card.setAttribute("aria-label", "新手引导");
+    const cardText = document.createElement("div");
+    cardText.className = "guide-card-text";
+    cardText.textContent = opts.text;
+    const cardFoot = document.createElement("div");
+    cardFoot.className = "guide-card-foot";
+    cardFoot.textContent = opts.footnote ?? "";
+    if (!cardFoot.textContent) cardFoot.style.display = "none";
+    card.append(cardText, cardFoot);
+    this.card = card;
+    this.cardText = cardText;
+    this.cardFoot = cardFoot;
+
+    root.append(svg, ring, card);
+    document.body.appendChild(root);
+
+    for (const type of ["pointerdown", "mousedown", "mouseup", "click"] as const) {
+      window.addEventListener(type, this.onMouseEvent, true);
+    }
+    window.addEventListener("keydown", this.onKeyDown, true);
+    window.addEventListener("resize", this.onResize);
+
+    this.refresh();
+    this.rafId = window.requestAnimationFrame(() => {
+      this.rafId = null;
+      if (!this.disposed) this.refresh();
+    });
+  }
+
+  setText(text: string, footnote?: string): void {
+    if (this.disposed) return;
+    this.cardText.textContent = text;
+    if (footnote !== undefined) {
+      this.cardFoot.textContent = footnote;
+      this.cardFoot.style.display = footnote ? "" : "none";
+    }
+    this.refresh();
+  }
+
+  private zoneAt(x: number, y: number): "hole" | "mask" {
+    if (this.hole.kind !== "none" && isPointInHole(this.hole, x, y)) {
+      // 提示卡若与镂空有重叠，卡片区域按遮罩策略处理
+      const cr = this.card.getBoundingClientRect();
+      if (x >= cr.left && x <= cr.right && y >= cr.top && y <= cr.bottom) return "mask";
+      return "hole";
+    }
+    return "mask";
+  }
+
+  refresh(): void {
+    if (this.disposed) return;
+    if (this.opts.getShape) this.shape = this.opts.getShape();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    this.hole = normalizeHole(this.shape, vw, vh);
+
+    this.svg.setAttribute("viewBox", `0 0 ${vw} ${vh}`);
+    this.svg.setAttribute("width", String(vw));
+    this.svg.setAttribute("height", String(vh));
+    this.mask.setAttribute("x", "0");
+    this.mask.setAttribute("y", "0");
+    this.mask.setAttribute("width", String(vw));
+    this.mask.setAttribute("height", String(vh));
+    this.mask.textContent = "";
+    this.maskRect.setAttribute("x", "0");
+    this.maskRect.setAttribute("y", "0");
+    this.maskRect.setAttribute("width", String(vw));
+    this.maskRect.setAttribute("height", String(vh));
+    this.maskRect.setAttribute("fill", "white");
+    this.mask.appendChild(this.maskRect);
+    const fillRect = this.svg.querySelector(".guide-mask-fill") as SVGRectElement | null;
+    if (fillRect) {
+      fillRect.setAttribute("x", "0");
+      fillRect.setAttribute("y", "0");
+      fillRect.setAttribute("width", String(vw));
+      fillRect.setAttribute("height", String(vh));
+    }
+    if (this.hole.kind === "rect") {
+      const cut = document.createElementNS(SVG_NS, "rect");
+      cut.setAttribute("x", String(this.hole.x));
+      cut.setAttribute("y", String(this.hole.y));
+      cut.setAttribute("width", String(this.hole.width));
+      cut.setAttribute("height", String(this.hole.height));
+      cut.setAttribute("fill", "black");
+      this.mask.appendChild(cut);
+    } else if (this.hole.kind === "circle") {
+      const cut = document.createElementNS(SVG_NS, "circle");
+      cut.setAttribute("cx", String(this.hole.cx));
+      cut.setAttribute("cy", String(this.hole.cy));
+      cut.setAttribute("r", String(this.hole.r));
+      cut.setAttribute("fill", "black");
+      this.mask.appendChild(cut);
+    }
+
+    if (this.hole.kind === "none") {
+      this.ring.style.display = "none";
+    } else {
+      this.ring.style.display = "block";
+      this.ring.style.left = `${this.hole.x}px`;
+      this.ring.style.top = `${this.hole.y}px`;
+      this.ring.style.width = `${this.hole.width}px`;
+      this.ring.style.height = `${this.hole.height}px`;
+      this.ring.style.borderRadius = this.hole.kind === "circle" ? "50%" : "0";
+    }
+
+    this.card.style.visibility = "hidden";
+    this.card.style.left = "0px";
+    this.card.style.top = "0px";
+    const cw = this.card.offsetWidth;
+    const ch = this.card.offsetHeight;
+    const pos = layoutGuideCard(this.hole, cw, ch, vw, vh, this.opts.placement ?? "auto");
+    this.card.style.left = `${pos.left}px`;
+    this.card.style.top = `${pos.top}px`;
+    this.card.style.visibility = "visible";
+  }
+
+  private onResize = (): void => {
+    this.refresh();
+  };
+
+  private onMouseEvent = (event: MouseEvent): void => {
+    if (this.disposed) return;
+    const pe = event as PointerEvent;
+    if (pe.pointerType !== undefined && event.type === "pointerdown" && pe.button !== 0) return;
+    if (this.opts.getShape) {
+      this.shape = this.opts.getShape();
+      this.hole = normalizeHole(this.shape, window.innerWidth, window.innerHeight);
+    }
+    const zone = this.zoneAt(event.clientX, event.clientY);
+    const cfg = zone === "hole" ? this.holeCfg : this.maskCfg;
+
+    if (cfg.block) {
+      // 屏蔽：整条鼠标事件链都不放行到下方元素；动作统一在 click 触发（防抬起时误触）
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (event.type === "click") {
+        if (!cfg.onClick && cfg.dismiss === false) {
+          // 用户点了不该点的地方：高亮圈轻脉冲一下提示正确位置
+          if (this.hole.kind !== "none") {
+            this.ring.animate(
+              [{ transform: "scale(1)" }, { transform: "scale(1.05)" }, { transform: "scale(1)" }],
+              { duration: 240 },
+            );
+          } else {
+            this.card.animate([{ opacity: "0.7" }, { opacity: "1" }], { duration: 220 });
+          }
+        }
+        cfg.onClick?.();
+        if (!this.disposed && cfg.dismiss !== false) {
+          this.dismiss(zone === "hole" ? "target" : "mask");
+        }
+      }
+      return;
+    }
+
+    // 穿透：只在 pointerdown 处理一次回调/关闭，其余 mousedown/mouseup/click 原样放行给下方
+    if (event.type !== "pointerdown") return;
+    cfg.onClick?.();
+    if (!this.disposed && cfg.dismiss !== false) {
+      this.dismiss(zone === "hole" ? "target" : "mask");
+    }
+  };
+
+  private onKeyDown = (event: KeyboardEvent): void => {
+    if (this.disposed) return;
+    const key = event.key.toLowerCase();
+    if (this.opts.advanceKeys?.includes(key)) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (!event.repeat) this.opts.onAdvance?.();
+      return;
+    }
+    if (this.opts.skipKeys?.includes(key)) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (!event.repeat) this.dismiss("key");
+      return;
+    }
+    const passThrough = this.opts.passThroughKeys?.includes(key) ?? false;
+    if (passThrough) {
+      if (!event.repeat) this.dismiss("key");
+      return;
+    }
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (!event.repeat && this.opts.dismissOnAnyKey !== false) this.dismiss("key");
+  };
+
+  dismiss(reason: GuideDismissReason = "programmatic"): void {
+    if (this.disposed) return;
+    const cb = this.opts.onDismiss;
+    this.dispose();
+    cb?.(reason);
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.opts.onDispose?.();
+    if (this.rafId !== null) window.cancelAnimationFrame(this.rafId);
+    this.rafId = null;
+    for (const type of ["pointerdown", "mousedown", "mouseup", "click"] as const) {
+      window.removeEventListener(type, this.onMouseEvent, true);
+    }
+    window.removeEventListener("keydown", this.onKeyDown, true);
+    window.removeEventListener("resize", this.onResize);
+    this.root.remove();
+  }
+}

@@ -1,0 +1,85 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { isPointInHole, layoutGuideCard, normalizeHole } from "./guide-overlay";
+import { GUIDE_IDS, hasSeenGuide, loadSeenGuides, markGuideSeen, resetAllGuides } from "./guide";
+
+const storage = new Map<string, string>();
+
+vi.stubGlobal("localStorage", {
+  getItem: (key: string) => storage.get(key) ?? null,
+  setItem: (key: string, value: string) => void storage.set(key, String(value)),
+  removeItem: (key: string) => void storage.delete(key),
+  clear: () => storage.clear(),
+});
+
+beforeEach(() => storage.clear());
+
+describe("引导叠层几何", () => {
+  it("矩形镂空加内扩并夹回视口；圆心/半径与包围盒正确", () => {
+    const r = normalizeHole({ kind: "rect", rect: { x: 10, y: 10, width: 40, height: 30 }, padding: 8 }, 200, 200);
+    expect(r.x).toBe(2);
+    expect(r.y).toBe(2);
+    expect(r.width).toBe(56);
+    expect(r.height).toBe(46);
+    expect(isPointInHole(r, 3, 3)).toBe(true);
+    expect(isPointInHole(r, 1, 3)).toBe(false);
+
+    const c = normalizeHole({ kind: "circle", cx: 100, cy: 80, r: 30 }, 200, 200);
+    expect(c).toMatchObject({ x: 70, y: 50, width: 60, height: 60 });
+    expect(isPointInHole(c, 100, 105)).toBe(true);
+    expect(isPointInHole(c, 130, 105)).toBe(false);
+
+    const n = normalizeHole({ kind: "none" }, 200, 200);
+    expect(isPointInHole(n, 100, 100)).toBe(false);
+  });
+
+  it("文字卡 auto 放置避开镂空且落在视口内；无空间时也不压穿视口边界", () => {
+    // 底部目标按钮：提示卡应放到上方或左右，不与镂空重叠
+    const bottomHole = normalizeHole({ kind: "rect", rect: { x: 400, y: 620, width: 120, height: 50 } }, 1000, 760);
+    const p1 = layoutGuideCard(bottomHole, 400, 120, 1000, 760, "auto");
+    const bottomCard = { x: p1.left, y: p1.top, width: 400, height: 120 };
+    const overlapW = Math.min(bottomCard.x + bottomCard.width, bottomHole.x + bottomHole.width) - Math.max(bottomCard.x, bottomHole.x);
+    const overlapH = Math.min(bottomCard.y + bottomCard.height, bottomHole.y + bottomHole.height) - Math.max(bottomCard.y, bottomHole.y);
+    expect(Math.max(0, overlapW) * Math.max(0, overlapH)).toBe(0);
+    expect(p1.top).toBeGreaterThanOrEqual(20);
+
+    // 屏幕中央镂空：任意候选都不重叠
+    const midHole = normalizeHole({ kind: "circle", cx: 500, cy: 380, r: 80 }, 1000, 760);
+    const p2 = layoutGuideCard(midHole, 360, 140, 1000, 760, "auto");
+    const overlap = Math.max(0, Math.min(p2.left + 360, midHole.x + midHole.width) - Math.max(p2.left, midHole.x)) *
+      Math.max(0, Math.min(p2.top + 140, midHole.y + midHole.height) - Math.max(p2.top, midHole.y));
+    expect(overlap).toBe(0);
+
+    // 极小视口下仍夹在边距内
+    const p3 = layoutGuideCard(midHole, 300, 140, 340, 220, "auto");
+    expect(p3.left).toBeGreaterThanOrEqual(20);
+    expect(p3.top).toBeGreaterThanOrEqual(20);
+    expect(p3.left + 300).toBeLessThanOrEqual(340 - 20);
+
+    // none 形状居中
+    const p4 = layoutGuideCard(normalizeHole({ kind: "none" }, 1000, 700), 400, 100, 1000, 700);
+    expect(p4).toEqual({ left: 300, top: 300 });
+  });
+});
+
+describe("新手引导全局只显示一次记录", () => {
+  it("五个引导 id 独立记录、跨读取持久，且只用同一个全局 localStorage 键", () => {
+    expect(GUIDE_IDS).toHaveLength(8);
+    for (const id of GUIDE_IDS) expect(hasSeenGuide(id)).toBe(false);
+    markGuideSeen("new-game-save");
+    markGuideSeen("move");
+    // 模拟重新读取（不依赖内存缓存）
+    expect(loadSeenGuides().size).toBe(2);
+    expect(hasSeenGuide("new-game-save")).toBe(true);
+    expect(hasSeenGuide("move")).toBe(true);
+    expect(hasSeenGuide("level-select")).toBe(false);
+    expect(storage.size).toBe(1);
+    expect(storage.has("parallel:guides-seen")).toBe(true);
+
+    markGuideSeen("new-game-save");
+    expect(loadSeenGuides().size).toBe(2);
+
+    resetAllGuides();
+    expect(hasSeenGuide("new-game-save")).toBe(false);
+    expect(hasSeenGuide("move")).toBe(false);
+  });
+});
