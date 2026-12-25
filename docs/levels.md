@@ -1,18 +1,18 @@
 # Parallel 关卡
 
-> 64 关（10 章：36 主线 + 28 不阻塞主线的挑战关 ★）的清单、逐关数据与设计标准。关卡 JSON 的字段、加载期校验与状态快照见 [关卡 JSON 格式](level-format.md)。
+> 67 关（10 章：37 主线 + 30 不阻塞主线的挑战关 ★）的清单、逐关数据与设计标准。关卡 JSON 的字段、加载期校验与状态快照见 [关卡 JSON 格式](level-format.md)。
 
-- 状态：**64 / 64 可解**；已知最短步数合计 **1457**。
+- 状态：**67 / 67 可解**；已知最短步数合计 **1514**。
 - 推进规则：每章主线 3–4 关，按顺序解锁下一主线关与下一章；挑战关（`challenges` / `★`）随所在章解锁，不阻塞主线推进，也不触发终末之诗（终末之诗仅在最后一主线关 `10-3 阁楼` 通关后触发）。
-- 验证：61 关已由 BFS 或可采纳 A*（`--astar-safe`）证明最短；3 关为已验证 witness（`7-c5`、`9-c3`、`10-2`）。
-- `L` = 已知最短步数。完整 64 条解见 `solver/tests/witnesses.txt`，CI 逐关 `--verify`。
+- 验证：64 关已由 BFS 或可采纳 A*（`--astar-safe`）证明最短；3 关为已验证 witness（`7-c5`、`9-c3`、`10-2`）。
+- `L` = 已知最短步数。完整 67 条解见 `solver/tests/witnesses.txt`，CI 逐关 `--verify`。
 
 ## 章节
 
 | 章 | 标题 | 规模 | 主题 | 条件重点 |
 | :-: | :--- | :--- | :--- | :--- |
 | 1 | 同行 | 4 主线 | 共享输入、推箱、身体挡路 | `match` |
-| 2 | 镜面 | 3 主线 + 2 挑战 | 旋转与镜像朝向 | `match` |
+| 2 | 镜面 | 4 主线 + 4 挑战 | 旋转与镜像朝向 | `match` |
 | 3 | 信号 | 4 主线 + 4 挑战 | 板 / 门 / 开关 / 钥匙 / 灯 + 镜面回归 | `match` + `lamps` |
 | 4 | 切割 | 3 主线 + 2 挑战 | 纯实体切割与牺牲 + 镜面回归 | `match` + `entity-cut` |
 | 5 | 裂隙 | 4 主线 + 2 挑战 | 双向传送门 + 旋转/切割回归 | `match` + `entity-cut` |
@@ -32,9 +32,12 @@
 | `1-4` | 垫步 | 主线 | 18 | `match` | BFS / A* safe |
 | `2-1` | 照影 | 主线 |  7 | `match` | BFS / A* safe |
 | `2-2` | 并步 | 主线 | 19 | `match` | BFS / A* safe |
-| `2-3` | 让道 | 主线 | 22 | `match` | BFS / A* safe |
+| `2-3` | 转角 | 主线 | 14 | `match` | BFS / A* safe |
+| `2-4` | 让道 | 主线 | 22 | `match` | BFS / A* safe |
 | `2-c1` | 夹道 | 挑战 ★ | 23 | `match` | BFS / A* safe |
 | `2-c2` | 中途 | 挑战 ★ | 27 | `match` | BFS / A* safe |
+| `2-c3` | 转手 | 挑战 ★ | 24 | `match` | BFS / A* safe |
+| `2-c4` | 斜交 | 挑战 ★ | 19 | `match` | BFS / A* safe |
 | `3-1` | 搭手 | 主线 | 22 | `match` | BFS / A* safe |
 | `3-2` | 松手 | 主线 | 24 | `match+lamps off` | BFS / A* safe |
 | `3-3` | 落闩 | 主线 | 18 | `match` | BFS / A* safe |
@@ -93,7 +96,7 @@
 
 ## witness
 
-`solver/tests/witnesses.txt` 保存 64 关各一条已验证解，长度与表中的 `L` 一致；CI 逐关 `--verify`。下表列出仍未证明最短的 3 关，长度为当前已知最好解：
+`solver/tests/witnesses.txt` 保存 67 关各一条已验证解，长度与表中的 `L` 一致；CI 逐关 `--verify`。下表列出仍未证明最短的 3 关，长度为当前已知最好解：
 
 ```text
 7-c5   41 步  NNSWSSSSWSSNESWWWWWWSSSEEEENESEEESSWWWWWW

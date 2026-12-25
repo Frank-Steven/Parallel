@@ -444,8 +444,7 @@ export class CollectibleModal {
       this.stampSealEl.classList.add("stamping", "earned");
       this.stampSealEl.textContent = item.stampText;
       this.stampCaptionEl.textContent = "已盖印";
-      audio.play("squeeze", { cooldown: 0 });
-      audio.play("saveConfirm", { cooldown: 0 });
+      audio.play("stamp", { cooldown: 0 });
       if (item.kind === "main") {
         const ch = this.opts.chapters[item.chapterIndex];
         const short = ch ? chapterShortTitle(ch) : item.title;

@@ -177,4 +177,39 @@ describe("音频前后台生命周期", () => {
     await flushMicrotasks();
     expect(ctx.state).toBe("running");
   });
+
+  it("音量为 0 时总线静音且不再创建音效声部；收藏品 toast 与盖章音效走 UI 总线", async () => {
+    const sys = new AudioSystem();
+    sys.init();
+    await flushMicrotasks();
+    const ctx = FakeAudioContext.instances[0];
+    const buses = (
+      sys as unknown as {
+        buses: Record<"music" | "sfx" | "ui", { gain: { value: number } }>;
+      }
+    ).buses;
+
+    sys.setVolumes({ music: 0, sfx: 0, ui: 0 });
+    expect(buses.music.gain.value).toBe(0);
+    expect(buses.sfx.gain.value).toBe(0);
+    expect(buses.ui.gain.value).toBe(0);
+
+    const beforeSources = ctx.sources.length;
+    sys.play("step");
+    sys.play("collectibleToast");
+    sys.play("stamp");
+    expect(ctx.sources.length).toBe(beforeSources);
+
+    // 仅打开 UI 音量时，collectibleToast 与 stamp 正常播放，sfx 仍静默
+    sys.setVolumes({ music: 0, sfx: 0, ui: 60 });
+    expect(buses.sfx.gain.value).toBe(0);
+    expect(buses.ui.gain.value).toBeGreaterThan(0);
+
+    sys.play("step");
+    expect(ctx.sources.length).toBe(beforeSources);
+
+    sys.play("collectibleToast");
+    sys.play("stamp");
+    expect(ctx.sources.length).toBe(beforeSources + 2);
+  });
 });

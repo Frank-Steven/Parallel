@@ -83,7 +83,7 @@ export function showCollectibleToast(title: string, kind: "collectible" | "stamp
   text.textContent = title;
   item.append(mark, text);
   stackEl.appendChild(item);
-  audio.play(kind === "stamp" ? "saveConfirm" : "toast", { cooldown: 0.08 });
+  audio.play("collectibleToast", { cooldown: 0.15 });
 
   while (stackEl.children.length > 4) {
     stackEl.firstElementChild?.remove();

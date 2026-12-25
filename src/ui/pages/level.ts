@@ -1538,7 +1538,7 @@ export class LevelPage extends Page {
   /** 每次最多出队一个动作（同一渲染帧内绝不连跑多个逻辑步，避免多格位移合成斜滑）；
    *  其余未出队的由每渲染帧泵（addFrameListener）在后续帧放行。 */
   private flushQueue(): void {
-    if (this.clearShown) {
+    if (this.clearShown || this.leaving) {
       this.queue = [];
       return;
     }
@@ -2062,8 +2062,8 @@ export class LevelPage extends Page {
       this.exit();
       return;
     }
-    // 真循环未通关：不再接受任何移动键，只能撤销/重置/返回
-    if (this.loopLocked) return;
+    // 真循环未通关或已通关等待结算浮层：不再接受任何移动键，只能撤销/重置/返回
+    if (this.loopLocked || this.clearShown) return;
     // 移动只认键位定义中的绑定键（方向键要生效需在键位设置里绑定）
     let direction: Direction | undefined;
     for (const action of Object.keys(ACTION_TO_DIRECTION) as KeyAction[]) {
@@ -2080,8 +2080,8 @@ export class LevelPage extends Page {
   private move(direction: Direction): void {
     // 中间状态播放中不能介入（动量循环的每帧都是合法中间状态，必须呈现完）；
     // parabox/传送穿梭阻断期同样不得介入（入队侧已直接丢弃，这里兜底）；
-    // 真循环未通关时锁定移动（与 TUI 一致）
-    if (this.playing || this.crossing || this.loopLocked) return;
+    // 真循环未通关或已通关/离场时锁定移动（与 TUI 一致）
+    if (this.playing || this.crossing || this.loopLocked || this.clearShown || this.leaving) return;
     this.stopLoopPresentation();
     this.solvedLoop = null;
     const previous = this.state;
@@ -2218,6 +2218,7 @@ export class LevelPage extends Page {
     if (this.clearShown) return;
     this.clearShown = true;
     this.loopLocked = false;
+    this.queue = [];
     audio.play("solve", { cooldown: 0.5 });
     audio.setConveyorDucked(true);
     // 通关：写入进度并解锁清单中的下一关，结算展示本次尝试的统计。
