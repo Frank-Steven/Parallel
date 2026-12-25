@@ -11,6 +11,7 @@ import { audio } from "../../audio";
 import { listCollectibles } from "../collectible-data";
 import { isChapterMainlineCleared, isChapterUnlocked } from "../progression";
 import { showCollectibleToast } from "../collectible-toast";
+import { guide } from "../guide";
 import type { LevelSelectPage } from "./level-select";
 import { musicForLevel, type MusicKey } from "../../audio/music";
 import { isConveyor } from "../../core/entity";
@@ -1717,6 +1718,7 @@ export class LevelPage extends Page {
     this.applyDeviceState(this.state, true);
     this.syncConveyor(this.state);
     this.openIntro();
+    if (!this.introEl) this.notifyMoveGuide();
   }
 
   /**
@@ -1787,9 +1789,46 @@ export class LevelPage extends Page {
     el.classList.remove("visible");
     el.style.pointerEvents = "none";
     this.later(() => el.remove(), 300);
+    this.notifyMoveGuide();
+  }
+
+  private notifyMoveGuide(): void {
+    const km = loadSettings().keymap;
+    const moveKeys = [km.up, km.left, km.down, km.right].map((k) => k.toLowerCase());
+    guide.notifyMoveGuide(
+      () => this.active() && !this.introEl && !this.clearShown && !this.poem && !this.leaving,
+      () => this.moveGuideTargetRect(),
+      moveKeys,
+    );
+  }
+
+  /** 所有玩家所在格（图内 ±0.5 角点投影成屏幕矩形）的屏幕并集，作移动引导镂空。 */
+  private moveGuideTargetRect(): { x: number; y: number; width: number; height: number } | null {
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const e of this.state.entities.values()) {
+      if (e.type !== "player") continue;
+      const a = this.stage.world.cellToScreen(
+        { x: e.position.x - 0.5, y: e.position.y - 0.5 },
+        e.mapId,
+      );
+      const b = this.stage.world.cellToScreen(
+        { x: e.position.x + 0.5, y: e.position.y + 0.5 },
+        e.mapId,
+      );
+      minX = Math.min(minX, a.x);
+      minY = Math.min(minY, a.y);
+      maxX = Math.max(maxX, b.x);
+      maxY = Math.max(maxY, b.y);
+    }
+    if (!Number.isFinite(minX)) return null;
+    return { x: minX, y: minY, width: Math.max(maxX - minX, 10), height: Math.max(maxY - minY, 10) };
   }
 
   onDepart(): void {
+    guide.dismissForSceneChange();
     this.leaving = true;
     this.poem?.dispose();
     this.poem = null;
@@ -2178,7 +2217,28 @@ export class LevelPage extends Page {
     // 期间撤销/重置（clearShown 复位）或离场则不再出现
     this.later(() => {
       if (this.leaving || !this.clearShown) return;
-      document.getElementById("overlay")!.classList.add("show");
+      const overlay = document.getElementById("overlay")!;
+      overlay.classList.add("show");
+      guide.notifyLevelClearGuide(
+        () => this.active() && this.clearShown && !this.leaving && !this.poem,
+        () => {
+          let minX = Infinity;
+          let minY = Infinity;
+          let maxX = -Infinity;
+          let maxY = -Infinity;
+          for (const child of Array.from(overlay.children)) {
+            const r = child.getBoundingClientRect();
+            if (r.width <= 0) continue;
+            minX = Math.min(minX, r.left);
+            minY = Math.min(minY, r.top);
+            maxX = Math.max(maxX, r.right);
+            maxY = Math.max(maxY, r.bottom);
+          }
+          return Number.isFinite(minX)
+            ? { x: minX, y: minY, width: maxX - minX, height: maxY - minY }
+            : null;
+        },
+      );
     }, 500);
   }
 

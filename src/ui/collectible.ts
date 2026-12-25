@@ -6,6 +6,7 @@ import { listCollectibles, chapterShortTitle } from "./collectible-data";
 import type { CollectibleItem } from "./collectible-data";
 import { CollectibleDemo } from "./collectible-demo";
 import { showCollectibleToast } from "./collectible-toast";
+import { guide } from "./guide";
 import { audio } from "../audio";
 
 export type CollectibleModalMode = "browse" | "chapter-reveal" | "ceremony-stamp";
@@ -448,6 +449,7 @@ export class CollectibleModal {
     this.demo = null;
     setGameboySuspended(this.prevGameboySuspended);
     this.root.remove();
+    guide.notifyCollectiblePanelClosed();
     this.opts.onClosed();
   }
 }

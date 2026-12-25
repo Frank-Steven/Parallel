@@ -28,6 +28,7 @@ import type { ButtonColorScheme } from "../blocks/button";
 import { ButtonGroup } from "../blocks/group";
 import { TextBlock } from "../blocks/text";
 import { CollectibleModal } from "../collectible";
+import { guide } from "../guide";
 import type { CollectibleModalMode } from "../collectible";
 import { audio } from "../../audio";
 import type { MusicKey } from "../../audio/music";
@@ -378,8 +379,10 @@ export class LevelSelectPage extends Page {
           this.syncKbdMode();
         }
         this.refreshContent();
+        guide.notifyLevelSelectReady(() => this.active() && !this.collectible);
       },
     });
+    guide.notifyCollectiblePanelOpen(() => this.collectible !== null);
   }
 
   /** 切章跳转接口（如主菜单/通关后指定选哪一章；未指定时取当前进度所在章）。 */
@@ -464,10 +467,12 @@ export class LevelSelectPage extends Page {
     this.syncKbdMode();
     this.kbContexts = [this.kbButtonList().map((button) => button.kbItem())];
     this.consumePendingAutoOpen();
+    guide.notifyLevelSelectReady(() => this.active() && !this.collectible);
   }
 
   onDepart(): void {
     this.pendingAutoOpen = null;
+    this.postModalChapter = null;
     this.postModalChapter = null;
     this.collectible?.close();
     this.collectible = null;
@@ -481,6 +486,7 @@ export class LevelSelectPage extends Page {
     ]) {
       button.resetHover();
     }
+    guide.dismissForSceneChange();
   }
 
   /** 键盘焦点列表（单上下文）：左列 10 章节按钮，右列 6 主线 + 6 挑战 + 主菜单/收藏品。 */
