@@ -12,8 +12,8 @@ pub struct SafeAreaInsets {
 #[cfg(target_os = "android")]
 mod imp {
     use super::SafeAreaInsets;
-    use jni::objects::{JObject, JValue};
     use jni::JNIEnv;
+    use jni::objects::{JObject, JValue};
     use std::sync::mpsc;
     use std::time::Duration;
     use tauri::{AppHandle, Manager};
@@ -98,8 +98,13 @@ mod imp {
                 let (status_type, _) = status_bar_types(env)?;
                 if hidden {
                     // BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE = 2：滑动边缘短暂唤出，随后自动收回
-                    env.call_method(&controller, "setSystemBarsBehavior", "(I)V", &[JValue::Int(2)])
-                        .map_err(|e| e.to_string())?;
+                    env.call_method(
+                        &controller,
+                        "setSystemBarsBehavior",
+                        "(I)V",
+                        &[JValue::Int(2)],
+                    )
+                    .map_err(|e| e.to_string())?;
                     env.call_method(&controller, "hide", "(I)V", &[JValue::Int(status_type)])
                         .map_err(|e| e.to_string())?;
                 } else {
@@ -120,8 +125,13 @@ mod imp {
         } else {
             flags & !FULLSCREEN & !IMMERSIVE_STICKY
         };
-        env.call_method(&decor, "setSystemUiVisibility", "(I)V", &[JValue::Int(next)])
-            .map_err(|e| e.to_string())?;
+        env.call_method(
+            &decor,
+            "setSystemUiVisibility",
+            "(I)V",
+            &[JValue::Int(next)],
+        )
+        .map_err(|e| e.to_string())?;
         Ok(())
     }
 
@@ -130,19 +140,38 @@ mod imp {
         activity: &JObject<'_>,
         sdk: i32,
     ) -> Result<SafeAreaInsets, String> {
-        let res = call_obj(env, activity, "getResources", "()Landroid/content/res/Resources;")?;
-        let dm = call_obj(env, &res, "getDisplayMetrics", "()Landroid/util/DisplayMetrics;")?;
+        let res = call_obj(
+            env,
+            activity,
+            "getResources",
+            "()Landroid/content/res/Resources;",
+        )?;
+        let dm = call_obj(
+            env,
+            &res,
+            "getDisplayMetrics",
+            "()Landroid/util/DisplayMetrics;",
+        )?;
         let density = env
             .get_field(&dm, "density", "F")
             .map_err(|e| e.to_string())?
             .f()
             .map_err(|e| e.to_string())?;
-        let d = if density > 0.0 { f64::from(density) } else { 1.0 };
+        let d = if density > 0.0 {
+            f64::from(density)
+        } else {
+            1.0
+        };
         let width_px = f64::from(field_int(env, &dm, "widthPixels")?);
 
         let window = call_obj(env, activity, "getWindow", "()Landroid/view/Window;")?;
         let decor = call_obj(env, &window, "getDecorView", "()Landroid/view/View;")?;
-        let insets = call_obj(env, &decor, "getRootWindowInsets", "()Landroid/view/WindowInsets;")?;
+        let insets = call_obj(
+            env,
+            &decor,
+            "getRootWindowInsets",
+            "()Landroid/view/WindowInsets;",
+        )?;
         if insets.is_null() {
             return Ok(SafeAreaInsets::default());
         }
@@ -154,24 +183,48 @@ mod imp {
 
         // 1. 摄像头开孔/刘海：safeInset + boundingRects 物理边缘双保险（沉浸式隐藏状态栏后 safeInset 可能偏小）
         if sdk >= 28 {
-            let cutout = call_obj(env, &insets, "getDisplayCutout", "()Landroid/view/DisplayCutout;")?;
+            let cutout = call_obj(
+                env,
+                &insets,
+                "getDisplayCutout",
+                "()Landroid/view/DisplayCutout;",
+            )?;
             if !cutout.is_null() {
-                top = top.max(f64::from(call_int(env, &cutout, "getSafeInsetTop", "()I", &[])?));
-                left = left.max(f64::from(call_int(env, &cutout, "getSafeInsetLeft", "()I", &[])?));
-                right = right.max(f64::from(call_int(env, &cutout, "getSafeInsetRight", "()I", &[])?));
-                bottom = bottom.max(f64::from(call_int(env, &cutout, "getSafeInsetBottom", "()I", &[])?));
+                top = top.max(f64::from(call_int(
+                    env,
+                    &cutout,
+                    "getSafeInsetTop",
+                    "()I",
+                    &[],
+                )?));
+                left = left.max(f64::from(call_int(
+                    env,
+                    &cutout,
+                    "getSafeInsetLeft",
+                    "()I",
+                    &[],
+                )?));
+                right = right.max(f64::from(call_int(
+                    env,
+                    &cutout,
+                    "getSafeInsetRight",
+                    "()I",
+                    &[],
+                )?));
+                bottom = bottom.max(f64::from(call_int(
+                    env,
+                    &cutout,
+                    "getSafeInsetBottom",
+                    "()I",
+                    &[],
+                )?));
 
                 let list = call_obj(env, &cutout, "getBoundingRects", "()Ljava/util/List;")?;
                 if !list.is_null() {
                     let n = call_int(env, &list, "size", "()I", &[])?;
                     for i in 0..n {
                         let r = env
-                            .call_method(
-                                &list,
-                                "get",
-                                "(I)Ljava/lang/Object;",
-                                &[JValue::Int(i)],
-                            )
+                            .call_method(&list, "get", "(I)Ljava/lang/Object;", &[JValue::Int(i)])
                             .map_err(|e| e.to_string())?
                             .l()
                             .map_err(|e| e.to_string())?;

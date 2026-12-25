@@ -76,7 +76,8 @@ jobs:
 
       - name: 校验 witness 解
         run: |
-          test "$(grep -c . solver/tests/witnesses.txt)" -eq 65
+          expected=$(node -e 'const fs = require("fs"); const index = JSON.parse(fs.readFileSync("levels/index.json", "utf8")); console.log(index.chapters.reduce((n, chapter) => n + chapter.levels.length + (chapter.challenges?.length ?? 0), 0));')
+          test "$(grep -c . solver/tests/witnesses.txt)" -eq "${expected}"
           while IFS=: read -r level moves; do
             ./solver/build/parallel_solver "levels/$level" --verify "$moves"
           done < solver/tests/witnesses.txt
