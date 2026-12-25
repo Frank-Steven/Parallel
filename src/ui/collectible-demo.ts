@@ -109,12 +109,14 @@ export class CollectibleDemo {
   private completed = false;
 
   private scriptIndex = 0;
-  private scriptEndedAt = 0;
+  /** 最后一个剧本动作的状态帧全部呈现完的时间锚点（重置/完成延时从它起算） */
+  private lastActionDoneAt: number | null = null;
   private nextStepAt = 0;
   private nextFrameAt = 0;
+  /** 动量循环帧（间隔/停留期持续无缝回放，直到下一步或到点重置，不计圈数停表） */
   private loopCycle: GameState[] | null = null;
-  private loopCyclesLeft = 0;
-  private readonly frameQueue: { state: GameState; repeat: boolean }[] = [];
+  private loopIdx = 0;
+  private readonly frameQueue: GameState[] = [];
 
   static fromSpec(host: HTMLElement, spec: DemoSpec, options?: DemoOptions): CollectibleDemo {
     return new CollectibleDemo(host, spec, options);
@@ -140,7 +142,18 @@ export class CollectibleDemo {
       this.tints.set(mapId, MAP_TINTS[this.tints.size % MAP_TINTS.length]);
     }
 
-    this.world = new WorldRenderer(host);
+    // 高清渲染：弹窗整体经 CSS transform scale 放大，按实际屏幕缩放系数算像素比（覆盖物理像素并超采样），
+    // 并放宽录制纹理 texel 上限让悖论盒观测窗/平铺槽同样清晰；关闭动态降档。
+    this.world = new WorldRenderer(host, {
+      recorderMaxTexel: 384,
+      pixelRatioProvider: () => {
+        const layoutW = host.clientWidth;
+        const screenW = host.getBoundingClientRect().width;
+        const modalScale = layoutW > 0 && screenW > 0 ? screenW / layoutW : 1;
+        const dpr = window.devicePixelRatio || 1;
+        return Math.min(3, Math.max(1.5, dpr * modalScale * 1.5));
+      },
+    });
     this.world.setBackground("starfield");
     this.world.setContentInset(0);
     this.world.setThumbnailPlans(null);
@@ -713,9 +726,8 @@ export class CollectibleDemo {
     this.focusMap = this.level.maps[0].id;
     this.frameQueue.length = 0;
     this.loopCycle = null;
-    this.loopCyclesLeft = 0;
-    this.scriptIndex = 0;
-    this.scriptEndedAt = 0;
+    this.loopIdx = 0;
+    this.lastActionDoneAt = null;
     this.busyUntil = 0;
     this.setupLevelObjects();
     this.snapToState(this.state);
@@ -730,59 +742,67 @@ export class CollectibleDemo {
     const stepGap = this.stepGapMs / speed;
     const holdDuration = this.holdMs / speed;
 
-    if (this.frameQueue.length === 0 && this.loopCycle && this.loopCyclesLeft > 0) {
-      // 不重置 nextFrameAt：让上一圈末帧完整展示满 frameInterval 后再切回环首帧
-      if (now < this.busyUntil || now < this.nextFrameAt) return;
-      for (const s of this.loopCycle) this.frameQueue.push({ state: s, repeat: true });
-      this.loopCyclesLeft--;
-    }
-
+    // 当前动作自身的中间状态帧逐帧呈现
     if (this.frameQueue.length > 0) {
       if (now >= this.nextFrameAt) {
         const previous = this.state;
-        const item = this.frameQueue.shift()!;
-        this.applyFrame(item.state, previous, item.repeat);
+        const state = this.frameQueue.shift()!;
+        this.applyFrame(state, previous, false);
         this.nextFrameAt = now + frameInterval;
         if (this.frameQueue.length === 0) {
-          this.nextStepAt = now + frameInterval + stepGap;
+          // 当前动作最后一帧呈现完毕：以此刻记为动作完成锚点
+          this.lastActionDoneAt = now;
+          this.nextStepAt = now + stepGap;
         }
       }
       return;
     }
 
-    this.loopCycle = null;
+    // 动作之间的间隙与末段停留期：循环动作在间隙里持续无缝转动（不停表），计时照常推进
+    if (this.loopCycle && this.loopCycle.length > 0 && now >= this.nextFrameAt) {
+      const s = this.loopCycle[this.loopIdx % this.loopCycle.length];
+      this.loopIdx++;
+      this.applyFrame(s, this.state, true);
+      this.nextFrameAt = now + frameInterval;
+    }
 
     if (this.scriptIndex < this.moves.length) {
       if (now >= this.nextStepAt && now >= this.busyUntil) {
-        const before = this.state;
-        const direction = this.moves[this.scriptIndex];
-        const result = this.state.applyMovement(direction);
-        this.scriptIndex++;
-        if (result.states.length === 0) {
-          this.nudgeUnmoved(before, before, direction);
-          this.nextStepAt = now + stepGap;
-          return;
-        }
-        this.nudgeUnmoved(before, result.states[0], direction);
-        for (const s of result.states) this.frameQueue.push({ state: s, repeat: false });
-        this.nextFrameAt = now;
-        if (result.loopFrom !== undefined && result.loopFrom < result.states.length - 1) {
-          this.loopCycle = result.states.slice(result.loopFrom);
-          this.loopCyclesLeft = this.loop ? 4 : 2;
-        }
+        this.runScriptAction(now, stepGap);
       }
       return;
     }
 
-    if (now < this.busyUntil) return;
-    if (this.scriptEndedAt === 0) this.scriptEndedAt = now;
-    if (now - this.scriptEndedAt >= holdDuration) {
+    // 重置延时从最后一个动作呈现完开始计时（含无限循环：不再多转几圈停下来后才开始计）
+    const anchor = this.lastActionDoneAt ?? now;
+    if (now - anchor >= holdDuration) {
       if (this.loop) {
         this.reset();
       } else {
         this.completed = true;
         this.onComplete?.();
       }
+    }
+  }
+
+  private runScriptAction(now: number, stepGap: number): void {
+    const before = this.state;
+    const direction = this.moves[this.scriptIndex];
+    const result = this.state.applyMovement(direction);
+    this.scriptIndex++;
+    this.loopCycle = null;
+    if (result.states.length === 0) {
+      this.nudgeUnmoved(before, before, direction);
+      this.lastActionDoneAt = now;
+      this.nextStepAt = now + stepGap;
+      return;
+    }
+    this.nudgeUnmoved(before, result.states[0], direction);
+    for (const s of result.states) this.frameQueue.push(s);
+    this.nextFrameAt = now;
+    if (result.loopFrom !== undefined && result.loopFrom < result.states.length - 1) {
+      this.loopCycle = result.states.slice(result.loopFrom);
+      this.loopIdx = 0;
     }
   }
 
