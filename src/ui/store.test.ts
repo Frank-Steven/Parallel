@@ -1,5 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { keyNameForPlatform, loadSaves, recordLevelCleared } from "./store";
+import {
+  keyNameForPlatform,
+  loadSaves,
+  markChapterCollectibleSeen,
+  markChapterStamped,
+  recordLevelCleared,
+  recordLevelStarted,
+} from "./store";
 
 /**
  * 存档迁移回归：改名映射只在版本升级时跑一次。
@@ -72,6 +79,22 @@ describe("存档迁移", () => {
     expect(slot?.current).toBe("/4-1.json");
     expect(slot?.unlocked).toContain("/4-1.json");
     expect(slot?.cleared).toContain("/3-8.json");
+  });
+
+  it("进入/通关下一关不清空已盖章与已入册标记", () => {
+    seed({
+      v: 3,
+      active: 0,
+      slots: [{ current: "/1-4.json", unlocked: ["/1-4.json"], cleared: [], updatedAt: 1 }],
+    });
+    markChapterStamped("1");
+    markChapterCollectibleSeen("1");
+    markChapterCollectibleSeen("2");
+    recordLevelStarted("/2-1.json");
+    recordLevelCleared("/2-1.json", "/2-2.json");
+    const slot = loadSaves()[0];
+    expect(slot?.stampedChapters).toEqual(["1"]);
+    expect(slot?.collectibleSeen).toEqual(["1", "2"]);
   });
 });
 

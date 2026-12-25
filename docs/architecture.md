@@ -65,11 +65,15 @@ parallel/
 │       ├── pages/         # 各场景，同一构造方式（一座岛 + 一层 DOM）
 │       │   ├── main-menu.ts   # 主菜单岛
 │       │   ├── saves.ts       # 存档岛（多槽位）
-│       │   ├── level-select.ts # 选关岛（侧栏章节 + 关卡网格，进度随活动存档）
+│       │   ├── level-select.ts # 新选关面板（17×14：左侧 10 章、右窄版主线/挑战 2×3 槽、底部主菜单/收藏品）
 │       │   ├── settings.ts    # 设置岛（侧栏 + 音量/画面/键位子页面机关）
 │       │   └── level.ts       # 关卡岛：HUD、历史栈、游戏规则驱动角色
 │       ├── level-views.ts # 关卡两层视图纯函数：显示集合、主区/顶部缩略条划分、空 Oracle 判定、缩略卡布局
-│       ├── store.ts       # 设置（含键位映射）与多槽位存档（当前关/已解锁/已通关）的 localStorage 持久化
+│       ├── progression.ts  # 主线顺序解锁 / 挑战不阻塞 / 章节主线通关解锁下一章的纯函数
+│       ├── collectible.ts  # 收藏品弹窗组件（列表/演示/文案/印章/关闭，键盘拦截）
+│       ├── collectible-data.ts # 十章主线（取自终末之诗）与特殊文案、演示关卡脚本、列表纯函数
+│       ├── collectible-demo.ts # 收藏品动画展示区的 Three.js 游戏内规则驱动循环演示渲染器
+│       ├── store.ts       # 设置（含键位映射）与多槽位存档（当前关/已解锁/已通关/已弹收藏品章节）的 localStorage 持久化
 │       └── ui.css         # 极简线框界面样式（菜单/设置/存档/关卡 HUD 共用）
 ├── src-tauri/             # Tauri 配置与壳代码
 ├── levels/                # 关卡 JSON，经 Vite publicDir 挂载到 / 并随构建拷贝

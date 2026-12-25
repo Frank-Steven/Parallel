@@ -8,109 +8,129 @@ import type { CharacterSpec } from "../character";
 import { Page, kbd, NAV_DELAY_MS } from "../page";
 import type { SceneManager } from "../scene";
 import type { Stage } from "../stage";
-import { chapterAllFiles, isChallengeLevel, levelIndex, levelTitle, levelUrl } from "../levels";
-import { activeSaveLabel, activeSlot, keyName, loadSettings } from "../store";
+import { levelDisplayLabel, levelIndex, levelUrl } from "../levels";
+import {
+  activeSlot,
+  keyName,
+  loadSettings,
+  markChapterCollectibleSeen,
+  markChapterStamped,
+} from "../store";
+import {
+  chapterProgress,
+  isChallengeUnlocked,
+  isChapterUnlocked,
+  isMainlineUnlocked,
+} from "../progression";
 import { ButtonBlock } from "../blocks/button";
+import type { ButtonColorScheme } from "../blocks/button";
 import { ButtonGroup } from "../blocks/group";
 import { TextBlock } from "../blocks/text";
+import { CollectibleModal } from "../collectible";
+import type { CollectibleModalMode } from "../collectible";
 import { audio } from "../../audio";
 import type { MusicKey } from "../../audio/music";
 
 /**
- * 关卡选择岛（与设置岛同构加高，17×13）：左侧栏是章节列表（角色 A 住侧栏区），
- * 右侧内容区是当前章节的关卡网格（角色 B 住内容区），两边以实墙隔开。
- * 关卡块显示关卡名与进度（已通关点亮 / 进行中 / 未解锁）；点击已解锁的关卡，
- * 角色挤压后进入该关。解锁按章节：本章首关到达后，同章的关可直接连跳；
- * 未到章节的关挤压照常、生效时提示「先通关前面的关卡」。
- * 侧栏顶部显示当前存档（槽位 · 进行到的关卡）。
- * 返回块走回主菜单岛（关卡进度是主菜单的二级菜单）。进度随活动存档每次换入重读
- * （黑场掩护下刷新，揭示时内容已就位）。
+ * 新选关面板（17×14 岛，左侧章节栏 + 右侧窄版主线/挑战 2×3 槽位 + 底部两个按钮）：
+ * - 左侧 x2–4、y2–11：10 个章节按钮；
+ * - 右侧上方 y3–5 两列（x8–10 / x12–14）：6 个主线潜在槽；
+ *   右侧下方 y7–9 两列（x8–10 / x12–14）：6 个挑战 ★ 潜在槽；
+ * - 右半顶部 y1 章节名、y2 主线/挑战通关进度（居中于 x7–15）；
+ * - 底部 y11：「主菜单」（x8–10）与「收藏品」（x12–14）。
+ * 未解锁章节按钮禁用不可点（鼠标与键盘均跳过）；章节按钮可切换浏览已解锁章节。
+ * 关卡按钮显示编号和名称，用颜色区分主线（暖金）与挑战（紫罗兰），用颜色
+ * 亮暗区分已通关（明亮饱满）与未通关（偏暗）。主线按顺序解锁、挑战随章开放
+ * 不阻塞主线；未解锁的关卡不可点击（disabled 且键盘跳过）。
+ * 收藏品窗也可点「收藏品」手动打开；自动弹出仅限三种预约：新游戏进入第一章、
+ * 主动退出关卡回选关、章节主线全通被动退出回选关（盖印章并揭示下一章卡）。
  */
 
-// 岛屿高度随章节数与槽位数自适应（10 章 / 最多 10 关 = 17×15）：
-// 侧栏走廊 x1–5（N 个章节块 + 返回块纵排），隔墙 x=6，内容区 x7–15（按钮左右各空一格）
-const chapterRect = (index: number): Rect => ({ minX: 2, minY: 2 + index, maxX: 4, maxY: 2 + index });
+const ISLAND_COLS = 17;
+const ISLAND_ROWS = 14;
+const DIVIDER: Rect = { minX: 6, minY: 1, maxX: 6, maxY: 12 };
+const LEFT_HEADER_RECT: Rect = { minX: 1, minY: 1, maxX: 5, maxY: 1 };
+const CHAPTER_TITLE_RECT: Rect = { minX: 7, minY: 1, maxX: 15, maxY: 1 };
+const PROGRESS_RECT: Rect = { minX: 7, minY: 2, maxX: 15, maxY: 2 };
 
-function buildGridRects(rows: number): Rect[] {
-  const rects: Rect[] = [];
-  for (let row = 0; row < rows; row++) {
-    for (const x of [8, 12]) {
-      rects.push({ minX: x, minY: 3 + row * 2, maxX: x + 2, maxY: 4 + row * 2 });
-    }
-  }
-  return rects;
-}
+const chapterRect = (index: number): Rect => ({
+  minX: 2,
+  minY: 2 + index,
+  maxX: 4,
+  maxY: 2 + index,
+});
+
+const MAINLINE_RECTS: Rect[] = [3, 4, 5].flatMap((y) =>
+  [8, 12].map((x) => ({ minX: x, minY: y, maxX: x + 2, maxY: y })),
+);
+const CHALLENGE_RECTS: Rect[] = [7, 8, 9].flatMap((y) =>
+  [8, 12].map((x) => ({ minX: x, minY: y, maxX: x + 2, maxY: y })),
+);
+const HOME_RECT: Rect = { minX: 8, minY: 11, maxX: 10, maxY: 11 };
+const COLLECTIBLE_RECT: Rect = { minX: 12, minY: 11, maxX: 14, maxY: 11 };
+
+const MAIN_PALETTE = {
+  cleared: { bg: 0x5a4419, border: 0xe8be5a, text: "#ffe6a8" },
+  open: { bg: 0x252436, border: 0x8a703c, text: "#cfc19c" },
+  locked: { bg: 0x1c1f30, border: 0x38405c, text: "#8a91ab" },
+} as const;
+const CHALLENGE_PALETTE = {
+  cleared: { bg: 0x3b2f73, border: 0xb095ff, text: "#e6dcff" },
+  open: { bg: 0x22203c, border: 0x62568f, text: "#bfb5e6" },
+  locked: { bg: 0x1c1f30, border: 0x38405c, text: "#8a91ab" },
+} as const;
+
+const SPECS: CharacterSpec[] = [
+  {
+    id: "A",
+    spawn: { x: 1, y: 12 },
+    target: { minX: 1, minY: 12, maxX: 5, maxY: 12 },
+    region: { minX: 1, minY: 1, maxX: 5, maxY: 12 },
+  },
+  {
+    id: "B",
+    spawn: { x: 15, y: 12 },
+    target: { minX: 7, minY: 12, maxX: 15, maxY: 12 },
+    region: { minX: 7, minY: 1, maxX: 15, maxY: 12 },
+  },
+];
 
 export class LevelSelectPage extends Page {
   readonly music: MusicKey = "p001";
   private readonly tiles: string[];
-  private readonly specs: CharacterSpec[];
-  private readonly gridRects: Rect[];
-  private readonly saveLabel: TextBlock;
+  private readonly leftHeader: TextBlock;
   private readonly chapterTitle: TextBlock;
+  private readonly progressText: TextBlock;
   private readonly chapterButtons: ButtonBlock[];
-  private readonly levelButtons: ButtonBlock[];
-  private readonly backButton: ButtonBlock;
+  private readonly mainButtons: ButtonBlock[];
+  private readonly challengeButtons: ButtonBlock[];
+  private readonly homeButton: ButtonBlock;
+  private readonly collectibleButton: ButtonBlock;
   private readonly buttonGroup = new ButtonGroup(this);
   private chapter = 0;
+  private collectible: CollectibleModal | null = null;
+  /** 到达选关页时要执行的自动弹窗指令（只由显式来源写入一次；其余进入路径一律为 null） */
+  private pendingAutoOpen:
+    | { kind: "chapter-reveal"; chapterIndex: number }
+    | { kind: "browse"; chapterIndex: number }
+    | { kind: "stamp"; stampedIndex: number; revealIndex: number }
+    | null = null;
 
   constructor(stage: Stage, manager: SceneManager) {
     super(stage, manager, "levels");
     const index = levelIndex();
-    const maxSlots = Math.max(
-      8,
-      ...index.chapters.map((ch) => chapterAllFiles(ch).length),
-    );
-    const gridRows = Math.ceil(maxSlots / 2);
-    this.gridRects = buildGridRects(gridRows);
-    const backY = Math.max(2 + index.chapters.length, 3 + gridRows * 2 - 1);
-    const floorY = backY + 1;
-    const height = floorY + 2;
-    const divider: Rect = { minX: 6, minY: 1, maxX: 6, maxY: floorY };
-    const backRect: Rect = { minX: 2, minY: backY, maxX: 4, maxY: backY };
 
-    this.specs = [
-      {
-        id: "A",
-        spawn: { x: 1, y: floorY },
-        // 转场站位只在最底行：上面一行有「返回」按钮，不能站上按钮
-        target: { minX: 1, minY: floorY, maxX: 5, maxY: floorY },
-        region: { minX: 1, minY: 1, maxX: 5, maxY: floorY },
-      },
-      {
-        id: "B",
-        spawn: { x: 13, y: floorY },
-        target: { minX: 7, minY: floorY, maxX: 15, maxY: floorY },
-        region: { minX: 7, minY: 1, maxX: 15, maxY: floorY },
-      },
-    ];
-
-    this.tiles = islandTiles(17, height, (x, y) => {
-      if (containsCell(divider, { x, y })) return true;
-      if (containsCell(backRect, { x, y })) return true;
+    this.tiles = islandTiles(ISLAND_COLS, ISLAND_ROWS, (x, y) => {
+      if (containsCell(DIVIDER, { x, y })) return true;
+      if (containsCell(HOME_RECT, { x, y }) || containsCell(COLLECTIBLE_RECT, { x, y })) return true;
       if (index.chapters.some((_, i) => containsCell(chapterRect(i), { x, y }))) return true;
-      return this.gridRects.some((r) => containsCell(r, { x, y }));
+      return [...MAINLINE_RECTS, ...CHALLENGE_RECTS].some((r) => containsCell(r, { x, y }));
     });
 
-    // 侧栏顶部：当前存档（槽位 · 进行到的关卡），随进度刷新
-    this.saveLabel = new TextBlock(
-      this,
-      "save",
-      { minX: 1, minY: 1, maxX: 5, maxY: 1 },
-      "",
-      "secondary",
-    );
+    this.leftHeader = new TextBlock(this, "left-header", LEFT_HEADER_RECT, "章节", "secondary");
+    this.chapterTitle = new TextBlock(this, "chapter-title", CHAPTER_TITLE_RECT, "", "normal");
+    this.progressText = new TextBlock(this, "chapter-progress", PROGRESS_RECT, "", "secondary");
 
-    // 内容区顶部：当前章节标题
-    this.chapterTitle = new TextBlock(
-      this,
-      "chapter-title",
-      { minX: 7, minY: 1, maxX: 15, maxY: 1 },
-      "",
-      "normal",
-    );
-
-    // 侧栏：章节块（点亮 = 当前章；短名防溢出，完整标题在内容区顶部）
     this.chapterButtons = index.chapters.map(
       (chapter, i) =>
         new ButtonBlock(this, {
@@ -122,30 +142,52 @@ export class LevelSelectPage extends Page {
           action: () => this.switchChapter(i),
         }),
     );
-    this.backButton = new ButtonBlock(this, {
-      id: "back",
-      rect: backRect,
-      text: "返回",
-      group: this.buttonGroup,
-      // 原路返回：关卡进度是主菜单的二级菜单
-      action: () => this.later(() => this.manager.goTo("menu"), NAV_DELAY_MS),
+
+    this.chapterButtons.forEach((button, i) => {
+      button.setDisabled(!isChapterUnlocked(index.chapters, i, this.clearedList()));
     });
 
-    // 内容区：关卡网格（槽位数固定，随章节换内容；空槽显示「敬请期待」）
-    // 键盘按控件实际位置空间导航（见 page.kbNavigate）：区域内方向到头时
-    // 该方向上若还有别的区域（侧栏 ↔ 内容区）则直接跳过去
-    this.levelButtons = this.gridRects.map(
+    this.mainButtons = MAINLINE_RECTS.map(
       (rect, i) =>
         new ButtonBlock(this, {
-          id: `level:${i}`,
+          id: `main:${i}`,
           rect,
           text: "",
           group: this.buttonGroup,
-          detail: () => this.slotDetail(i),
-          lit: () => this.slotCleared(i),
-          action: () => this.clickLevel(i),
+          color: () => this.mainSlotColor(i),
+          action: () => this.clickMain(i),
         }),
     );
+
+    this.challengeButtons = CHALLENGE_RECTS.map(
+      (rect, i) =>
+        new ButtonBlock(this, {
+          id: `challenge:${i}`,
+          rect,
+          text: "",
+          group: this.buttonGroup,
+          color: () => this.challengeSlotColor(i),
+          action: () => this.clickChallenge(i),
+        }),
+    );
+
+    this.homeButton = new ButtonBlock(this, {
+      id: "home",
+      rect: HOME_RECT,
+      text: "主菜单",
+      group: this.buttonGroup,
+      action: () => {
+        this.collectible?.close();
+        this.later(() => this.manager.goTo("menu"), NAV_DELAY_MS);
+      },
+    });
+    this.collectibleButton = new ButtonBlock(this, {
+      id: "open-collectible",
+      rect: COLLECTIBLE_RECT,
+      text: "收藏品",
+      group: this.buttonGroup,
+      action: () => this.openCollectible(this.chapter),
+    });
 
     this.addHint(() => {
       const km = loadSettings().keymap;
@@ -160,81 +202,191 @@ export class LevelSelectPage extends Page {
         kbd(keyName(km.confirm)),
         " 确认 · ",
         kbd(keyName(km.back)),
-        " 返回",
+        " 主菜单",
       ];
     });
   }
 
-  /** 槽位对应的关卡 URL（主线在前、挑战关在后；超出当前章的关卡数为 null = 空槽）。 */
-  private slotUrl(i: number): string | null {
+  private clearedList(): string[] {
+    return activeSlot()?.slot.cleared ?? [];
+  }
+
+  private mainUrl(i: number): string | null {
     const chapter = levelIndex().chapters[this.chapter];
-    if (!chapter) return null;
-    const file = chapterAllFiles(chapter)[i];
+    const file = chapter?.levels[i];
     return file ? levelUrl(file) : null;
   }
 
-  /**
-   * 槽位是否可进入：解锁按章节——第一章始终解锁；其余章节要求上一章的
-   * 全部主线关卡都已通关（挑战关不阻塞下一章解锁）。章节一旦解锁，同章的
-   * 主线关与挑战关均可直接进入。
-   */
-  private slotUnlocked(i: number): boolean {
-    const url = this.slotUrl(i);
-    if (!url) return false;
-    if (this.chapter === 0) return true;
-    const previous = levelIndex().chapters[this.chapter - 1];
-    if (!previous) return false;
-    const cleared = activeSlot()?.slot.cleared ?? [];
-    return previous.levels.every((file) => cleared.includes(levelUrl(file)));
+  private challengeUrl(i: number): string | null {
+    const chapter = levelIndex().chapters[this.chapter];
+    const file = (chapter?.challenges ?? [])[i];
+    return file ? levelUrl(file) : null;
   }
 
-  private slotCleared(i: number): boolean {
-    const url = this.slotUrl(i);
-    return url !== null && (activeSlot()?.slot.cleared.includes(url) ?? false);
+  private mainSlotUnlocked(i: number): boolean {
+    return isMainlineUnlocked(levelIndex().chapters, this.chapter, i, this.clearedList());
   }
 
-  private slotDetail(i: number): string {
-    const url = this.slotUrl(i);
-    if (!url) return "";
-    if (!this.slotUnlocked(i)) return "未解锁";
-    const slot = activeSlot()?.slot;
-    if (slot?.cleared.includes(url)) return isChallengeLevel(url) ? "★ 已通关" : "已通关";
-    if (slot?.current === url) return isChallengeLevel(url) ? "★ 进行中" : "进行中";
-    return isChallengeLevel(url) ? "★ 挑战" : "";
+  private challengeSlotUnlocked(i: number): boolean {
+    return isChallengeUnlocked(levelIndex().chapters, this.chapter, i, this.clearedList());
   }
 
-  /** 换章节：侧栏点亮与关卡网格内容即时刷新（不涉及地形，不黑场）。 */
+  private mainSlotCleared(i: number): boolean {
+    const url = this.mainUrl(i);
+    return url !== null && this.clearedList().includes(url);
+  }
+
+  private challengeSlotCleared(i: number): boolean {
+    const url = this.challengeUrl(i);
+    return url !== null && this.clearedList().includes(url);
+  }
+
+  private mainSlotColor(i: number): ButtonColorScheme {
+    if (this.mainUrl(i) === null || !this.mainSlotUnlocked(i)) return MAIN_PALETTE.locked;
+    return this.mainSlotCleared(i) ? MAIN_PALETTE.cleared : MAIN_PALETTE.open;
+  }
+
+  private challengeSlotColor(i: number): ButtonColorScheme {
+    if (this.challengeUrl(i) === null || !this.challengeSlotUnlocked(i)) return CHALLENGE_PALETTE.locked;
+    return this.challengeSlotCleared(i) ? CHALLENGE_PALETTE.cleared : CHALLENGE_PALETTE.open;
+  }
+
   private switchChapter(i: number): void {
-    if (i === this.chapter) return;
+    if (
+      i === this.chapter ||
+      !levelIndex().chapters[i] ||
+      !isChapterUnlocked(levelIndex().chapters, i, this.clearedList())
+    )
+      return;
     audio.play("chapter", { cooldown: 0.08 });
     this.chapter = i;
     this.refreshContent();
   }
 
-  /** 点击关卡：已解锁则进入；未解锁挤压照常、生效时提示。 */
-  private clickLevel(i: number): void {
-    const url = this.slotUrl(i);
-    if (!url) return; // 空槽：挤压与闪烁照常，没有后续
-    if (!this.slotUnlocked(i)) {
-      this.manager.toast("通关上一章的全部主线关卡后解锁", "denied");
-      return;
-    }
+  private clickMain(i: number): void {
+    const url = this.mainUrl(i);
+    if (!url || !this.mainSlotUnlocked(i)) return;
     this.later(() => void this.manager.startLevel(url), NAV_DELAY_MS);
   }
 
-  /** 章节标题与关卡网格文字随章节/进度刷新（每次亮起与换章时调用）。 */
+  private clickChallenge(i: number): void {
+    const url = this.challengeUrl(i);
+    if (!url || !this.challengeSlotUnlocked(i)) return;
+    this.later(() => void this.manager.startLevel(url), NAV_DELAY_MS);
+  }
+
+  /** 刷新章节标题、进度文字与各槽按钮（空槽或未解锁槽禁用不可点）。 */
   private refreshContent(): void {
     const index = levelIndex();
     const chapter = index.chapters[this.chapter];
-    this.saveLabel.setText(activeSaveLabel() ?? "无存档");
+    this.leftHeader.setText("章节");
     this.chapterTitle.setText(chapter?.title ?? "");
-    this.levelButtons.forEach((button, i) => {
-      const url = this.slotUrl(i);
-      button.setText(url ? levelTitle(url) : "敬请期待");
-      button.setDimmed(!url);
+    const prog = chapter
+      ? chapterProgress(chapter, this.clearedList())
+      : { mainCleared: 0, mainTotal: 0, challengeCleared: 0, challengeTotal: 0 };
+    this.progressText.setText(
+      `主线 ${prog.mainCleared}/${prog.mainTotal} · 挑战 ${prog.challengeCleared}/${prog.challengeTotal}`,
+    );
+
+    this.mainButtons.forEach((button, i) => {
+      const url = this.mainUrl(i);
+      const unlocked = this.mainSlotUnlocked(i);
+      button.setText(url ? levelDisplayLabel(url) : "—");
+      button.setDisabled(!url || !unlocked);
       button.refresh();
     });
-    for (const button of this.chapterButtons) button.refresh();
+    this.challengeButtons.forEach((button, i) => {
+      const url = this.challengeUrl(i);
+      const unlocked = this.challengeSlotUnlocked(i);
+      button.setText(url ? levelDisplayLabel(url) : "—");
+      button.setDisabled(!url || !unlocked);
+      button.refresh();
+    });
+    this.chapterButtons.forEach((button, i) => {
+      button.setDisabled(!isChapterUnlocked(index.chapters, i, this.clearedList()));
+      button.refresh();
+    });
+  }
+
+  /** 只消费到达前显式登记的自动打开指令；无指令（如主菜单进选关、手动切章）不自动打开。 */
+  private consumePendingAutoOpen(): void {
+    const req = this.pendingAutoOpen;
+    this.pendingAutoOpen = null;
+    if (!req || this.collectible) return;
+    const chapters = levelIndex().chapters;
+    if (req.kind === "chapter-reveal") {
+      if (!chapters[req.chapterIndex]) return;
+      markChapterCollectibleSeen(chapters[req.chapterIndex].id);
+      this.chapter = req.chapterIndex;
+      this.refreshContent();
+      this.openCollectible(req.chapterIndex, "chapter-reveal");
+      return;
+    }
+    if (req.kind === "stamp") {
+      if (!chapters[req.stampedIndex] || !chapters[req.revealIndex]) return;
+      markChapterStamped(chapters[req.stampedIndex].id);
+      markChapterCollectibleSeen(chapters[req.revealIndex].id);
+      this.chapter = req.revealIndex;
+      this.refreshContent();
+      this.openCollectible(req.revealIndex, "ceremony-stamp", req.stampedIndex, req.revealIndex);
+      return;
+    }
+    if (!chapters[req.chapterIndex]) return;
+    this.chapter = req.chapterIndex;
+    this.refreshContent();
+    this.openCollectible(req.chapterIndex, "browse");
+  }
+
+  private openCollectible(
+    chapterIndex: number,
+    mode: CollectibleModalMode = "browse",
+    stampedChapterIndex?: number,
+    revealChapterIndex?: number,
+  ): void {
+    if (this.collectible) return;
+    const chapters = levelIndex().chapters;
+    this.collectible = new CollectibleModal(this.layer, {
+      chapters,
+      names: levelIndex().names,
+      cleared: this.clearedList(),
+      isChapterUnlocked: (i) => isChapterUnlocked(chapters, i, this.clearedList()),
+      initialChapterIndex: chapterIndex,
+      mode,
+      stampedChapterIndex,
+      revealChapterIndex,
+      onClosed: () => {
+        this.collectible = null;
+        this.refreshContent();
+      },
+    });
+  }
+
+  /** 切章跳转接口（如主菜单/通关后指定选哪一章；未指定时取当前进度所在章）。 */
+  selectChapter(index: number): void {
+    if (index >= 0 && index < levelIndex().chapters.length) {
+      this.chapter = index;
+      this.refreshContent();
+    }
+  }
+
+  /** 新游戏建档首次进入游戏：到达选关后自动弹出第一章主线收藏卡入册仪式 */
+  requestNewGameReveal(): void {
+    this.pendingAutoOpen = { kind: "chapter-reveal", chapterIndex: 0 };
+  }
+
+  /** 主动退出关卡回选关（或无需盖章仪式的被动退出）：到达后自动以普通翻阅打开 */
+  requestExitBrowse(chapterIndex: number): void {
+    this.pendingAutoOpen = { kind: "browse", chapterIndex };
+  }
+
+  /** 章节主线通关被动退出回下一章选关：到达后执行盖章 → 按任意键 → 新章入册 → 继续流程 */
+  requestChapterStampCeremony(stampedIndex: number, revealIndex: number): void {
+    this.pendingAutoOpen = { kind: "stamp", stampedIndex, revealIndex };
+  }
+
+  layout(): void {
+    super.layout();
+    this.collectible?.layout();
   }
 
   cameraTarget() {
@@ -242,7 +394,7 @@ export class LevelSelectPage extends Page {
   }
 
   characters(): CharacterSpec[] {
-    return this.specs;
+    return SPECS;
   }
 
   bounds(): Rect {
@@ -255,7 +407,13 @@ export class LevelSelectPage extends Page {
 
   terrains(): TerrainSpec[] {
     const group = makeTerrain(this.tiles);
-    for (const block of [...this.chapterButtons, ...this.levelButtons, this.backButton]) {
+    for (const block of [
+      ...this.chapterButtons,
+      ...this.mainButtons,
+      ...this.challengeButtons,
+      this.homeButton,
+      this.collectibleButton,
+    ]) {
       group.add(block.object);
     }
     return [{ mapId: MAIN_MAP_ID, group }];
@@ -265,49 +423,64 @@ export class LevelSelectPage extends Page {
     stage.world.removeBoxesExcept(new Set());
     stage.world.setConveyors([]);
     stage.world.setFlags([]);
-    // 黑场掩护下刷新进度文字（可能刚打完一关回来）：揭示时内容已就位，
-    // 不能等亮起后再刷——那会让按钮在揭示后空窗一拍才出字
     this.chapter = this.chapterOfCurrent();
     this.refreshContent();
   }
 
-  /** 当前进行到的关卡所在章节（无存档或无进行中关卡时保持现章节）。 */
+  /** 当前进度所在章节（当前关可以是挑战关：经全量文件名匹配）。 */
   private chapterOfCurrent(): number {
     const current = activeSlot()?.slot.current;
-    if (!current) return this.chapter;
+    if (!current) return Math.min(this.chapter, Math.max(0, levelIndex().chapters.length - 1));
     const i = levelIndex().chapters.findIndex((chapter) =>
-      chapterAllFiles(chapter).some((file) => levelUrl(file) === current),
+      [...chapter.levels, ...(chapter.challenges ?? [])].some((file) => levelUrl(file) === current),
     );
-    return i >= 0 ? i : this.chapter;
+    return i >= 0 ? i : 0;
   }
 
   onArrive(): void {
     this.kbIndex = null;
     this.syncKbdMode();
     this.kbContexts = [
-      [...this.chapterButtons, this.backButton].map((button) => button.kbItem()),
-      this.levelButtons.map((button) => button.kbItem()),
+      this.chapterButtons.map((button) => button.kbItem()),
+      this.mainButtons.map((button) => button.kbItem()),
+      this.challengeButtons.map((button) => button.kbItem()),
+      [this.homeButton, this.collectibleButton].map((button) => button.kbItem()),
     ];
+    this.consumePendingAutoOpen();
   }
 
   onDepart(): void {
+    this.pendingAutoOpen = null;
+    this.collectible?.close();
+    this.collectible = null;
     this.buttonGroup.clearPending();
-    for (const button of [...this.chapterButtons, ...this.levelButtons, this.backButton]) {
+    for (const button of [
+      ...this.chapterButtons,
+      ...this.mainButtons,
+      ...this.challengeButtons,
+      this.homeButton,
+      this.collectibleButton,
+    ]) {
       button.resetHover();
     }
   }
 
-  /** 键盘导航起点：忘记高亮位置后回到当前章节对应的侧栏按钮（而不是永远第一章）。 */
+  /** 键盘导航起点：侧栏回到当前章节按钮。 */
   protected kbStartIndex(context: number): number {
     return context === 0 ? this.chapter : 0;
   }
 
   onKey(event: KeyboardEvent): void {
+    if (!this.manager.isActive(this)) return;
+    if (this.collectible) {
+      this.collectible.handleKey(event);
+      return;
+    }
     const key = event.key.toLowerCase();
-    const km = this.settings.keymap;
-    // 返回只用键位定义中的绑定键（本页所有按键控制都在键位定义里）
+    const km = loadSettings().keymap;
     if (key === km.back.toLowerCase()) {
-      this.backButton.click();
+      event.preventDefault();
+      this.homeButton.click();
       return;
     }
     this.kbNavigate(event);

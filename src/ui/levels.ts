@@ -111,6 +111,15 @@ export function levelTitle(url: string): string {
   return title ? `${name} · ${title}` : name;
 }
 
+/** 选关按钮单行标签：主线 "2-1 照影"，挑战 "2-★1 夹道"（编号和名称）。 */
+export function levelDisplayLabel(url: string): string {
+  const raw = levelName(url);
+  const m = /^(\d+)-c(\d+)$/.exec(raw);
+  const code = m ? `${m[1]}-★${m[2]}` : raw;
+  const name = levelIndex().names[`${raw}.json`];
+  return name ? `${code} ${name}` : code;
+}
+
 /** 某章的全部关卡文件名（主线在前、挑战关在后）。 */
 export function chapterAllFiles(chapter: ChapterInfo): string[] {
   return [...chapter.levels, ...chapter.challenges];
