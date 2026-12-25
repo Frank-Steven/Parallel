@@ -63,20 +63,64 @@ describe("Stage 点击交互不被随机游走拖住", () => {
     stage.dispose();
   });
 
-  it("即使另一角色一直 busy（长路径未走完），点击交互也在接近超时后照常生效", () => {
-    const stage = new Stage(makeWorldMock());
-    stage.setBounds({ minX: 0, minY: 0, maxX: 15, maxY: 10 });
-    stage.placeCharacters(SPECS);
-    const chars = (stage as unknown as { characters: { id: string; path: { x: number; y: number }[] }[] }).characters;
+  it("远距离点击按钮时等可达角色真正走到位才挤压并生效，不因超时凭空挤压", () => {
+    const world = makeWorldMock();
+    const stage = new Stage(world);
+    stage.setBounds({ minX: 1, minY: 1, maxX: 15, maxY: 12 });
+    // 模拟选关页：中间隔断 x=6 把 A（左）与 B（右）隔开，B 出生在右下角 (15, 12)，
+    // 点击右上区域按钮 (8..10, 3) 需要走 12+ 格（按 B 的 235ms 步频超过 3 秒）
+    const divider = Array.from({ length: 12 }, (_, i) => ({ x: 6, y: 1 + i }));
+    const rightButton = { minX: 8, minY: 3, maxX: 10, maxY: 3 };
+    stage.setStaticWalls([
+      ...divider,
+      { x: 8, y: 3 },
+      { x: 9, y: 3 },
+      { x: 10, y: 3 },
+    ]);
+    stage.placeCharacters([
+      {
+        id: "A",
+        spawn: { x: 1, y: 12 },
+        target: { minX: 1, minY: 12, maxX: 5, maxY: 12 },
+        region: { minX: 1, minY: 1, maxX: 5, maxY: 12 },
+      },
+      {
+        id: "B",
+        spawn: { x: 15, y: 12 },
+        target: { minX: 7, minY: 12, maxX: 15, maxY: 12 },
+        region: { minX: 7, minY: 1, maxX: 15, maxY: 12 },
+      },
+    ]);
+    const chars = (
+      stage as unknown as {
+        characters: { id: string; pos: { x: number; y: number }; path: { x: number; y: number }[] }[];
+      }
+    ).characters;
+    const a = chars.find((c) => c.id === "A")!;
     const b = chars.find((c) => c.id === "B")!;
+    // 给隔断另一侧的 A 一段旧游走路径，验证 A 立即停步不拖累 B
+    a.path = [
+      { x: 2, y: 12 },
+      { x: 3, y: 12 },
+      { x: 4, y: 12 },
+    ];
+
     const effect = vi.fn();
-    stage.interact(BUTTON, effect);
-    // 模拟 B 持续处于长路径 busy（远超接近超时），而全员空闲条件永远不满足
-    b.path = Array.from({ length: 300 }, (_, i) => ({ x: 9 + (i % 4), y: 8 }));
-    vi.advanceTimersByTime(600);
+    stage.interact(rightButton, effect);
+    expect(a.path).toEqual([]);
+    expect(b.path.length).toBeGreaterThan(8);
+
+    // 过去 1500ms（已超过旧的 1000ms 超时）：B 还在赶路，绝不能凭空挤压或提前生效
+    vi.advanceTimersByTime(1500);
     expect(b.path.length).toBeGreaterThan(0);
-    expect(effect).toHaveBeenCalledTimes(0);
-    vi.advanceTimersByTime(2000);
+    expect(world.nudge).not.toHaveBeenCalled();
+    expect(effect).not.toHaveBeenCalled();
+
+    // 继续推进到 B 真正走到按钮旁边并完成挤压
+    vi.advanceTimersByTime(5000);
+    expect(b.path).toEqual([]);
+    expect(world.nudge).toHaveBeenCalledTimes(1);
+    expect(world.nudge).toHaveBeenCalledWith("B", expect.any(String));
     expect(effect).toHaveBeenCalledTimes(1);
     stage.dispose();
   });
