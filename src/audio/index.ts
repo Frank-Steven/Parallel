@@ -329,14 +329,14 @@ export class AudioSystem {
   }
 
   /** 角色脚步：A/B 共用同一音色；同帧多角色由调用方合并成一次。 */
-  step(): void {
-    this.play("step", { rate: 0.985 + Math.random() * 0.03, cooldown: 0.055 });
+  step(gain = 1): void {
+    this.play("step", { gain, rate: 0.985 + Math.random() * 0.03, cooldown: 0.055 });
   }
 
   /** 灯点亮：按已点亮数量取五声音阶（index 0–4）。 */
-  lampOn(index: number): void {
+  lampOn(index: number, gain = 1): void {
     const n = Math.max(0, Math.min(SOUNDS.lampOn.length - 1, Math.floor(index)));
-    this.playFile("lampOn", SOUNDS.lampOn[n], { cooldown: 0.08 });
+    this.playFile("lampOn", SOUNDS.lampOn[n], { gain, cooldown: 0.08 });
   }
 
   /** 滑条每格：6 个音高档位。 */
@@ -346,10 +346,10 @@ export class AudioSystem {
   }
 
   /** 钥匙入孔三连音：滑入 → 锁芯 → 解锁。 */
-  keyInsert(): void {
-    this.play("keySlide", { gain: 0.9, cooldown: 0.2 });
-    window.setTimeout(() => this.play("lockTurn", { gain: 0.9, cooldown: 0.2 }), 110);
-    window.setTimeout(() => this.play("unlock", { gain: 0.8, cooldown: 0.2 }), 250);
+  keyInsert(gain = 1): void {
+    this.play("keySlide", { gain: 0.9 * gain, cooldown: 0.2 });
+    window.setTimeout(() => this.play("lockTurn", { gain: 0.9 * gain, cooldown: 0.2 }), 110);
+    window.setTimeout(() => this.play("unlock", { gain: 0.8 * gain, cooldown: 0.2 }), 250);
   }
 
   /** 传送带：有物体时起循环，离开时淡出并给一个释放音；silent = true 时平滑静默淡出（终末之诗离场）。 */

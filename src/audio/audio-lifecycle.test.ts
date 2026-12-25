@@ -17,7 +17,11 @@ class FakeNode {
   attack = new FakeGainParam();
   release = new FakeGainParam();
   playbackRate = new FakeGainParam();
-  connect<T extends FakeNode>(dest: T): T { return dest; }
+  connectedTo: FakeNode[] = [];
+  connect<T extends FakeNode>(dest: T): T {
+    this.connectedTo.push(dest);
+    return dest;
+  }
 }
 
 class FakeBufferSource extends FakeNode {
@@ -211,5 +215,38 @@ describe("音频前后台生命周期", () => {
     sys.play("collectibleToast");
     sys.play("stamp");
     expect(ctx.sources.length).toBe(beforeSources + 2);
+  });
+
+  it("step(gain) 与 lampOn(index, gain) 按指定增益缩放并路由至 sfx 总线，sfx 为 0 时不创建声部", async () => {
+    const sys = new AudioSystem();
+    sys.init();
+    await flushMicrotasks();
+    const ctx = FakeAudioContext.instances[0];
+    const buses = (
+      sys as unknown as {
+        buses: Record<"music" | "sfx" | "ui", FakeNode>;
+      }
+    ).buses;
+
+    sys.setVolumes({ music: 0, sfx: 80, ui: 0 });
+    const sourcesBefore = ctx.sources.length;
+    sys.step(0.8);
+    expect(ctx.sources.length).toBe(sourcesBefore + 1);
+    const stepGain = ctx.sources.at(-1)!.connectedTo[0];
+    expect(stepGain.gain.value).toBeCloseTo(0.8);
+    expect(stepGain.connectedTo).toContain(buses.sfx);
+
+    sys.lampOn(0, 0.8);
+    expect(ctx.sources.length).toBe(sourcesBefore + 2);
+    const lampGain = ctx.sources.at(-1)!.connectedTo[0];
+    expect(lampGain.gain.value).toBeCloseTo(0.8);
+    expect(lampGain.connectedTo).toContain(buses.sfx);
+
+    sys.setVolumes({ music: 0, sfx: 0, ui: 80 });
+    ctx.currentTime += 1;
+    const sourcesSilent = ctx.sources.length;
+    sys.step(0.8);
+    sys.lampOn(0, 0.8);
+    expect(ctx.sources.length).toBe(sourcesSilent);
   });
 });

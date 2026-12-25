@@ -13,6 +13,7 @@ import {
   resolvePassiveItemIndex,
   canStampCollectible,
 } from "./collectible-data";
+import { SPECIAL_DEMOS, collectibleDemo } from "./collectible-special-demos";
 import { levelUrl, type ChapterInfo } from "./levels";
 import { isChapterUnlocked } from "./progression";
 
@@ -281,5 +282,68 @@ describe("盖章资格：主线须清章后才盖，特殊卡已读即盖", () =
     expect(canStampCollectible("special", false, true)).toBe(true);
     expect(canStampCollectible("special", true, false)).toBe(false);
     expect(canStampCollectible("special", true, true)).toBe(true);
+  });
+});
+
+describe("特殊事件收藏卡专属微缩剧本（全量覆盖与真实 GameState 校验）", () => {
+  it("SPECIAL_DEMOS 与 SPECIAL_EVENTS 严格一一对应，无缺失也无多余键", () => {
+    const eventFiles = SPECIAL_EVENTS.map((e) => e.file).sort();
+    const demoFiles = Object.keys(SPECIAL_DEMOS).sort();
+    expect(demoFiles).toEqual(eventFiles);
+    expect(demoFiles.length).toBeGreaterThanOrEqual(51);
+  });
+
+  it("collectibleDemo 对主线卡和每张特殊卡返回各自独立的专属剧本", () => {
+    for (const sp of SPECIAL_EVENTS) {
+      const chId = sp.file.split("-")[0];
+      const mainSpec = collectibleDemo({ id: `main:${chId}`, kind: "main", chapterId: chId });
+      const spSpec = collectibleDemo({ id: `special:${sp.file}`, kind: "special", chapterId: chId });
+      expect(mainSpec).toBe(CHAPTER_DEMOS[chId]);
+      expect(spSpec).toBe(SPECIAL_DEMOS[sp.file]);
+      expect(spSpec).not.toBe(mainSpec);
+    }
+  });
+
+  it("全部特殊事件微缩剧本均通过 parseLevel 且逐步执行产生真实状态变化", () => {
+    for (const [file, demo] of Object.entries(SPECIAL_DEMOS)) {
+      const level = parseLevel(demo.data);
+      let state = GameState.fromLevel(level);
+      let produced = 0;
+      for (const m of demo.moves) {
+        const res = state.applyMovement(m);
+        produced += res.states.length;
+        state = res.states.at(-1) ?? state;
+      }
+      expect(demo.caption.trim().length, `${file} 缺少演示说明`).toBeGreaterThan(0);
+      expect(demo.moves.length, `${file} 演示步数为空`).toBeGreaterThan(0);
+      expect(produced, `${file} 演示无状态推进`).toBeGreaterThan(0);
+    }
+  });
+
+  it("跨章关键特殊剧本确实触发对应核心机制", () => {
+    const runSpecial = (file: string) => {
+      const demo = SPECIAL_DEMOS[file];
+      let state = GameState.fromLevel(parseLevel(demo.data));
+      let lastRes: ReturnType<GameState["applyMovement"]> | undefined;
+      for (const m of demo.moves) {
+        lastRes = state.applyMovement(m);
+        state = lastRes.states.at(-1) ?? state;
+      }
+      return { state, lastRes };
+    };
+
+    // 第 2 章旋转接力、第 3 章双开关 AND 门、第 4 章切割
+    expect(runSpecial("2-c3.json").state.isSolved()).toBe(true);
+    expect(runSpecial("3-c1.json").state.isSolved()).toBe(true);
+    expect(runSpecial("4-3.json").state.entities.has("b")).toBe(false);
+    // 第 5 章 90° 传送门、第 6 章出盒踩板、第 7 章切父箱退化克隆体
+    expect(runSpecial("5-c1.json").state.isSolved()).toBe(true);
+    expect(runSpecial("6-c1.json").state.isSolved()).toBe(true);
+    expect(runSpecial("7-c2.json").state.isMapCut("t")).toBe(true);
+    // 第 8 章 ε 与 ∞ 神谕、第 9 章传送带真循环、第 10 章阁楼终局收束
+    expect(runSpecial("8-3.json").state.isSolved()).toBe(true);
+    expect(runSpecial("9-1.json").lastRes?.loopFrom).toBeDefined();
+    expect(runSpecial("10-3.json").lastRes?.loopFrom).toBeDefined();
+    expect(runSpecial("10-3.json").state.isSolved(runSpecial("10-3.json").lastRes)).toBe(true);
   });
 });

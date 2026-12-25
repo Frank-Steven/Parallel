@@ -1,3 +1,4 @@
+import { audio, type SoundKey } from "../audio";
 import { applyOrientation, sameCell } from "../core/direction";
 import type { Direction, Orientation, Vec2 } from "../core/direction";
 import { isConveyor } from "../core/entity";
@@ -70,6 +71,8 @@ export interface DemoOptions {
   stepGapMs?: number;
   /** 末帧停留覆盖（毫秒） */
   holdMs?: number;
+  /** 演示音效相对 sfx 总线的音量倍率（默认 0 = 静音，收藏品弹窗传 0.8） */
+  soundGain?: number;
 }
 
 /**
@@ -79,7 +82,8 @@ export interface DemoOptions {
  * 逐帧状态播放 + 切割碎块 + 跨图/传送门 playTransfer + 钻箱变焦 playDive +
  * 被挡挤压 nudge，只去掉 HUD 与顶部缩略条（contentInset=0、thumbnailPlans=null）。
  * 可见地图：未切（未损坏）的普通地图全部在主区平铺可见；无穷（神谕）地图
- * 只在里面有角色（player）时可见；角色进入无穷小等神谕空间后，原地图在变焦结束后退出平铺。不播放演示音效。
+ * 只在里面有角色（player）时可见；角色进入无穷小等神谕空间后，原地图在变焦结束后退出平铺。
+ * 默认静音（soundGain = 0），传入 soundGain > 0 时按该倍率播放一次性关卡音效。
  */
 export class CollectibleDemo {
   private readonly world: WorldRenderer;
@@ -90,6 +94,7 @@ export class CollectibleDemo {
   private readonly boxColors = new Map<string, number>();
   private readonly signalColors = new Map<string, number>();
   private readonly slotOf = new Map<string, string>();
+  private readonly conveyorCells = new Set<string>();
   /** 角色经神谕（ε/∞）离开后退出主区平铺的来源图（回到图内或 reset 时恢复） */
   private readonly exitedSourceMaps = new Set<string>();
   private state: GameState;
@@ -106,6 +111,7 @@ export class CollectibleDemo {
   private readonly onComplete?: () => void;
   private readonly stepGapMs: number;
   private readonly holdMs: number;
+  private readonly soundGain: number;
   private paused: boolean;
   private completed = false;
 
@@ -136,6 +142,7 @@ export class CollectibleDemo {
     this.onComplete = options?.onComplete;
     this.stepGapMs = options?.stepGapMs ?? STEP_GAP_MS;
     this.holdMs = options?.holdMs ?? HOLD_BEFORE_RESET_MS;
+    this.soundGain = options?.soundGain ?? 0;
 
     let mapIndex = 0;
     for (const mapId of this.state.rules.maps.keys()) {
@@ -189,6 +196,43 @@ export class CollectibleDemo {
     if (!this.paused || this.disposed) return;
     this.paused = false;
     this.nextStepAt = performance.now() + 180;
+  }
+
+  private playSfx(
+    key: SoundKey,
+    opts: { gain?: number; rate?: number; cooldown?: number } = {},
+  ): void {
+    if (this.soundGain <= 0 || this.disposed || this.paused) return;
+    audio.play(key, { ...opts, gain: (opts.gain ?? 1) * this.soundGain });
+  }
+
+  private playStep(): void {
+    if (this.soundGain <= 0 || this.disposed || this.paused) return;
+    audio.step(this.soundGain);
+  }
+
+  private playLampOn(index: number): void {
+    if (this.soundGain <= 0 || this.disposed || this.paused) return;
+    audio.lampOn(index, this.soundGain);
+  }
+
+  private isOnConveyor(mapId: string, position: Vec2): boolean {
+    return this.conveyorCells.has(`${mapId}:${position.x},${position.y}`);
+  }
+
+  private movedPlayersOffConveyor(before: GameState, after: GameState): number {
+    let count = 0;
+    for (const entity of after.entities.values()) {
+      if (entity.type !== "player") continue;
+      const prev = before.entities.get(entity.id);
+      if (!prev) continue;
+      const moved =
+        prev.mapId !== entity.mapId ||
+        prev.position.x !== entity.position.x ||
+        prev.position.y !== entity.position.y;
+      if (moved && !this.isOnConveyor(entity.mapId, entity.position)) count++;
+    }
+    return count;
   }
 
   private later(fn: () => void, ms: number): void {
@@ -279,10 +323,13 @@ export class CollectibleDemo {
         .filter((e) => e.type === "box")
         .map((e) => ({ id: e.id, position: e.position, color: this.boxColors.get(e.id), mapId: e.mapId })),
     );
+    const conveyors = entities.filter(isConveyor);
+    this.conveyorCells.clear();
+    for (const c of conveyors) {
+      this.conveyorCells.add(`${c.mapId}:${c.position.x},${c.position.y}`);
+    }
     this.world.setConveyors(
-      entities
-        .filter(isConveyor)
-        .map((e) => ({ position: e.position, entrance: e.entrance, exit: e.exit, mapId: e.mapId })),
+      conveyors.map((e) => ({ position: e.position, entrance: e.entrance, exit: e.exit, mapId: e.mapId })),
     );
     this.world.setFlags(
       entities
@@ -601,10 +648,71 @@ export class CollectibleDemo {
   /** 对比相邻两帧状态，消失的实体播放切割裂解（连锁切割错拍，与关卡一致）。 */
   private playCuts(before: GameState, after: GameState): void {
     let order = 0;
+    let mapCut = false;
+    for (const mapId of after.cutMaps) {
+      if (!before.cutMaps.has(mapId)) mapCut = true;
+    }
+    if (mapCut) this.playSfx("mapCut", { cooldown: 0.2 });
     for (const id of before.entities.keys()) {
       if (after.entities.has(id)) continue;
+      const entity = before.entities.get(id);
+      if (!(mapCut && entity && after.isMapCut(entity.mapId))) {
+        if (entity?.type === "player") this.playSfx("characterCut", { cooldown: 0.1 });
+        else this.playSfx("cut", { cooldown: 0.05 });
+      }
       this.world.playCut(id, order++ * 0.06);
     }
+  }
+
+  /** 与 LevelPage.playDeviceSounds 同源：门/压力板/开关/钥匙/灯的一次性音效（不含传送带循环与通关音）。 */
+  private playDeviceSounds(before: GameState, after: GameState): void {
+    const beforeSources = activeSignalSources(before);
+    const afterSources = activeSignalSources(after);
+    const beforeDoors = openDoors(before);
+    const afterDoors = openDoors(after);
+    let opened = false;
+    let closed = false;
+    for (const id of afterDoors) {
+      if (!beforeDoors.has(id) && after.entities.has(id)) opened = true;
+    }
+    for (const id of beforeDoors) {
+      if (!afterDoors.has(id) && after.entities.has(id)) closed = true;
+    }
+    if (opened) this.playSfx("doorOpen", { cooldown: 0.08 });
+    if (closed) this.playSfx("doorClose", { cooldown: 0.08 });
+
+    for (const entity of after.rules.staticEntities.values()) {
+      if (after.isMapCut(entity.mapId) || !after.entities.has(entity.id)) continue;
+      if (entity.type === "plate") {
+        const was = beforeSources.has(entity.id);
+        const now = afterSources.has(entity.id);
+        if (now && !was) {
+          this.playSfx("plateDown", { cooldown: 0.06 });
+          this.later(() => this.playSfx("plateActivate", { cooldown: 0.1 }), 70);
+        } else if (was && !now) {
+          this.playSfx("plateUp", { cooldown: 0.06 });
+        }
+      } else if (entity.type === "switch") {
+        if (before.switchActive(entity.id) !== after.switchActive(entity.id)) {
+          this.playSfx("switch", { cooldown: 0.06 });
+        }
+      } else if (entity.type === "keyhole") {
+        if (!before.keyholeActive(entity.id) && after.keyholeActive(entity.id)) {
+          this.playSfx("keySlide", { gain: 0.9, cooldown: 0.2 });
+          this.later(() => this.playSfx("lockTurn", { gain: 0.9, cooldown: 0.2 }), 110);
+          this.later(() => this.playSfx("unlock", { gain: 0.8, cooldown: 0.2 }), 250);
+        }
+      }
+    }
+
+    const beforeLit = litLamps(before);
+    const afterLit = litLamps(after);
+    let lit = 0;
+    let unlit = 0;
+    for (const id of afterLit) if (!beforeLit.has(id)) lit++;
+    for (const id of beforeLit) if (!afterLit.has(id)) unlit++;
+    if (lit > 0) this.playLampOn(afterLit.size - 1);
+    if (unlit > 0) this.playSfx("lampOff", { cooldown: 0.08 });
   }
 
   /** 与 LevelPage.playTransfers 同源：跨图/传送门 playTransfer、观测窗锚点、同族回声与钻箱变焦。 */
@@ -614,6 +722,10 @@ export class CollectibleDemo {
       const prev = before.entities.get(entity.id);
       if (!prev) continue;
       if (prev.mapId !== entity.mapId) {
+        if (entity.mapId.startsWith("oracle:")) {
+          if (entity.mapId.endsWith(":epsilon")) this.playSfx("oracleEpsilon", { cooldown: 0.2 });
+          else if (entity.mapId.endsWith(":infinity")) this.playSfx("oracleInfinity", { cooldown: 0.2 });
+        }
         const box = transferBoxFor(this.state, prev.mapId, entity.mapId, prev.position);
         const entry = box !== undefined && box.mapId === prev.mapId;
         const shrink =
@@ -668,6 +780,7 @@ export class CollectibleDemo {
         );
         this.busyUntil = Math.max(this.busyUntil, now + TRANSFER_DURATION * 1000);
         if (this.dive && this.dive.source === prev.mapId && this.dive.target === entity.mapId) {
+          this.playSfx("diveZoom", { cooldown: 0.2 });
           this.world.playDive({
             key: this.dive.key,
             boxMap: this.dive.boxMap,
@@ -695,6 +808,7 @@ export class CollectibleDemo {
         Math.abs(entity.position.y - prev.position.y),
       );
       if (jump >= 2) {
+        this.playSfx("portal", { cooldown: 0.08 });
         this.world.playTransfer(
           entity.id,
           { position: prev.position, mapId: prev.mapId },
@@ -722,6 +836,10 @@ export class CollectibleDemo {
       this.updateTiling(next, previous, true);
       this.playCuts(previous, next);
       this.playTransfers(previous, next);
+      if (this.movedPlayersOffConveyor(previous, next) > 0) this.playStep();
+      this.playDeviceSounds(previous, next);
+    } else if (this.movedPlayersOffConveyor(previous, next) > 0) {
+      this.playStep();
     }
     // 循环回放与关卡 presentLoopFrame 一致：只同步位置与机关，不重排槽位
     this.world.sync(next);
@@ -810,6 +928,7 @@ export class CollectibleDemo {
     this.scriptIndex++;
     this.loopCycle = null;
     if (result.states.length === 0) {
+      this.playSfx("blocked", { cooldown: 0.08 });
       this.nudgeUnmoved(before, before, direction);
       this.lastActionDoneAt = now;
       this.nextStepAt = now + stepGap;

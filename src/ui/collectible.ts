@@ -6,6 +6,7 @@ import { listCollectibles, chapterShortTitle, resolvePassiveItemIndex, canStampC
 import { isChapterMainlineCleared } from "./progression";
 import type { CollectibleItem } from "./collectible-data";
 import { CollectibleDemo } from "./collectible-demo";
+import { collectibleDemo } from "./collectible-special-demos";
 import { showCollectibleToast } from "./collectible-toast";
 import { guide } from "./guide";
 import { audio } from "../audio";
@@ -62,7 +63,7 @@ export class CollectibleModal {
   private items: CollectibleItem[];
   private selectedIndex = 0;
   private demo: CollectibleDemo | null = null;
-  private demoChapterId: string | null = null;
+  private demoItemId: string | null = null;
   private closed = false;
   private closing = false;
   private closeTimer: number | null = null;
@@ -277,11 +278,13 @@ export class CollectibleModal {
     this.stampSealEl.textContent = earned ? item.stampText : "未印";
     this.stampCaptionEl.textContent = earned ? "已盖印" : "未盖印";
 
-    if (forceDemo || this.demoChapterId !== item.chapterId) {
+    if (forceDemo || this.demoItemId !== item.id) {
       this.demo?.dispose();
       this.stageBoxEl.textContent = "";
-      this.demo = new CollectibleDemo(this.stageBoxEl, item.chapterId);
-      this.demoChapterId = item.chapterId;
+      this.demo = CollectibleDemo.fromSpec(this.stageBoxEl, collectibleDemo(item), {
+        soundGain: 0.8,
+      });
+      this.demoItemId = item.id;
     }
   }
 
