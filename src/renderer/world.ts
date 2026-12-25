@@ -449,6 +449,8 @@ export class WorldRenderer {
   private readonly diveZooms = new Map<string, { cx: number; cy: number; hw: number; hh: number }>();
   /** 进行中的切割动画（碎块分离 + 粒子烟雾，见 playCut） */
   private readonly cutAnims: CutAnim[] = [];
+  /** 直渲下单图平滑淡出（终末之诗切地图用，见 fadeOutMap） */
+  private mapFades: { mapId: string; elapsed: number; duration: number; materials: THREE.Material[] }[] = [];
   /** 位移补间最大速度（格/秒，null = 不限速；转场走位限速用） */
   private entitySpeedLimit: number | null = null;
   private readonly clock = new THREE.Clock();
@@ -522,6 +524,7 @@ export class WorldRenderer {
     canvas.removeEventListener("webglcontextrestored", this.onContextRestored);
     for (const rec of this.recorders.values()) rec.target.dispose();
     this.recorders.clear();
+    this.mapFades = [];
     this.renderer.dispose();
     this.renderer.domElement.remove();
   }
@@ -656,10 +659,11 @@ export class WorldRenderer {
    *  arrangeMaps 把各图改排到「镜像最终槽位布局」的世界原点（docs 6.6）。
    *  换地形同时结束平铺（退回直渲）——关卡会在自己的 onSwapIn 里重新开张，
    *  因此转场期间地图排列保持到黑场盖满为止（docs/multiview-parabox.md 6.6）。 */
-  setTerrains(terrains: TerrainSpec[]): void {
+  setTerrains(terrains: TerrainSpec[], options?: { offscreen?: boolean }): void {
     this.invalidateRecordings();
+    this.mapFades = [];
     devWarn(
-      this.mapViews.size > 0 && this.blackout.value() < 0.98,
+      !options?.offscreen && this.mapViews.size > 0 && this.blackout.value() < 0.98,
       "setTerrains 在黑场未盖满时换地形（旧内容会被看见拆解）",
     );
     // 先清跨场景的展示层临时对象：缩略卡/切割碎片引用的录制纹理随后会被
@@ -1959,6 +1963,79 @@ export class WorldRenderer {
     this.scene.add(mesh);
   }
 
+  /** 清理所有关卡动态/静态物体（箱子/钥匙/parabox/旗帜/传送带/传送门/机关），
+   *  保留常驻角色（终末之诗卸载迷你演出岛时用）。 */
+  clearLevelObjects(): void {
+    this.invalidateRecordings();
+    this.mapFades = [];
+    this.removeBoxesExcept(new Set());
+    for (const group of this.flagsGroups.values()) disposeGroup(group);
+    this.flagsGroups.clear();
+    for (const group of this.conveyorGroups.values()) disposeGroup(group);
+    this.conveyorGroups.clear();
+    this.conveyorBelts = [];
+    for (const group of this.portalGroups.values()) disposeGroup(group);
+    this.portalGroups.clear();
+    this.portalMarks = [];
+    this.sourceLamps.clear();
+    this.signalStrips.clear();
+    for (const group of this.deviceGroups.values()) disposeGroup(group);
+    this.deviceGroups.clear();
+    this.doorRigs.clear();
+    this.plateRigs.clear();
+    this.switchRigs.clear();
+    this.lampRigs.clear();
+    this.keyholeRigs.clear();
+  }
+
+  /** 控制单张地图对直渲主相机的可见性（不影响 parabox 独立录制相机）。 */
+  setMapPrimaryVisible(mapId: string, visible: boolean): void {
+    const layer = this.mapLayers.get(mapId);
+    if (layer !== undefined) this.rig.setLayerVisible(layer, visible);
+  }
+
+  /** 直渲下单图平滑淡出：目标图内所有材质渐变至透明，结束后对主相机隐藏其 layer。 */
+  fadeOutMap(mapId: string, durationMs = 500): void {
+    const view = this.mapViews.get(mapId);
+    if (!view) return;
+    if (this.mapFades.some((f) => f.mapId === mapId)) return;
+    const materials: THREE.Material[] = [];
+    const seen = new Set<THREE.Material>();
+    view.group.traverse((obj) => {
+      const mat = (obj as THREE.Mesh).material;
+      if (!mat) return;
+      const list = Array.isArray(mat) ? mat : [mat];
+      for (const m of list) {
+        if (seen.has(m)) continue;
+        seen.add(m);
+        m.transparent = true;
+        materials.push(m);
+      }
+    });
+    this.mapFades.push({
+      mapId,
+      elapsed: 0,
+      duration: Math.max(durationMs / 1000, 0.01),
+      materials,
+    });
+  }
+
+  private tickMapFades(dt: number): void {
+    if (this.mapFades.length === 0) return;
+    this.mapFades = this.mapFades.filter((fade) => {
+      fade.elapsed += dt;
+      const progress = Math.min(1, fade.elapsed / fade.duration);
+      const opacity = 1 - progress;
+      for (const m of fade.materials) m.opacity = opacity;
+      if (progress >= 1) {
+        const layer = this.mapLayers.get(fade.mapId);
+        if (layer !== undefined) this.rig.setLayerVisible(layer, false);
+        return false;
+      }
+      return true;
+    });
+  }
+
   /** 移除不在保留列表中的箱子/钥匙/parabox（角色常驻不由这里移除；黑场掩护下调用）。 */
   removeBoxesExcept(keep: ReadonlySet<string>): void {
     this.invalidateRecordings();
@@ -2641,6 +2718,7 @@ export class WorldRenderer {
     for (const mask of this.mapBlackouts.values()) mask.material.opacity = maskOpacity;
     this.effects.tick(dt);
     this.tickThumbnailCuts(dt);
+    this.tickMapFades(dt);
 
     // 平铺：逐槽方案 → 各图录制（只含地图内容）→ 投影合成（背景 + 槽四边形）；
     // 直渲：主场景背景随镜头视野推进
