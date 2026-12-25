@@ -1,3 +1,4 @@
+import type { Group } from "three";
 import { audio, type SoundKey } from "../audio";
 import type { Cell } from "../core/cell";
 import { applyOrientation, sameCell } from "../core/direction";
@@ -19,6 +20,12 @@ import {
 } from "../renderer/theme";
 import { chapterDemo } from "./collectible-data";
 import {
+  DEMO_FRAME_INTERVAL_MS,
+  DEMO_HOLD_MS,
+  DEMO_START_DELAY_MS,
+  DEMO_STEP_GAP_MS,
+} from "./demo-script-plan";
+import {
   doorRotationFor,
   echoBoxesFor,
   emptyConflictCells,
@@ -30,12 +37,11 @@ import {
 } from "./level-views";
 
 /** 连锁中间状态帧间隔（与关卡逐帧播放同序，演示略放慢便于看清） */
-const FRAME_INTERVAL_MS = 260;
+const FRAME_INTERVAL_MS = DEMO_FRAME_INTERVAL_MS;
 /** 一步剧本动作播完后的停顿 */
-const STEP_GAP_MS = 850;
+const STEP_GAP_MS = DEMO_STEP_GAP_MS;
 /** 剧本播完后的停留与重置间隔 */
-const HOLD_BEFORE_RESET_MS = 2200;
-const STAGE_TICK_MS = 50;
+const HOLD_BEFORE_RESET_MS = DEMO_HOLD_MS;
 
 const DIVE_MS = 400;
 const ORACLE_DIVE_MS = 650;
@@ -75,6 +81,14 @@ export interface DemoOptions {
   holdMs?: number;
   /** 演示音效相对 sfx 总线的音量倍率（默认 0 = 静音，收藏品弹窗传 0.8） */
   soundGain?: number;
+  /** 外部共享 WorldRenderer（传入后本实例不拥有也不销毁它，dispose 只停自己的帧循环与定时器） */
+  world?: WorldRenderer;
+  /** 预解析的 LevelData（与 spec.data 对应，跳过重复 parseLevel） */
+  level?: LevelData;
+  /** 预建地形组来源（单所有权：返回的 Group 移交 WorldRenderer 管理，不得再次返回同一实例） */
+  terrainProvider?: (mapId: string, tint: number) => Group | undefined;
+  /** 外部时钟（毫秒，单调递增的演示时间轴；提供后定时器与 busyUntil 都按该时钟计） */
+  nowProvider?: () => number;
 }
 
 /**
@@ -89,6 +103,7 @@ export interface DemoOptions {
  */
 export class CollectibleDemo {
   private readonly world: WorldRenderer;
+  private readonly ownsWorld: boolean;
   private readonly level: LevelData;
   private readonly moves: readonly Direction[];
   private readonly tints = new Map<string, number>();
@@ -103,8 +118,13 @@ export class CollectibleDemo {
   private focusMap: string;
   private dive: DiveSpec | null = null;
   private readonly timers = new Set<number>();
+  private readonly scheduled: { at: number; fn: () => void }[] = [];
+  private readonly terrainProvider?: (mapId: string, tint: number) => Group | undefined;
+  private readonly nowFn: () => number;
+  private readonly externalClock: boolean;
+  private startedAtMs = 0;
 
-  private timer: number | null = null;
+  private rafId: number | null = null;
   private disposed = false;
   private busyUntil = 0;
 
@@ -135,7 +155,7 @@ export class CollectibleDemo {
     const demo =
       typeof chapterIdOrSpec === "string" ? chapterDemo(chapterIdOrSpec) : chapterIdOrSpec;
     this.moves = demo.moves;
-    this.level = parseLevel(demo.data);
+    this.level = options?.level ?? parseLevel(demo.data);
     this.state = GameState.fromLevel(this.level);
     this.focusMap = this.level.maps[0].id;
     this.loop = options?.loop ?? true;
@@ -145,6 +165,9 @@ export class CollectibleDemo {
     this.stepGapMs = options?.stepGapMs ?? STEP_GAP_MS;
     this.holdMs = options?.holdMs ?? HOLD_BEFORE_RESET_MS;
     this.soundGain = options?.soundGain ?? 0;
+    this.terrainProvider = options?.terrainProvider;
+    this.nowFn = options?.nowProvider ?? (() => performance.now());
+    this.externalClock = options?.nowProvider !== undefined;
 
     let mapIndex = 0;
     for (const mapId of this.state.rules.maps.keys()) {
@@ -154,27 +177,34 @@ export class CollectibleDemo {
 
     // 高清渲染：弹窗整体经 CSS transform scale 放大，按实际屏幕缩放系数算像素比（覆盖物理像素并超采样），
     // 并放宽录制纹理 texel 上限让悖论盒观测窗/平铺槽同样清晰；关闭动态降档。
-    this.world = new WorldRenderer(host, {
-      recorderMaxTexel: 384,
-      pixelRatioProvider: () => {
-        // 只取弹窗的固定适配倍率 --fit-scale（忽略弹入/关闭的缩放动画倍率，避免动画中每帧重建画布缓冲）
-        const panel = host.closest(".collectible-panel") as HTMLElement | null;
-        const fitScale = panel
-          ? parseFloat(getComputedStyle(panel).getPropertyValue("--fit-scale")) || 1
-          : 1;
-        const dpr = window.devicePixelRatio || 1;
-        return Math.min(3, Math.max(1.5, dpr * fitScale * 1.5));
-      },
-    });
+    this.ownsWorld = !options?.world;
+    if (options?.world) {
+      this.world = options.world;
+      this.world.resetForReuse();
+    } else {
+      this.world = new WorldRenderer(host, {
+        recorderMaxTexel: 256,
+        pixelRatioProvider: () => {
+          // 只取弹窗的固定适配倍率 --fit-scale（忽略弹入/关闭的缩放动画倍率，避免动画中每帧重建画布缓冲）
+          const panel = host.closest(".collectible-panel") as HTMLElement | null;
+          const fitScale = panel
+            ? parseFloat(getComputedStyle(panel).getPropertyValue("--fit-scale")) || 1
+            : 1;
+          const dpr = window.devicePixelRatio || 1;
+          return Math.min(2.5, Math.max(1.5, dpr * fitScale * 1.15));
+        },
+      });
+    }
     this.world.setBackground("starfield");
     this.world.setContentInset(0);
     this.world.setThumbnailPlans(null);
     this.world.setTerrains(
       [...this.state.rules.maps.values()].map((map) => ({
         mapId: map.id,
-        group: makeTerrain(map.tiles, "W", this.tintOf(map.id)),
+        group: this.terrainGroupOf(map.id, map.tiles),
         tint: this.tintOf(map.id),
       })),
+      { offscreen: !this.ownsWorld },
     );
     this.world.setCameraTarget(
       () =>
@@ -189,15 +219,47 @@ export class CollectibleDemo {
 
     this.setupLevelObjects();
     this.snapToState(this.state);
-    this.nextStepAt = performance.now() + (this.paused ? 0 : 800);
-    this.timer = window.setInterval(() => this.tick(), STAGE_TICK_MS);
+    this.startedAtMs = this.now();
+    this.nextStepAt = this.startedAtMs + (this.paused ? 0 : 800);
+    // 初始静态帧先画一次：startPaused 的演示在正式开播前挂起世界渲染循环，避免背景空转
+    this.world.renderNow();
+    if (this.paused) this.world.setPaused(true);
+    const loop = () => {
+      if (this.disposed) return;
+      this.tick();
+      this.rafId = window.requestAnimationFrame(loop);
+    };
+    this.rafId = window.requestAnimationFrame(loop);
+  }
+
+  private now(): number {
+    return this.nowFn();
+  }
+
+  private terrainGroupOf(mapId: string, tiles: string[]): Group {
+    return this.terrainProvider?.(mapId, this.tintOf(mapId)) ?? makeTerrain(tiles, "W", this.tintOf(mapId));
   }
 
   /** 解除初始暂停并立即开始按剧本播放。 */
   start(): void {
     if (!this.paused || this.disposed) return;
     this.paused = false;
-    this.nextStepAt = performance.now() + 180;
+    this.startedAtMs = this.now();
+    this.world.setPaused(false);
+    this.nextStepAt = this.now() + DEMO_START_DELAY_MS;
+  }
+
+  get isCompleted(): boolean {
+    return this.completed;
+  }
+
+  get isPaused(): boolean {
+    return this.paused;
+  }
+
+  /** 以当前 now() 为起点立即执行一次状态推进（外部时间轴跳变后对齐用）。 */
+  stepNow(): void {
+    this.tick(this.now());
   }
 
   private playSfx(
@@ -238,6 +300,10 @@ export class CollectibleDemo {
   }
 
   private later(fn: () => void, ms: number): void {
+    if (this.externalClock) {
+      this.scheduled.push({ at: this.now() + ms, fn });
+      return;
+    }
     const id = window.setTimeout(() => {
       this.timers.delete(id);
       if (!this.disposed) fn();
@@ -245,9 +311,20 @@ export class CollectibleDemo {
     this.timers.add(id);
   }
 
+  private flushScheduled(now: number): void {
+    if (this.scheduled.length === 0) return;
+    for (let i = this.scheduled.length - 1; i >= 0; i--) {
+      if (this.scheduled[i].at <= now) {
+        const [item] = this.scheduled.splice(i, 1);
+        if (!this.disposed) item.fn();
+      }
+    }
+  }
+
   private clearLater(): void {
     for (const id of this.timers) window.clearTimeout(id);
     this.timers.clear();
+    this.scheduled.length = 0;
   }
 
   private tintOf(mapId: string): number {
@@ -539,7 +616,7 @@ export class CollectibleDemo {
             if (hold) this.slotOf.set(entity.mapId, key);
             this.busyUntil = Math.max(
               this.busyUntil,
-              performance.now() + (kind === "normal" ? DIVE_MS : ORACLE_DIVE_MS),
+              this.now() + (kind === "normal" ? DIVE_MS : ORACLE_DIVE_MS),
             );
             this.later(
               () => this.endDive(),
@@ -629,7 +706,7 @@ export class CollectibleDemo {
     if (map) {
       this.world.addTerrain(
         map.id,
-        makeTerrain(map.tiles, "W", this.tintOf(map.id)),
+        this.terrainGroupOf(map.id, map.tiles),
         this.tintOf(map.id),
       );
     }
@@ -719,7 +796,7 @@ export class CollectibleDemo {
 
   /** 与 LevelPage.playTransfers 同源：跨图/传送门 playTransfer、观测窗锚点、同族回声与钻箱变焦。 */
   private playTransfers(before: GameState, after: GameState): void {
-    const now = performance.now();
+    const now = this.now();
     for (const entity of after.entities.values()) {
       const prev = before.entities.get(entity.id);
       if (!prev) continue;
@@ -883,24 +960,30 @@ export class CollectibleDemo {
     this.busyUntil = 0;
     this.setupLevelObjects();
     this.snapToState(this.state);
-    this.nextStepAt = performance.now() + 700;
+    if (!this.paused && !this.completed) this.world.setPaused(false);
+    this.startedAtMs = this.now();
+    this.nextStepAt = this.now() + 700;
   }
 
-  private tick(): void {
-    if (this.disposed || this.paused || this.completed) return;
-    const now = performance.now();
+  private tick(now = this.now()): void {
+    if (this.disposed) return;
+    this.flushScheduled(now);
+    if (this.paused || this.completed) return;
     const speed = Math.max(this.speedFn(), 1);
     const frameInterval = FRAME_INTERVAL_MS / speed;
     const stepGap = this.stepGapMs / speed;
     const holdDuration = this.holdMs / speed;
 
-    // 当前动作自身的中间状态帧逐帧呈现
+    // 当前动作自身的中间状态帧逐帧呈现（rAF 驱动、绝对时间步进防累积漂移，有限追帧防长帧后爆发）
     if (this.frameQueue.length > 0) {
-      if (now >= this.nextFrameAt) {
+      let steps = 0;
+      while (this.frameQueue.length > 0 && now >= this.nextFrameAt && steps < 3) {
         const previous = this.state;
         const item = this.frameQueue.shift()!;
         this.applyFrame(item.state, previous, false, item.conflicts);
-        this.nextFrameAt = now + frameInterval;
+        this.nextFrameAt += frameInterval;
+        if (this.nextFrameAt < now - frameInterval * 2) this.nextFrameAt = now + frameInterval;
+        steps++;
         if (this.frameQueue.length === 0) {
           // 当前动作最后一帧呈现完毕：以此刻记为动作完成锚点
           this.lastActionDoneAt = now;
@@ -915,7 +998,8 @@ export class CollectibleDemo {
       const s = this.loopCycle[this.loopIdx % this.loopCycle.length];
       this.loopIdx++;
       this.applyFrame(s, this.state, true);
-      this.nextFrameAt = now + frameInterval;
+      this.nextFrameAt += frameInterval;
+      if (this.nextFrameAt < now - frameInterval * 2) this.nextFrameAt = now + frameInterval;
     }
 
     if (this.scriptIndex < this.moves.length) {
@@ -926,12 +1010,15 @@ export class CollectibleDemo {
     }
 
     // 重置延时从最后一个动作呈现完开始计时（含无限循环：不再多转几圈停下来后才开始计）
-    const anchor = this.lastActionDoneAt ?? now;
+    const anchor = this.lastActionDoneAt ?? this.startedAtMs;
     if (now - anchor >= holdDuration) {
       if (this.loop) {
         this.reset();
       } else {
         this.completed = true;
+        // 定格最后一帧后暂停演示世界循环（终末之诗播完场景常亮静态帧即可，不再空转 GPU）
+        this.world.renderNow();
+        this.world.setPaused(true);
         this.onComplete?.();
       }
     }
@@ -965,9 +1052,14 @@ export class CollectibleDemo {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    if (this.timer !== null) window.clearInterval(this.timer);
-    this.timer = null;
+    if (this.rafId !== null) window.cancelAnimationFrame(this.rafId);
+    this.rafId = null;
     this.clearLater();
-    this.world.dispose();
+    if (this.ownsWorld) {
+      this.world.dispose();
+    } else {
+      this.world.setViewportRequests([]);
+      this.world.setPaused(true);
+    }
   }
 }

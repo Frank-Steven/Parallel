@@ -58,6 +58,7 @@ import type { SceneManager } from "../scene";
 import type { Stage } from "../stage";
 import { keyName, loadSettings, recordLevelCleared, activeSlot } from "../store";
 import { isFinalLevel, levelIndex, levelTitle, levelUrl, nextLevel, sameChapter } from "../levels";
+import { consumeLevelTerrains, prefetchLevel } from "../level-prewarm";
 import type { KeyAction } from "../store";
 import {
   OPTIMAL_STEPS,
@@ -904,10 +905,18 @@ export class LevelPage extends Page {
 
   terrains(): TerrainSpec[] {
     // 全部地图都建地形（先按声明 origin 落位，onSwapIn 时 arrangeMaps 重排为
-    // 镜像最终槽位的世界布局），含规则构建时已生成的运行时 Oracle map
-    // （rules.fromLevel）：其中的目标环/机关从开局就落在正确的地图里，
-    // 首次进入时槽内容与目标环同时就位
-    return [...this.state.rules.maps.values()].map((map) => ({
+    // 镜像最终槽位的世界布局），含规则构建时已生成的运行时 Oracle map。
+    // 优先消费预取窗口分片预建好的单所有权地形组（黑场换场零 makeTerrain 尖峰）。
+    const maps = [...this.state.rules.maps.values()];
+    const prebuilt = consumeLevelTerrains(
+      this.url,
+      this.level,
+      maps.map((m) => m.id),
+    );
+    if (prebuilt) {
+      return prebuilt.map((t) => ({ mapId: t.mapId, group: t.group, tint: this.tintOf(t.mapId) }));
+    }
+    return maps.map((map) => ({
       mapId: map.id,
       group: makeTerrain(map.tiles, "W", this.tintOf(map.id)),
       tint: this.tintOf(map.id),
@@ -1814,6 +1823,8 @@ export class LevelPage extends Page {
     this.syncConveyor(this.state);
     this.openIntro();
     if (!this.introEl) this.notifyMoveGuide();
+    const next = nextLevel(this.url);
+    if (next) prefetchLevel(next, 3);
   }
 
   /**
@@ -2497,6 +2508,8 @@ export class LevelPage extends Page {
       /* 成就判定异常不影响通关流程 */
     }
     this.clearedNext = firstClear && next && sameChapter(this.url, next) ? next : null;
+    if (this.clearedNext) prefetchLevel(this.clearedNext, 14);
+    if (next && next !== this.clearedNext) prefetchLevel(next, 10);
     const stats = document.getElementById("overlay-stats");
     if (stats) stats.textContent = `${this.steps} 步 · ${this.undos} 次撤销`;
     const hint = document.getElementById("overlay-hint");

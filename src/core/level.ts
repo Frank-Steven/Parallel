@@ -205,14 +205,47 @@ export interface LevelData {
   looped?: boolean;
 }
 
-export async function loadLevel(url: string): Promise<LevelData> {
-  // url 的带斜杠形式（"/1-1.json"）是存档/清单用的标识符；实际请求用相对路径，
-  // 让 web 版可以从任意子路径伺服（Tauri 与 dev server 下行为不变）
-  const response = await fetch(url.startsWith("/") ? url.slice(1) : url);
-  if (!response.ok) {
-    throw new Error(`无法加载关卡 ${url}: ${response.status}`);
+const LEVEL_CACHE_MAX = 12;
+const levelCache = new Map<string, Promise<LevelData>>();
+
+/** 清空关卡缓存（供测试隔离或清档重置用）。 */
+export function clearLevelCache(): void {
+  levelCache.clear();
+}
+
+/**
+ * 加载关卡（带 LRU Promise 缓存，默认上限 12 个）：
+ * 并发重复调用共享同一 Promise；失败（网络/解析异常）自动从缓存移除以便重试。
+ * 返回的 LevelData 视为只读共享，调用方不得原地改写其地图/对象数组。
+ */
+export function loadLevel(url: string): Promise<LevelData> {
+  const key = url.startsWith("/") ? url : `/${url}`;
+  const hit = levelCache.get(key);
+  if (hit) {
+    // 触碰刷新 LRU 次序
+    levelCache.delete(key);
+    levelCache.set(key, hit);
+    return hit;
   }
-  return parseLevel(await response.json());
+  const p = (async () => {
+    // url 的带斜杠形式（"/1-1.json"）是存档/清单用的标识符；实际请求用相对路径，
+    // 让 web 版可以从任意子路径伺服（Tauri 与 dev server 下行为不变）
+    const response = await fetch(key.startsWith("/") ? key.slice(1) : key);
+    if (!response.ok) {
+      throw new Error(`无法加载关卡 ${key}: ${response.status}`);
+    }
+    return parseLevel(await response.json());
+  })();
+  levelCache.set(key, p);
+  while (levelCache.size > LEVEL_CACHE_MAX) {
+    const oldest = levelCache.keys().next().value as string | undefined;
+    if (oldest === undefined) break;
+    levelCache.delete(oldest);
+  }
+  void p.catch(() => {
+    if (levelCache.get(key) === p) levelCache.delete(key);
+  });
+  return p;
 }
 
 function fail(message: string): never {

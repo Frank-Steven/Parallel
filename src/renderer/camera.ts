@@ -233,6 +233,10 @@ export class CameraRig {
     for (const slot of this.slots) slot.three.layers.enableAll();
   }
 
+  threeCameras(): THREE.OrthographicCamera[] {
+    return this.slots.map((s) => s.three);
+  }
+
   /** 逐视口渲染场景。 */
   render(renderer: THREE.WebGLRenderer, scene: THREE.Scene, canvasW: number, canvasH: number): void {
     renderer.setScissorTest(this.slots.length > 1);

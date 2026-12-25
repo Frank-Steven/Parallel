@@ -5,6 +5,7 @@ import type { CharacterSpec } from "./character";
 
 function makeWorldMock(): WorldRenderer {
   const noop = () => {};
+  const frameListeners = new Set<() => void>();
   return {
     effects: { showIndicator: noop, hideIndicator: noop },
     addPlayer: noop,
@@ -15,6 +16,11 @@ function makeWorldMock(): WorldRenderer {
     setOrientation: noop,
     playerColor: () => 0xffcc55,
     nudge: vi.fn(),
+    addFrameListener: (cb: () => void) => frameListeners.add(cb),
+    removeFrameListener: (cb: () => void) => frameListeners.delete(cb),
+    emitFrame: () => {
+      for (const cb of [...frameListeners]) cb();
+    },
   } as unknown as WorldRenderer;
 }
 

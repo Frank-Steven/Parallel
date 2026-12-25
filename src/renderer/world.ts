@@ -99,6 +99,8 @@ export interface WorldRendererOptions {
   pixelRatioProvider?: () => number;
   /** 地图录制纹理每格最大像素数上限（默认 512） */
   recorderMaxTexel?: number;
+  /** 渲染帧率上限（默认 60；120Hz 高刷屏不跑双倍满帧功耗；设 <=0 或非有限值表示不限） */
+  maxFps?: number;
 }
 
 function recorderTargetOptions(): THREE.RenderTargetOptions {
@@ -285,7 +287,7 @@ interface EntityEntry {
 }
 
 /** 整组移除并销毁（几何体/材质；挂在视框 group 下的内容随视框一起销毁）。 */
-function disposeGroup(group: THREE.Group): void {
+export function disposeGroup(group: THREE.Group): void {
   group.removeFromParent();
   group.traverse((obj) => {
     (obj as THREE.Mesh).geometry?.dispose();
@@ -306,6 +308,8 @@ interface MapRecorder {
   color: THREE.Color;
   /** 新建/重建的纹理：首帧必录（录制缓存跳过的例外） */
   fresh: boolean;
+  /** 上次实际写入录制纹理的墙钟毫秒（次级观测窗限频用） */
+  lastRecordAt?: number;
 }
 
 /** 录制内黑场的共享几何（各图一面，缩放/定位随图；材质各自独立调透明度） */
@@ -509,15 +513,29 @@ export class WorldRenderer {
   /** 位移补间最大速度（格/秒，null = 不限速；转场走位限速用） */
   private entitySpeedLimit: number | null = null;
   private readonly clock = new THREE.Clock();
+  private paused = false;
+  private disposed = false;
+  private lastRenderWallMs = 0;
+  private readonly animationLoop = (): void => {
+    this.animate(false);
+  };
   private readonly frameListeners = new Set<() => void>();
-  private readonly container: HTMLElement;
+  private container: HTMLElement;
   private pixelRatioIndex: number;
   private readonly worldOpts: WorldRendererOptions;
   private frameMsEma = 16;
   private sinceAdjust = 0;
+  /** 近帧间隔滑窗（毫秒）：估算 p95 判断负载是否超预算 */
+  private readonly frameMsWindow: number[] = [];
+  private frameSeq = 0;
+  /** p95 帧间隔超 22ms 时为 true：先压次级观测窗刷新率而不动主画布像素比 */
+  private recordThrottled = false;
+  /** 窗口 resize 拖动期间延后录制纹理 texel 重录（拖动停稳后再一次对齐） */
+  private recorderResizeHoldUntil = 0;
   /** 容器尺寸监听：ResizeObserver 覆盖非窗口事件的布局变化（CSS/分栏等），
    *  window resize 作兜底；两者都在 dispose 时摘除 */
   private readonly onResize = (): void => {
+    this.recorderResizeHoldUntil = performance.now() + 120;
     this.applyPixelRatio();
     this.updateLayoutArea();
   };
@@ -529,6 +547,7 @@ export class WorldRenderer {
   };
   private readonly onContextRestored = (): void => {
     this.applyPixelRatio();
+    if (this.paused) this.renderNow();
   };
 
   constructor(container: HTMLElement, opts: WorldRendererOptions = {}) {
@@ -568,10 +587,62 @@ export class WorldRenderer {
     canvas.addEventListener("webglcontextlost", this.onContextLost);
     canvas.addEventListener("webglcontextrestored", this.onContextRestored);
 
-    this.renderer.setAnimationLoop(() => this.animate());
+    this.renderer.setAnimationLoop(this.animationLoop);
+  }
+
+  /** 暂停/恢复渲染循环（暂停保留最后呈现帧；恢复时扣除暂停时长，避免传送带/时钟类动画跳步）。 */
+  setPaused(paused: boolean): void {
+    if (this.disposed || this.paused === paused) return;
+    this.paused = paused;
+    if (paused) {
+      this.renderer.setAnimationLoop(null);
+    } else {
+      const skipped = this.clock.getDelta();
+      this.clock.elapsedTime -= skipped;
+      this.lastRenderWallMs = 0;
+      this.renderer.setAnimationLoop(this.animationLoop);
+    }
+  }
+
+  get isPaused(): boolean {
+    return this.paused;
+  }
+
+  get canvas(): HTMLCanvasElement {
+    return this.renderer.domElement;
+  }
+
+  /** 池化复用时把同一 WebGLRenderer 挂载到新容器并迁移尺寸监听与像素比策略。 */
+  reattach(container: HTMLElement, pixelRatioProvider?: () => number): void {
+    if (this.disposed) return;
+    this.container = container;
+    if (pixelRatioProvider) this.worldOpts.pixelRatioProvider = pixelRatioProvider;
+    container.appendChild(this.renderer.domElement);
+    this.resizeObserver?.disconnect();
+    if (typeof ResizeObserver !== "undefined") {
+      this.resizeObserver ??= new ResizeObserver(this.onResize);
+      this.resizeObserver.observe(container);
+    }
+    this.onResize();
+  }
+
+  /** 提前编译当前场景与投影合成层在相机下的材质着色器，摊平后续首帧或转场揭示时的编译尖峰。 */
+  prewarmMaterials(): void {
+    if (this.disposed) return;
+    const mainCam = this.rig.threeCameras()[0];
+    if (mainCam) this.renderer.compile(this.scene, mainCam);
+    this.renderer.compile(this.compositeScene, this.compositeCamera);
+  }
+
+  /** 暂停期间立即补渲一帧（如初始静态预览、尺寸变化或完成后定格，防缓冲被清黑屏）。 */
+  renderNow(): void {
+    if (this.disposed) return;
+    this.animate(true);
   }
 
   dispose(): void {
+    this.disposed = true;
+    this.paused = false;
     this.renderer.setAnimationLoop(null);
     this.frameListeners.clear();
     window.removeEventListener("resize", this.onResize);
@@ -1964,6 +2035,23 @@ export class WorldRenderer {
     this.facingGroups.delete(id);
     this.playerColors.delete(id);
     this.orientations.delete(id);
+    this.entityMap.delete(id);
+  }
+
+  /** 复用同一渲染器切换全新演示场景前调用：清掉上一场景全部角色、动态物体、
+   *  传送/钻箱/切割特效与残留映射，保留 WebGL 上下文、地形池与着色器程序缓存。 */
+  resetForReuse(): void {
+    this.invalidateRecordings();
+    for (const id of [...this.transferAnims.keys()]) this.cancelTransfer(id);
+    this.removePlayersExcept(new Set());
+    this.clearLevelObjects();
+    this.entityMap.clear();
+    this.playerColors.clear();
+    this.orientations.clear();
+    this.facingGroups.clear();
+    this.clearScreenEffects();
+    this.setViewportRequests([]);
+    this.setPaused(false);
   }
 
   /**
@@ -2752,6 +2840,17 @@ export class WorldRenderer {
     this.renderer.setSize(this.container.clientWidth, this.container.clientHeight);
   }
 
+  /** 统计近 45 帧间隔 p95：超过 22ms 视为掉帧压力，触发次级录制限频档。 */
+  private trackFrameBudget(rawDt: number): void {
+    if (rawDt <= 0 || rawDt > 0.25) return;
+    this.frameMsWindow.push(rawDt * 1000);
+    if (this.frameMsWindow.length > 45) this.frameMsWindow.shift();
+    if (++this.frameSeq % 15 !== 0 || this.frameMsWindow.length < 20) return;
+    const sorted = [...this.frameMsWindow].sort((a, b) => a - b);
+    const p95 = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))];
+    this.recordThrottled = p95 > 22;
+  }
+
   /** 帧耗 EMA 驱动像素比降档/回升：慢则降、富余则升，间隔受限防抖。 */
   private adaptPixelRatio(rawDt: number): void {
     this.frameMsEma = this.frameMsEma * 0.94 + Math.min(rawDt, 0.1) * 1000 * 0.06;
@@ -2774,8 +2873,17 @@ export class WorldRenderer {
     }
   }
 
-  private animate(): void {
+  private animate(force: boolean): void {
+    if (this.disposed) return;
+    const maxFps = this.worldOpts.maxFps ?? 60;
+    if (!force && maxFps > 0 && Number.isFinite(maxFps)) {
+      const wallNow = performance.now();
+      // 阈值略小于半周期防 60fps 边界抖动掉帧（59.9Hz 下也能稳定每两拍一帧）
+      if (this.lastRenderWallMs !== 0 && wallNow - this.lastRenderWallMs < 1000 / maxFps - 2) return;
+      this.lastRenderWallMs = wallNow;
+    }
     const rawDt = this.clock.getDelta();
+    this.trackFrameBudget(rawDt);
     const dt = Math.min(rawDt, 0.05);
     const now = this.clock.elapsedTime;
     if (this.worldOpts.pixelRatioProvider) {
@@ -3296,10 +3404,21 @@ export class WorldRenderer {
     this.renderer.setScissorTest(false);
     const previousBg = this.scene.background;
     let bgSet = false;
+    const wallNow = performance.now();
+    const primaryMaps = new Set(this.lastPlans.map((p) => p.mapId));
+    for (const p of this.thumbnailPlans) {
+      if (p.visible !== false) primaryMaps.add(p.mapId);
+    }
 
     for (const mapId of order) {
       const rec = this.ensureRecorder(mapId, texelOf(mapId));
       if (!rec) continue;
+      // 次级观测窗（不在主槽/缩略卡，仅出现在悖论盒小窗内）：限频录制 ~33Hz，
+      // p95 超预算时降到 ~21Hz；新纹理首帧与钻箱变焦覆盖图不限频
+      if (!primaryMaps.has(mapId) && !rec.fresh && !this.diveZooms.has(mapId)) {
+        const minInterval = this.recordThrottled ? 48 : 30;
+        if (wallNow - (rec.lastRecordAt ?? 0) < minInterval) continue;
+      }
       // 录制缓存：安静图沿用纹理跳过重录（本帧无活动、非新建/重建纹理）。
       // 跳过的前提是「最后录制的纹理 = 最后活动帧的结束状态」——活跃源在
       // animate 各动画循环逐帧标记，漏标由定期兜底重录兜底
@@ -3313,6 +3432,7 @@ export class WorldRenderer {
       }
       this.recordIdle.set(mapId, 0);
       rec.fresh = false;
+      rec.lastRecordAt = wallNow;
       this.scene.background = rec.color;
       bgSet = true;
       this.renderer.setRenderTarget(rec.target);
@@ -3330,43 +3450,69 @@ export class WorldRenderer {
     const layer = this.mapLayers.get(mapId);
     const color = this.mapColors.get(mapId);
     if (!view || !cells || layer === undefined || !color) return undefined;
-    const wanted = computeRecorderTexel(
+    let wanted = computeRecorderTexel(
       texel,
       this.worldOpts.recorderMaxTexel ?? DEFAULT_RECORDER_MAX_TEXEL,
       this.renderer.capabilities.maxTextureSize,
       Math.max(cells.w, cells.h),
     );
-    let rec = this.recorders.get(mapId);
-    // 同 id 跨关复用时地形尺寸/清屏色可能已变（如 "m"）：旧 target 的分辨率
-    // 与清屏色都不能沿用，必须按新地形重建
+    const recExisting = this.recorders.get(mapId);
+    // resize 拖动未停稳且地图格数未变：先沿用当前录制纹理 texel，避免拖动中反复重分配 FBO
+    if (
+      recExisting &&
+      recExisting.cells.w === cells.w &&
+      recExisting.cells.h === cells.h &&
+      performance.now() < this.recorderResizeHoldUntil
+    ) {
+      wanted = recExisting.texel;
+    }
+    let rec = recExisting;
     const sizeChanged = rec !== undefined && (rec.cells.w !== cells.w || rec.cells.h !== cells.h);
     // 不对称滞回：分辨率不足立即补建（绝不让贴图低于屏幕需求），富余较多时才缩小避免抖动重建
     const texelChanged = rec !== undefined && (rec.texel < wanted * 0.98 || rec.texel > wanted * 1.6);
-    if (rec && (sizeChanged || !rec.color.equals(color) || texelChanged)) {
-      rec.target.dispose();
-      this.recorders.delete(mapId);
-      rec = undefined;
+    if (rec && (sizeChanged || texelChanged || !rec.color.equals(color))) {
+      // 就地 setSize 复用 RenderTarget 与 Texture 引用：免 dispose/new、免换绑 windowMat.map
+      // （setSize 内部仅在尺寸确实变化时重建 GPU 附件，纯变色走 copy 零重分配）
+      rec.target.setSize(
+        Math.max(1, Math.round(cells.w * wanted)),
+        Math.max(1, Math.round(cells.h * wanted)),
+      );
+      rec.cells = { w: cells.w, h: cells.h };
+      rec.texel = wanted;
+      rec.color.copy(color);
+      rec.fresh = true;
+      rec.layer = layer;
+      rec.camera.layers.set(layer);
     }
     if (!rec) {
       const target = new THREE.WebGLRenderTarget(
-        Math.max(1, cells.w * wanted),
-        Math.max(1, cells.h * wanted),
+        Math.max(1, Math.round(cells.w * wanted)),
+        Math.max(1, Math.round(cells.h * wanted)),
         recorderTargetOptions(),
       );
       applyRecorderTextureQuality(this.renderer, target);
       const camera = new THREE.OrthographicCamera();
       camera.layers.set(layer);
-      rec = { target, camera, layer, cells, texel: wanted, color, fresh: true };
+      rec = {
+        target,
+        camera,
+        layer,
+        cells: { w: cells.w, h: cells.h },
+        texel: wanted,
+        color: color.clone(),
+        fresh: true,
+      };
       this.recorders.set(mapId, rec);
-      // 纹理重建后立即重绑引用本图的观测窗：animate 的观测窗同步在 recordMaps
-      // 之前运行，旧纹理已 dispose——不立刻换绑，本帧父图录制会采到失效纹理
-      // （观测窗花一帧，只在转场重排/尺寸变化触发重建时出现）
+      // 新建纹理后立即重绑引用本图的观测窗（就地 setSize 复用则 texture 引用未变无需换绑）
       for (const parabox of this.paraboxRigs.values()) {
         if (parabox.target !== mapId) continue;
         parabox.rig.windowMat.map = target.texture;
         parabox.rig.windowMat.needsUpdate = true;
         parabox.rig.windowMesh.visible = true;
       }
+    } else if (rec.layer !== layer) {
+      rec.layer = layer;
+      rec.camera.layers.set(layer);
     }
     const half = (cells.h / 2) * view.scale;
     const aspect = cells.w / cells.h;
@@ -3395,6 +3541,7 @@ export class WorldRenderer {
       this.scene.add(mask);
       this.mapBlackouts.set(mapId, mask);
     }
+    if (mask.layers.mask !== (1 << layer)) mask.layers.set(layer);
     // 位置/尺寸每帧跟随录制取景：地图视框变化（重排/缩放）后遮罩若停在
     // 旧位置，黑场只盖住录制帧的一部分，淡出出现半亮半暗的硬边
     mask.position.set(center.x, LAYER.blackout, center.y);

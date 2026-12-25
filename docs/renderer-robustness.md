@@ -226,8 +226,17 @@ interface EntityRecord {
 - **虚拟按键毛玻璃走系统合成器**：`.vpad-zone::before` 在左右整高带（或竖屏底部带）使用 `backdrop-filter: blur(12px)` 且竖屏带 `mask-image` 渐变。开关虚拟按钮时 WebGL 内计时不变，说明开销落在 **CoreAnimation / `WindowServer` 合成层**：WebGL 画布每帧变化，合成器每帧截屏+模糊+mask。排查时请用户在活动监视器区分高占用记于应用/WebView 进程还是 `WindowServer`。
 - **已排除项**：① WebGL 上下文泄漏与 `contextlost` 风暴——连续切卡累计建多上下文，但手动 GC 后存活上下文回落正常（弹窗 2 个、关窗 1 个），`webglcontextlost` 为 0，关窗后无残留 FBO 渲染；② mipmap 生成本身——单独计时每次约 0.127 ms（合计约 5 ms GPU/s，<1%），不是主因。
 
-**建议治理优先级（暂未实施，待排期）**：
-1. 给 `WorldRenderer` 增加暂停/按需渲染接口：演示 `paused`/`completed` 时暂停其渲染；弹窗打开期间挂起或降频背后主世界的渲染循环。
-2. 收敛演示世界成本：演示 `pixelRatioProvider` 上限从 3 降到原生 DPR（约 2），录制 `recorderMaxTexel` 从 384 调回 192–256；评估离屏录制 `samples: 4` 降为 2 或 0（texel 已 ≥ 屏幕像素，TBDR 上省 MSAA resolve 与切目标开销）。
-3. 主循环限帧与闲置降帧：高刷屏（120Hz）限到 60fps；无动画/交互时进一步降帧。
-4. 若 `WindowServer` 占用高：把 `.vpad-zone::before` 的 `backdrop-filter` 换成半透明纯色底或缩小模糊区域。
+**已实施治理（2026-12-26 本轮落地）**：
+1. **`WorldRenderer` 渲染循环控制**（`src/renderer/world.ts`）：新增 `setPaused(paused)`（幂等启停 `setAnimationLoop`；恢复时从 `clock.elapsedTime` 扣除暂停时长避免传送带/扫光时钟跳步）、`renderNow()`（强制补渲一帧）、`isPaused` 状态，`dispose()` 后拒绝重启；`onResize`/上下文恢复在暂停态下自动 `renderNow()` 防缓冲清黑。默认 **`maxFps: 60` 限帧**（`maxFps` 选项可调，阈值 `1000/maxFps - 2ms` 兼容 60Hz 边界），120Hz 高刷屏 rAF 不再双倍满帧渲染。实测弹窗打开期间背后主世界 `renderer.info.render.frame` 3 秒增量为 **0**（完全停渲），关窗后恢复 60fps（1.5s 90 帧），恢复后进关正常。
+2. **演示世界生命周期与像素收敛**（`src/ui/collectible-demo.ts`）：`startPaused` 初始先 `renderNow` 画静态帧随即挂起世界循环，`start()` 恢复，`loop:false` 播完 `completed` 定格一帧后挂起——终末之诗边缘预挂载、未播或已播完的演示不再空转 GPU。`pixelRatioProvider` 上限从 3.0 收敛到 **2.5**（倍率 1.5→1.15，仍高于 Retina 2x 原生密度），`recorderMaxTexel` 从 384 降到 **256**（仍高于屏幕物理像素密度，保留 mipmap 三线性）。实测 `startPaused` 期间 0 渲染帧、`start()` 后恢复、播完后 0 渲染帧。`LevelSelectPage` 在 `CollectibleModal` 打开期间 `stage.world.setPaused(true)`、关窗/离场恢复（离场必恢复以保证转场渲染）。
+3. **掉帧与主线程样式开销优化**：演示推进从 50ms `setInterval` 改为 **rAF 驱动 + 绝对时间步进（`nextFrameAt += frameInterval`）+ 单拍最多追 3 帧**，消除 50ms 计时器量化抖动（50/50/100ms 不均帧间隔）与后台计时器节流拖慢。`Page.layout` 所有 `left/top/width/transform` 改为先比较内联样式再写入，并对屏幕坐标保留 2 位小数、缩放保留 4 位小数取整——静态/微抖动帧零内联样式写入，避免每帧无效样式失效。
+
+4. **预测与缓存体系（渲染器复用、分片预建、统一时间轴、走位预取、录制复用）**：
+   - **数据与预算分片**：`loadLevel` LRU Promise 缓存（12 条，并发共享 Promise，失败自动剔除）+ `SliceScheduler`（默认 3.5ms/帧预算、优先级队列、分组取消）。`card-prebuild.ts` 分片预建卡片 `LevelData`/`DemoScriptPlan`/`makeTerrain` 单所有权地形组（LRU 10，已移交组由 `WorldRenderer` 接管、未消费组由缓存销毁，消费后自动补货）。
+   - **渲染器池与跨卡零重建**：`DemoRendererPool`（全局容量 5）池化复用 `WorldRenderer` 与 WebGL2 上下文，`release` 时清理场景、挂起循环并摘下 canvas；`CollectibleModal` 跨卡原地复用同一 `WorldRenderer` 与 canvas DOM，按上次切换方向优先分片预建前后 1~3 张邻卡；`CollectibleDemo` 支持外部共享 `world`、`level`、`terrainProvider` 与 `nowProvider` 外部时钟。
+   - **演示精确时间表**：`demo-script-plan.ts` 以虚拟 60Hz rAF 网格纯预模拟与 `CollectibleDemo.tick` 同构的状态机（含传送 `busyUntil`、钻箱变焦、循环段），精确给出 `durationMs` 与逐步起止窗口。
+   - **终末之诗统一时间轴**：`poem-timeline.ts` 解析曲线 `cy(T)`（行程 smoothstep 插值 + 驻留段速度严格为 0，端点速度均为 0 保证 C1 连续与全程单调）+ `h(T)` 收敛曲线；`EndPoem` 统一时钟 `T` 同时驱动镜头、驻留窗口与内嵌演示（`nowProvider` 返回 `T`，内嵌演示 `speed` 恒为 1 避免重复乘速度），驻留时长取预模拟 `durationMs + 350ms` 替代拍脑袋公式，预挂载提前 2200ms 并池化复用渲染器。尺寸/旋转变化通过 `withTimelineAnchors` 只换锚点 cy 不换段时长/T，并反投影重锚 `textTopY` 保持文本屏幕位置连续。
+   - **菜单按钮意图预取**：`ButtonDef` 新增 `onIntent`/`onCancelIntent`/`onHoverPrefetch`（150ms 悬停驻留才触发）；点击即刻（角色走位与挤压窗口内）预取 `loadLevel` 并用 `level-prewarm.ts` 分片预建关卡地形组，`LevelPage.terrains()` 优先消费移交的预建地形；选关到达/切章预取当前章已解锁关卡、主菜单预取「继续」存档关卡、通关 `showClear` 预取下一关。
+   - **无缝转场与录制缓存**：`Stage` 的 `idleCallbacks`/`exitsDoneCallbacks` 改由 `world.addFrameListener` 帧级冲刷（保留 50ms 逻辑拍推进），`waitCameraSettled` 改帧级监听（保留代际守卫与超时兜底）；黑场盖满换岛后立即 `prewarmMaterials` 编译主场景与合成层着色器。`ensureRecorder` 改用就地 `target.setSize` 复用同一 `RenderTarget`/`Texture`（仅纯变色 `color.copy` 零重分配），新增 `setSize` 只复制 `rec.cells` 防止外部对象共享引用掩盖尺寸变化；不在主槽/缩略卡的次级观测窗限频 ~33Hz（p95 帧间隔超 22ms 时降 ~21Hz，不动主画布像素比）；窗口 resize 拖动后 120ms 内冻结录制 texel 重建、主画布像素比仍即时更新。
+
+**遗留可选治理（未做）**：虚拟按键 `.vpad-zone::before` 的 `backdrop-filter`（若实机 `WindowServer` 占用仍高再换纯色底）；离屏录制 4×MSAA 降为 2/0（为保留清晰度暂未动 MSAA）；`recordMaps` 中传送带条纹持续滚动导致整图高频重录的细粒度局部重录（需按层拆录制目标，工程较大暂缓）。

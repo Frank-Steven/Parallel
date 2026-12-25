@@ -3,7 +3,18 @@ import { IDENTITY_ORIENTATION } from "../core/direction";
 import { insetRect } from "../renderer/geometry";
 import type { Rect } from "../renderer/geometry";
 import { PLAYER_COLORS } from "../renderer/theme";
+import type { WorldRenderer } from "../renderer/world";
 import { CollectibleDemo } from "./collectible-demo";
+import { demoRendererPool, defaultDemoPixelRatioProvider } from "./demo-renderer-pool";
+import {
+  cancelCardPrebuild,
+  consumeCardTerrain,
+  peekCardPrebuild,
+  scheduleCardPrebuild,
+} from "./card-prebuild";
+import { planDemoScript } from "./demo-script-plan";
+import { buildPoemScrollTimeline, poemViewHeightAt, withTimelineAnchors } from "./poem-timeline";
+import type { PoemScrollTimeline } from "./poem-timeline";
 import { EndPoemAtmosphere } from "./end-poem-atmosphere";
 import type { AtmosphereMode } from "./end-poem-atmosphere";
 import { EndPoemChoreography } from "./end-poem-choreography";
@@ -35,14 +46,10 @@ import { awardAchievement } from "./achievements";
 const SCROLL_SPEED = 0.9;
 /** 加速倍率（按任意键切换） */
 const FAST_FORWARD = 4;
-/** 起步缓入时长（毫秒）：滚动从静止平滑加到全速 */
-const RAMP_MS = 2500;
 /** 终末之诗固定标准镜头半高（世界格数）：无论从哪座岛进入，镜头均平滑收敛至此比例，保持角色与字号恒定 */
 const POEM_VIEW_H = 5.5;
 /** 诗正文列宽内至少容纳的目标字数（移动端竖屏按列宽收窄字号，避免大字号溢出换行爆炸） */
 const POEM_MIN_LINE_CHARS = 15;
-/** 镜头半高向标准比例收敛的指数速率（每秒） */
-const VIEW_ZOOM_RATE = 1.6;
 /** 收尾退完后的停留（毫秒） */
 const HOLD_MS = 2000;
 /** 快进后的停留（毫秒） */
@@ -55,8 +62,14 @@ const ENTER_MARGIN = 2;
 const TEXT_MARGIN_X = 0.21;
 /** 全篇上下双端渐进淡入淡出的过渡带宽度（格） */
 const DUAL_FADE_CELLS = 2.6;
-/** 居中停驻与恢复滚动时的速度缓变速率（1/秒） */
-const SCROLL_EASE_RATE = 3.5;
+/** 预模拟驻留时长外的安全余量（T 毫秒），覆盖 rAF 量化误差 */
+const PLAN_MARGIN_MS = 350;
+/** 内嵌场景提前预挂载与渲染首帧的时间余量（T 毫秒） */
+const PREWARM_LEAD_MS = 2200;
+
+function poemPrebuildKey(vignetteId: string): string {
+  return `poem:${vignetteId}`;
+}
 
 /** 第 6 幕宇宙/呼吸段边距轻演出与氛围层的锚定诗句 */
 const CHOREO_ANCHORS = {
@@ -357,6 +370,12 @@ interface VignetteSlot {
   readonly gapEl: HTMLElement;
   readonly frameEl: HTMLElement;
   demo: CollectibleDemo | null;
+  poolWorld: WorldRenderer | null;
+  /** 预模拟时长 + 余量（T 毫秒） */
+  planMs: number;
+  dwellStartMs: number;
+  dwellEndMs: number;
+  mountAtMs: number;
   played: boolean;
   lastOpacity: number;
   top: number;
@@ -415,12 +434,12 @@ export class EndPoem {
   private phase: "scroll" | "outro" | "hold" | "done" = "scroll";
   private islandPhase: IslandPhase = "idle";
   private playingSlot: VignetteSlot | null = null;
-  private playingElapsedMs = 0;
-  private playingMaxMs = 0;
-  /** 滚动速度平滑系数（1 = 正常滚动，0 = 嵌入式场景居中驻留播放） */
-  private scrollFactor = 1;
-  private holdAt = 0;
-  private startedAt = 0;
+  /** 诗统一时间轴时钟 T（毫秒，推进时乘 speed；镜头 cy、驻留与内嵌演示都读它） */
+  private T = 0;
+  private startH = POEM_VIEW_H;
+  private timeline: PoemScrollTimeline | null = null;
+  private tOutroStart = 0;
+  private holdUntilT = 0;
   private last = 0;
   private timer: number | null = null;
 
@@ -476,12 +495,17 @@ export class EndPoem {
     this.mapBottom = world.stripBounds(this.mapIds)?.maxY ?? 0;
     const area = world.effectiveArea();
     this.textTopY = world.screenToWorld({ x: 0, y: area.y + area.h }).y + 1;
+    this.startH = this.view.h;
     this.buildText();
     this.layer.append(this.backdrop, this.atmosphere.canvas, this.el, this.pin, this.hint);
     void this.backdrop.offsetWidth;
     this.backdrop.classList.add("visible");
     this.updateHint();
-    this.startedAt = this.last = performance.now();
+    this.last = performance.now();
+    this.positionText();
+    // 先渲一帧落实相机矩阵，保证锚点换算的 worldToScreen 与当前 h 精确一致
+    world.renderNow();
+    this.buildInitialTimeline();
     this.tick(this.last);
   }
 
@@ -500,47 +524,38 @@ export class EndPoem {
     const phaseGuarded = this.phaseGuardFrames > 0;
     if (phaseGuarded) this.phaseGuardFrames--;
 
-    if (this.phase === "scroll") {
-      const targetFactor = this.islandPhase === "playing" ? 0 : 1;
-      const easeStep = SCROLL_EASE_RATE * Math.max(this.speed, 1) * dt;
-      if (this.scrollFactor < targetFactor) {
-        this.scrollFactor = Math.min(targetFactor, this.scrollFactor + easeStep);
-      } else if (this.scrollFactor > targetFactor) {
-        this.scrollFactor = Math.max(targetFactor, this.scrollFactor - easeStep);
-      }
+    const rawDtMs = dt * 1000;
+    this.T += rawDtMs * this.speed;
 
-      const ramp = 0.25 + 0.75 * Math.min(1, (now - this.startedAt) / RAMP_MS);
-      this.view.cy += SCROLL_SPEED * this.speed * ramp * this.scrollFactor * dt;
-      if (Math.abs(this.view.h - POEM_VIEW_H) > 0.005) {
-        const k = 1 - Math.exp(-VIEW_ZOOM_RATE * Math.max(this.speed, 1) * dt);
-        this.view.h += (POEM_VIEW_H - this.view.h) * k;
-      } else {
-        this.view.h = POEM_VIEW_H;
+    if (this.phase === "scroll") {
+      if (this.timeline) {
+        this.view.cy = this.timeline.cyAt(this.T);
+        this.view.h = poemViewHeightAt(this.T, this.startH, POEM_VIEW_H);
+        world.rig.primary.direct(this.view, true);
       }
-      world.rig.primary.direct(this.view, true);
 
       if (!this.entered && world.currentViewRect().minY > this.mapBottom + 1) {
         this.enterChars(false);
       }
 
       this.positionText();
+      this.tickVignettes();
 
-      if (this.entered) {
-        this.tickVignettes(dt);
-      }
-
-      if (!phaseGuarded && this.islandPhase === "idle" && this.wakeReachedCenter()) {
-        this.startOutro();
+      if (!phaseGuarded && this.islandPhase === "idle") {
+        const reachedEnd = this.timeline
+          ? this.T >= this.timeline.scrollEndMs - 1
+          : this.wakeReachedCenter();
+        if (reachedEnd) this.startOutro();
       }
     } else if (this.phase === "outro") {
-      // 收尾：冻结世界镜头与双角色（不再滑动或走动），仅让其余 DOM 文字与终幕演示原速上滚淡出
+      // 收尾：冻结世界镜头与双角色，其余 DOM 文字位移统一由时间轴差值给出
       const cell = this.cellPx();
-      this.outroScrollPx += SCROLL_SPEED * cell * dt;
+      this.outroScrollPx = (SCROLL_SPEED * cell * (this.T - this.tOutroStart)) / 1000;
       this.positionText();
-      this.tickVignettes(dt);
+      this.tickVignettes();
       if (!phaseGuarded && this.textGone()) {
         this.phase = "hold";
-        this.holdAt = now + HOLD_MS;
+        this.holdUntilT = this.T + HOLD_MS;
       }
     } else {
       this.positionText();
@@ -550,7 +565,7 @@ export class EndPoem {
     this.updateCharacters(now, section);
     this.tickAtmosphere(dt, section);
 
-    if (this.phase === "hold" && now >= this.holdAt) {
+    if (this.phase === "hold" && this.T >= this.holdUntilT) {
       this.finish();
     }
   }
@@ -572,46 +587,40 @@ export class EndPoem {
     this.disposeActiveDemo();
     this.choreo.reset();
     this.backdrop.classList.remove("stage-focus");
-    this.scrollFactor = 1;
+    this.speed = 1;
+    this.updateHint();
     this.stage.setCharsActive(true);
     this.stage.setSpeedScale(1);
 
     const world = this.stage.world;
-    if (this.view.h !== POEM_VIEW_H) {
-      this.view.h = POEM_VIEW_H;
-      world.rig.primary.direct(this.view, true);
-      this.positionText();
-    }
     const cell = this.cellPx();
     const area = world.effectiveArea();
-    const topScreen = world.worldToScreen({ x: 0, y: this.textTopY }).y;
-      if (this.phase === "scroll") {
-      const tail = this.pinTail();
-      if (tail && this.togetherEl) {
-        const mid =
-          topScreen + (this.togetherEl.offsetTop + tail.offsetTop + tail.offsetHeight) / 2;
-        const dy = (mid - (area.y + area.h / 2)) / cell;
-        if (dy > 0) this.view.cy += dy;
-        world.rig.primary.direct(this.view, true);
-      }
+    if (this.phase === "scroll") {
       for (const slot of this.vignettes) slot.played = true;
-      this.playingSlot = null;
-      this.islandPhase = "idle";
+      if (this.timeline) {
+        this.T = this.timeline.scrollEndMs;
+        this.view.cy = this.timeline.outroCy;
+      }
+      this.view.h = POEM_VIEW_H;
+      world.rig.primary.direct(this.view, true);
       this.startOutro();
       this.enterChars(true, "curtain");
       this.positionText();
       return;
     }
     if (this.phase === "outro") {
+      const topScreen = world.worldToScreen({ x: 0, y: this.textTopY }).y;
       const dyPx = topScreen - this.outroScrollPx + this.el.offsetHeight - area.y + cell;
       if (dyPx > 0) this.outroScrollPx += dyPx;
+      this.T = this.tOutroStart + (this.outroScrollPx / Math.max(SCROLL_SPEED * cell, 1e-3)) * 1000;
       this.positionText();
       this.phase = "hold";
-      this.holdAt = performance.now() + SKIP_HOLD_MS;
+      this.holdUntilT = this.T + SKIP_HOLD_MS;
     }
   }
 
   dispose(): void {
+    this.cancelPrebuilds();
     if (this.timer !== null) {
       window.clearTimeout(this.timer);
       this.timer = null;
@@ -669,11 +678,25 @@ export class EndPoem {
         frameEl.className = "end-poem-stage-frame";
         gapEl.appendChild(frameEl);
         this.el.appendChild(gapEl);
+        const plan = planDemoScript(spec.level, spec.inputs, {
+          stepGapMs: spec.stepMs,
+          holdMs: spec.holdAfterMs,
+        });
+        scheduleCardPrebuild(
+          poemPrebuildKey(spec.id),
+          { data: spec.rawLevel, moves: spec.inputs },
+          { stepGapMs: spec.stepMs, holdMs: spec.holdAfterMs, priority: 14, group: "poem-prebuild" },
+        );
         this.vignettes.push({
           spec,
           gapEl,
           frameEl,
           demo: null,
+          poolWorld: null,
+          planMs: plan.durationMs + PLAN_MARGIN_MS,
+          dwellStartMs: 0,
+          dwellEndMs: 0,
+          mountAtMs: 0,
           played: false,
           lastOpacity: 0,
           top: 0,
@@ -683,45 +706,48 @@ export class EndPoem {
     }
   }
 
-  /** 推进嵌入式演示生命周期：各槽独立按屏幕可见性提前在底缘外挂载、出顶缘后释放，
-   *  确保进入底缘时从透明平滑浮现（不出现空白洞或半路突然弹入）；同一时刻仅一幕居中停驻播放。 */
-  private tickVignettes(dt: number): void {
-    const area = this.stage.world.effectiveArea();
+  /** 当前 T 所处的驻留段对应 vignette 槽（无则 null）。 */
+  private activeDwellSlot(): VignetteSlot | null {
+    if (!this.timeline) return null;
+    for (const seg of this.timeline.dwells) {
+      if (this.T >= seg.startMs && this.T < seg.endMs) {
+        return this.vignettes[seg.vignetteIndex ?? -1] ?? null;
+      }
+    }
+    return null;
+  }
+
+  /** 推进嵌入式演示生命周期：按时间轴 T 提前 prewarmMs 预挂载（复用池化渲染器与预建地形，
+   *  挂载即渲首帧后暂停），到驻留窗口居中开播，窗口结束即恢复滚动，滑出顶缘释放回池。 */
+  private tickVignettes(): void {
+    const world = this.stage.world;
+    const area = world.effectiveArea();
     const cell = this.cellPx();
-    const topScreen = this.stage.world.worldToScreen({ x: 0, y: this.textTopY }).y - this.outroScrollPx;
+    const topScreen = world.worldToScreen({ x: 0, y: this.textTopY }).y - this.outroScrollPx;
     const unmountTop = Math.min(area.y, 0) - 60;
     const mountBottom = area.y + area.h + 100;
+    const activeDwell = this.phase === "scroll" ? this.activeDwellSlot() : null;
+    let nextPlaying: VignetteSlot | null = null;
 
     for (const slot of this.vignettes) {
       const frameTop = topScreen + slot.top;
-      const frameHeight = slot.height;
-      const frameBottom = frameTop + frameHeight;
-      const frameCenter = frameTop + frameHeight / 2;
-
-      // 1. 独立按进出屏幕挂载/释放 CollectibleDemo（底缘外提前挂载，出视口顶缘后再销毁）
+      const frameBottom = frameTop + slot.height;
       const inRange = frameTop <= mountBottom && frameBottom >= unmountTop;
-      if (inRange && !slot.demo) {
-        const spec = slot.spec;
-        slot.demo = CollectibleDemo.fromSpec(
-          slot.frameEl,
-          { data: spec.rawLevel, moves: spec.inputs },
-          {
-            loop: false,
-            startPaused: true,
-            speed: () => this.speed,
-            stepGapMs: spec.stepMs,
-            holdMs: spec.holdAfterMs,
-            onComplete: () => this.onDemoComplete(slot),
-          },
-        );
-      } else if (!inRange && slot.demo && this.playingSlot !== slot) {
-        slot.demo.dispose();
-        slot.demo = null;
+
+      const wantMount =
+        this.phase === "scroll" &&
+        !slot.played &&
+        (this.T >= slot.mountAtMs || inRange) &&
+        this.T <= slot.dwellEndMs + 1500;
+
+      if (wantMount && !slot.demo) {
+        this.mountSlotDemo(slot);
+      } else if (slot.demo && slot !== this.playingSlot && !inRange) {
+        this.releaseSlotDemo(slot);
       }
 
-      // 2. 与诗行一致的双端渐进淡入淡出：从底缘柔和浮现、从顶缘柔和消散
       const rawAlpha = slot.demo
-        ? computeLineOpacity(frameTop, frameHeight, area.y, area.h, cell, 1)
+        ? computeLineOpacity(frameTop, frameBottom - frameTop, area.y, area.h, cell, 1)
         : 0;
       const quantized = Math.round(rawAlpha * 50) / 50;
       if (quantized !== slot.lastOpacity) {
@@ -729,52 +755,136 @@ export class EndPoem {
         slot.frameEl.style.opacity = String(quantized);
       }
 
-      // 3. 抵达有效区中央且尚未播过：平滑停驻开播（同一时刻仅一幕播放）
-      if (
-        this.islandPhase === "idle" &&
-        !slot.played &&
-        slot.demo &&
-        frameCenter <= area.y + area.h * 0.52
-      ) {
-        this.islandPhase = "playing";
-        this.playingSlot = slot;
-        this.playingElapsedMs = 0;
-        const spec = slot.spec;
-        this.playingMaxMs = spec.inputs.length * (spec.stepMs + 700) + spec.holdAfterMs + 6000;
-        this.backdrop.classList.add("stage-focus");
-        slot.demo.start();
-      }
+      if (activeDwell === slot && !slot.played) nextPlaying = slot;
     }
 
-    if (this.islandPhase === "playing") {
-      this.playingElapsedMs += dt * 1000 * Math.max(this.speed, 1);
-      if (!this.playingSlot?.demo || this.playingElapsedMs >= this.playingMaxMs) {
-        if (this.playingSlot) this.playingSlot.played = true;
-        this.playingSlot = null;
-        this.backdrop.classList.remove("stage-focus");
-        this.islandPhase = "idle";
+    if (nextPlaying !== this.playingSlot) {
+      if (this.playingSlot && this.T >= this.playingSlot.dwellEndMs - 50) {
+        this.playingSlot.played = true;
       }
+      this.playingSlot = nextPlaying;
+      this.backdrop.classList.toggle("stage-focus", nextPlaying !== null);
+    }
+    if (this.playingSlot) {
+      const slot = this.playingSlot;
+      if (!slot.demo) this.mountSlotDemo(slot);
+      if (slot.demo && slot.demo.isPaused && !slot.demo.isCompleted) slot.demo.start();
+    }
+    this.islandPhase = nextPlaying ? "playing" : "idle";
+  }
+
+  private mountSlotDemo(slot: VignetteSlot): void {
+    if (slot.demo) return;
+    const world = demoRendererPool.acquire(slot.frameEl, {
+      pixelRatioProvider: () => defaultDemoPixelRatioProvider(slot.frameEl),
+    });
+    slot.poolWorld = world;
+    const key = poemPrebuildKey(slot.spec.id);
+    const pre = peekCardPrebuild(key);
+    slot.demo = CollectibleDemo.fromSpec(
+      slot.frameEl,
+      { data: slot.spec.rawLevel, moves: slot.spec.inputs },
+      {
+        loop: false,
+        startPaused: true,
+        world,
+        level: pre?.level ?? slot.spec.level,
+        terrainProvider: (mapId) => consumeCardTerrain(key, mapId),
+        nowProvider: () => this.T,
+        speed: () => 1,
+        stepGapMs: slot.spec.stepMs,
+        holdMs: slot.spec.holdAfterMs,
+      },
+    );
+    slot.lastOpacity = -1;
+  }
+
+  private releaseSlotDemo(slot: VignetteSlot): void {
+    slot.demo?.dispose();
+    slot.demo = null;
+    if (slot.poolWorld) {
+      demoRendererPool.release(slot.poolWorld);
+      slot.poolWorld = null;
+    }
+    slot.lastOpacity = 0;
+    slot.frameEl.style.opacity = "0";
+  }
+
+  private cyForTargetTopScreen(targetTopScreen: number): number {
+    const world = this.stage.world;
+    const rect = world.canvas.getBoundingClientRect();
+    const b = rect.height / (2 * Math.max(this.view?.h ?? POEM_VIEW_H, 0.1));
+    const topScreenNow = world.worldToScreen({ x: 0, y: this.textTopY }).y - this.outroScrollPx;
+    return (this.view?.cy ?? 0) + (topScreenNow - targetTopScreen) / b;
+  }
+
+  private buildInitialTimeline(): void {
+    if (!this.view) return;
+    const area = this.stage.world.effectiveArea();
+    const dwells = this.vignettes.map((slot) => {
+      const targetTop = area.y + area.h * 0.52 - slot.top - slot.height / 2;
+      return {
+        cy: this.cyForTargetTopScreen(targetTop),
+        dwellMs: slot.planMs,
+        prewarmMs: PREWARM_LEAD_MS,
+      };
+    });
+    const targetOutroTop = area.y + area.h / 2 - (this.pinHeadTop + this.pinTailBottom) / 2;
+    this.timeline = buildPoemScrollTimeline({
+      startCy: this.view.cy,
+      outroCy: this.cyForTargetTopScreen(targetOutroTop),
+      cruiseSpeed: SCROLL_SPEED,
+      dwells,
+    });
+    this.syncSlotWindows();
+    this.view.cy = this.timeline.cyAt(this.T);
+    this.stage.world.rig.primary.direct(this.view, true);
+  }
+
+  /** 尺寸/旋转导致字号与槽位偏移重测后：只替换 cy 锚点，保留原时间轴段时长与 T 不变，并保持文本屏幕位置连续。 */
+  private reanchorTimelineAfterMetrics(prevTopScreen: number): void {
+    if (!this.timeline || !this.view || this.phase !== "scroll") return;
+    const world = this.stage.world;
+    const area = world.effectiveArea();
+    const firstTravelFrom =
+      this.timeline.segments.find((s) => s.kind === "travel")?.fromCy ?? this.view.cy;
+    const dwellCys = this.vignettes.map((slot) => {
+      const targetTop = area.y + area.h * 0.52 - slot.top - slot.height / 2;
+      return this.cyForTargetTopScreen(targetTop);
+    });
+    const targetOutroTop = area.y + area.h / 2 - (this.pinHeadTop + this.pinTailBottom) / 2;
+    this.timeline = withTimelineAnchors(this.timeline, [
+      firstTravelFrom,
+      ...dwellCys,
+      this.cyForTargetTopScreen(targetOutroTop),
+    ]);
+    this.syncSlotWindows();
+    this.view.cy = this.timeline.cyAt(this.T);
+    this.view.h = poemViewHeightAt(this.T, this.startH, POEM_VIEW_H);
+    world.rig.primary.direct(this.view, true);
+    this.textTopY = world.screenToWorld({ x: 0, y: prevTopScreen + this.outroScrollPx }).y;
+  }
+
+  private syncSlotWindows(): void {
+    if (!this.timeline) return;
+    for (const seg of this.timeline.dwells) {
+      const slot = this.vignettes[seg.vignetteIndex ?? -1];
+      if (!slot) continue;
+      slot.dwellStartMs = seg.startMs;
+      slot.dwellEndMs = seg.endMs;
+      slot.mountAtMs = seg.mountAtMs;
     }
   }
 
-  private onDemoComplete(slot: VignetteSlot): void {
-    if (this.islandPhase !== "playing" || this.playingSlot !== slot) return;
-    slot.played = true;
-    this.playingSlot = null;
-    this.backdrop.classList.remove("stage-focus");
-    this.islandPhase = "idle";
+  private cancelPrebuilds(): void {
+    for (const slot of this.vignettes) cancelCardPrebuild(poemPrebuildKey(slot.spec.id));
   }
 
   private disposeActiveDemo(): void {
-    for (const slot of this.vignettes) {
-      if (slot.demo) {
-        slot.demo.dispose();
-        slot.demo = null;
-      }
-      slot.lastOpacity = 0;
-      slot.frameEl.style.opacity = "0";
-    }
+    for (const slot of this.vignettes) this.releaseSlotDemo(slot);
     this.playingSlot = null;
+    this.islandPhase = "idle";
+    this.backdrop.classList.remove("stage-focus");
   }
 
   /** 判断当前屏幕中心对应的边距轻演出段落。 */
@@ -870,6 +980,9 @@ export class EndPoem {
         this.pin.style.fontSize = fontPx;
         this.pin.style.top = `${area.y + area.h / 2 - this.pin.offsetHeight / 2}px`;
       }
+      if (this.timeline && this.phase === "scroll") {
+        this.reanchorTimelineAfterMetrics(topScreen);
+      }
     }
 
     const stageDim = this.islandPhase === "playing" ? 0.38 : 1;
@@ -919,7 +1032,11 @@ export class EndPoem {
    *  冻结镜头与双角色（停在原地不再滑动或走动），仅让其余上方文字淡出退出。 */
   private startOutro(): void {
     this.phase = "outro";
+    this.speed = 1;
+    this.updateHint();
+    this.tOutroStart = this.T;
     this.outroScrollPx = 0;
+    this.islandPhase = "idle";
     this.stage.setSpeedScale(1);
     for (const id of this.chars) this.stage.haltChar(id);
     this.stage.setCharsActive(false);

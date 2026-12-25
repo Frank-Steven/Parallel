@@ -47,7 +47,16 @@ export interface ButtonDef {
   detailSide?: boolean;
   /** 悬停时回调（主菜单记住最后悬停位置用） */
   onHover?: () => void;
+  /** 点击意图即刻回调（角色走位/挤压前），用于预取关卡与预建地形缓存 */
+  onIntent?: () => void;
+  /** 点击意图被取消（角色改去别处）时回调 */
+  onCancelIntent?: () => void;
+  /** 连续悬停满 150ms 才触发的轻量预取回调（鼠标扫过不停留不触发） */
+  onHoverPrefetch?: () => void;
 }
+
+/** 悬停预取驻留阈值（毫秒） */
+const HOVER_PREFETCH_MS = 150;
 
 export class ButtonBlock extends Block {
   protected readonly mats: BlockMats;
@@ -58,6 +67,7 @@ export class ButtonBlock extends Block {
   private hovered = false;
   private pressed = false;
   private disabled = false;
+  private hoverPrefetchTimer: number | null = null;
 
   constructor(
     page: Page,
@@ -120,10 +130,24 @@ export class ButtonBlock extends Block {
     if (this.hovered === on) return;
     this.hovered = on;
     this.refresh();
+    this.clearHoverPrefetchTimer();
     if (on) {
       audio.play("hover", { cooldown: 0.04 });
       this.page.stage.walkAround(this.rect);
       this.def.onHover?.();
+      if (this.def.onHoverPrefetch) {
+        this.hoverPrefetchTimer = window.setTimeout(() => {
+          this.hoverPrefetchTimer = null;
+          this.def.onHoverPrefetch?.();
+        }, HOVER_PREFETCH_MS);
+      }
+    }
+  }
+
+  private clearHoverPrefetchTimer(): void {
+    if (this.hoverPrefetchTimer !== null) {
+      window.clearTimeout(this.hoverPrefetchTimer);
+      this.hoverPrefetchTimer = null;
     }
   }
 
@@ -141,6 +165,8 @@ export class ButtonBlock extends Block {
    */
   click(): void {
     if (this.disabled || !this.page.canTarget()) return;
+    this.clearHoverPrefetchTimer();
+    this.def.onIntent?.();
     audio.play("select", { cooldown: 0.04 });
     this.setPressed(false);
     this.def.group?.setTarget(this);
@@ -158,6 +184,7 @@ export class ButtonBlock extends Block {
       () => {
         this.setTargeted(false);
         this.def.group?.clearIfTarget(this);
+        this.def.onCancelIntent?.();
       },
     );
   }
@@ -217,6 +244,7 @@ export class ButtonBlock extends Block {
   resetHover(): void {
     this.hovered = false;
     this.pressed = false;
+    this.clearHoverPrefetchTimer();
     this.refresh();
     this.textEl.classList.remove("kb-focus");
   }

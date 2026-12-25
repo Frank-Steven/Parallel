@@ -9,6 +9,7 @@ import { Page, kbd, NAV_DELAY_MS } from "../page";
 import type { SceneManager } from "../scene";
 import type { Stage } from "../stage";
 import { levelDisplayLabel, levelIndex, levelUrl } from "../levels";
+import { prefetchLevel } from "../level-prewarm";
 import {
   activeSlot,
   keyName,
@@ -168,6 +169,8 @@ export class LevelSelectPage extends Page {
           group: this.buttonGroup,
           color: () => this.mainSlotColor(i),
           action: () => this.clickMain(i),
+          onIntent: () => this.prefetchMainSlot(i),
+          onHoverPrefetch: () => this.prefetchMainSlot(i),
         }),
     );
 
@@ -180,6 +183,8 @@ export class LevelSelectPage extends Page {
           group: this.buttonGroup,
           color: () => this.challengeSlotColor(i),
           action: () => this.clickChallenge(i),
+          onIntent: () => this.prefetchChallengeSlot(i),
+          onHoverPrefetch: () => this.prefetchChallengeSlot(i),
         }),
     );
 
@@ -272,17 +277,35 @@ export class LevelSelectPage extends Page {
     this.chapter = i;
     this.refreshContent();
     this.maybeNotifyChapter2ChallengeGuide();
+    this.prefetchCurrentChapterLow();
+  }
+
+  private prefetchMainSlot(i: number, priority = 9): void {
+    const url = this.mainUrl(i);
+    if (url && this.mainSlotUnlocked(i)) prefetchLevel(url, priority);
+  }
+
+  private prefetchChallengeSlot(i: number, priority = 9): void {
+    const url = this.challengeUrl(i);
+    if (url && this.challengeSlotUnlocked(i)) prefetchLevel(url, priority);
+  }
+
+  private prefetchCurrentChapterLow(): void {
+    for (let i = 0; i < this.mainButtons.length; i++) this.prefetchMainSlot(i, 2);
+    for (let i = 0; i < this.challengeButtons.length; i++) this.prefetchChallengeSlot(i, 2);
   }
 
   private clickMain(i: number): void {
     const url = this.mainUrl(i);
     if (!url || !this.mainSlotUnlocked(i)) return;
+    prefetchLevel(url, 14);
     this.later(() => void this.manager.startLevel(url), NAV_DELAY_MS);
   }
 
   private clickChallenge(i: number): void {
     const url = this.challengeUrl(i);
     if (!url || !this.challengeSlotUnlocked(i)) return;
+    prefetchLevel(url, 14);
     this.later(() => void this.manager.startLevel(url), NAV_DELAY_MS);
   }
 
@@ -405,6 +428,7 @@ export class LevelSelectPage extends Page {
       onReplayEndPoem: () => this.startEndPoemReplay(),
       onClosed: (lastItemId) => {
         this.collectible = null;
+        this.stage.world.setPaused(false);
         if (lastItemId) markLastCollectible(lastItemId);
         const target = closeTarget;
         if (target !== null && chapters[target]) {
@@ -428,6 +452,8 @@ export class LevelSelectPage extends Page {
         }
       },
     });
+    // 弹窗暗背板覆盖期间挂起背后主世界渲染（演示自带独立渲染器不受影响），关窗恢复
+    this.stage.world.setPaused(true);
     guide.notifyCollectiblePanelOpen(() => this.collectible !== null);
   }
 
@@ -530,9 +556,12 @@ export class LevelSelectPage extends Page {
     this.returnChapterIndex = null;
     guide.notifyLevelSelectReady(() => this.active() && !this.collectible);
     this.maybeNotifyChapter2ChallengeGuide();
+    this.prefetchCurrentChapterLow();
   }
 
   onDepart(): void {
+    // 离场/转场必须恢复共享主世界渲染，否则后续黑场走位不再出图
+    this.stage.world.setPaused(false);
     this.pendingAutoOpen = null;
     this.returnChapterIndex = null;
     this.postModalChapter = null;
@@ -696,6 +725,7 @@ export class LevelSelectPage extends Page {
   /** 从「终末之诗」藏品卡重温完整的终末之诗演出；播完或跳过后走标准黑场转场回到选关页。 */
   private startEndPoemReplay(): void {
     if (this.poem || !this.active()) return;
+    this.stage.world.setPaused(false);
     this.stage.cancelInteraction();
     this.stage.clearJobs();
     this.blurKb();

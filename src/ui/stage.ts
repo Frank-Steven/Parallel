@@ -134,12 +134,32 @@ export class Stage {
   constructor(readonly world: WorldRenderer) {
     this.effects = world.effects;
     this.timer = window.setInterval(() => this.tick(), 50);
+    this.world.addFrameListener(this.flushCompletionCallbacks);
   }
 
   dispose(): void {
     window.clearInterval(this.timer);
+    this.world.removeFrameListener(this.flushCompletionCallbacks);
     for (const id of this.timeouts) window.clearTimeout(id);
   }
+
+  /** 完成条件回调帧级冲刷：tick 仍在 50ms 节拍里推进走位/挤压逻辑，但
+   *  「退场完毕 / 全员 idle」一满足就在当次渲染帧派发，消除每次转场三处
+   *  各 0~50ms 的定时器接力死时间。 */
+  private readonly flushCompletionCallbacks = (): void => {
+    if (this.exitsDoneCallbacks.length > 0 && this.exiting.length === 0) {
+      const callbacks = this.exitsDoneCallbacks.splice(0);
+      for (const callback of callbacks) callback();
+    }
+    if (
+      this.idleCallbacks.length > 0 &&
+      this.exiting.length === 0 &&
+      this.characters.every((c) => c.held || !c.busy)
+    ) {
+      const callbacks = this.idleCallbacks.splice(0);
+      for (const callback of callbacks) callback();
+    }
+  };
 
   later(fn: () => void, ms: number): void {
     const id = window.setTimeout(() => {
@@ -1116,22 +1136,8 @@ export class Stage {
       effect();
     }
 
-    // 退场收束检测：全部退场角色走出画面（两阶段走位的第一阶段完成，
-    // 放行进场的时机，见 SceneManager.runTransition）
-    if (this.exitsDoneCallbacks.length > 0 && this.exiting.length === 0) {
-      const callbacks = this.exitsDoneCallbacks.splice(0);
-      for (const callback of callbacks) callback();
-    }
-    // 转场走位/让位完成检测（退场角色走出画面、进场角色到站才算全员到位；
-    // 待进场 held 的角色不算阻碍——黑场盖满放行后才走位）
-    if (
-      this.idleCallbacks.length > 0 &&
-      this.exiting.length === 0 &&
-      this.characters.every((c) => c.held || !c.busy)
-    ) {
-      const callbacks = this.idleCallbacks.splice(0);
-      for (const callback of callbacks) callback();
-    }
+    // 退场收束/全员 idle 完成回调（帧级冲刷与这里共用同一幂等方法）
+    this.flushCompletionCallbacks();
 
     // 排队的交互任务：当前交互全部完成、角色停下后依次执行
     if (

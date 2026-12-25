@@ -9,6 +9,8 @@
     "core:default",
     "core:app:allow-exit",
     "core:window:allow-set-fullscreen",
-    "core:window:allow-is-fullscreen"
+    "core:window:allow-is-fullscreen",
+    "opener:allow-open-url",
+    "opener:allow-default-urls"
   ]
 }

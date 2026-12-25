@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { WorldRenderer, computeRecorderTexel } from "./world";
 
 function setup(paraboxes: { id: string; map: string; target: string }[]) {
@@ -77,5 +77,33 @@ describe("computeRecorderTexel 录制分辨率策略", () => {
     expect(computeRecorderTexel(165, 165, 8192, 11)).toBe(165); // cap 165 优先时不超上限
     expect(computeRecorderTexel(900, 512, 8192, 11)).toBe(512);
     expect(computeRecorderTexel(200, 512, 1024, 20)).toBe(51); // 预算上限 floor(1024/20)=51 → 夹在预算内
+  });
+});
+
+describe("WorldRenderer 渲染循环暂停与恢复", () => {
+  it("setPaused 幂等切换 setAnimationLoop，暂停期间时钟不累积跳变，disposed 后拒绝重启", () => {
+    const w = Object.create(WorldRenderer.prototype) as WorldRenderer;
+    const setAnimationLoop = vi.fn();
+    const clock = { getDelta: vi.fn(() => 3.5), elapsedTime: 10 };
+    const loopFn = () => {};
+    Object.assign(w, { renderer: { setAnimationLoop }, clock, paused: false, disposed: false, animationLoop: loopFn });
+    const priv = w as unknown as { setPaused(v: boolean): void; animationLoop: unknown; isPaused: boolean };
+
+    priv.setPaused(true);
+    expect(setAnimationLoop).toHaveBeenCalledTimes(1);
+    expect(setAnimationLoop).toHaveBeenLastCalledWith(null);
+    priv.setPaused(true);
+    expect(setAnimationLoop).toHaveBeenCalledTimes(1);
+
+    clock.elapsedTime = 10;
+    priv.setPaused(false);
+    expect(clock.elapsedTime).toBe(6.5); // 扣除暂停的 3.5s，不跳时钟
+    expect(setAnimationLoop).toHaveBeenCalledTimes(2);
+    expect(typeof setAnimationLoop.mock.calls[1][0]).toBe("function");
+    expect(priv.isPaused).toBe(false);
+
+    (w as unknown as { disposed: boolean }).disposed = true;
+    priv.setPaused(true);
+    expect(setAnimationLoop).toHaveBeenCalledTimes(2);
   });
 });

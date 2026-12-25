@@ -285,6 +285,11 @@ export abstract class Page implements Scene {
    * 内边距」的较小者——既不外凸于地图，也不压虚拟按键等专属区。
    */
   layout(): void {
+    const r2 = (v: number) => Math.round(v * 100) / 100;
+    const r4 = (v: number) => Math.round(v * 10000) / 10000;
+    const setProp = (el: HTMLElement, prop: "left" | "top" | "width" | "transform", value: string) => {
+      if (el.style[prop] !== value) el.style[prop] = value;
+    };
     const a = this.stage.world.cellToScreen({ x: 0, y: 0 });
     const b = this.stage.world.cellToScreen({ x: 1, y: 0 });
     const cellPx = b.x - a.x;
@@ -293,52 +298,43 @@ export abstract class Page implements Scene {
       const dw = (bd.maxX - bd.minX + 1) * DESIGN_CELL;
       const area = this.stage.world.effectiveArea();
       const avail = Math.min(dw - 48, area.w - 16);
-      // 显示字号 = 上限 19px × 全局 UI 比例尺（与 HUD 等同尺，见 ui/scale.ts）
       const display = HINT_FONT.cap * uiScale();
       const base = display / HINT_FONT.base;
       for (const hint of this.hints) {
-        hint.style.left = `${area.x + area.w / 2}px`;
-        // 提示永远单行：超宽时收缩。盒子宽度由内容决定（max-content），用
-        // translate(-50%) 居中——不能用定宽盒 + text-align:center：nowrap
-        // 内容超宽时并不居中，而是从左缘开始向右溢出（整体右偏）。
-        // fitOf 的可用宽要先折算到设计空间（avail/base）：contentW 是设计空间
-        // 测量值，直接比较会与设计缩放 base 叠加成双重收缩，提示小得看不清
-        const s = base * this.fitOf(hint, avail / base);
-        hint.style.transform = `translate(-50%, 0) scale(${s})`;
+        setProp(hint, "left", `${r2(area.x + area.w / 2)}px`);
+        const s = r4(base * this.fitOf(hint, avail / base));
+        setProp(hint, "transform", `translate(-50%, 0) scale(${s})`);
       }
     }
     for (const p of this.projected) {
       const screen = this.stage.world.cellToScreen(p.cell);
-      p.el.style.left = `${screen.x}px`;
-      p.el.style.top = `${screen.y}px`;
+      setProp(p.el, "left", `${r2(screen.x)}px`);
+      setProp(p.el, "top", `${r2(screen.y)}px`);
       const font = this.fontSpec(p);
       if (!font) {
-        if (p.w > 0) p.el.style.width = `${p.w * cellPx}px`;
-        p.el.style.transform =
+        if (p.w > 0) setProp(p.el, "width", `${r2(p.w * cellPx)}px`);
+        const tf =
           p.align === "right"
             ? "translate(-105%, -50%)"
             : p.align === "left"
               ? "translate(5%, -50%)"
               : "translate(-50%, -50%)";
+        setProp(p.el, "transform", tf);
         continue;
       }
       const m = p.w > 0 ? null : this.measure(p.el);
       const dw = p.w > 0 ? p.w * DESIGN_CELL : m!.dw;
       const dh = p.w > 0 ? this.measure(p.el).dh : m!.dh;
       const fit = p.w > 0 ? this.fitOf(p.el, dw) : 1;
-      // 字号上限随 UI 比例尺放大：短边 >720px 时地图格宽线性增大，文字上限
-      // 同步放大（cap 恒为格宽的同一比例），大屏上文字不与地图脱节
       const cap = font.cap * Math.max(1, uiScale());
-      const s = (Math.min(cellPx * font.fk, cap) / font.base) * fit;
-      // translate 在前 scale 在后（平移量即屏幕 px，不被缩放），scale 绕盒中心：
-      // 居中 = 盒心锚点；左/右对齐的 5% 内缩随缩放同比收缩
+      const s = r4((Math.min(cellPx * font.fk, cap) / font.base) * fit);
       const tx =
         p.align === "left"
           ? 0.05 * dw * s - (dw / 2) * (1 - s)
           : p.align === "right"
             ? -0.05 * dw * s - (dw / 2) * (1 + s)
             : -dw / 2;
-      p.el.style.transform = `translate(${tx}px, ${-dh / 2}px) scale(${s})`;
+      setProp(p.el, "transform", `translate(${r2(tx)}px, ${r2(-dh / 2)}px) scale(${s})`);
     }
   }
 

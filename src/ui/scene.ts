@@ -319,6 +319,8 @@ export class SceneManager {
       await this.blackoutTo(1);
       // 二~五：换岛重锚、编制落地、布局匹配、走位开始（见 swapScene）
       this.swapScene(scene, views);
+      // 黑场盖满期间预编译新场景与合成层着色器，摊平揭示首帧编译尖峰
+      this.stage.world.prewarmMaterials();
       // 音乐在黑场下切换：角色走位结束时新曲目已淡入，揭示时听感已就位
       audio.playMusic(scene.music ?? null);
       // 五、走位收束（两阶段）：先等退场角色全部走出画面，新角色才放行
@@ -496,17 +498,24 @@ export class SceneManager {
    */
   private waitCameraSettled(seq: number): Promise<boolean> {
     return new Promise((resolve) => {
-      let waited = 0;
-      const poll = () => {
+      let done = false;
+      const finish = (value: boolean) => {
+        if (done) return;
+        done = true;
+        this.stage.world.removeFrameListener(onFrame);
+        window.clearTimeout(timer);
+        resolve(value);
+      };
+      const onFrame = () => {
         if (seq !== this.transitionSeq) {
-          resolve(false);
+          finish(false);
           return;
         }
-        waited += 50;
-        if (this.stage.world.cameraSettled() || waited >= OPEN_FALLBACK_MS) resolve(true);
-        else this.later(poll, 50);
+        if (this.stage.world.cameraSettled()) finish(true);
       };
-      poll();
+      this.stage.world.addFrameListener(onFrame);
+      const timer = window.setTimeout(() => finish(seq === this.transitionSeq), OPEN_FALLBACK_MS);
+      onFrame();
     });
   }
 

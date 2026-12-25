@@ -10,6 +10,7 @@ import type { SceneManager } from "../scene";
 import type { Stage } from "../stage";
 import { activeSaveLabel, activeSlot, keyName, latestSave, loadSettings, setActiveSlot } from "../store";
 import { allLevelUrls } from "../levels";
+import { prefetchLevel } from "../level-prewarm";
 import { guide } from "../guide";
 import type { SavesPage } from "./saves";
 import { ButtonBlock } from "../blocks/button";
@@ -94,6 +95,8 @@ export class MainMenuPage extends Page {
           text: option.label,
           group: this.buttonGroup,
           action: () => this.activate(option.action),
+          onIntent: () => this.prefetchFor(option.action),
+          onHoverPrefetch: () => this.prefetchFor(option.action),
           onHover: () => {
             this.rememberedIndex = i;
             this.lastHoverTime = performance.now();
@@ -150,7 +153,18 @@ export class MainMenuPage extends Page {
     });
   }
 
+  private prefetchFor(action: MenuAction): void {
+    if (action !== "continue") return;
+    const target = activeSlot() ?? latestSave();
+    if (!target) return;
+    const cleared = new Set(target.slot.cleared);
+    if (!allLevelUrls().every((u) => cleared.has(u))) {
+      prefetchLevel(target.slot.current, 10);
+    }
+  }
+
   onArrive(): void {
+    this.prefetchFor("continue");
     this.kbIndex = null;
     this.syncKbdMode();
     this.kbContexts = [this.buttons.map((button) => button.kbItem())];

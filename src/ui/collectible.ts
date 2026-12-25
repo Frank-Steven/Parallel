@@ -6,10 +6,19 @@ import { listCollectibles, chapterShortTitle, resolvePassiveItemIndex, canStampC
 import { isChapterMainlineCleared } from "./progression";
 import type { CollectibleItem } from "./collectible-data";
 import { CollectibleDemo } from "./collectible-demo";
+import type { DemoSpec } from "./collectible-demo";
+import type { WorldRenderer } from "../renderer/world";
+import { defaultDemoPixelRatioProvider, demoRendererPool } from "./demo-renderer-pool";
+import {
+  consumeCardTerrain,
+  peekCardPrebuild,
+  scheduleCardPrebuild,
+} from "./card-prebuild";
 import { collectibleDemo } from "./collectible-special-demos";
 import { showCollectibleToast } from "./collectible-toast";
 import { guide } from "./guide";
 import { audio } from "../audio";
+import { openExternalUrl } from "./open-external";
 
 export interface CollectibleModalOptions {
   chapters: readonly ChapterInfo[];
@@ -69,6 +78,8 @@ export class CollectibleModal {
   private items: CollectibleItem[];
   private selectedIndex = 0;
   private demo: CollectibleDemo | null = null;
+  private demoWorld: WorldRenderer | null = null;
+  private lastSelectDelta = 1;
   private demoItemId: string | null = null;
   private closed = false;
   private closing = false;
@@ -314,7 +325,12 @@ export class CollectibleModal {
           a.href = link.url;
           a.target = "_blank";
           a.rel = "noopener noreferrer";
-          a.addEventListener("click", () => audio.play("select", { cooldown: 0.04 }));
+          a.addEventListener("click", (event) => {
+            // 拦截默认锚点导航：Tauri WebView 内绝不能原地跳转打开链接
+            event.preventDefault();
+            audio.play("select", { cooldown: 0.04 });
+            void openExternalUrl(link.url);
+          });
 
           if (link.icon === "github") {
             const icon = document.createElement("span");
@@ -393,13 +409,46 @@ export class CollectibleModal {
     this.stampCaptionEl.textContent = earned ? "已盖印" : "未盖印";
 
     if (forceDemo || this.demoItemId !== item.id) {
-      this.demo?.dispose();
-      this.stageBoxEl.textContent = "";
-      this.demo = CollectibleDemo.fromSpec(this.stageBoxEl, collectibleDemo(item), {
-        soundGain: 0.8,
-      });
+      this.mountDemo(item.id, collectibleDemo(item));
       this.demoItemId = item.id;
     }
+    this.scheduleNeighborPrebuilds();
+  }
+
+  /** 跨卡切换原地复用同一 WorldRenderer 与 canvas DOM：旧会话 dispose 后立刻挂新会话并同步渲首帧，无黑闪。 */
+  private mountDemo(key: string, spec: DemoSpec): void {
+    this.demo?.dispose();
+    this.demo = null;
+    const ratioProvider = () => defaultDemoPixelRatioProvider(this.stageBoxEl);
+    if (!this.demoWorld) {
+      this.demoWorld = demoRendererPool.acquire(this.stageBoxEl, { pixelRatioProvider: ratioProvider });
+    } else if (this.demoWorld.canvas.parentElement !== this.stageBoxEl) {
+      this.demoWorld.reattach(this.stageBoxEl, ratioProvider);
+    }
+    const pre = peekCardPrebuild(key);
+    this.demo = CollectibleDemo.fromSpec(this.stageBoxEl, spec, {
+      soundGain: 0.8,
+      world: this.demoWorld,
+      level: pre?.level ?? undefined,
+      terrainProvider: (mapId) => consumeCardTerrain(key, mapId),
+    });
+    scheduleCardPrebuild(key, spec, { priority: 12 });
+  }
+
+  /** 按上次切换方向优先预建邻卡（前后 1~3 张），分片在帧预算内执行。 */
+  private scheduleNeighborPrebuilds(): void {
+    const n = this.items.length;
+    if (n === 0) return;
+    const dir = this.lastSelectDelta >= 0 ? 1 : -1;
+    const offsets = [dir, -dir, 2 * dir, -2 * dir, 3 * dir, -3 * dir];
+    const seen = new Set<number>([this.selectedIndex]);
+    offsets.forEach((step, rank) => {
+      const idx = (((this.selectedIndex + step) % n) + n) % n;
+      if (seen.has(idx)) return;
+      seen.add(idx);
+      const item = this.items[idx];
+      if (item) scheduleCardPrebuild(item.id, collectibleDemo(item), { priority: 8 - rank });
+    });
   }
 
   private updateFooter(): void {
@@ -506,6 +555,7 @@ export class CollectibleModal {
       window.clearTimeout(this.readTimer);
       this.readTimer = null;
     }
+    if (index !== this.selectedIndex) this.lastSelectDelta = index - this.selectedIndex;
     this.selectedIndex = index;
     const item = this.items[index];
     this.applySelection(false);
@@ -655,6 +705,10 @@ export class CollectibleModal {
     window.removeEventListener("resize", this.onResize);
     this.demo?.dispose();
     this.demo = null;
+    if (this.demoWorld) {
+      demoRendererPool.release(this.demoWorld);
+      this.demoWorld = null;
+    }
     setGameboySuspended(this.prevGameboySuspended);
     this.root.remove();
     guide.notifyCollectiblePanelClosed();
