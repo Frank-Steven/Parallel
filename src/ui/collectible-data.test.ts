@@ -95,6 +95,75 @@ describe("章节收藏品与特殊事件列表规则", () => {
     }
     expect(chapterShortTitle(manifest.chapters[1])).toBe("镜面");
   });
+
+  it("主线十章文案守住第四面墙、无旧版海港手台残留且标题简洁", () => {
+    const legacy = /盐港|手台|阿澜|H-07|潮汐钟|四十万次/;
+    const fourthWall = /屏幕|键盘|玩家/;
+    for (const ch of manifest.chapters) {
+      const m = CHAPTER_COLLECTIBLES[ch.id];
+      expect(m.mainTitle.length, `ch${ch.id} 标题过长或过短`).toBeGreaterThanOrEqual(2);
+      expect(m.mainTitle.length, `ch${ch.id} 标题过长或过短`).toBeLessThanOrEqual(6);
+      expect(m.mainTitle, `ch${ch.id} 标题含旧设定`).not.toMatch(legacy);
+      expect(m.archiveCode, `ch${ch.id} 编号含旧设定`).not.toMatch(legacy);
+      for (const seg of m.segments) {
+        if (seg.kind === "lore") {
+          expect(seg.text, `ch${ch.id} 剧情含旧设定`).not.toMatch(legacy);
+          expect(seg.text, `ch${ch.id} 剧情提前打破第四面墙`).not.toMatch(fourthWall);
+        } else {
+          expect(seg.text, `ch${ch.id} 注解缺少前缀`).toMatch(/^玩法注解：/);
+          expect(seg.text, `ch${ch.id} 注解含调试口吻`).not.toContain("getStateJson");
+        }
+      }
+    }
+  });
+
+  it("49 条特殊事件独立成篇、标题简短且无旧前缀与调试术语", () => {
+    const legacy = /盐港|手台|阿澜|H-07|潮汐钟|四十万次|挑战特殊档案：/;
+    const fourthWall = /屏幕|键盘|玩家/;
+    expect(SPECIAL_EVENTS.length).toBe(49);
+    for (const sp of SPECIAL_EVENTS) {
+      expect(sp.title.length, `${sp.file} 标题过短`).toBeGreaterThanOrEqual(2);
+      expect(sp.title.length, `${sp.file} 标题过长`).toBeLessThanOrEqual(6);
+      expect(sp.title, `${sp.file} 标题含旧设定`).not.toMatch(legacy);
+      for (const seg of sp.segments) {
+        if (seg.kind === "lore") {
+          expect(seg.text, `${sp.file} 剧情含旧设定或旧前缀`).not.toMatch(legacy);
+          expect(seg.text, `${sp.file} 剧情提前打破第四面墙`).not.toMatch(fourthWall);
+        } else {
+          expect(seg.text, `${sp.file} 注解含调试口吻`).not.toContain("getStateJson");
+        }
+      }
+    }
+  });
+
+  it("特殊事件与主线文案与关卡真实机关一致且无语病", () => {
+    const byFile = new Map(SPECIAL_EVENTS.map((sp) => [sp.file, sp]));
+    const fullText = (file: string) => byFile.get(file)!.segments.map((s) => s.text).join("\n");
+    const loreText = (file: string) =>
+      byFile.get(file)!.segments.filter((s) => s.kind === "lore").map((s) => s.text).join("\n");
+
+    // 6-c1 / 9-3 关卡不含旋转或镜像属性，文案与注解不应虚构旋转/镜像机制
+    expect(fullText("6-c1.json")).not.toMatch(/旋转|镜像/);
+    expect(fullText("9-3.json")).not.toMatch(/旋转|镜像|逆时针/);
+    // 3-c1 / 7-c1 / 7-c6 关卡不含灯（lamp）
+    expect(loreText("3-c1.json")).not.toContain("灯");
+    expect(byFile.get("7-c1.json")!.title + loreText("7-c1.json")).not.toContain("灯");
+    expect(loreText("7-c6.json")).not.toContain("灯");
+    // 9-c2 关卡不含压力板（plate）
+    expect(loreText("9-c2.json")).not.toContain("压力板");
+    // 数量与尺寸与实际关卡 JSON 一致
+    expect(loreText("9-1.json")).not.toContain("四格一圈");
+    expect(loreText("7-c5.json")).not.toContain("切掉两张图");
+    expect(loreText("6-c5.json")).not.toContain("三格见方");
+    // 第 7 章保持门槛视角、无“按下的方向”失配；10-1 / 7-c3 无语病
+    const ch7Lore = CHAPTER_COLLECTIBLES["7"].segments
+      .filter((s) => s.kind === "lore")
+      .map((s) => s.text)
+      .join("\n");
+    expect(ch7Lore).not.toMatch(/按下的方向|在走进这一章之前/);
+    expect(loreText("10-1.json")).not.toContain("忽然豁然");
+    expect(loreText("7-c3.json")).not.toContain("挥了挥眼皮");
+  });
 });
 
 describe("收藏品游戏内动画演示数据（真实 GameState 验证）", () => {
