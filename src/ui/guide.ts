@@ -309,6 +309,10 @@ export class GuideManager {
         const btn = findByDataBtnId("menu:new");
         return {
           shape: btn ? { kind: "rect", rect: rectOf(btn), padding: 6 } : { kind: "none" },
+          getShape: () => {
+            const b = findByDataBtnId("menu:new");
+            return b && isShownInDom(b) ? { kind: "rect", rect: rectOf(b), padding: 6 } : { kind: "none" };
+          },
           text: renderGuideTokens(GUIDE_COPY.newGameMenu.text, km),
           footnote: renderGuideTokens(GUIDE_COPY.newGameMenu.footnote, km),
           holeClick: { block: false, dismiss: true },
@@ -337,16 +341,24 @@ export class GuideManager {
       buildOptions: () => {
         this.awaitingNewGameSlot = false;
         const km = loadSettings().keymap;
-        const slots = [...document.querySelectorAll<HTMLButtonElement>('[data-btn-id^="slot:"]')].filter(
-          (el) => isShownInDom(el) && !el.disabled,
-        );
-        const target =
-          slots.find((b) => b.textContent.includes("空存档")) ?? findByDataBtnId("slot:0") ?? slots[0] ?? null;
+        const findSlotTarget = (): HTMLButtonElement | null => {
+          const slots = [...document.querySelectorAll<HTMLButtonElement>('[data-btn-id^="slot:"]')].filter(
+            (el) => isShownInDom(el) && !el.disabled,
+          );
+          return (
+            slots.find((b) => b.textContent.includes("空存档")) ?? findByDataBtnId("slot:0") ?? slots[0] ?? null
+          );
+        };
+        const target = findSlotTarget();
         return {
           shape:
             target && isShownInDom(target)
               ? { kind: "rect", rect: rectOf(target), padding: 6 }
               : { kind: "none" },
+          getShape: () => {
+            const t = findSlotTarget();
+            return t && isShownInDom(t) ? { kind: "rect", rect: rectOf(t), padding: 6 } : { kind: "none" };
+          },
           text: renderGuideTokens(GUIDE_COPY.newGameSave.text, km),
           footnote: renderGuideTokens(GUIDE_COPY.newGameSave.footnote, km),
           holeClick: { block: false, dismiss: true },
@@ -619,12 +631,19 @@ export class GuideManager {
       canShow: () => canShow() && !hasSeenGuide("level-select"),
       buildOptions: () => {
         const km = loadSettings().keymap;
-        const candidates = [
-          ...document.querySelectorAll<HTMLButtonElement>('[data-btn-id^="main:"]'),
-        ].filter((b) => isShownInDom(b) && !b.disabled);
-        const target = candidates[0] ?? findByDataBtnId("open-collectible");
+        const findLevelTarget = (): HTMLButtonElement | null => {
+          const candidates = [
+            ...document.querySelectorAll<HTMLButtonElement>('[data-btn-id^="main:"]'),
+          ].filter((b) => isShownInDom(b) && !b.disabled);
+          return candidates[0] ?? findByDataBtnId("open-collectible");
+        };
+        const target = findLevelTarget();
         return {
           shape: target && isShownInDom(target) ? { kind: "rect", rect: rectOf(target), padding: 8 } : { kind: "none" },
+          getShape: () => {
+            const t = findLevelTarget();
+            return t && isShownInDom(t) ? { kind: "rect", rect: rectOf(t), padding: 8 } : { kind: "none" };
+          },
           text: renderGuideTokens(GUIDE_COPY.levelSelect.text, km),
           footnote: renderGuideTokens(GUIDE_COPY.levelSelect.footnote, km),
           holeClick: { block: false, dismiss: true },
@@ -687,6 +706,10 @@ export class GuideManager {
             kind: "rect",
             rect: targetRect() ?? { x: 200, y: 200, width: 400, height: 160 },
             padding: 18,
+          },
+          getShape: () => {
+            const r = targetRect();
+            return r ? { kind: "rect", rect: r, padding: 18 } : { kind: "none" };
           },
           text: renderGuideTokens(GUIDE_COPY.levelClear.text, km),
           footnote: renderGuideTokens(GUIDE_COPY.levelClear.footnote, km),

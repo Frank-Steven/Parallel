@@ -195,6 +195,9 @@ export class GuideOverlay {
   private readonly svg: SVGSVGElement;
   private readonly mask: SVGElement;
   private readonly maskRect: SVGRectElement;
+  private readonly fillRect: SVGRectElement;
+  private readonly cutRect: SVGRectElement;
+  private readonly cutCircle: SVGCircleElement;
   private readonly card: HTMLDivElement;
   private readonly cardText: HTMLDivElement;
   private readonly cardFoot: HTMLDivElement;
@@ -210,6 +213,9 @@ export class GuideOverlay {
   private listenersAttached = false;
   private rafId: number | null = null;
   private opts: GuideOverlayOptions;
+  private lastVpKey = "";
+  private lastHoleKey = "";
+  private lastPosKey = "";
 
   constructor(opts: GuideOverlayOptions) {
     this.opts = opts;
@@ -234,12 +240,23 @@ export class GuideOverlay {
     mask.setAttribute("maskContentUnits", "userSpaceOnUse");
     mask.setAttribute("mask-type", "luminance");
     const maskRect = document.createElementNS(SVG_NS, "rect");
+    maskRect.setAttribute("fill", "white");
     this.maskRect = maskRect;
+    const cutRect = document.createElementNS(SVG_NS, "rect");
+    cutRect.setAttribute("fill", "black");
+    cutRect.setAttribute("display", "none");
+    const cutCircle = document.createElementNS(SVG_NS, "circle");
+    cutCircle.setAttribute("fill", "black");
+    cutCircle.setAttribute("display", "none");
+    this.cutRect = cutRect;
+    this.cutCircle = cutCircle;
+    mask.append(maskRect, cutRect, cutCircle);
     defs.appendChild(mask);
     svg.appendChild(defs);
     const fillRect = document.createElementNS(SVG_NS, "rect");
     fillRect.setAttribute("class", "guide-mask-fill");
     fillRect.setAttribute("mask", `url(#${maskId})`);
+    this.fillRect = fillRect;
     svg.appendChild(fillRect);
     this.svg = svg;
     this.mask = mask;
@@ -274,10 +291,8 @@ export class GuideOverlay {
       this.openRafId = null;
       if (!this.disposed && !this.fadingOut) this.root.classList.add("guide-visible");
     });
-    this.rafId = window.requestAnimationFrame(() => {
-      this.rafId = null;
-      if (!this.disposed) this.refresh();
-    });
+    // 逐帧跟随：雷霆大按钮/取景过渡、界面尺寸变化或目标排版移动时，引导框与镂空持续对齐
+    this.rafId = window.requestAnimationFrame(this.tick);
   }
 
   /** 原地替换引导配置（链式连播）：释放上一项资源、换镂空/文案/交互策略，保持遮罩常亮不淡出不重淡入。 */
@@ -312,71 +327,93 @@ export class GuideOverlay {
     return "mask";
   }
 
+  private tick = (): void => {
+    this.rafId = null;
+    if (this.disposed || this.fadingOut) return;
+    this.refresh();
+    this.rafId = window.requestAnimationFrame(this.tick);
+  };
+
+  /** 刷新镂空/遮罩/高亮圈/提示卡位置：先读后写、按差量落 DOM（供逐帧调用，位置未变时零写入）。 */
   refresh(): void {
-    if (this.disposed) return;
+    if (this.disposed || this.fadingOut) return;
     if (this.opts.getShape) this.shape = this.opts.getShape();
     const vw = window.innerWidth;
     const vh = window.innerHeight;
-    this.hole = normalizeHole(this.shape, vw, vh);
+    const hole = normalizeHole(this.shape, vw, vh);
+    this.hole = hole;
 
-    this.svg.setAttribute("viewBox", `0 0 ${vw} ${vh}`);
-    this.svg.setAttribute("width", String(vw));
-    this.svg.setAttribute("height", String(vh));
-    this.mask.setAttribute("x", "0");
-    this.mask.setAttribute("y", "0");
-    this.mask.setAttribute("width", String(vw));
-    this.mask.setAttribute("height", String(vh));
-    this.mask.textContent = "";
-    this.maskRect.setAttribute("x", "0");
-    this.maskRect.setAttribute("y", "0");
-    this.maskRect.setAttribute("width", String(vw));
-    this.maskRect.setAttribute("height", String(vh));
-    this.maskRect.setAttribute("fill", "white");
-    this.mask.appendChild(this.maskRect);
-    const fillRect = this.svg.querySelector(".guide-mask-fill") as SVGRectElement | null;
-    if (fillRect) {
-      fillRect.setAttribute("x", "0");
-      fillRect.setAttribute("y", "0");
-      fillRect.setAttribute("width", String(vw));
-      fillRect.setAttribute("height", String(vh));
-    }
-    if (this.hole.kind === "rect") {
-      const cut = document.createElementNS(SVG_NS, "rect");
-      cut.setAttribute("x", String(this.hole.x));
-      cut.setAttribute("y", String(this.hole.y));
-      cut.setAttribute("width", String(this.hole.width));
-      cut.setAttribute("height", String(this.hole.height));
-      cut.setAttribute("fill", "black");
-      this.mask.appendChild(cut);
-    } else if (this.hole.kind === "circle") {
-      const cut = document.createElementNS(SVG_NS, "circle");
-      cut.setAttribute("cx", String(this.hole.cx));
-      cut.setAttribute("cy", String(this.hole.cy));
-      cut.setAttribute("r", String(this.hole.r));
-      cut.setAttribute("fill", "black");
-      this.mask.appendChild(cut);
-    }
-
-    if (this.hole.kind === "none") {
-      this.ring.style.display = "none";
-    } else {
-      this.ring.style.display = "block";
-      this.ring.style.left = `${this.hole.x}px`;
-      this.ring.style.top = `${this.hole.y}px`;
-      this.ring.style.width = `${this.hole.width}px`;
-      this.ring.style.height = `${this.hole.height}px`;
-      this.ring.style.borderRadius = this.hole.kind === "circle" ? "50%" : "0";
-    }
-
-    this.card.style.visibility = "hidden";
-    this.card.style.left = "0px";
-    this.card.style.top = "0px";
     const cw = this.card.offsetWidth;
     const ch = this.card.offsetHeight;
-    const pos = layoutGuideCard(this.hole, cw, ch, vw, vh, this.opts.placement ?? "auto");
-    this.card.style.left = `${pos.left}px`;
-    this.card.style.top = `${pos.top}px`;
-    this.card.style.visibility = "visible";
+    const pos = layoutGuideCard(hole, cw, ch, vw, vh, this.opts.placement ?? "auto");
+
+    const vpKey = `${vw}|${vh}`;
+    const r2 = (n: number) => Math.round(n * 100) / 100;
+    const hx = r2(hole.x);
+    const hy = r2(hole.y);
+    const hw = r2(hole.width);
+    const hh = r2(hole.height);
+    const holeKey = `${vpKey}|${hole.kind}|${hx}|${hy}|${hw}|${hh}`;
+    const posKey = `${pos.left}|${pos.top}`;
+
+    if (vpKey !== this.lastVpKey) {
+      this.lastVpKey = vpKey;
+      this.svg.setAttribute("viewBox", `0 0 ${vw} ${vh}`);
+      this.svg.setAttribute("width", String(vw));
+      this.svg.setAttribute("height", String(vh));
+      this.mask.setAttribute("x", "0");
+      this.mask.setAttribute("y", "0");
+      this.mask.setAttribute("width", String(vw));
+      this.mask.setAttribute("height", String(vh));
+      this.maskRect.setAttribute("x", "0");
+      this.maskRect.setAttribute("y", "0");
+      this.maskRect.setAttribute("width", String(vw));
+      this.maskRect.setAttribute("height", String(vh));
+      for (const r of [this.fillRect]) {
+        r.setAttribute("x", "0");
+        r.setAttribute("y", "0");
+        r.setAttribute("width", String(vw));
+        r.setAttribute("height", String(vh));
+      }
+    }
+
+    if (holeKey !== this.lastHoleKey) {
+      this.lastHoleKey = holeKey;
+      if (hole.kind === "rect") {
+        this.cutRect.setAttribute("x", String(hx));
+        this.cutRect.setAttribute("y", String(hy));
+        this.cutRect.setAttribute("width", String(hw));
+        this.cutRect.setAttribute("height", String(hh));
+        this.cutRect.setAttribute("display", "inline");
+        this.cutCircle.setAttribute("display", "none");
+      } else if (hole.kind === "circle") {
+        this.cutCircle.setAttribute("cx", String(r2(hole.cx)));
+        this.cutCircle.setAttribute("cy", String(r2(hole.cy)));
+        this.cutCircle.setAttribute("r", String(r2(hole.r)));
+        this.cutCircle.setAttribute("display", "inline");
+        this.cutRect.setAttribute("display", "none");
+      } else {
+        this.cutRect.setAttribute("display", "none");
+        this.cutCircle.setAttribute("display", "none");
+      }
+
+      if (hole.kind === "none") {
+        this.ring.style.display = "none";
+      } else {
+        this.ring.style.display = "block";
+        this.ring.style.left = `${hx}px`;
+        this.ring.style.top = `${hy}px`;
+        this.ring.style.width = `${hw}px`;
+        this.ring.style.height = `${hh}px`;
+        this.ring.style.borderRadius = hole.kind === "circle" ? "50%" : "0";
+      }
+    }
+
+    if (posKey !== this.lastPosKey) {
+      this.lastPosKey = posKey;
+      this.card.style.left = `${pos.left}px`;
+      this.card.style.top = `${pos.top}px`;
+    }
   }
 
   private onResize = (): void => {
@@ -462,6 +499,8 @@ export class GuideOverlay {
     }
     window.addEventListener("keydown", this.onKeyDown, true);
     window.addEventListener("resize", this.onResize);
+    window.addEventListener("orientationchange", this.onResize);
+    window.visualViewport?.addEventListener("resize", this.onResize);
   }
 
   private detachListeners(): void {
@@ -472,6 +511,8 @@ export class GuideOverlay {
     }
     window.removeEventListener("keydown", this.onKeyDown, true);
     window.removeEventListener("resize", this.onResize);
+    window.removeEventListener("orientationchange", this.onResize);
+    window.visualViewport?.removeEventListener("resize", this.onResize);
   }
 
   dismiss(reason: GuideDismissReason = "programmatic"): void {
@@ -485,6 +526,10 @@ export class GuideOverlay {
     if (this.opts.onTryDismiss?.(reason)) return;
     // 淡出期间先摘掉事件监听：不挡穿透点击的后续 mousedown/click，也不拦截后续按键
     this.fadingOut = true;
+    if (this.rafId !== null) {
+      window.cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
     this.detachListeners();
     if (this.openRafId !== null) {
       window.cancelAnimationFrame(this.openRafId);
