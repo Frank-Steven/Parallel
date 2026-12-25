@@ -3,27 +3,37 @@
     {
       "id": "m",
       "tiles": [
-        "WWWWWWWWWWW",
-        "W....W....W",
-        "W....W....W",
-        "W....W.W..W",
-        "W....WW.W.W",
-        "W....WW.W.W",
-        "W....W.W..W",
-        "W....W....W",
-        "WWWWWWWWWWW"
+        "WWWWWWWWWWWWWWW",
+        "W.W.....W.....W",
+        "W..W.W..W.....W",
+        "W...W.W.W.....W",
+        "W.......W.....W",
+        "W....W.W......W",
+        "W.......W.....W",
+        "W.......W.....W",
+        "W.......W.....W",
+        "W.......W.....W",
+        "WWWWWWWWWWWWWWW"
       ]
     },
     {
       "id": "t",
       "tiles": [
-        ".......",
-        ".......",
-        ".......",
-        ".......",
-        ".......",
-        ".......",
-        "......."
+        ".....",
+        "..W..",
+        ".W...",
+        "..W..",
+        "....."
+      ]
+    },
+    {
+      "id": "u",
+      "tiles": [
+        "..W..",
+        "..W..",
+        "WW..W",
+        "..W..",
+        "..W.."
       ]
     }
   ],
@@ -33,7 +43,7 @@
       "id": "A",
       "map": "m",
       "position": {
-        "x": 1,
+        "x": 5,
         "y": 4
       }
     },
@@ -42,64 +52,26 @@
       "id": "B",
       "map": "m",
       "position": {
-        "x": 6,
-        "y": 1
+        "x": 11,
+        "y": 5
       }
     },
     {
       "type": "parabox",
-      "id": "p",
+      "id": "P",
       "map": "m",
       "position": {
-        "x": 7,
-        "y": 4
+        "x": 10,
+        "y": 5
       },
       "target": "t"
     },
     {
-      "type": "clone",
-      "id": "c1",
-      "map": "m",
-      "position": {
-        "x": 3,
-        "y": 4
-      },
-      "of": "p"
-    },
-    {
-      "type": "clone",
-      "id": "c2",
-      "map": "m",
-      "position": {
-        "x": 8,
-        "y": 6
-      },
-      "of": "p"
-    },
-    {
-      "type": "box",
-      "id": "w",
-      "map": "m",
-      "position": {
-        "x": 8,
-        "y": 2
-      }
-    },
-    {
-      "type": "plate",
-      "id": "q",
-      "map": "m",
-      "position": {
-        "x": 9,
-        "y": 2
-      }
-    },
-    {
       "type": "door",
-      "id": "d",
+      "id": "DP",
       "map": "m",
       "position": {
-        "x": 7,
+        "x": 8,
         "y": 5
       },
       "signals": [
@@ -107,18 +79,50 @@
       ]
     },
     {
-      "type": "flag",
-      "id": "fa",
+      "type": "parabox",
+      "id": "P2",
+      "map": "t",
+      "position": {
+        "x": 3,
+        "y": 2
+      },
+      "target": "u"
+    },
+    {
+      "type": "door",
+      "id": "DU",
+      "map": "t",
+      "position": {
+        "x": 2,
+        "y": 2
+      },
+      "signals": [
+        "qX"
+      ]
+    },
+    {
+      "type": "plate",
+      "id": "qX",
       "map": "m",
       "position": {
-        "x": 7,
-        "y": 5
+        "x": 5,
+        "y": 3
       }
     },
     {
-      "type": "flag",
-      "id": "fb",
-      "map": "t",
+      "type": "clone",
+      "id": "C",
+      "of": "P",
+      "map": "u",
+      "position": {
+        "x": 2,
+        "y": 2
+      }
+    },
+    {
+      "type": "plate",
+      "id": "q",
+      "map": "u",
       "position": {
         "x": 2,
         "y": 2
@@ -126,15 +130,28 @@
     },
     {
       "type": "flag",
-      "id": "fw",
+      "id": "fa",
       "map": "m",
       "position": {
-        "x": 9,
+        "x": 2,
+        "y": 2
+      }
+    },
+    {
+      "type": "flag",
+      "id": "fb",
+      "map": "m",
+      "position": {
+        "x": 13,
         "y": 2
       }
     }
   ],
   "conditions": [
+    {
+      "type": "map-cut",
+      "map": "t"
+    },
     {
       "type": "match",
       "player": "A",
@@ -144,11 +161,6 @@
       "type": "match",
       "player": "B",
       "flag": "fb"
-    },
-    {
-      "type": "match",
-      "player": "w",
-      "flag": "fw"
     }
   ]
 }

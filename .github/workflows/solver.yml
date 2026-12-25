@@ -39,7 +39,7 @@ jobs:
 
       - name: 校验 trace 数量
         run: |
-          expected=$(node -e 'const fs = require("fs"); const index = JSON.parse(fs.readFileSync("levels/index.json", "utf8")); const real = index.chapters.reduce((n, chapter) => n + chapter.levels.length, 0); const synthetic = fs.readdirSync("solver/tests/levels").filter((file) => file.endsWith(".json")).length; console.log(real + synthetic);')
+          expected=$(node -e 'const fs = require("fs"); const index = JSON.parse(fs.readFileSync("levels/index.json", "utf8")); const real = index.chapters.reduce((n, chapter) => n + chapter.levels.length + (chapter.challenges?.length ?? 0), 0); const synthetic = fs.readdirSync("solver/tests/levels").filter((file) => file.endsWith(".json")).length; console.log(real + synthetic);')
           actual=$(find solver/tests/traces -maxdepth 1 -name "*.json" | wc -l | tr -d " ")
           echo "golden traces: ${actual}/${expected}"
           test "${actual}" -eq "${expected}"
@@ -76,7 +76,7 @@ jobs:
 
       - name: 校验 witness 解
         run: |
-          test "$(grep -c . solver/tests/witnesses.txt)" -eq 64
+          test "$(grep -c . solver/tests/witnesses.txt)" -eq 65
           while IFS=: read -r level moves; do
             ./solver/build/parallel_solver "levels/$level" --verify "$moves"
           done < solver/tests/witnesses.txt

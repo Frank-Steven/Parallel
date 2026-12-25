@@ -1,6 +1,6 @@
 /** 设置与进度的 localStorage 持久化。 */
 
-import { levelIndex, levelName, levelUrl } from "./levels";
+import { chapterAllFiles, levelIndex, levelName, levelUrl } from "./levels";
 
 /** 可重绑定的动作。方向键永远是移动的备选键，不占用绑定槽。 */
 export type KeyAction =
@@ -420,7 +420,7 @@ export function devSetCleared(cleared: Iterable<string>): void {
   chapters.forEach((chapter, i) => {
     const chapterUnlocked =
       i === 0 || chapters[i - 1].levels.every((file) => clearedSet.has(levelUrl(file)));
-    if (chapterUnlocked) unlocked.push(...chapter.levels.map(levelUrl));
+    if (chapterUnlocked) unlocked.push(...chapterAllFiles(chapter).map(levelUrl));
     for (const file of chapter.levels) {
       const url = levelUrl(file);
       if (current === null && !clearedSet.has(url)) current = url;

@@ -1,29 +1,34 @@
 {
-  "maps": [{"id":"m","tiles":[
-    "WWWWWWWWW",
-    "W.WWWWW.W",
-    "W.WWWWW.W",
-    "W...W...W",
-    "W.......W",
-    "W...W...W",
-    "W...W...W",
-    "W...W...W",
-    "WWWWWWWWW"
-  ]}],
+  "maps": [
+    {
+      "id": "1",
+      "tiles": [
+        "WWWWWWWWWWW",
+        "W.W..W....W",
+        "W.W..W....W",
+        "W.W..W....W",
+        "W.........W",
+        "W.W..W....W",
+        "W.W..W....W",
+        "W.W..W....W",
+        "WWWWWWWWWWW"
+      ]
+    }
+  ],
   "objects": [
-    {"type":"player","id":"A","map":"m","position":{"x":1,"y":3}},
-    {"type":"player","id":"B","map":"m","position":{"x":7,"y":3}},
-    {"type":"key","id":"k2","map":"m","position":{"x":2,"y":4}},
-    {"type":"key","id":"k1","map":"m","position":{"x":6,"y":4}},
-    {"type":"keyhole","id":"h1","map":"m","position":{"x":1,"y":4},"key":"k1"},
-    {"type":"keyhole","id":"h2","map":"m","position":{"x":7,"y":4},"key":"k2"},
-    {"type":"door","id":"dA","map":"m","position":{"x":7,"y":2},"signals":["h1"]},
-    {"type":"door","id":"dB","map":"m","position":{"x":1,"y":2},"signals":["h2"]},
-    {"type":"flag","id":"a","map":"m","position":{"x":7,"y":1}},
-    {"type":"flag","id":"b","map":"m","position":{"x":1,"y":1}}
+    {"type": "player", "id": "A", "position": {"x": 1, "y": 5}},
+    {"type": "player", "id": "B", "position": {"x": 4, "y": 4}},
+    {"type": "box", "id": "O1", "position": {"x": 2, "y": 4}},
+    {"type": "plate", "id": "p1", "position": {"x": 2, "y": 4}},
+    {"type": "plate", "id": "p2", "position": {"x": 9, "y": 6}},
+    {"type": "door", "id": "d1", "position": {"x": 5, "y": 4}, "signals": ["p1", "p2"]},
+    {"type": "flag", "id": "a", "position": {"x": 1, "y": 1}},
+    {"type": "flag", "id": "b", "position": {"x": 9, "y": 1}},
+    {"type": "flag", "id": "c", "position": {"x": 6, "y": 4}}
   ],
   "conditions": [
-    {"type":"match","player":"A","flag":"a"},
-    {"type":"match","player":"B","flag":"b"}
+    {"type": "match", "player": "A", "flag": "a"},
+    {"type": "match", "player": "B", "flag": "b"},
+    {"type": "match", "player": "O1", "flag": "c"}
   ]
 }

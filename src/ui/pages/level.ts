@@ -39,7 +39,7 @@ import { EndPoem } from "../end-poem";
 import type { SceneManager } from "../scene";
 import type { Stage } from "../stage";
 import { keyName, loadSettings, recordLevelCleared, activeSlot } from "../store";
-import { levelTitle, nextLevel, sameChapter } from "../levels";
+import { isFinalLevel, levelTitle, nextLevel, sameChapter } from "../levels";
 import type { KeyAction } from "../store";
 
 /**
@@ -2225,7 +2225,7 @@ export class LevelPage extends Page {
     this.leaving = true;
     this.stopLoopPresentation();
     if (this.clearedNext) void this.manager.startLevel(this.clearedNext);
-    else if (nextLevel(this.url) === null) this.beginEndPoem();
+    else if (isFinalLevel(this.url)) this.beginEndPoem();
     else this.exit();
   }
 

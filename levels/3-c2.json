@@ -4,15 +4,15 @@
       "id": "1",
       "tiles": [
         "WWWWWWWWWWW",
-        "W....W.W..W",
-        "W....W....W",
+        "W.....W...W",
+        "W.....W...W",
+        "W.....W...W",
         "W.........W",
-        "W....W.W..W",
-        "W....W.W..W",
-        "W....W.W..W",
-        "W....W.W..W",
-        "W....W.W..W",
-        "W.W..W.W..W",
+        "W..W..W...W",
+        "W.....W...W",
+        "W.....W...W",
+        "W.....W...W",
+        "W.W...W...W",
         "WWWWWWWWWWW"
       ]
     }
@@ -22,58 +22,71 @@
       "type": "player",
       "id": "A",
       "position": {
-        "x": 2,
-        "y": 2
+        "x": 3,
+        "y": 3
       }
     },
     {
       "type": "player",
       "id": "B",
       "position": {
+        "x": 1,
+        "y": 4
+      }
+    },
+    {
+      "type": "key",
+      "id": "k1",
+      "position": {
+        "x": 2,
+        "y": 3
+      }
+    },
+    {
+      "type": "keyhole",
+      "id": "h1",
+      "position": {
+        "x": 1,
+        "y": 3
+      },
+      "key": "k1"
+    },
+    {
+      "type": "box",
+      "id": "O1",
+      "position": {
+        "x": 4,
+        "y": 4
+      }
+    },
+    {
+      "type": "plate",
+      "id": "p2",
+      "position": {
         "x": 2,
         "y": 5
       }
     },
     {
-      "type": "switch",
-      "id": "s1",
+      "type": "plate",
+      "id": "p1",
       "position": {
-        "x": 1,
-        "y": 2
-      }
-    },
-    {
-      "type": "switch",
-      "id": "s2",
-      "position": {
-        "x": 7,
-        "y": 2
+        "x": 8,
+        "y": 6
       }
     },
     {
       "type": "door",
       "id": "d1",
       "position": {
-        "x": 5,
-        "y": 3
+        "x": 6,
+        "y": 4
       },
       "signals": [
-        "s1"
+        "h1",
+        "p2"
       ],
-      "orientation": {
-        "rotation": 1
-      }
-    },
-    {
-      "type": "door",
-      "id": "d2",
-      "position": {
-        "x": 7,
-        "y": 3
-      },
-      "signals": [
-        "s2"
-      ],
+      "signalMode": "all",
       "orientation": {
         "rotation": 1
       }
@@ -82,38 +95,38 @@
       "type": "lamp",
       "id": "l1",
       "position": {
-        "x": 4,
+        "x": 7,
         "y": 7
       },
       "signals": [
-        "s1"
+        "p1"
       ]
     },
     {
       "type": "lamp",
       "id": "l2",
       "position": {
-        "x": 8,
-        "y": 7
+        "x": 5,
+        "y": 6
       },
       "signals": [
-        "s2"
+        "p2"
       ]
     },
     {
       "type": "flag",
       "id": "a",
       "position": {
-        "x": 8,
-        "y": 4
+        "x": 7,
+        "y": 5
       }
     },
     {
       "type": "flag",
       "id": "b",
       "position": {
-        "x": 2,
-        "y": 8
+        "x": 1,
+        "y": 9
       }
     }
   ],
@@ -130,8 +143,10 @@
     },
     {
       "type": "lamps",
+      "on": [
+        "l1"
+      ],
       "off": [
-        "l1",
         "l2"
       ]
     }

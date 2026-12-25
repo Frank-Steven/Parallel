@@ -1,0 +1,80 @@
+{
+  "maps": [
+    {
+      "id": "m",
+      "tiles": [
+        "WWWWWWW",
+        "W.....W",
+        "W.W.W.W",
+        "W.....W",
+        "WWWWWWW"
+      ]
+    },
+    {
+      "id": "t",
+      "tiles": [
+        "W..WW",
+        "W...W",
+        "..W..",
+        "W...W",
+        "WW.WW"
+      ]
+    }
+  ],
+  "objects": [
+    {
+      "type": "player",
+      "id": "A",
+      "map": "m",
+      "position": { "x": 1, "y": 1 }
+    },
+    {
+      "type": "player",
+      "id": "B",
+      "map": "m",
+      "position": { "x": 1, "y": 3 }
+    },
+    {
+      "type": "parabox",
+      "id": "p",
+      "map": "m",
+      "position": { "x": 3, "y": 2 },
+      "target": "t"
+    },
+    {
+      "type": "clone",
+      "id": "c",
+      "of": "p",
+      "map": "t",
+      "position": { "x": 4, "y": 2 },
+      "orientation": { "rotation": 1 }
+    },
+    {
+      "type": "plate",
+      "id": "q",
+      "map": "oracle:t:epsilon",
+      "position": { "x": 4, "y": 0 }
+    },
+    {
+      "type": "door",
+      "id": "d",
+      "map": "t",
+      "position": { "x": 1, "y": 0 },
+      "signals": ["q"]
+    }
+  ],
+  "conditions": [
+    {
+      "type": "enter-oracle",
+      "player": "A",
+      "source": "t",
+      "kind": "epsilon"
+    },
+    {
+      "type": "enter-oracle",
+      "player": "B",
+      "source": "t",
+      "kind": "infinity"
+    }
+  ]
+}

@@ -8,7 +8,7 @@ import type { CharacterSpec } from "../character";
 import { Page, kbd, NAV_DELAY_MS } from "../page";
 import type { SceneManager } from "../scene";
 import type { Stage } from "../stage";
-import { levelIndex, levelTitle, levelUrl } from "../levels";
+import { chapterAllFiles, isChallengeLevel, levelIndex, levelTitle, levelUrl } from "../levels";
 import { activeSaveLabel, activeSlot, keyName, loadSettings } from "../store";
 import { ButtonBlock } from "../blocks/button";
 import { ButtonGroup } from "../blocks/group";
@@ -27,35 +27,25 @@ import type { MusicKey } from "../../audio/music";
  * （黑场掩护下刷新，揭示时内容已就位）。
  */
 
-// 岛屿 17×13：侧栏走廊 x1–5（8 个章节块 + 返回块纵排），隔墙 x=6，内容区 x7–15（按钮左右各空一格）
-const DIVIDER: Rect = { minX: 6, minY: 1, maxX: 6, maxY: 11 };
-const BACK_RECT: Rect = { minX: 2, minY: 10, maxX: 4, maxY: 10 };
+// 岛屿高度随章节数与槽位数自适应（10 章 / 最多 10 关 = 17×15）：
+// 侧栏走廊 x1–5（N 个章节块 + 返回块纵排），隔墙 x=6，内容区 x7–15（按钮左右各空一格）
 const chapterRect = (index: number): Rect => ({ minX: 2, minY: 2 + index, maxX: 4, maxY: 2 + index });
 
-/** 关卡网格：2 列 × 4 行（每章 8 关），块宽 3 高 2（行间无缝），左右各空一格 */
-const GRID_RECTS: Rect[] = [0, 1, 2, 3].flatMap((row) =>
-  [8, 12].map((x) => ({ minX: x, minY: 3 + row * 2, maxX: x + 2, maxY: 4 + row * 2 })),
-);
-
-const SPECS: CharacterSpec[] = [
-  {
-    id: "A",
-    spawn: { x: 1, y: 11 },
-    // 转场站位只在最底行：上面一行有「返回」按钮，不能站上按钮
-    target: { minX: 1, minY: 11, maxX: 5, maxY: 11 },
-    region: { minX: 1, minY: 1, maxX: 5, maxY: 11 },
-  },
-  {
-    id: "B",
-    spawn: { x: 13, y: 11 },
-    target: { minX: 7, minY: 11, maxX: 15, maxY: 11 },
-    region: { minX: 7, minY: 1, maxX: 15, maxY: 11 },
-  },
-];
+function buildGridRects(rows: number): Rect[] {
+  const rects: Rect[] = [];
+  for (let row = 0; row < rows; row++) {
+    for (const x of [8, 12]) {
+      rects.push({ minX: x, minY: 3 + row * 2, maxX: x + 2, maxY: 4 + row * 2 });
+    }
+  }
+  return rects;
+}
 
 export class LevelSelectPage extends Page {
   readonly music: MusicKey = "p001";
   private readonly tiles: string[];
+  private readonly specs: CharacterSpec[];
+  private readonly gridRects: Rect[];
   private readonly saveLabel: TextBlock;
   private readonly chapterTitle: TextBlock;
   private readonly chapterButtons: ButtonBlock[];
@@ -67,11 +57,39 @@ export class LevelSelectPage extends Page {
   constructor(stage: Stage, manager: SceneManager) {
     super(stage, manager, "levels");
     const index = levelIndex();
-    this.tiles = islandTiles(17, 13, (x, y) => {
-      if (containsCell(DIVIDER, { x, y })) return true;
-      if (containsCell(BACK_RECT, { x, y })) return true;
+    const maxSlots = Math.max(
+      8,
+      ...index.chapters.map((ch) => chapterAllFiles(ch).length),
+    );
+    const gridRows = Math.ceil(maxSlots / 2);
+    this.gridRects = buildGridRects(gridRows);
+    const backY = Math.max(2 + index.chapters.length, 3 + gridRows * 2 - 1);
+    const floorY = backY + 1;
+    const height = floorY + 2;
+    const divider: Rect = { minX: 6, minY: 1, maxX: 6, maxY: floorY };
+    const backRect: Rect = { minX: 2, minY: backY, maxX: 4, maxY: backY };
+
+    this.specs = [
+      {
+        id: "A",
+        spawn: { x: 1, y: floorY },
+        // 转场站位只在最底行：上面一行有「返回」按钮，不能站上按钮
+        target: { minX: 1, minY: floorY, maxX: 5, maxY: floorY },
+        region: { minX: 1, minY: 1, maxX: 5, maxY: floorY },
+      },
+      {
+        id: "B",
+        spawn: { x: 13, y: floorY },
+        target: { minX: 7, minY: floorY, maxX: 15, maxY: floorY },
+        region: { minX: 7, minY: 1, maxX: 15, maxY: floorY },
+      },
+    ];
+
+    this.tiles = islandTiles(17, height, (x, y) => {
+      if (containsCell(divider, { x, y })) return true;
+      if (containsCell(backRect, { x, y })) return true;
       if (index.chapters.some((_, i) => containsCell(chapterRect(i), { x, y }))) return true;
-      return GRID_RECTS.some((r) => containsCell(r, { x, y }));
+      return this.gridRects.some((r) => containsCell(r, { x, y }));
     });
 
     // 侧栏顶部：当前存档（槽位 · 进行到的关卡），随进度刷新
@@ -106,7 +124,7 @@ export class LevelSelectPage extends Page {
     );
     this.backButton = new ButtonBlock(this, {
       id: "back",
-      rect: BACK_RECT,
+      rect: backRect,
       text: "返回",
       group: this.buttonGroup,
       // 原路返回：关卡进度是主菜单的二级菜单
@@ -116,7 +134,7 @@ export class LevelSelectPage extends Page {
     // 内容区：关卡网格（槽位数固定，随章节换内容；空槽显示「敬请期待」）
     // 键盘按控件实际位置空间导航（见 page.kbNavigate）：区域内方向到头时
     // 该方向上若还有别的区域（侧栏 ↔ 内容区）则直接跳过去
-    this.levelButtons = GRID_RECTS.map(
+    this.levelButtons = this.gridRects.map(
       (rect, i) =>
         new ButtonBlock(this, {
           id: `level:${i}`,
@@ -147,16 +165,18 @@ export class LevelSelectPage extends Page {
     });
   }
 
-  /** 槽位对应的关卡 URL（超出当前章的关卡数为 null = 空槽）。 */
+  /** 槽位对应的关卡 URL（主线在前、挑战关在后；超出当前章的关卡数为 null = 空槽）。 */
   private slotUrl(i: number): string | null {
     const chapter = levelIndex().chapters[this.chapter];
-    const file = chapter?.levels[i];
+    if (!chapter) return null;
+    const file = chapterAllFiles(chapter)[i];
     return file ? levelUrl(file) : null;
   }
 
   /**
    * 槽位是否可进入：解锁按章节——第一章始终解锁；其余章节要求上一章的
-   * 全部关卡都已通关。章节一旦解锁，同章的关即可直接连跳。
+   * 全部主线关卡都已通关（挑战关不阻塞下一章解锁）。章节一旦解锁，同章的
+   * 主线关与挑战关均可直接进入。
    */
   private slotUnlocked(i: number): boolean {
     const url = this.slotUrl(i);
@@ -178,8 +198,9 @@ export class LevelSelectPage extends Page {
     if (!url) return "";
     if (!this.slotUnlocked(i)) return "未解锁";
     const slot = activeSlot()?.slot;
-    if (slot?.cleared.includes(url)) return "已通关";
-    return slot?.current === url ? "进行中" : "";
+    if (slot?.cleared.includes(url)) return isChallengeLevel(url) ? "★ 已通关" : "已通关";
+    if (slot?.current === url) return isChallengeLevel(url) ? "★ 进行中" : "进行中";
+    return isChallengeLevel(url) ? "★ 挑战" : "";
   }
 
   /** 换章节：侧栏点亮与关卡网格内容即时刷新（不涉及地形，不黑场）。 */
@@ -195,7 +216,7 @@ export class LevelSelectPage extends Page {
     const url = this.slotUrl(i);
     if (!url) return; // 空槽：挤压与闪烁照常，没有后续
     if (!this.slotUnlocked(i)) {
-      this.manager.toast("通关上一章的全部关卡后解锁", "denied");
+      this.manager.toast("通关上一章的全部主线关卡后解锁", "denied");
       return;
     }
     this.later(() => void this.manager.startLevel(url), NAV_DELAY_MS);
@@ -221,7 +242,7 @@ export class LevelSelectPage extends Page {
   }
 
   characters(): CharacterSpec[] {
-    return SPECS;
+    return this.specs;
   }
 
   bounds(): Rect {
@@ -255,7 +276,7 @@ export class LevelSelectPage extends Page {
     const current = activeSlot()?.slot.current;
     if (!current) return this.chapter;
     const i = levelIndex().chapters.findIndex((chapter) =>
-      chapter.levels.some((file) => levelUrl(file) === current),
+      chapterAllFiles(chapter).some((file) => levelUrl(file) === current),
     );
     return i >= 0 ? i : this.chapter;
   }

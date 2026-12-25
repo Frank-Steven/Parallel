@@ -6,8 +6,10 @@
 export interface ChapterInfo {
   id: string;
   title: string;
-  /** 关卡文件名（如 "1-1.json"） */
+  /** 主线关卡文件名（如 "1-1.json"），按顺序推进与解锁下一章 */
   levels: string[];
+  /** 可选挑战关文件名（如 "2-c1.json"），不阻塞主线与下一章解锁 */
+  challenges: string[];
 }
 
 export interface LevelIndex {
@@ -18,7 +20,7 @@ export interface LevelIndex {
 
 /** 清单加载失败时的兜底：只有第一关。 */
 const FALLBACK: LevelIndex = {
-  chapters: [{ id: "1", title: "第 1 章", levels: ["1-1.json"] }],
+  chapters: [{ id: "1", title: "第 1 章", levels: ["1-1.json"], challenges: [] }],
   names: {},
 };
 
@@ -53,11 +55,21 @@ function parseLevelIndex(data: unknown): LevelIndex {
       if (!Array.isArray(chapter.levels) || chapter.levels.length === 0) {
         throw new Error(`chapters[${i}] 缺少 levels`);
       }
+      const rawChallenges = chapter.challenges;
+      if (rawChallenges !== undefined && !Array.isArray(rawChallenges)) {
+        throw new Error(`chapters[${i}].challenges 必须是数组`);
+      }
       return {
         id: chapter.id,
         title: chapter.title,
         levels: chapter.levels.map((level, j) => {
           if (typeof level !== "string") throw new Error(`chapters[${i}].levels[${j}] 必须是字符串`);
+          return level;
+        }),
+        challenges: (rawChallenges ?? []).map((level, j) => {
+          if (typeof level !== "string") {
+            throw new Error(`chapters[${i}].challenges[${j}] 必须是字符串`);
+          }
           return level;
         }),
       };
@@ -99,7 +111,19 @@ export function levelTitle(url: string): string {
   return title ? `${name} · ${title}` : name;
 }
 
-/** 流程上的全部关卡（按章节顺序展开的 URL 列表）。 */
+/** 某章的全部关卡文件名（主线在前、挑战关在后）。 */
+export function chapterAllFiles(chapter: ChapterInfo): string[] {
+  return [...chapter.levels, ...chapter.challenges];
+}
+
+/** 关卡 URL 是否为不阻塞主线的挑战关。 */
+export function isChallengeLevel(url: string): boolean {
+  return levelIndex().chapters.some((chapter) =>
+    chapter.challenges.some((file) => levelUrl(file) === url),
+  );
+}
+
+/** 流程上的全部主线关卡（按章节顺序展开的 URL 列表，不含挑战关）。 */
 export function allLevelUrls(): string[] {
   return levelIndex().chapters.flatMap((chapter) => chapter.levels.map(levelUrl));
 }
@@ -109,17 +133,23 @@ export function firstLevelUrl(): string {
   return allLevelUrls()[0];
 }
 
-/** 清单中的下一关；已是最后一关时为 null。 */
+/** 主线流程中的下一关；挑战关或已是最后一主线关时为 null。 */
 export function nextLevel(url: string): string | null {
   const all = allLevelUrls();
   const index = all.indexOf(url);
   return index >= 0 && index + 1 < all.length ? all[index + 1] : null;
 }
 
+/** 是否为最后一主线关（通关后触发终末之诗；挑战关不触发）。 */
+export function isFinalLevel(url: string): boolean {
+  const all = allLevelUrls();
+  return all.length > 0 && all[all.length - 1] === url;
+}
+
 /** 两个关卡 URL 是否属于同一章节（通关连跳只限同章，跨章返回选关页）。 */
 export function sameChapter(a: string, b: string): boolean {
   return levelIndex().chapters.some((chapter) => {
-    const urls = chapter.levels.map(levelUrl);
+    const urls = chapterAllFiles(chapter).map(levelUrl);
     return urls.includes(a) && urls.includes(b);
   });
 }

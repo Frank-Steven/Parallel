@@ -1,101 +1,33 @@
 {
   "maps": [
     {
-      "id": "a",
+      "id": "m",
       "tiles": [
-        ".....",
-        ".....",
-        ".....",
-        ".....",
-        "....."
-      ]
-    },
-    {
-      "id": "b",
-      "tiles": [
-        "WWWWW",
-        "W...W",
-        "WW..W",
-        "W...W",
-        "WWWWW"
-      ]
-    },
-    {
-      "id": "t",
-      "tiles": [
-        "WWWWW",
-        "W...W",
-        "W..W.",
-        "W...W",
-        "WWWWW"
+        "WWWWWWWWW",
+        "W.......W",
+        "WWWW.WWWW",
+        "WWWW.WWWW",
+        "WWWW.WWWW",
+        "W.......W",
+        "W.......W",
+        "W.......W",
+        "WWWWWWWWW"
       ]
     }
   ],
   "objects": [
-    {
-      "type": "player",
-      "id": "A",
-      "map": "a",
-      "position": {
-        "x": 1,
-        "y": 2
-      }
-    },
-    {
-      "type": "parabox",
-      "id": "pa",
-      "map": "a",
-      "position": {
-        "x": 2,
-        "y": 2
-      },
-      "target": "a"
-    },
-    {
-      "type": "player",
-      "id": "B",
-      "map": "b",
-      "position": {
-        "x": 3,
-        "y": 2
-      },
-      "orientation": {
-        "mirrored": true
-      }
-    },
-    {
-      "type": "parabox",
-      "id": "pb",
-      "map": "b",
-      "position": {
-        "x": 2,
-        "y": 2
-      },
-      "target": "t"
-    },
-    {
-      "type": "clone",
-      "id": "cb",
-      "of": "pb",
-      "map": "t",
-      "position": {
-        "x": 4,
-        "y": 2
-      }
-    }
+    { "type": "player", "id": "A", "map": "m", "position": { "x": 4, "y": 6 } },
+    { "type": "player", "id": "B", "map": "m", "position": { "x": 2, "y": 5 } },
+    { "type": "box", "id": "o2", "map": "m", "position": { "x": 4, "y": 5 } },
+    { "type": "box", "id": "w", "map": "m", "position": { "x": 2, "y": 6 } },
+    { "type": "plate", "id": "p1", "map": "m", "position": { "x": 2, "y": 5 } },
+    { "type": "door", "id": "d1", "map": "m", "position": { "x": 4, "y": 3 }, "signals": ["p1"] },
+    { "type": "flag", "id": "a", "map": "m", "position": { "x": 1, "y": 1 } },
+    { "type": "flag", "id": "b", "map": "m", "position": { "x": 2, "y": 1 } }
   ],
   "conditions": [
-    {
-      "type": "enter-oracle",
-      "player": "A",
-      "source": "a",
-      "kind": "infinity"
-    },
-    {
-      "type": "enter-oracle",
-      "player": "B",
-      "source": "t",
-      "kind": "epsilon"
-    }
+    { "type": "match", "player": "A", "flag": "a" },
+    { "type": "match", "player": "B", "flag": "b" },
+    { "type": "entity-cut", "player": "o2" }
   ]
 }

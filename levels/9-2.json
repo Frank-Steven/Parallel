@@ -1,0 +1,105 @@
+{
+  "maps": [
+    {
+      "id": "m",
+      "tiles": [
+        "WWWWWWWWW",
+        "WWWWWW..W",
+        "W.......W",
+        "W.WW.WWWW",
+        "W......WW",
+        "W......WW",
+        "WWWWWWWWW"
+      ]
+    }
+  ],
+  "objects": [
+    {
+      "type": "player",
+      "id": "A",
+      "map": "m",
+      "position": { "x": 2, "y": 2 }
+    },
+    {
+      "type": "player",
+      "id": "B",
+      "map": "m",
+      "position": { "x": 6, "y": 4 },
+      "orientation": { "mirrored": true }
+    },
+    {
+      "type": "box",
+      "id": "b1",
+      "map": "m",
+      "position": { "x": 5, "y": 4 }
+    },
+    {
+      "type": "box",
+      "id": "b2",
+      "map": "m",
+      "position": { "x": 2, "y": 4 }
+    },
+    {
+      "type": "plate",
+      "id": "p",
+      "map": "m",
+      "position": { "x": 3, "y": 4 }
+    },
+    {
+      "type": "door",
+      "id": "d",
+      "map": "m",
+      "position": { "x": 5, "y": 2 },
+      "signals": ["p"]
+    },
+    {
+      "type": "flag",
+      "id": "fa",
+      "map": "m",
+      "position": { "x": 5, "y": 2 }
+    },
+    {
+      "type": "flag",
+      "id": "fb",
+      "map": "m",
+      "position": { "x": 3, "y": 4 }
+    },
+    {
+      "type": "conveyor",
+      "id": "k1",
+      "map": "m",
+      "position": { "x": 6, "y": 1 },
+      "entrance": "south",
+      "exit": "east"
+    },
+    {
+      "type": "conveyor",
+      "id": "k2",
+      "map": "m",
+      "position": { "x": 7, "y": 1 },
+      "entrance": "west",
+      "exit": "south"
+    },
+    {
+      "type": "conveyor",
+      "id": "k3",
+      "map": "m",
+      "position": { "x": 7, "y": 2 },
+      "entrance": "north",
+      "exit": "west"
+    },
+    {
+      "type": "conveyor",
+      "id": "k4",
+      "map": "m",
+      "position": { "x": 6, "y": 2 },
+      "entrance": "east",
+      "exit": "north"
+    }
+  ],
+  "conditions": [
+    { "type": "match", "player": "A", "flag": "fa" },
+    { "type": "match", "player": "B", "flag": "fb" },
+    { "type": "loop" }
+  ]
+}

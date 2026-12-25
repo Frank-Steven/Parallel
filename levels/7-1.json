@@ -3,25 +3,25 @@
     {
       "id": "m",
       "tiles": [
-        "WWWWWWW",
-        "W.....W",
-        "W.....W",
-        "W.W.W.W",
-        "W..W..W",
-        "W.....W",
-        "WWWWWWW"
+        "WWWWWWWWWWW",
+        "W........WW",
+        "WWWW.WWWWWW",
+        "W........WW",
+        "W........WW",
+        "W........WW",
+        "W........WW",
+        "W........WW",
+        "WWWWWWWWWWW"
       ]
     },
     {
       "id": "t",
       "tiles": [
-        ".......",
-        ".......",
-        "WW.WWWW",
-        ".....W.",
-        "......W",
-        "...W...",
-        "..W.W.."
+        ".....",
+        ".....",
+        ".....",
+        ".....",
+        "....."
       ]
     }
   ],
@@ -31,17 +31,17 @@
       "id": "A",
       "map": "m",
       "position": {
-        "x": 3,
-        "y": 1
+        "x": 5,
+        "y": 6
       }
     },
     {
       "type": "player",
       "id": "B",
-      "map": "t",
+      "map": "m",
       "position": {
-        "x": 1,
-        "y": 1
+        "x": 4,
+        "y": 4
       }
     },
     {
@@ -49,50 +49,104 @@
       "id": "p",
       "map": "m",
       "position": {
-        "x": 3,
-        "y": 3
+        "x": 8,
+        "y": 5
       },
       "target": "t"
     },
     {
-      "type": "clone",
-      "id": "c",
+      "type": "box",
+      "id": "tb",
       "map": "t",
       "position": {
-        "x": 3,
-        "y": 3
-      },
-      "of": "p"
+        "x": 1,
+        "y": 2
+      }
     },
     {
-      "type": "flag",
-      "id": "fa",
+      "type": "plate",
+      "id": "q",
       "map": "t",
       "position": {
-        "x": 6,
+        "x": 2,
+        "y": 2
+      }
+    },
+    {
+      "type": "box",
+      "id": "w",
+      "map": "m",
+      "position": {
+        "x": 2,
         "y": 3
       }
     },
     {
-      "type": "flag",
-      "id": "fb",
-      "map": "t",
+      "type": "plate",
+      "id": "r",
+      "map": "m",
       "position": {
-        "x": 3,
-        "y": 6
+        "x": 2,
+        "y": 3
+      }
+    },
+    {
+      "type": "door",
+      "id": "g",
+      "map": "m",
+      "position": {
+        "x": 8,
+        "y": 4
+      },
+      "signals": [
+        "r"
+      ]
+    },
+    {
+      "type": "door",
+      "id": "d",
+      "map": "m",
+      "position": {
+        "x": 4,
+        "y": 2
+      },
+      "signals": [
+        "q"
+      ]
+    },
+    {
+      "type": "flag",
+      "id": "a",
+      "map": "m",
+      "position": {
+        "x": 1,
+        "y": 1
+      }
+    },
+    {
+      "type": "flag",
+      "id": "b",
+      "map": "m",
+      "position": {
+        "x": 1,
+        "y": 7
       }
     }
   ],
   "conditions": [
     {
+      "type": "map-cut",
+      "map": "t"
+    },
+    {
       "type": "match",
       "player": "A",
-      "flag": "fa"
+      "flag": "a"
     },
     {
       "type": "match",
       "player": "B",
-      "flag": "fb"
+      "flag": "b"
     }
   ]
 }

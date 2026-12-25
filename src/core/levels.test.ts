@@ -16,7 +16,7 @@ import type { MovementResult } from "./state";
 const LEVELS_DIR = join(import.meta.dirname, "../../levels");
 
 interface Manifest {
-  chapters: { id: string; title: string; levels: string[] }[];
+  chapters: { id: string; title: string; levels: string[]; challenges?: string[] }[];
 }
 
 function loadManifest(): Manifest {
@@ -45,12 +45,17 @@ const { North, South, East, West } = Direction;
 /** 各关卡的参考解法（按键序列）。 */
 const SOLUTIONS: Record<string, Direction[]> = {
   "1-1.json": [North, West, West, South, West, South, East, East, East, East, East, North, East, North],
-  "1-2.json": [South, South, West, West, North, North, West, West, South, East, South, East, East, East, East, East, South, South, South, East, South, East],
+  "1-4.json": [West, South, West, North, South, South, West, North, East, North, North, South, East, East, West, West, North, East],
+  "2-3.json": [South, South, West, West, North, North, West, West, South, East, South, East, East, East, East, East, South, South, South, East, South, East],
+  "6-3.json": [West, West, South, East, East, North, South, South, South, South, West, West, North, West, North, West],
 };
 
 describe("关卡清单", () => {
   const manifest = loadManifest();
-  const files = manifest.chapters.flatMap((chapter) => chapter.levels);
+  const files = manifest.chapters.flatMap((chapter) => [
+    ...chapter.levels,
+    ...(chapter.challenges ?? []),
+  ]);
 
   it("至少一章，每章至少一关，文件名不重复", () => {
     expect(manifest.chapters.length).toBeGreaterThan(0);

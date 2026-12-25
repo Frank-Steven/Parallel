@@ -106,10 +106,10 @@ interface Case {
 function cases(): Case[] {
   const index = JSON.parse(
     readFileSync(join(ROOT, "levels/index.json"), "utf8"),
-  ) as { chapters: { levels: string[] }[] };
+  ) as { chapters: { levels: string[]; challenges?: string[] }[] };
   const result: Case[] = [];
   for (const chapter of index.chapters) {
-    for (const file of chapter.levels) {
+    for (const file of [...chapter.levels, ...(chapter.challenges ?? [])]) {
       result.push({ name: file, file: join(ROOT, "levels", file) });
     }
   }

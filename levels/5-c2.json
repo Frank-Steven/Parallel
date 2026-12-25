@@ -1,0 +1,39 @@
+{
+  "maps": [
+    {
+      "id": "m",
+      "tiles": [
+        "WWWWWWWWW",
+        "W......WW",
+        "W....W.WW",
+        "WWWWWW..W",
+        "WWWWWW.WW",
+        "WWWWWW.WW",
+        "WWWWWWWWW"
+      ]
+    }
+  ],
+  "objects": [
+    { "type": "player", "id": "A", "map": "m", "position": { "x": 1, "y": 1 } },
+    { "type": "player", "id": "B", "map": "m", "position": { "x": 6, "y": 5 } },
+    { "type": "box", "id": "X", "map": "m", "position": { "x": 6, "y": 4 } },
+    { "type": "box", "id": "Y", "map": "m", "position": { "x": 2, "y": 1 } },
+    { "type": "door", "id": "d1", "map": "m", "position": { "x": 6, "y": 3 }, "signals": ["sw"] },
+    { "type": "switch", "id": "sw", "map": "m", "position": { "x": 7, "y": 3 }, "active": true },
+    {
+      "type": "portal",
+      "id": "p1",
+      "a": { "mapId": "m", "position": { "x": 2, "y": 0 }, "direction": "south" },
+      "b": { "mapId": "m", "position": { "x": 5, "y": 3 }, "direction": "east" }
+    },
+    { "type": "flag", "id": "fa", "map": "m", "position": { "x": 2, "y": 1 } },
+    { "type": "flag", "id": "fb", "map": "m", "position": { "x": 4, "y": 1 } },
+    { "type": "flag", "id": "fy", "map": "m", "position": { "x": 6, "y": 4 } }
+  ],
+  "conditions": [
+    { "type": "entity-cut", "player": "X" },
+    { "type": "match", "player": "Y", "flag": "fy" },
+    { "type": "match", "player": "A", "flag": "fa" },
+    { "type": "match", "player": "B", "flag": "fb" }
+  ]
+}

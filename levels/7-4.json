@@ -3,25 +3,19 @@
     {
       "id": "m",
       "tiles": [
-        "WWWWWWW",
-        "W.....W",
-        "W.....W",
-        "W.....W",
-        "W..pc.W",
-        "W.....W",
-        "WWWWWWW"
+        "WWWWWWWWWWW",
+        "WW..WW...WW",
+        "W.........W",
+        "WW...W...WW",
+        "WWWWWWWWWWW"
       ]
     },
     {
       "id": "t",
       "tiles": [
-        ".......",
-        ".......",
-        ".......",
-        ".......",
-        ".......",
-        ".......",
-        "......."
+        "WWW",
+        "W.W",
+        "W.W"
       ]
     }
   ],
@@ -29,10 +23,10 @@
     {
       "type": "player",
       "id": "A",
-      "map": "t",
+      "map": "m",
       "position": {
-        "x": 1,
-        "y": 1
+        "x": 4,
+        "y": 2
       }
     },
     {
@@ -40,8 +34,8 @@
       "id": "B",
       "map": "m",
       "position": {
-        "x": 3,
-        "y": 4
+        "x": 7,
+        "y": 2
       }
     },
     {
@@ -49,62 +43,68 @@
       "id": "p",
       "map": "m",
       "position": {
-        "x": 4,
-        "y": 4
+        "x": 3,
+        "y": 2
       },
-      "target": "t"
+      "target": "t",
+      "orientation": {
+        "rotation": 1
+      }
     },
     {
       "type": "clone",
       "id": "c",
       "map": "m",
       "position": {
-        "x": 5,
-        "y": 4
+        "x": 7,
+        "y": 1
       },
       "of": "p"
     },
     {
-      "type": "box",
-      "id": "w",
-      "map": "t",
+      "type": "plate",
+      "id": "q",
+      "map": "m",
       "position": {
-        "x": 4,
-        "y": 4
+        "x": 7,
+        "y": 1
       }
+    },
+    {
+      "type": "door",
+      "id": "d",
+      "map": "m",
+      "position": {
+        "x": 5,
+        "y": 2
+      },
+      "signals": [
+        "q"
+      ]
     },
     {
       "type": "flag",
       "id": "fa",
-      "map": "t",
+      "map": "m",
       "position": {
-        "x": 1,
-        "y": 5
+        "x": 9,
+        "y": 2
       }
     },
     {
       "type": "flag",
       "id": "fb",
-      "map": "t",
+      "map": "m",
       "position": {
-        "x": 5,
-        "y": 1
-      }
-    },
-    {
-      "type": "flag",
-      "id": "fw",
-      "map": "t",
-      "position": {
-        "x": 5,
-        "y": 5
+        "x": 1,
+        "y": 2
       }
     }
   ],
   "conditions": [
     {
-      "type": "self-contain",
-      "player": "p"
+      "type": "map-cut",
+      "map": "t"
     },
     {
       "type": "match",
@@ -115,11 +115,6 @@
       "type": "match",
       "player": "B",
       "flag": "fb"
-    },
-    {
-      "type": "match",
-      "player": "w",
-      "flag": "fw"
     }
   ]
 }
