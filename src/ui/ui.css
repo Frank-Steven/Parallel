@@ -300,21 +300,61 @@ body {
   cursor: default;
 }
 
-/* 开发页的关卡格子：小而密，已通关点亮 */
-.key-binding.dev-cell {
+.dev-label {
+  position: absolute;
+  pointer-events: none;
   --fk: 0.2;
-  --fcap: 11;
-  --fbase: 22;
-  font-size: 22px;
+  --fcap: 12;
+  --fbase: 24;
+  font-size: 24px;
+  color: #9aa5c8;
+  white-space: nowrap;
+  overflow: hidden;
+  box-sizing: border-box;
+  padding-left: 2px;
+}
+.dev-label.dev-note-label {
+  font-size: 23px;
+}
+/* 开发页控件（投影在设置岛右侧内容区网格内，与 key-binding 同源缩放） */
+.key-binding.dev-btn {
+  --fk: 0.19;
+  --fcap: 11.5;
+  --fbase: 23;
+  font-size: 23px;
+  padding: 5px 4px;
   letter-spacing: 0;
   text-indent: 0;
-  padding: 6px 0;
+  white-space: nowrap;
 }
-
-.key-binding.dev-cell.dev-cleared {
-  color: #7ddf8e;
-  border-color: #3f7d4e;
-  box-shadow: 0 0 10px rgba(125, 223, 142, 0.18);
+.key-binding.dev-chip {
+  --fk: 0.22;
+  --fcap: 12.5;
+  padding: 5px 0;
+}
+.key-binding.dev-btn.dev-selected {
+  background: #2a3358;
+  border-color: #ffd166;
+  color: #ffd166;
+}
+.key-binding.dev-btn.dev-chip-done:not(.dev-selected) {
+  color: #ffd166;
+  border-color: #6e5a2c;
+}
+.key-binding.dev-btn.dev-cleared-main {
+  background: #4a3a18;
+  border-color: #c99f45;
+  color: #ffe6a8;
+}
+.key-binding.dev-btn.dev-cleared-chal {
+  background: #3b2f73;
+  border-color: #b095ff;
+  color: #e6dcff;
+}
+.key-binding.dev-btn.dev-locked {
+  color: #6f7896;
+  border-color: #232a44;
+  background: #121728;
 }
 
 /* 键位行旁的重置键（恢复默认绑定） */
