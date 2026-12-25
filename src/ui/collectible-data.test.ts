@@ -14,10 +14,12 @@ import {
   resolvePassiveItemIndex,
   canStampCollectible,
   isStampIndicatorEarned,
+  hasUnreadCollectibleLamp,
   isCollectibleLampOn,
 } from "./collectible-data";
 import { END_POEM_DEMO, SPECIAL_DEMOS, collectibleDemo } from "./collectible-special-demos";
 import { levelUrl, type ChapterInfo } from "./levels";
+import { ACHIEVEMENTS, achievementCollectibleId } from "./achievements-defs";
 import { isChapterUnlocked } from "./progression";
 
 const LEVELS_DIR = join(import.meta.dirname, "../../levels");
@@ -391,5 +393,53 @@ describe("特殊事件收藏卡专属微缩剧本（全量覆盖与真实 GameSt
     let state = GameState.fromLevel(parseLevel(demo.data));
     for (const m of demo.moves) state = state.applyMovement(m).states.at(-1) ?? state;
     expect(state.isSolved()).toBe(true);
+  });
+});
+
+describe("选关收藏品按钮白灯：与列表内白灯判定一致", () => {
+  const full1 = ["1-1.json", "1-2.json", "1-3.json", "1-4.json"].map(levelUrl);
+
+  it("未读主线卡在章未清通时亮灯、已读后灭灯；章清通后未盖印的已读卡（将印未印）仍亮灯直到盖印", () => {
+    const base = {
+      chapters: manifest.chapters,
+      isChapterUnlocked: (i: number) => isChapterUnlocked(manifest.chapters, i, []),
+      cleared: [],
+      names: manifest.names,
+      stampedIds: [],
+    };
+    expect(hasUnreadCollectibleLamp({ ...base, readIds: [] })).toBe(true);
+    expect(hasUnreadCollectibleLamp({ ...base, readIds: ["main:1"] })).toBe(false);
+
+    // 章清通后：已读未盖印 → 将印未印仍亮灯；盖印后灭灯
+    const clearedBase = {
+      ...base,
+      cleared: full1,
+      isChapterUnlocked: (i: number) => isChapterUnlocked(manifest.chapters, i, full1),
+    };
+    expect(hasUnreadCollectibleLamp({ ...clearedBase, readIds: ["main:1", "special:1-1.json"] })).toBe(true);
+    const allItems = listCollectibles({ ...clearedBase, readIds: ["main:1"] });
+    // 全部卡都盖印后不再亮灯（把可见卡 id 全给 stampedIds）
+    const allVisibleIds = allItems.map((it) => it.id);
+    expect(hasUnreadCollectibleLamp({ ...clearedBase, readIds: allVisibleIds, stampedIds: allVisibleIds })).toBe(false);
+  });
+});
+
+describe("成就章未读灯与按钮白灯联动", () => {
+  it("通过 achievements 传入的非里程碑解锁成就章：未盖印时亮灯，盖印后灭灯", () => {
+    const def = ACHIEVEMENTS.find((d) => !["end-poem", "all-levels-cleared", "full-collection"].includes(d.id))!;
+    const itemId = achievementCollectibleId(def.id);
+    const base = {
+      chapters: manifest.chapters,
+      isChapterUnlocked: () => false,
+      cleared: [],
+      achievements: [def.id],
+      stampedIds: [],
+      names: manifest.names,
+    };
+    expect(hasUnreadCollectibleLamp({ ...base, readIds: [] })).toBe(true);
+    // 已读但未盖印（成就章可盖即盖）仍属未读/将印未印亮灯态
+    expect(hasUnreadCollectibleLamp({ ...base, readIds: [itemId] })).toBe(true);
+    // 盖下印章后白灯熄灭
+    expect(hasUnreadCollectibleLamp({ ...base, readIds: [itemId], stampedIds: [itemId] })).toBe(false);
   });
 });

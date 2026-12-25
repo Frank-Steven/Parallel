@@ -39,6 +39,8 @@ const FAST_FORWARD = 4;
 const RAMP_MS = 2500;
 /** 终末之诗固定标准镜头半高（世界格数）：无论从哪座岛进入，镜头均平滑收敛至此比例，保持角色与字号恒定 */
 const POEM_VIEW_H = 5.5;
+/** 诗正文列宽内至少容纳的目标字数（移动端竖屏按列宽收窄字号，避免大字号溢出换行爆炸） */
+const POEM_MIN_LINE_CHARS = 15;
 /** 镜头半高向标准比例收敛的指数速率（每秒） */
 const VIEW_ZOOM_RATE = 1.6;
 /** 收尾退完后的停留（毫秒） */
@@ -383,6 +385,11 @@ export class EndPoem {
   private readonly choreoAnchorTops: Partial<Record<keyof typeof CHOREO_ANCHORS, number>> = {};
   /** 收尾阶段（醒来定格后）纯 DOM 上滚位移（px）：冻结世界镜头与双角色，仅让上方余文滚出 */
   private outroScrollPx = 0;
+  /** 上次投影后的文本根屏幕 Y：尺寸/旋转变化时据此重锚 textTopY，保持文本屏幕位置连续不跳屏 */
+  private lastTopScreen: number | null = null;
+  private resizeAnchorPending = false;
+  /** resize 后前 2 帧抑制诗尾/收尾阈值判定，避免取景切换当帧误判跳过 */
+  private phaseGuardFrames = 0;
   /** 收尾留在中心的原行（文本流内；收尾开始时被副本替换、原位隐藏占位）。
    *  固定区间 = 「（一起）」到献词（含之间的空行间隔），整体垂直居中 */
   private togetherEl: HTMLElement | null = null;
@@ -436,6 +443,8 @@ export class EndPoem {
     this.pin.className = "end-poem end-poem-pin";
     this.hint.className = "end-poem-hint";
     window.addEventListener("click", () => this.toggleSpeed(), { signal: this.abort.signal });
+    window.addEventListener("resize", this.onViewportResize, { signal: this.abort.signal });
+    window.addEventListener("orientationchange", this.onViewportResize, { signal: this.abort.signal });
   }
 
   begin(): void {
@@ -476,12 +485,20 @@ export class EndPoem {
     this.tick(this.last);
   }
 
+  private onViewportResize = (): void => {
+    this.resizeAnchorPending = true;
+    this.phaseGuardFrames = 2;
+  };
+
   /** 逐帧驱动（宿主页面 layout 调用）：推进取景滚动、嵌入式演示状态机、文本投影、氛围层与角色编排。 */
   tick(now: number): void {
     if (!this.view || this.phase === "done") return;
     const world = this.stage.world;
     const dt = Math.min(Math.max((now - this.last) / 1000, 0), 0.1);
     this.last = now;
+
+    const phaseGuarded = this.phaseGuardFrames > 0;
+    if (phaseGuarded) this.phaseGuardFrames--;
 
     if (this.phase === "scroll") {
       const targetFactor = this.islandPhase === "playing" ? 0 : 1;
@@ -512,7 +529,7 @@ export class EndPoem {
         this.tickVignettes(dt);
       }
 
-      if (this.islandPhase === "idle" && this.wakeReachedCenter()) {
+      if (!phaseGuarded && this.islandPhase === "idle" && this.wakeReachedCenter()) {
         this.startOutro();
       }
     } else if (this.phase === "outro") {
@@ -521,7 +538,7 @@ export class EndPoem {
       this.outroScrollPx += SCROLL_SPEED * cell * dt;
       this.positionText();
       this.tickVignettes(dt);
-      if (this.textGone()) {
+      if (!phaseGuarded && this.textGone()) {
         this.phase = "hold";
         this.holdAt = now + HOLD_MS;
       }
@@ -802,15 +819,27 @@ export class EndPoem {
     const world = this.stage.world;
     const area = world.effectiveArea();
     const cell = this.cellPx();
+    if (this.resizeAnchorPending) {
+      this.resizeAnchorPending = false;
+      this.metricsKey = "";
+      if (this.lastTopScreen !== null) {
+        // 保持上一帧文本根在屏幕上的位置不变（只改世界锚点 textTopY，不动滚动镜头进度）
+        const targetWorldScreenY = this.lastTopScreen + this.outroScrollPx;
+        this.textTopY = world.screenToWorld({ x: 0, y: targetWorldScreenY }).y;
+      }
+    }
     const topScreen = world.worldToScreen({ x: 0, y: this.textTopY }).y - this.outroScrollPx;
+    this.lastTopScreen = topScreen;
     this.el.style.transform = `translate3d(0, ${topScreen}px, 0)`;
 
-    const nextKey = `${Math.round(area.x)}:${Math.round(area.y)}:${Math.round(area.w)}:${Math.round(area.h)}:${Math.round(cell * 10)}`;
+    const columnW = area.w * (1 - TEXT_MARGIN_X * 2);
+    const fontPxNum = Math.max(11, Math.min(cell * 0.38, columnW / POEM_MIN_LINE_CHARS));
+    const nextKey = `${Math.round(area.x)}:${Math.round(area.y)}:${Math.round(area.w)}:${Math.round(area.h)}:${fontPxNum.toFixed(2)}`;
     if (nextKey !== this.metricsKey) {
       this.metricsKey = nextKey;
       const leftPx = `${area.x + area.w * TEXT_MARGIN_X}px`;
-      const widthPx = `${area.w * (1 - TEXT_MARGIN_X * 2)}px`;
-      const fontPx = `${cell * 0.38}px`;
+      const widthPx = `${columnW}px`;
+      const fontPx = `${fontPxNum}px`;
       this.el.style.left = leftPx;
       this.el.style.width = widthPx;
       this.el.style.fontSize = fontPx;

@@ -15,6 +15,7 @@ import { playOpening } from "./ui/opening";
 import { installUiScale } from "./ui/scale";
 import { SETTINGS_CHANGED, loadSettings } from "./ui/store";
 import { canApplyAtStartup, setFullscreen } from "./ui/fullscreen";
+import { initStatusBarAndSafeArea } from "./ui/status-bar";
 import { MainMenuPage } from "./ui/pages/main-menu";
 import { SettingsPage } from "./ui/pages/settings";
 import { SavesPage } from "./ui/pages/saves";
@@ -138,6 +139,7 @@ async function main(): Promise<void> {
   installVpadVars();
   // 虚拟按键常驻：显隐由容器模式类控制（见 ui/gamepad.ts、ui.css）
   new VirtualPad(container);
+  initStatusBarAndSafeArea();
 
   // 记住全屏设置：Tauri 原生全屏启动时直接应用；web 全屏只允许在用户手势中
   // 进入——启动后第一次按键/点击时按上次的设置恢复（系统级 Esc 退出会由

@@ -785,8 +785,11 @@ body {
 
 .end-poem-stage-frame {
   position: relative;
-  width: min(100%, 24em);
-  height: 100%;
+  /* 统一正方形画框：宽度取容器上限与占位高度同尺，aspect-ratio 保持恒 1:1，外层 gap 高度固定不跳动 */
+  width: min(100%, 12em);
+  height: auto;
+  aspect-ratio: 1 / 1;
+  max-height: 100%;
   border-radius: 12px;
   overflow: hidden;
   background: rgba(10, 14, 26, 0.72);
@@ -1505,6 +1508,22 @@ body {
 .collectible-item-unread.on {
   visibility: visible;
 }
+/* 按钮右上角白色未读圆灯（挂在 .menu-option 内，尺寸取设计字号空间单位，随按钮 transform 缩放） */
+.collectible-btn-lamp {
+  position: absolute;
+  top: 8px;
+  right: 14px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 0 12px rgba(255, 255, 255, 0.85);
+  pointer-events: none;
+  display: none;
+}
+.collectible-btn-lamp.on {
+  display: block;
+}
 .collectible-right {
   flex: 1;
   min-width: 0;
@@ -1738,7 +1757,10 @@ body {
 /* 极简解锁 toast（尖角色块） */
 .collectible-toast-stack {
   position: fixed;
-  top: 22px;
+  /* 避开移动端摄像头开孔/刘海与（未隐藏时的）状态栏：--safe-* 由 status-bar.ts 维护 */
+  top: calc(var(--safe-top, 0px) + 22px);
+  width: min(92vw, 680px);
+  max-width: calc(100vw - var(--safe-left, 0px) - var(--safe-right, 0px) - 24px);
   left: 50%;
   transform: translateX(-50%);
   z-index: 99999;
@@ -1753,7 +1775,8 @@ body {
   display: flex;
   align-items: center;
   gap: 10px;
-  max-width: min(92vw, 680px);
+  max-width: 100%;
+  box-sizing: border-box;
   padding: 11px 16px;
   background: #161c30;
   color: #e8ecff;
@@ -1777,6 +1800,10 @@ body {
   height: 10px;
   flex-shrink: 0;
   background: #d8b45c;
+}
+.collectible-toast-text {
+  min-width: 0;
+  overflow-wrap: break-word;
 }
 .collectible-toast.stamp .collectible-toast-mark {
   background: #d45a4f;

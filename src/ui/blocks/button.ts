@@ -52,6 +52,7 @@ export interface ButtonDef {
 export class ButtonBlock extends Block {
   protected readonly mats: BlockMats;
   private readonly textEl: HTMLButtonElement;
+  private unreadLampEl: HTMLSpanElement | null = null;
   private readonly textSpan: HTMLElement;
   private readonly detailEl: HTMLElement | null = null;
   private hovered = false;
@@ -169,6 +170,17 @@ export class ButtonBlock extends Block {
   /** 占位/禁用态：文字置灰（如选关网格的空槽位）。 */
   setDimmed(dimmed: boolean): void {
     this.textEl.classList.toggle("dimmed", dimmed);
+  }
+
+  /** 在按钮右上角显示/隐藏一枚白色圆灯（绝对定位不占 flex 排版位，随设计空间缩放）。 */
+  setUnreadLamp(on: boolean): void {
+    if (!this.unreadLampEl) {
+      if (!on) return;
+      this.unreadLampEl = document.createElement("span");
+      this.unreadLampEl.className = "collectible-btn-lamp";
+      this.textEl.appendChild(this.unreadLampEl);
+    }
+    this.unreadLampEl.classList.toggle("on", on);
   }
 
   /** 禁用态：置灰、不可点击不可选中（无存档时的「继续」「关卡进度」）——

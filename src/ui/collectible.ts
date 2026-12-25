@@ -177,6 +177,7 @@ export class CollectibleModal {
     this.layout();
     this.renderList();
     this.applySelection(true);
+    this.scrollListToSelected();
     this.updateFooter();
     window.addEventListener("resize", this.onResize);
     this.openWithAnimation();
@@ -211,7 +212,10 @@ export class CollectibleModal {
     void this.panelEl.offsetWidth;
     this.openRafId = window.requestAnimationFrame(() => {
       this.openRafId = null;
-      if (!this.closed && !this.closing) this.root.classList.add("visible");
+      if (!this.closed && !this.closing) {
+        this.root.classList.add("visible");
+        this.scrollListToSelected();
+      }
     });
   }
 
@@ -508,7 +512,7 @@ export class CollectibleModal {
     this.renderList();
     if (item) this.viewCurrentCard(true);
     audio.play("hover", { cooldown: 0.04 });
-    this.listEl.children[this.selectedIndex]?.scrollIntoView({ block: "nearest" });
+    this.scrollListToSelected();
     this.updateFooter();
   }
 
@@ -516,6 +520,27 @@ export class CollectibleModal {
     if (item.kind !== "main") return false;
     const ch = this.opts.chapters[item.chapterIndex];
     return ch ? isChapterMainlineCleared(ch, this.opts.cleared) : false;
+  }
+
+  /** 把选中行滚动到可视列表内（只改 listEl.scrollTop，不带动外层页面/弹窗滚动；按变换比例换算回未缩放坐标）。 */
+  private scrollListToSelected(): void {
+    const row = this.listEl.children[this.selectedIndex] as HTMLElement | undefined;
+    if (!row || this.closed) return;
+    const listRect = this.listEl.getBoundingClientRect();
+    const rowRect = row.getBoundingClientRect();
+    const sy = listRect.height / Math.max(this.listEl.offsetHeight, 1);
+    const s = sy > 1e-3 ? sy : 1;
+    const rowTop = (rowRect.top - listRect.top) / s + this.listEl.scrollTop;
+    const rowH = rowRect.height / s;
+    const viewH = this.listEl.clientHeight;
+    const pad = 10;
+    let next = this.listEl.scrollTop;
+    if (rowTop < next + pad) {
+      next = Math.max(0, rowTop - pad);
+    } else if (rowTop + rowH > next + viewH - pad) {
+      next = Math.max(0, rowTop + rowH - viewH + pad);
+    }
+    this.listEl.scrollTop = next;
   }
 
   /**

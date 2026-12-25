@@ -17,6 +17,7 @@ import { DEFAULT_KEYMAP, KEY_ACTION_LABELS, activeSlot, devSetCleared, keyName, 
 import type { KeyAction, Settings } from "../store";
 import { setGameboySuspended, virtualButtonsActive } from "../gameboy";
 import { isFullscreen, onFullscreenChange, setFullscreen } from "../fullscreen";
+import { applyStatusBarFromUi } from "../status-bar";
 import { ButtonBlock, SwitchBlock } from "../blocks/button";
 import { ButtonGroup, SliderGroup } from "../blocks/group";
 import { TextBlock } from "../blocks/text";
@@ -58,6 +59,7 @@ const VOLUME_ROWS: { key: keyof Settings["volumes"]; label: string; y: number }[
 const PLATE_XS = [8, 9, 10, 11, 12, 13]; // 0/20/40/60/80/100，右对齐
 const SWITCH_CELL: Vec2 = { x: 13, y: 4 };
 const GAMEBOY_CELL: Vec2 = { x: 13, y: 7 };
+const STATUS_BAR_CELL: Vec2 = { x: 13, y: 9 };
 // 按键尺寸滑条（画面页顶部行）：6 档倍率，最大档 100%（默认），其余依次缩小
 const GB_SCALE_STEPS = [4 / 9, 5 / 9, 6 / 9, 7 / 9, 8 / 9, 1];
 const GB_SCALE_ROW = 2;
@@ -99,6 +101,7 @@ export class SettingsPage extends Page {
   private readonly sliders: Record<keyof Settings["volumes"], SliderGroup>;
   private readonly switchBlock: SwitchBlock;
   private readonly gameboySwitch: SwitchBlock;
+  private readonly statusBarSwitch: SwitchBlock;
   private readonly gbScaleSlider: SliderGroup;
   private readonly subRoots: Record<SubPage, HTMLElement>;
   private subPage: SubPage = "volume";
@@ -255,6 +258,23 @@ export class SettingsPage extends Page {
       // auto 模式下开关显示的是当前生效状态（随设备与屏幕比例变化）
       () => virtualButtonsActive(this.settings),
       () => this.applyVirtualButtons(),
+      displayRoot,
+    );
+    new TextBlock(
+      this,
+      "status-bar-label",
+      { minX: CONTENT_LABEL_X, minY: STATUS_BAR_CELL.y, maxX: STATUS_BAR_CELL.x, maxY: STATUS_BAR_CELL.y },
+      "隐藏状态栏",
+      "normal",
+      "left",
+      displayRoot,
+    );
+    this.statusBarSwitch = new SwitchBlock(
+      this,
+      "hide-status-bar",
+      STATUS_BAR_CELL,
+      () => this.settings.hideStatusBar,
+      () => this.applyHideStatusBar(),
       displayRoot,
     );
 
@@ -465,7 +485,7 @@ export class SettingsPage extends Page {
       for (const block of group_.blocks) group.add(block.object);
     }
     for (const block of this.gbScaleSlider.blocks) group.add(block.object);
-    group.add(this.switchBlock.object, this.gameboySwitch.object);
+    group.add(this.switchBlock.object, this.gameboySwitch.object, this.statusBarSwitch.object);
     return [{ mapId: MAIN_MAP_ID, group }];
   }
 
@@ -517,6 +537,7 @@ export class SettingsPage extends Page {
   onArrive(): void {
     this.switchBlock.refresh();
     this.gameboySwitch.refresh();
+    this.statusBarSwitch.refresh();
     this.kbIndex = null;
     this.refreshKb();
   }
@@ -544,6 +565,7 @@ export class SettingsPage extends Page {
       return [
         SWITCH_CELL,
         GAMEBOY_CELL,
+        STATUS_BAR_CELL,
         this.stage.boxCell(GB_SCALE_BOX) ?? {
           x: GB_SCALE_XS[gbScaleIndex(this.settings.gameboyScale)],
           y: GB_SCALE_ROW,
@@ -575,6 +597,7 @@ export class SettingsPage extends Page {
         objects: [
           this.switchBlock.object,
           this.gameboySwitch.object,
+          this.statusBarSwitch.object,
           ...this.gbScaleSlider.fadeTargets().objects,
         ],
         entityIds: [GB_SCALE_BOX],
@@ -585,7 +608,7 @@ export class SettingsPage extends Page {
 
   /** 应用子页面障碍（实心机关 + 当前子页面的箱子为障碍）。 */
   private applyPageObstacles(page: SubPage): void {
-    this.stage.setDynamicWalls(page === "display" ? [SWITCH_CELL, GAMEBOY_CELL] : []);
+    this.stage.setDynamicWalls(page === "display" ? [SWITCH_CELL, GAMEBOY_CELL, STATUS_BAR_CELL] : []);
     this.stage.setActiveBoxes(
       page === "volume"
         ? VOLUME_ROWS.map((row) => `vol-${row.key}`)
@@ -668,6 +691,7 @@ export class SettingsPage extends Page {
         this.gbScaleSlider.kbItem(),
         this.switchBlock.kbItem(),
         this.gameboySwitch.kbItem(),
+        this.statusBarSwitch.kbItem(),
       );
     } else if (this.subPage === "keys") {
       for (const [rowIndex, row] of this.keyRows.entries()) {
@@ -751,6 +775,7 @@ export class SettingsPage extends Page {
     this.gbScaleSlider.refresh();
     this.switchBlock.resetHover();
     this.gameboySwitch.resetHover();
+    this.statusBarSwitch.resetHover();
   }
 
   /** 全屏在角色挤压开关后生效（乐观更新；系统级退出由 onFullscreenChange 回同步）。 */
@@ -761,6 +786,13 @@ export class SettingsPage extends Page {
       saveSettings(this.settings);
       await setFullscreen(target);
     })();
+  }
+
+  private applyHideStatusBar(): void {
+    this.settings.hideStatusBar = !this.settings.hideStatusBar;
+    saveSettings(this.settings);
+    this.statusBarSwitch.refresh();
+    void applyStatusBarFromUi(this.settings.hideStatusBar);
   }
 
   /**

@@ -215,3 +215,19 @@ interface EntityRecord {
 - [ ] 2.7 模块拆分（WorldScene / RecorderPool / TilingCompositor /
   SceneSwap 编排内化、子对象门面化——另起阶段，需回归验证本次改动后
   再进行，避免一次改动过大失去回归基准）
+
+## GPU 占用偏高问题记录（2026-12-26 实测存档，待治理）
+
+用户反馈运行时 GPU 占用异常偏高。在无头 Chrome（ANGLE Metal，Apple M5，模拟 DPR=2，60Hz）下用 `EXT_disjoint_timer_query_webgl2` 整帧区间计时与实例插桩实测结果如下：
+
+- **整帧 WebGL GPU 耗时基线**：选关页静止闲置约 70–100 ms GPU/s（同时 rAF 内纯 JS 约 135 ms/s、约 110 次 draw/帧）；关卡内 `7-3`（多图+悖论盒+传送带）站着不动约 145–165 ms GPU/s。关掉离屏录制 `recordMaps` 消隐对照后降到约 86 ms/s——**离屏重录约占关卡内 WebGL GPU 的一半**（传送带条纹滚动与角色眼球/眨眼触发 `markMapActive`，主图 `1936×1584`、4×MSAA 目标每秒重录可达 40+ 次）。
+- **弹窗打开时双世界并行且主世界空跑**：收藏品弹窗（0.8 暗背板）打开后，背后主 `WorldRenderer` 仍以原像素比满帧渲染（白耗约 70–80 ms GPU/s），同时 `CollectibleDemo` 自带独立 `WorldRenderer` 并行渲染。实测弹窗打开整帧 WebGL GPU 升至约 294 ms/s（60Hz 下）；若屏幕为 ProMotion 120Hz（`setAnimationLoop` 未限帧）直接翻倍，再叠加窗口合成开销容易顶满 GPU。
+- **演示世界像素比与录制负载过重**：`CollectibleDemo` 的 `pixelRatioProvider` 为 `min(3, max(1.5, dpr * fitScale * 1.5))`，在 2x Retina 顶到 **3x 像素比**（小演示框实测缓冲达 `2436×876` ≈ 2.13M 像素），离屏录制上限 `recorderMaxTexel: 384` 且全部目标 `samples: 4` MSAA。实测演示世界单独占约 218 ms GPU/s（比闲置主关卡还高）。此外 `CollectibleDemo` 的 `paused` / `completed` 只停它的 `setInterval` 状态推进，**底层 `WorldRenderer` 的 rAF 照跑**（终末之诗边缘预挂载、`startPaused: true` 或透明度为 0 的演示实例也在全速渲染）。
+- **虚拟按键毛玻璃走系统合成器**：`.vpad-zone::before` 在左右整高带（或竖屏底部带）使用 `backdrop-filter: blur(12px)` 且竖屏带 `mask-image` 渐变。开关虚拟按钮时 WebGL 内计时不变，说明开销落在 **CoreAnimation / `WindowServer` 合成层**：WebGL 画布每帧变化，合成器每帧截屏+模糊+mask。排查时请用户在活动监视器区分高占用记于应用/WebView 进程还是 `WindowServer`。
+- **已排除项**：① WebGL 上下文泄漏与 `contextlost` 风暴——连续切卡累计建多上下文，但手动 GC 后存活上下文回落正常（弹窗 2 个、关窗 1 个），`webglcontextlost` 为 0，关窗后无残留 FBO 渲染；② mipmap 生成本身——单独计时每次约 0.127 ms（合计约 5 ms GPU/s，<1%），不是主因。
+
+**建议治理优先级（暂未实施，待排期）**：
+1. 给 `WorldRenderer` 增加暂停/按需渲染接口：演示 `paused`/`completed` 时暂停其渲染；弹窗打开期间挂起或降频背后主世界的渲染循环。
+2. 收敛演示世界成本：演示 `pixelRatioProvider` 上限从 3 降到原生 DPR（约 2），录制 `recorderMaxTexel` 从 384 调回 192–256；评估离屏录制 `samples: 4` 降为 2 或 0（texel 已 ≥ 屏幕像素，TBDR 上省 MSAA resolve 与切目标开销）。
+3. 主循环限帧与闲置降帧：高刷屏（120Hz）限到 60fps；无动画/交互时进一步降帧。
+4. 若 `WindowServer` 占用高：把 `.vpad-zone::before` 的 `backdrop-filter` 换成半透明纯色底或缩小模糊区域。

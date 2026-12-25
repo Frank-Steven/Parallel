@@ -337,6 +337,8 @@ export class LevelPage extends Page {
   private keepLoopInPoem = false;
   /** 真循环未通关：锁定移动，只允许撤销/重置/返回 */
   private loopLocked = false;
+  /** 进关卡时的已入册收藏品 id 集合：退出回选关仅在本次新获得收藏品时被动弹窗 */
+  private initialCollectibleIds: Set<string> | null = null;
   /** 已弹出通关浮层（真循环在播放前就可能立即结算；防止重复） */
   private clearShown = false;
   /** 正在离开本关（通关连跳/返回选关）：丢弃尚未触发的逐帧播放 */
@@ -914,6 +916,7 @@ export class LevelPage extends Page {
 
   /** 黑场盖满后换入关卡岛：实体换为关卡实体，传送带按出口定向，目标圆环按绑定角色分段。 */
   onSwapIn(stage: Stage): void {
+    this.initialCollectibleIds = this.collectibleIdSet();
     this.focusMap = this.level.maps[0].id;
     this.usedReset = false;
     this.blockedStreak = 0;
@@ -1553,13 +1556,34 @@ export class LevelPage extends Page {
     return key;
   }
 
+  private collectibleIdSet(): Set<string> {
+    try {
+      const chapters = levelIndex().chapters;
+      const cleared = activeSlot()?.slot.cleared ?? [];
+      return new Set(
+        listCollectibles({
+          chapters,
+          isChapterUnlocked: (i) => isChapterUnlocked(chapters, i, cleared),
+          cleared,
+          achievements: activeSlot()?.slot.achievements ?? [],
+          names: levelIndex().names,
+        }).map((it) => it.id),
+      );
+    } catch {
+      return new Set<string>();
+    }
+  }
+
   /**
-   * 动作队列：阻断性穿梭动画（crossing）或真循环锁定时直接阻断新动作输入、绝不入队；
-   * 仅动量中间帧播放（playing 且非 crossing）期间入队（至多 QUEUE_MAX 个）。
-   * 滞留 QUEUE_TTL 的动作丢弃。
+   * 动作队列：阻断性穿梭动画（crossing）直接阻断新动作；真循环锁定（loopLocked）只阻断移动，
+   * 撤销/重置（allowLoopLocked=true）立即执行以打断循环；其余仅动量帧播放期间入队（至多 QUEUE_MAX 个，带 TTL）。
    */
-  private enqueueOrRun(run: () => void): void {
-    if (this.crossing || this.loopLocked) return;
+  private enqueueOrRun(run: () => void, allowLoopLocked = false): void {
+    if (this.crossing) return;
+    if (this.loopLocked) {
+      if (allowLoopLocked) run();
+      return;
+    }
     if (!this.playing) {
       run();
       return;
@@ -2086,12 +2110,12 @@ export class LevelPage extends Page {
     const is = (action: KeyAction): boolean => key === keymap[action].toLowerCase();
     if (is("undo")) {
       event.preventDefault();
-      this.enqueueOrRun(() => this.undo());
+      this.enqueueOrRun(() => this.undo(), true);
       return;
     }
     if (is("reset")) {
       event.preventDefault();
-      this.enqueueOrRun(() => this.reset());
+      this.enqueueOrRun(() => this.reset(), true);
       return;
     }
     if (is("back")) {
@@ -2662,7 +2686,10 @@ export class LevelPage extends Page {
   }
 
   private undo(): void {
-    if (this.playing || this.crossing) return;
+    if (this.crossing || this.dive) return;
+    // 打断尚未播完的循环中间帧链（playToken 作废后续帧回调）
+    this.playing = false;
+    this.chaining = false;
     this.playToken++;
     this.queue = [];
     this.stopLoopPresentation();
@@ -2698,7 +2725,9 @@ export class LevelPage extends Page {
   }
 
   private reset(): void {
-    if (this.playing || this.crossing) return;
+    if (this.crossing || this.dive) return;
+    this.playing = false;
+    this.chaining = false;
     this.playToken++;
     this.queue = [];
     this.stopLoopPresentation();
@@ -2802,8 +2831,7 @@ export class LevelPage extends Page {
     poem.begin();
   }
 
-  /** 退出关卡回选关：仅主动退出（manual）或主线通关被动退出（complete，含终末之诗结束后）预约自动打开收藏品。 */
-  /** 退出关卡回选关（主动或被动含终末之诗结束）：到达后被动自动弹收藏品页，定位最近获得或上次退出卡片。 */
+  /** 退出关卡回选关（主动、通关被动或终末之诗结束）：仅当本次关卡内新获得收藏品才被动弹窗，否则只落回原章。 */
   private exit(): void {
     this.leaving = true;
     this.stopLoopPresentation();
@@ -2819,7 +2847,14 @@ export class LevelPage extends Page {
     const nextIdx = homeIdx + 1 < chapters.length && isChapterUnlocked(chapters, homeIdx + 1, cleared)
       ? homeIdx + 1
       : undefined;
-    levelsScene?.requestPassiveExit(homeIdx, nextIdx);
+    const gainedNew =
+      this.initialCollectibleIds !== null &&
+      [...this.collectibleIdSet()].some((id) => !this.initialCollectibleIds!.has(id));
+    if (gainedNew) {
+      levelsScene?.requestPassiveExit(homeIdx, nextIdx);
+    } else {
+      levelsScene?.requestReturnChapter(homeIdx);
+    }
     this.manager.goTo("levels");
   }
 }

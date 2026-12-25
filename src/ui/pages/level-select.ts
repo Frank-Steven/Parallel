@@ -30,6 +30,7 @@ import type { ButtonColorScheme } from "../blocks/button";
 import { ButtonGroup } from "../blocks/group";
 import { TextBlock } from "../blocks/text";
 import { CollectibleModal } from "../collectible";
+import { hasUnreadCollectibleLamp } from "../collectible-data";
 import { SPECIAL_EVENTS } from "../collectible-data";
 import { awardAchievement } from "../achievements";
 import { EndPoem } from "../end-poem";
@@ -124,6 +125,8 @@ export class LevelSelectPage extends Page {
   private nextGuideIndex: number | null = null;
   /** 到达选关页时要执行的被动自动弹窗指令（只由显式来源写入一次；手动点「收藏品」不入队） */
   private pendingAutoOpen: { chapterIndex: number; nextGuideIndex?: number } | null = null;
+  /** 不自动弹窗的回选关请求落点章节（仅落选关章节不弹收藏窗） */
+  private returnChapterIndex: number | null = null;
 
   constructor(stage: Stage, manager: SceneManager) {
     super(stage, manager, "levels");
@@ -314,6 +317,21 @@ export class LevelSelectPage extends Page {
       button.setDisabled(!isChapterUnlocked(index.chapters, i, this.clearedList()));
       button.refresh();
     });
+    this.collectibleButton.setUnreadLamp(this.hasUnreadLamp());
+  }
+
+  private hasUnreadLamp(): boolean {
+    const slot = activeSlot()?.slot;
+    const chapters = levelIndex().chapters;
+    return hasUnreadCollectibleLamp({
+      chapters,
+      isChapterUnlocked: (i) => isChapterUnlocked(chapters, i, this.clearedList()),
+      cleared: this.clearedList(),
+      readIds: slot?.readCollectibles ?? [],
+      stampedIds: slot?.stampedCollectibles ?? [],
+      achievements: slot?.achievements ?? [],
+      names: levelIndex().names,
+    });
   }
 
   /** 第二章主线清章后提示挑战关已开放（不强制进入）：只在当前正在看第二章且弹窗未开时挂出 */
@@ -430,6 +448,11 @@ export class LevelSelectPage extends Page {
     this.pendingAutoOpen = { chapterIndex, nextGuideIndex };
   }
 
+  /** 退出关卡回选关但本次无新收藏品：只把选关页落到指定章，不弹收藏品窗 */
+  requestReturnChapter(chapterIndex: number): void {
+    this.returnChapterIndex = chapterIndex;
+  }
+
   layout(): void {
     super.layout();
     this.collectible?.layout();
@@ -479,9 +502,9 @@ export class LevelSelectPage extends Page {
     this.setHintsVisible(true);
     // 带被动弹窗指令回选关时直接落在请求章节：slot.current 可能已被 recordLevelCleared 推到下一章，
     // 先用它会导致清章后选关页短暂跳到下一章、关窗又恢复
-    const reqChapter = this.pendingAutoOpen?.chapterIndex;
+    const reqChapter = this.pendingAutoOpen?.chapterIndex ?? this.returnChapterIndex;
     this.chapter =
-      reqChapter !== undefined && levelIndex().chapters[reqChapter]
+      reqChapter != null && levelIndex().chapters[reqChapter]
         ? reqChapter
         : this.chapterOfCurrent();
     this.refreshContent();
@@ -498,17 +521,20 @@ export class LevelSelectPage extends Page {
   }
 
   onArrive(): void {
+    this.collectibleButton.setUnreadLamp(this.hasUnreadLamp());
     this.kbIndex = null;
     this.kbContext = 0;
     this.syncKbdMode();
     this.kbContexts = [this.kbButtonList().map((button) => button.kbItem())];
     this.consumePendingAutoOpen();
+    this.returnChapterIndex = null;
     guide.notifyLevelSelectReady(() => this.active() && !this.collectible);
     this.maybeNotifyChapter2ChallengeGuide();
   }
 
   onDepart(): void {
     this.pendingAutoOpen = null;
+    this.returnChapterIndex = null;
     this.postModalChapter = null;
     this.nextGuideIndex = null;
     this.collectible?.dispose();

@@ -275,6 +275,8 @@ export interface CollectibleListInput {
   cleared: Iterable<string>;
   /** 已盖印章的卡片 id 集合（stampEarned 取该集合；已读/未读白灯另由 readCollectibles 决定） */
   stampedIds?: Iterable<string>;
+  /** 已读卡片 id 集合（供 hasUnreadCollectibleLamp 等未读统计使用） */
+  readIds?: Iterable<string>;
   /** 文件名 → 关卡名（缺省时退回文件名编号） */
   names?: Record<string, string>;
   /** 已解锁的成就 id 集合 */
@@ -423,6 +425,19 @@ export function isStampIndicatorEarned(
  * - 未盖印但当前已满足盖章条件（将印未印）：白灯亮——清章后即使之前已读过，也会重新亮灯提示可盖；
  * - 未盖印且未满足条件（如主线未清章）：白灯随是否已读（已读保持白灯灭）。
  */
+/** 当前可见收藏品中是否存在亮白灯的卡片（与收藏品列表内白灯同一判定 isCollectibleLampOn）。 */
+export function hasUnreadCollectibleLamp(input: CollectibleListInput): boolean {
+  const items = listCollectibles(input);
+  const readSet = new Set(input.readIds ?? []);
+  const done = new Set(input.cleared);
+  for (const it of items) {
+    const ch = input.chapters[it.chapterIndex];
+    const chCleared = ch ? isChapterMainlineCleared(ch, done) : false;
+    if (isCollectibleLampOn(it.stampEarned, readSet.has(it.id), it.kind, chCleared)) return true;
+  }
+  return false;
+}
+
 export function isCollectibleLampOn(
   isStamped: boolean,
   isRead: boolean,
