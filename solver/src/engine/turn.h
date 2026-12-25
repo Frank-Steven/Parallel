@@ -8,7 +8,6 @@
 
 #include <cstdint>
 #include <functional>
-#include <string>
 #include <utility>
 #include <vector>
 
@@ -43,46 +42,20 @@ namespace parallel {
         bool hasOrientation = false;
     };
 
-    /** 转移链的起点 */
-    struct Transfer {
-        int entity = -1;
-        enum class Kind : uint8_t { Enter,
-                                    Exit,
-                                    ExitOob,
-                                    Infinity } kind = Kind::Enter;
-        bool hasLanding = false;
-        Cell landing;
-        bool hasLandingDirection = false;
-        Direction landingDirection = Direction::North;
-        int oobMap = -1;
-        bool allowBoundaryContinue = false;
-        bool viaPortal = false;
-        int box = -1;
-        int parent = -1;
-        Direction direction = Direction::North;
-        MoveType base = MoveType::Blocked;
-        uint8_t orientation = 0;
-        bool hasOrientation = false;
-    };
-
     /** runTurn 的全部工作区；由求解器持有并复用 */
     struct TurnScratch {
         Momentum momentums[kMaxEntities];
         ChainScratch chain;
 
         MovePlan final[kMaxEntities];
-        MovePlan attempted[kMaxEntities];
+        UnifiedStep steps[kMaxEntities];
+        uint64_t hasStep = 0;
         /** 有计划的实体（可见实体）位掩码 */
         uint64_t planned = 0;
         /** 本轮会移动的实体位掩码与插入顺序 */
         uint64_t moved = 0;
         int movedOrder[kMaxEntities * 4] = {};
         int movedCount = 0;
-
-        Transfer transfers[kMaxEntities];
-        int transferCount = 0;
-        /** 每个转移主体在本轮推走的箱子位掩码（仲裁落败时级联回滚） */
-        uint64_t pushedByTransfer[kMaxEntities] = {};
 
         std::vector<std::pair<Key, int>> seenFrames;
         World lastFrame;
@@ -91,11 +64,10 @@ namespace parallel {
         bool trackLoopWin = false;
         /** 本回合最后一个不满足全部非 loop 条件的帧下标；没有为 -1 */
         int lastUnsolvedFrame = -1;
-        std::string chainKeyBuffer;
     };
 
     /**
-     * 执行一次玩家输入，按动量循环反复推进直到稳定
+     * 执行一次玩家输入，按统一迭代动量引擎反复推进直到稳定
      * @param world - 输入帧；返回时若 `frames > 0` 则为最后一帧
      * @param observer - 可选；每产生一个新帧时回调（真循环的重复帧不回调）
      * @returns 帧数与循环起点；`frames == 0` 表示没有动量、没有移动
