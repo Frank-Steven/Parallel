@@ -77,7 +77,27 @@ const FRAME_BUDGET_MS = 26; // 帧耗 EMA 持续超过 → 降一档
 const FRAME_HEADROOM_MS = 13; // 帧耗 EMA 持续低于 → 升一档
 const ADJUST_INTERVAL_S = 1.5; // 两次调整的最小间隔（秒）
 /** 传送钻入/钻出动画时长（秒）；关卡页据此阻塞进出 parabox 期间的操作 */
+export interface WorldRendererOptions {
+  /** 自定义像素比提供器：设置后按它计算缓冲像素比并禁用自适应降档（如弹窗 transform 缩放下的高清超采样） */
+  pixelRatioProvider?: () => number;
+  /** 地图录制纹理每格最大像素数上限（默认 192） */
+  recorderMaxTexel?: number;
+}
+
 export const TRANSFER_DURATION = 0.36;
+
+/** 传送动画落点收尾时的补间目标结算：若传送期间已收到更新的目标（位置不同）则保留它继续补间，否则清目标停稳。 */
+export function settleTransferRestTarget(
+  pendingTarget: Vec2 | undefined,
+  landedPos: Vec2,
+  eps = 1e-3,
+): Vec2 | undefined {
+  if (!pendingTarget) return undefined;
+  if (Math.abs(pendingTarget.x - landedPos.x) < eps && Math.abs(pendingTarget.y - landedPos.y) < eps) {
+    return undefined;
+  }
+  return pendingTarget;
+}
 const TRANSFER_SINK = 0.32; // 钻入/钻出时向传送门内/外沉降的距离（格）
 const DIVE_THROUGH = 3; // 进无穷小：录制相机推过观测窗的倍率（加速深入直到看不清）
 const GLANCE_FORWARD_CHANCE = 0.35; // 闲置瞥视时正视前方（眼睛回中）的概率
@@ -457,12 +477,13 @@ export class WorldRenderer {
   private readonly frameListeners = new Set<() => void>();
   private readonly container: HTMLElement;
   private pixelRatioIndex: number;
+  private readonly worldOpts: WorldRendererOptions;
   private frameMsEma = 16;
   private sinceAdjust = 0;
   /** 容器尺寸监听：ResizeObserver 覆盖非窗口事件的布局变化（CSS/分栏等），
    *  window resize 作兜底；两者都在 dispose 时摘除 */
   private readonly onResize = (): void => {
-    this.renderer.setSize(this.container.clientWidth, this.container.clientHeight);
+    this.applyPixelRatio();
     this.updateLayoutArea();
   };
   private resizeObserver: ResizeObserver | null = null;
@@ -475,15 +496,16 @@ export class WorldRenderer {
     this.applyPixelRatio();
   };
 
-  constructor(container: HTMLElement) {
+  constructor(container: HTMLElement, opts: WorldRendererOptions = {}) {
     this.container = container;
+    this.worldOpts = opts;
     // 双 GPU 设备（集显/独显）上请求高性能 GPU：本作的负载（多路离屏录制 +
     // 高分屏 MSAA）值得独占GPU调度，浏览器仍可按策略忽略
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
     const cap = Math.min(window.devicePixelRatio, PIXEL_RATIO_CAP);
     this.pixelRatioIndex = PIXEL_RATIO_STEPS.findIndex((r) => r <= cap);
     if (this.pixelRatioIndex < 0) this.pixelRatioIndex = PIXEL_RATIO_STEPS.length - 1;
-    this.renderer.setPixelRatio(PIXEL_RATIO_STEPS[this.pixelRatioIndex]);
+    this.renderer.setPixelRatio(this.effectivePixelRatio());
     container.appendChild(this.renderer.domElement);
 
     this.background = new Background(this.scene);
@@ -1279,6 +1301,11 @@ export class WorldRenderer {
   /** 平铺是否开张中（转场在黑场掩护下拆/装平铺时需要知道）。 */
   isTiling(): boolean {
     return this.tiling;
+  }
+
+  /** 渲染层是否还有未播完的传送钻入/钻出动画（供关卡层闸门以真实动画进度为准，不靠估算定时器）。 */
+  hasActiveTransfers(): boolean {
+    return this.transferAnims.size > 0;
   }
 
   /** 主镜头是否已就位到当前追踪目标（开平铺前等「镜头到位」用：该取景
@@ -2271,7 +2298,6 @@ export class WorldRenderer {
     if (entry) {
       entry.object.scale.setScalar(1);
       entry.pos = { x: anim.ghostTo.x, y: anim.ghostTo.y };
-      entry.target = undefined;
       entry.object.position.set(anim.ghostTo.x, entry.object.position.y, anim.ghostTo.y);
       entry.object.traverse((obj) => obj.layers.set(anim.toLayer));
     }
@@ -2585,7 +2611,18 @@ export class WorldRenderer {
       const entry = this.entities.get(entity.id);
       const previous = entry?.target ?? entry?.pos;
       const world = this.worldPos(entity.position, entity.mapId);
-      if (entry) entry.target = world;
+      const prevMapId = this.entityMap.get(entity.id);
+      const crossMapWithoutAnim = prevMapId !== undefined && prevMapId !== entity.mapId && !this.transferAnims.has(entity.id);
+      if (entry) {
+        if (crossMapWithoutAnim) {
+          // 未由传送动画接管的跨图位置跳变直接落位：跨地图世界原点不同，补间会斜穿画面
+          entry.pos = { x: world.x, y: world.y };
+          entry.target = undefined;
+          entry.object.position.set(world.x, entry.object.position.y, world.y);
+        } else {
+          entry.target = world;
+        }
+      }
       // 传送动画期间双 layer 掩码由动画持有，落定后归还目标图
       if (!this.transferAnims.has(entity.id)) this.setEntityLayer(entity.id, entity.mapId);
       else this.entityMap.set(entity.id, entity.mapId);
@@ -2658,9 +2695,17 @@ export class WorldRenderer {
 
   // ---------- 渲染循环 ----------
 
+  private effectivePixelRatio(): number {
+    if (this.worldOpts.pixelRatioProvider) {
+      const pr = this.worldOpts.pixelRatioProvider();
+      if (Number.isFinite(pr) && pr > 0) return pr;
+    }
+    return PIXEL_RATIO_STEPS[this.pixelRatioIndex];
+  }
+
   /** 应用当前像素比档位（setSize 让画布缓冲随之重建）。 */
   private applyPixelRatio(): void {
-    this.renderer.setPixelRatio(PIXEL_RATIO_STEPS[this.pixelRatioIndex]);
+    this.renderer.setPixelRatio(this.effectivePixelRatio());
     this.renderer.setSize(this.container.clientWidth, this.container.clientHeight);
   }
 
@@ -2690,10 +2735,15 @@ export class WorldRenderer {
     const rawDt = this.clock.getDelta();
     const dt = Math.min(rawDt, 0.05);
     const now = this.clock.elapsedTime;
+    if (this.worldOpts.pixelRatioProvider) {
+      const pr = this.effectivePixelRatio();
+      if (Math.abs(pr - this.renderer.getPixelRatio()) > 0.01) this.applyPixelRatio();
+    } else {
+      this.adaptPixelRatio(rawDt);
+    }
     const canvas = this.renderer.domElement;
     const w = canvas.width / this.renderer.getPixelRatio();
     const h = canvas.height / this.renderer.getPixelRatio();
-    this.adaptPixelRatio(rawDt);
     this.applyLayers();
 
     // 镜头：追踪矩形平滑就位（平铺时主镜头仍追随目标——切回直渲无缝衔接）
@@ -2751,6 +2801,11 @@ export class WorldRenderer {
     for (const [id, entry] of this.entities) {
       if (this.transferAnims.has(id)) continue; // 传送动画接管位置与缩放
       const root = entry.object;
+      if (root.scale.x !== 1 || root.scale.y !== 1 || root.scale.z !== 1) {
+        // 非传送态 root scale 恒为 1：任何被中断的缩放残留都当帧纠正并触发重录，绝不卡在压缩态
+        root.scale.setScalar(1);
+        this.markMapActive(this.entityMap.get(id));
+      }
       const pos = entry.pos;
       const target = entry.target;
       let vx = 0;
@@ -2982,9 +3037,12 @@ export class WorldRenderer {
         for (const echo of anim.echoes) echo.obj.removeFromParent();
         mesh.scale.setScalar(1);
         entry.pos = { x: anim.ghostTo.x, y: anim.ghostTo.y };
-        entry.target = undefined;
+        entry.target = settleTransferRestTarget(entry.target, anim.ghostTo);
         mesh.position.set(anim.ghostTo.x, mesh.position.y, anim.ghostTo.y);
-        mesh.traverse((obj) => obj.layers.set(anim.toLayer));
+        const latestMapId = this.entityMap.get(id);
+        mesh.traverse((obj) =>
+          obj.layers.set(latestMapId !== undefined ? this.layerOf(latestMapId) : anim.toLayer),
+        );
         this.transferAnims.delete(id);
       }
     }
@@ -3207,7 +3265,7 @@ export class WorldRenderer {
     const layer = this.mapLayers.get(mapId);
     const color = this.mapColors.get(mapId);
     if (!view || !cells || layer === undefined || !color) return undefined;
-    const wanted = Math.max(16, Math.min(192, Math.round(texel)));
+    const wanted = Math.max(16, Math.min(this.worldOpts.recorderMaxTexel ?? 192, Math.round(texel)));
     let rec = this.recorders.get(mapId);
     // 同 id 跨关复用时地形尺寸/清屏色可能已变（如 "m"）：旧 target 的分辨率
     // 与清屏色都不能沿用，必须按新地形重建

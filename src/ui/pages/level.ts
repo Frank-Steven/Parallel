@@ -249,15 +249,14 @@ export class LevelPage extends Page {
     /** shrink 专用：收缩终点（源图内坐标，角色出界前所在格） */
     exit?: Vec2;
   } | null = null;
-  /** 传送动画闸门：钻箱变焦在播（crossingDive）或传送动画在播
-   *  （crossingTransfer > 0，含跨图转移与同图跳变）时，操作（移动/撤销/
-   *  重置）照常入队但不出队，闸门结束由 flushQueue 依次放行
-   *  （见 enqueueOrRun/flushQueue） */
+  /** 传送动画闸门：钻箱变焦在播（crossingDive）、估算计数（crossingTransfer）
+   *  或渲染层传送动画实际未播完（world.hasActiveTransfers()）时都算阻断期，
+   *  阻断期内直接屏蔽新动作输入（不入队，见 enqueueOrRun）。 */
   private crossingDive = false;
   private crossingTransfer = 0;
-  /** 传送动画在播（钻箱变焦/跨图转移/同图跳变）。 */
+  /** 传送动画在播（钻箱变焦/跨图转移/同图跳变；以渲染层真实状态兜底防卡顿早开闸）。 */
   private get crossing(): boolean {
-    return this.crossingDive || this.crossingTransfer > 0;
+    return this.crossingDive || this.crossingTransfer > 0 || this.stage.world.hasActiveTransfers();
   }
   /** 地图配色：按分配顺序从 MAP_TINTS 取色（低饱和，逐图可辨；parabox 观测窗与目标图同色） */
   private tints = new Map<string, number>();
@@ -272,6 +271,8 @@ export class LevelPage extends Page {
   /** 动作队列：播放中到达的输入（移动/撤销/重置）入队等待，至多 2 个；
    *  滞留 1s 的动作出队丢弃（入队与出队时惰性清理） */
   private queue: { at: number; run: () => void }[] = [];
+  /** playStates 串行帧链代际标记：撤销/重置/离场后作废未执行帧，避免旧链污染新状态 */
+  private playToken = 0;
   private readonly tiles: string[];
   /** 关卡名（HUD 与入场弹窗标题共用） */
   private levelName = "";
@@ -424,6 +425,14 @@ export class LevelPage extends Page {
     });
     window.addEventListener("pointercancel", (e) => this.onThumbPointerCancel(e), {
       signal: this.abort.signal,
+    });
+    // 每渲染帧泵一次动作队列：阻断动画真实播完（hasActiveTransfers 归零）后，滞留队列及时释放
+    const queuePump = () => {
+      if (this.queue.length > 0) this.flushQueue();
+    };
+    this.stage.world.addFrameListener(queuePump);
+    this.abort.signal.addEventListener("abort", () => {
+      this.stage.world.removeFrameListener(queuePump);
     });
   }
 
@@ -1209,8 +1218,8 @@ export class LevelPage extends Page {
     }
   }
 
-  /** 传送动画闸门：动画在播期间操作只入队不出队（时长与渲染层动画一致）；
-   *  闸门释放时 flushQueue 放行滞留动作。跨图转移与同图跳变共用。 */
+  /** 传送动画时长计数（跨图转移与同图跳变共用）：与 world.hasActiveTransfers() 共同
+   *  组成 crossing 阻断信号；阻断期内的输入在入队侧直接丢弃，不进动作队列。 */
   private gateTransfer(): void {
     this.crossingTransfer++;
     this.later(() => {
@@ -1483,14 +1492,13 @@ export class LevelPage extends Page {
   }
 
   /**
-   * 动作队列：当前动作（中间状态播放/钻箱变焦）未结束时，操作入队等待
-   * （至多 QUEUE_MAX 个，满了不入队）；播放结束由 flushQueue 依次出队执行。
-   * 滞留 QUEUE_TTL 的动作出队丢弃（入队时也惰性清理过期动作，空出位置）。
-   * parabox 进出动画在播（crossing）时照常入队，但 flushQueue 不出队——
-   * 闸门挡在出队侧，闸门结束后滞留动作依次放行。
+   * 动作队列：阻断性穿梭动画（crossing）或真循环锁定时直接阻断新动作输入、绝不入队；
+   * 仅动量中间帧播放（playing 且非 crossing）期间入队（至多 QUEUE_MAX 个）。
+   * 滞留 QUEUE_TTL 的动作丢弃。
    */
   private enqueueOrRun(run: () => void): void {
-    if (!this.playing && !this.crossing) {
+    if (this.crossing || this.loopLocked) return;
+    if (!this.playing) {
       run();
       return;
     }
@@ -1500,19 +1508,20 @@ export class LevelPage extends Page {
     this.queue.push({ at: now, run });
   }
 
-  /** 播放结束的收尾点调用：依次出队执行滞留期内的动作；执行起新播放
-   *  （或已通关）即停，剩余动作留待下次收尾（通关后队列整体作废）。
-   *  parabox 进出闸门未开（crossing）时不出队。 */
+  /** 每次最多出队一个动作（同一渲染帧内绝不连跑多个逻辑步，避免多格位移合成斜滑）；
+   *  其余未出队的由每渲染帧泵（addFrameListener）在后续帧放行。 */
   private flushQueue(): void {
     if (this.clearShown) {
       this.queue = [];
       return;
     }
+    if (this.playing || this.crossing) return;
     const now = performance.now();
-    while (!this.playing && !this.crossing && this.queue.length > 0) {
+    while (this.queue.length > 0) {
       const entry = this.queue.shift()!;
       if (now - entry.at >= QUEUE_TTL) continue; // 滞留超时，出队丢弃
       entry.run();
+      return;
     }
   }
 
@@ -1829,6 +1838,8 @@ export class LevelPage extends Page {
 
   onDepart(): void {
     guide.dismissForSceneChange();
+    this.playToken++;
+    this.queue = [];
     this.leaving = true;
     this.poem?.dispose();
     this.poem = null;
@@ -2032,7 +2043,7 @@ export class LevelPage extends Page {
 
   private move(direction: Direction): void {
     // 中间状态播放中不能介入（动量循环的每帧都是合法中间状态，必须呈现完）；
-    // parabox 进出动画在播同样不得介入（闸门挡在出队侧，这里兜底）；
+    // parabox/传送穿梭阻断期同样不得介入（入队侧已直接丢弃，这里兜底）；
     // 真循环未通关时锁定移动（与 TUI 一致）
     if (this.playing || this.crossing || this.loopLocked) return;
     this.stopLoopPresentation();
@@ -2069,40 +2080,41 @@ export class LevelPage extends Page {
     turn: MovementResult,
     conflicts: Cell[][],
   ): void {
+    const token = ++this.playToken;
     this.playing = true;
     this.chaining = true;
-    states.forEach((state, index) => {
-      this.later(() => {
-        if (this.leaving) return;
-        const before = index === 0 ? previous : states[index - 1];
-        this.state = state;
-        // 先更新平铺成员（必要时补建 Oracle 地形、登记钻箱变焦），传送动画与同步都需要视框就位
-        this.updateTiling(state, before, true);
-        this.playCuts(before, state);
-        this.playTransfers(before, state);
-        if (this.movedPlayersOffConveyor(before, state) > 0) audio.step();
-        this.playDeviceSounds(before, state);
-        this.syncConveyor(state);
-        this.stage.world.sync(state);
-        this.stage.syncCharPositions(this.playerPositions());
-        this.applyDeviceState(state);
-        this.updateConds(index === states.length - 1 ? turn : undefined);
-        this.flashConflicts(state, conflicts[index] ?? []);
-        if (index === states.length - 1) {
-          // 钻箱变焦期间保持锁定：变焦结束（endDive）才恢复输入
-          this.chaining = false;
-          this.playing = this.dive !== null;
-          this.finishMove(previous, realLoop, turn);
-          // 真循环：初段帧播完后继续循环回放（获胜时也在结算浮层后面继续转），
-          // 直到玩家操作/转场
-          if (realLoop && loopFrom !== undefined) {
-            this.startLoopPresentation(states, loopFrom);
-          }
-          // 播放结束：执行队列中滞留期内到达的动作
-          this.flushQueue();
-        }
-      }, FRAME_MS * (index + 1));
-    });
+    const runFrame = (index: number): void => {
+      if (this.leaving || token !== this.playToken) return;
+      const state = states[index];
+      const before = index === 0 ? previous : states[index - 1];
+      this.state = state;
+      // 先更新平铺成员（必要时补建 Oracle 地形、登记钻箱变焦），传送动画与同步都需要视框就位
+      this.updateTiling(state, before, true);
+      this.playCuts(before, state);
+      this.playTransfers(before, state);
+      if (this.movedPlayersOffConveyor(before, state) > 0) audio.step();
+      this.playDeviceSounds(before, state);
+      this.syncConveyor(state);
+      this.stage.world.sync(state);
+      this.stage.syncCharPositions(this.playerPositions());
+      this.applyDeviceState(state);
+      this.updateConds(index === states.length - 1 ? turn : undefined);
+      this.flashConflicts(state, conflicts[index] ?? []);
+      if (index < states.length - 1) {
+        // 串行链式排帧：当前帧应用后再计 FRAME_MS，卡顿恢复也不会多帧定时器同拍齐发
+        this.later(() => runFrame(index + 1), FRAME_MS);
+        return;
+      }
+      // 钻箱变焦期间保持锁定：变焦结束（endDive）才恢复输入
+      this.chaining = false;
+      this.playing = this.dive !== null;
+      this.finishMove(previous, realLoop, turn);
+      if (realLoop && loopFrom !== undefined) {
+        this.startLoopPresentation(states, loopFrom);
+      }
+      this.flushQueue();
+    };
+    this.later(() => runFrame(0), FRAME_MS);
   }
 
   /** 冲突格红叉：本轮触发落点仲裁的格子上，空格才压红叉。
@@ -2386,6 +2398,8 @@ export class LevelPage extends Page {
 
   private undo(): void {
     if (this.playing || this.crossing) return;
+    this.playToken++;
+    this.queue = [];
     this.stopLoopPresentation();
     this.loopLocked = false;
     this.clearShown = false;
@@ -2408,6 +2422,8 @@ export class LevelPage extends Page {
 
   private reset(): void {
     if (this.playing || this.crossing) return;
+    this.playToken++;
+    this.queue = [];
     this.stopLoopPresentation();
     this.loopLocked = false;
     this.clearShown = false;
