@@ -13,7 +13,11 @@ import {
   scheduleCardPrebuild,
 } from "./card-prebuild";
 import { planDemoScript } from "./demo-script-plan";
-import { buildPoemScrollTimeline, poemViewHeightAt, withTimelineAnchors } from "./poem-timeline";
+import {
+  buildPoemScrollTimeline,
+  cameraCyForScreenY,
+  poemViewHeightAt,
+} from "./poem-timeline";
 import type { PoemScrollTimeline } from "./poem-timeline";
 import { EndPoemAtmosphere } from "./end-poem-atmosphere";
 import type { AtmosphereMode } from "./end-poem-atmosphere";
@@ -42,8 +46,8 @@ import { awardAchievement } from "./achievements";
  * 诗中按任意键（或点击）切换常速/加速，按选关键快进到诗尾。
  */
 
-/** 字幕滚动速度（格/秒）：低于角色走位节拍上限，走位始终跟得上 */
-const SCROLL_SPEED = 0.9;
+/** 字幕滚动速度（格/秒）：常速基准；行程曲线巡航上限与此一致，低于角色走位节拍上限 */
+const SCROLL_SPEED = 0.6;
 /** 加速倍率（按任意键切换） */
 const FAST_FORWARD = 4;
 /** 终末之诗固定标准镜头半高（世界格数）：无论从哪座岛进入，镜头均平滑收敛至此比例，保持角色与字号恒定 */
@@ -62,8 +66,8 @@ const ENTER_MARGIN = 2;
 const TEXT_MARGIN_X = 0.21;
 /** 全篇上下双端渐进淡入淡出的过渡带宽度（格） */
 const DUAL_FADE_CELLS = 2.6;
-/** 预模拟驻留时长外的安全余量（T 毫秒），覆盖 rAF 量化误差 */
-const PLAN_MARGIN_MS = 350;
+/** 预模拟驻留时长外的安全余量（T 毫秒）：覆盖 rAF 量化误差，并在播完后定格一拍再继续滚动 */
+const PLAN_MARGIN_MS = 700;
 /** 内嵌场景提前预挂载与渲染首帧的时间余量（T 毫秒） */
 const PREWARM_LEAD_MS = 2200;
 
@@ -503,8 +507,6 @@ export class EndPoem {
     this.updateHint();
     this.last = performance.now();
     this.positionText();
-    // 先渲一帧落实相机矩阵，保证锚点换算的 worldToScreen 与当前 h 精确一致
-    world.renderNow();
     this.buildInitialTimeline();
     this.tick(this.last);
   }
@@ -740,9 +742,18 @@ export class EndPoem {
         (this.T >= slot.mountAtMs || inRange) &&
         this.T <= slot.dwellEndMs + 1500;
 
+      // 预挂载一旦建立，在正式驻留开始前即使尚未进入 inRange 也保持挂载（不再反复装卸）；
+      // 播完后必须等画框滑出屏幕（此时按位置透明度早已归零）才释放回池，绝不按时间强制清场
+      const canRelease =
+        slot.demo !== null &&
+        slot !== activeDwell &&
+        slot !== this.playingSlot &&
+        (slot.played || this.T >= slot.dwellEndMs) &&
+        !inRange;
+
       if (wantMount && !slot.demo) {
         this.mountSlotDemo(slot);
-      } else if (slot.demo && slot !== this.playingSlot && !inRange) {
+      } else if (canRelease) {
         this.releaseSlotDemo(slot);
       }
 
@@ -810,12 +821,11 @@ export class EndPoem {
     slot.frameEl.style.opacity = "0";
   }
 
+  /** 按目标镜头半高 POEM_VIEW_H 闭式反解锚点 cy：与开场 view.h 从初始大值向 5.5 收敛的过程无关，
+   *  保证手机（初始 startH 远大于 5.5）驻留时内嵌画框精确落在目标屏幕位置。 */
   private cyForTargetTopScreen(targetTopScreen: number): number {
-    const world = this.stage.world;
-    const rect = world.canvas.getBoundingClientRect();
-    const b = rect.height / (2 * Math.max(this.view?.h ?? POEM_VIEW_H, 0.1));
-    const topScreenNow = world.worldToScreen({ x: 0, y: this.textTopY }).y - this.outroScrollPx;
-    return (this.view?.cy ?? 0) + (topScreenNow - targetTopScreen) / b;
+    const rect = this.stage.world.canvas.getBoundingClientRect();
+    return cameraCyForScreenY(this.textTopY, targetTopScreen, POEM_VIEW_H, rect.top, rect.height);
   }
 
   private buildInitialTimeline(): void {
@@ -841,28 +851,36 @@ export class EndPoem {
     this.stage.world.rig.primary.direct(this.view, true);
   }
 
-  /** 尺寸/旋转导致字号与槽位偏移重测后：只替换 cy 锚点，保留原时间轴段时长与 T 不变，并保持文本屏幕位置连续。 */
-  private reanchorTimelineAfterMetrics(prevTopScreen: number): void {
+  /** 尺寸/取景区有效高度变化后：从当前 T、当前 cy 原地接续，按限速 cruiseSpeed 重建剩余行程时长。
+   *  不沿用旧时间窗硬套新 cy（否则距离变大会把巡航速度顶超上限），当前驻留段保持原结束时刻与当前镜头位置。 */
+  private reanchorTimelineAfterMetrics(): void {
     if (!this.timeline || !this.view || this.phase !== "scroll") return;
     const world = this.stage.world;
     const area = world.effectiveArea();
-    const firstTravelFrom =
-      this.timeline.segments.find((s) => s.kind === "travel")?.fromCy ?? this.view.cy;
-    const dwellCys = this.vignettes.map((slot) => {
-      const targetTop = area.y + area.h * 0.52 - slot.top - slot.height / 2;
-      return this.cyForTargetTopScreen(targetTop);
-    });
+    const remaining = this.vignettes
+      .map((slot, idx) => ({ slot, idx }))
+      .filter(({ slot }) => !slot.played && this.T < slot.dwellEndMs)
+      .map(({ slot, idx }) => {
+        const isActive = this.T >= slot.dwellStartMs && this.T < slot.dwellEndMs;
+        const targetTop = area.y + area.h * 0.52 - slot.top - slot.height / 2;
+        return {
+          cy: isActive ? this.view!.cy : this.cyForTargetTopScreen(targetTop),
+          dwellMs: isActive ? slot.dwellEndMs - this.T : slot.planMs,
+          prewarmMs: PREWARM_LEAD_MS,
+          index: idx,
+        };
+      });
     const targetOutroTop = area.y + area.h / 2 - (this.pinHeadTop + this.pinTailBottom) / 2;
-    this.timeline = withTimelineAnchors(this.timeline, [
-      firstTravelFrom,
-      ...dwellCys,
-      this.cyForTargetTopScreen(targetOutroTop),
-    ]);
+    this.timeline = buildPoemScrollTimeline({
+      startAtMs: this.T,
+      startCy: this.view.cy,
+      outroCy: this.cyForTargetTopScreen(targetOutroTop),
+      cruiseSpeed: SCROLL_SPEED,
+      dwells: remaining,
+    });
     this.syncSlotWindows();
-    this.view.cy = this.timeline.cyAt(this.T);
     this.view.h = poemViewHeightAt(this.T, this.startH, POEM_VIEW_H);
     world.rig.primary.direct(this.view, true);
-    this.textTopY = world.screenToWorld({ x: 0, y: prevTopScreen + this.outroScrollPx }).y;
   }
 
   private syncSlotWindows(): void {
@@ -981,7 +999,7 @@ export class EndPoem {
         this.pin.style.top = `${area.y + area.h / 2 - this.pin.offsetHeight / 2}px`;
       }
       if (this.timeline && this.phase === "scroll") {
-        this.reanchorTimelineAfterMetrics(topScreen);
+        this.reanchorTimelineAfterMetrics();
       }
     }
 

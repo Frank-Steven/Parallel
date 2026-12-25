@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { buildPoemScrollTimeline, poemViewHeightAt, withTimelineAnchors } from "./poem-timeline";
+import {
+  buildPoemScrollTimeline,
+  cameraCyForScreenY,
+  poemViewHeightAt,
+  screenYForWorldY,
+} from "./poem-timeline";
 
 describe("buildPoemScrollTimeline", () => {
   const tl = buildPoemScrollTimeline({
@@ -60,15 +65,53 @@ describe("buildPoemScrollTimeline", () => {
     }
   });
 
-  it("withTimelineAnchors 保留时间窗口不变并替换 cy 锚点", () => {
-    const next = withTimelineAnchors(tl, [5, 15, 30, 50, 80]);
-    expect(next.scrollEndMs).toBe(tl.scrollEndMs);
-    next.dwells.forEach((seg, i) => {
-      expect(seg.startMs).toBe(tl.dwells[i].startMs);
-      expect(seg.endMs).toBe(tl.dwells[i].endMs);
-      expect(next.cyAt(seg.startMs)).toBe([15, 30, 50][i]);
+  it("从当前 T 重建剩余段时原地接续且新距离下速度仍严格不超上限", () => {
+    const startAt = 3000;
+    const cyNow = tl.cyAt(startAt);
+    const next = buildPoemScrollTimeline({
+      startAtMs: startAt,
+      startCy: cyNow,
+      outroCy: 95,
+      cruiseSpeed: 0.9,
+      dwells: [
+        { cy: 40, dwellMs: 3000, index: 1 },
+        { cy: 80, dwellMs: 4000, index: 2 },
+      ],
     });
-    expect(next.cyAt(next.scrollEndMs)).toBe(80);
+    expect(next.cyAt(startAt)).toBeCloseTo(cyNow, 9);
+    expect(next.dwells.map((d) => d.vignetteIndex)).toEqual([1, 2]);
+    expect(next.cyAt(startAt)).toBe(cyNow);
+    for (let t = startAt; t < next.scrollEndMs; t += 20) {
+      const v = (next.cyAt(t + 20) - next.cyAt(t)) / 0.02;
+      expect(v).toBeLessThanOrEqual(0.9 + 1e-6);
+    }
+    expect(next.cyAt(next.scrollEndMs)).toBe(95);
+  });
+
+  it("行程速度全程不超过巡航速度 0.9 格/秒，且长段存在恒定巡航平台", () => {
+    const dt = 20; // ms
+    let maxV = 0;
+    for (let t = 0; t < tl.scrollEndMs; t += dt) {
+      const v = (tl.cyAt(t + dt) - tl.cyAt(t)) / (dt / 1000);
+      expect(v).toBeGreaterThanOrEqual(-1e-9);
+      if (v > maxV) maxV = v;
+    }
+    expect(maxV).toBeLessThanOrEqual(0.9 + 1e-6);
+    expect(maxV).toBeGreaterThan(0.88);
+
+    // 第一段行程内的恒定平台段速度精确等于 0.9
+    const firstTravel = tl.segments.find((s) => s.kind === "travel")!;
+    expect(firstTravel.cruiseMs).toBeGreaterThan(1000);
+    const midCruise = firstTravel.startMs + (firstTravel.rampMs ?? 0) + (firstTravel.cruiseMs ?? 0) / 2;
+    const cruiseV = (tl.cyAt(midCruise + 50) - tl.cyAt(midCruise - 50)) / 0.1;
+    expect(cruiseV).toBeCloseTo(0.9, 6);
+  });
+
+  it("cameraCyForScreenY 与 screenYForWorldY 往返精确且与起始 h 无关", () => {
+    const cy = cameraCyForScreenY(-20, 300, 5.5, 0, 757);
+    expect(screenYForWorldY(-20, cy, 5.5, 0, 757)).toBeCloseTo(300, 9);
+    // 起始半高 19 与驻留半高 5.5 下同一 cy 在各自 h 处投影不同，但目标半高投影精确
+    expect(screenYForWorldY(-20, cy, 19, 0, 757)).not.toBeCloseTo(300, 1);
   });
 
   it("view.h 曲线端点与单调收敛", () => {
