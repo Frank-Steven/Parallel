@@ -30,6 +30,7 @@ import type { ButtonColorScheme } from "../blocks/button";
 import { ButtonGroup } from "../blocks/group";
 import { TextBlock } from "../blocks/text";
 import { CollectibleModal } from "../collectible";
+import { EndPoem } from "../end-poem";
 import { guide } from "../guide";
 import { audio } from "../../audio";
 import type { MusicKey } from "../../audio/music";
@@ -113,6 +114,8 @@ export class LevelSelectPage extends Page {
   private readonly buttonGroup = new ButtonGroup(this);
   private chapter = 0;
   private collectible: CollectibleModal | null = null;
+  private poem: EndPoem | null = null;
+  private hiddenForPoem: HTMLElement[] = [];
   /** 被动/仪式自动弹窗关闭后要落脚的选关章节（仅 consumePendingAutoOpen 写入一次，手动打开不设置） */
   private postModalChapter: number | null = null;
   /** 被动自动弹窗关窗后用于「点新解锁章节切换」引导的下一章下标 */
@@ -367,6 +370,7 @@ export class LevelSelectPage extends Page {
       stampedIds: slot?.stampedCollectibles ?? [],
       onReadItems: (ids) => markCollectiblesRead(ids),
       onStampItems: (ids) => markCollectiblesStamped(ids),
+      onReplayEndPoem: () => this.startEndPoemReplay(),
       onClosed: (lastItemId) => {
         this.collectible = null;
         if (lastItemId) markLastCollectible(lastItemId);
@@ -415,6 +419,7 @@ export class LevelSelectPage extends Page {
   layout(): void {
     super.layout();
     this.collectible?.layout();
+    this.poem?.tick(performance.now());
   }
 
   cameraTarget() {
@@ -451,6 +456,13 @@ export class LevelSelectPage extends Page {
     stage.world.removeBoxesExcept(new Set());
     stage.world.setConveyors([]);
     stage.world.setFlags([]);
+    // 从终末之诗重播返回时，在黑场盖满后再恢复被隐藏的页面元素与键位提示，避免淡出期闪现
+    for (const el of this.hiddenForPoem) {
+      el.style.visibility = "";
+      el.style.pointerEvents = "";
+    }
+    this.hiddenForPoem = [];
+    this.setHintsVisible(true);
     // 带被动弹窗指令回选关时直接落在请求章节：slot.current 可能已被 recordLevelCleared 推到下一章，
     // 先用它会导致清章后选关页短暂跳到下一章、关窗又恢复
     const reqChapter = this.pendingAutoOpen?.chapterIndex;
@@ -487,6 +499,8 @@ export class LevelSelectPage extends Page {
     this.nextGuideIndex = null;
     this.collectible?.dispose();
     this.collectible = null;
+    this.poem?.dispose();
+    this.poem = null;
     this.buttonGroup.clearPending();
     for (const button of [
       ...this.chapterButtons,
@@ -639,8 +653,59 @@ export class LevelSelectPage extends Page {
     this.syncKbdMode();
   }
 
+  /** 从「终末之诗」藏品卡重温完整的终末之诗演出；播完或跳过后走标准黑场转场回到选关页。 */
+  private startEndPoemReplay(): void {
+    if (this.poem || !this.active()) return;
+    this.stage.cancelInteraction();
+    this.stage.clearJobs();
+    this.blurKb();
+    guide.dismissForSceneChange();
+    this.setHintsVisible(false);
+    this.hiddenForPoem = Array.from(this.layer.children).filter(
+      (el): el is HTMLElement => el instanceof HTMLElement,
+    );
+    // 滚出前保留按钮文字投影，仅禁点击，避免点击变速时误点选关按钮
+    for (const el of this.hiddenForPoem) el.style.pointerEvents = "none";
+    audio.playMusic("p003");
+    const poem = new EndPoem(
+      this.stage,
+      this.layer,
+      [MAIN_MAP_ID],
+      () => {
+        if (this.poem !== poem) return;
+        this.poem = null;
+        // 诗滚到哪里，选关岛就在哪里出现：把角色与镜头平移到选关岛旁，转场走位只剩短程
+        const bounds = this.bounds();
+        const charsRect = this.stage.charactersRect();
+        this.stage.shiftChars({
+          x: Math.round((bounds.minX + bounds.maxX) / 2 - (charsRect.minX + charsRect.maxX) / 2),
+          y: Math.round((bounds.minY + bounds.maxY) / 2 - (charsRect.minY + charsRect.maxY) / 2),
+        });
+        // 角色已平移到选关岛旁，而原选关岛地形还在场上：对直渲隐藏全部地图（角色保持可见），
+        // 否则黑场淡入期间会闪回放大的选关岛；DOM 与键位提示延后到 onSwapIn 黑场盖满后恢复
+        this.stage.world.hideAllMaps(this.stage.charIds());
+        poem.dispose();
+        this.manager.reenter(this);
+      },
+      () => {
+        // 选关岛完全滚出顶缘后再隐藏其 DOM，避免中途文字突然消失留空壳
+        for (const el of this.hiddenForPoem) el.style.visibility = "hidden";
+      },
+    );
+    this.poem = poem;
+    poem.begin();
+  }
+
   onKey(event: KeyboardEvent): void {
     if (!this.manager.isActive(this)) return;
+    if (this.poem) {
+      event.preventDefault();
+      if (event.repeat) return;
+      const back = loadSettings().keymap.back;
+      if (event.key.toLowerCase() === back.toLowerCase()) this.poem.skip();
+      else this.poem.toggleSpeed();
+      return;
+    }
     if (this.collectible) {
       this.collectible.handleKey(event);
       return;

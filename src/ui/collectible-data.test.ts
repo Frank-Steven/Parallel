@@ -7,6 +7,7 @@ import { litLamps, openDoors } from "../core/signals";
 import {
   CHAPTER_COLLECTIBLES,
   CHAPTER_DEMOS,
+  END_POEM_COLLECTIBLE_ID,
   SPECIAL_EVENTS,
   chapterShortTitle,
   listCollectibles,
@@ -15,7 +16,7 @@ import {
   isStampIndicatorEarned,
   isCollectibleLampOn,
 } from "./collectible-data";
-import { SPECIAL_DEMOS, collectibleDemo } from "./collectible-special-demos";
+import { END_POEM_DEMO, SPECIAL_DEMOS, collectibleDemo } from "./collectible-special-demos";
 import { levelUrl, type ChapterInfo } from "./levels";
 import { isChapterUnlocked } from "./progression";
 
@@ -357,5 +358,38 @@ describe("特殊事件收藏卡专属微缩剧本（全量覆盖与真实 GameSt
     expect(runSpecial("9-1.json").lastRes?.loopFrom).toBeDefined();
     expect(runSpecial("10-3.json").lastRes?.loopFrom).toBeDefined();
     expect(runSpecial("10-3.json").state.isSolved(runSpecial("10-3.json").lastRes)).toBe(true);
+  });
+
+  it("通关 10-3 后在收藏列表末尾解锁「终末之诗」藏品，附带重温入口、制作者超链接与专属演示", () => {
+    const unlockedAll = () => true;
+    const before = listCollectibles({
+      chapters: manifest.chapters,
+      isChapterUnlocked: unlockedAll,
+      cleared: [levelUrl("10-1.json"), levelUrl("10-2.json")],
+      names: manifest.names,
+    });
+    expect(before.some((it) => it.id === END_POEM_COLLECTIBLE_ID)).toBe(false);
+
+    const after = listCollectibles({
+      chapters: manifest.chapters,
+      isChapterUnlocked: unlockedAll,
+      cleared: [levelUrl("10-3.json")],
+      names: manifest.names,
+    });
+    const last = after[after.length - 1];
+    expect(last?.id).toBe(END_POEM_COLLECTIBLE_ID);
+    expect(last?.title).toBe("终末之诗");
+    expect(last?.replayEndPoem).toBe(true);
+    expect(last?.links?.map((l) => [l.label, l.url, l.icon])).toEqual([
+      ["GitHub 页面", "https://github.com/Frank-Steven/parallel", "github"],
+      ["Frank Steven", "https://github.com/Frank-Steven", "avatar"],
+      ["Zhou Chenyu", "https://github.com/Castle-Zhou", "avatar"],
+    ]);
+
+    const demo = collectibleDemo(last!);
+    expect(demo).toBe(END_POEM_DEMO);
+    let state = GameState.fromLevel(parseLevel(demo.data));
+    for (const m of demo.moves) state = state.applyMovement(m).states.at(-1) ?? state;
+    expect(state.isSolved()).toBe(true);
   });
 });

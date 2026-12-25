@@ -31,6 +31,8 @@ export interface CollectibleModalOptions {
   onStampItems?: (ids: string[]) => void;
   /** 新转为已读的增量回调 */
   onReadItems?: (ids: string[]) => void;
+  /** 点击终末之诗藏品卡的「重温终末之诗」按钮时，在弹窗关闭完成后触发 */
+  onReplayEndPoem?: () => void;
   onClosed: (lastItemId?: string) => void;
 }
 
@@ -68,6 +70,7 @@ export class CollectibleModal {
   private demoItemId: string | null = null;
   private closed = false;
   private closing = false;
+  private replayAfterClose = false;
   private closeTimer: number | null = null;
   private openRafId: number | null = null;
   private readonly readSet: Set<string>;
@@ -259,6 +262,104 @@ export class CollectibleModal {
       el.className = seg.kind === "note" ? "note-seg" : "lore-seg";
       el.textContent = seg.kind === "note" ? seg.text.replace(/^玩法注解：/, "") : seg.text;
       this.textBodyEl.appendChild(el);
+    }
+
+    if (item.replayEndPoem && this.opts.onReplayEndPoem) {
+      const actions = document.createElement("div");
+      actions.className = "collectible-actions";
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "collectible-replay-btn";
+      btn.textContent = "重温终末之诗";
+      btn.addEventListener("click", () => {
+        if (this.closed || this.closing) return;
+        audio.play("select", { cooldown: 0.04 });
+        this.replayAfterClose = true;
+        this.close();
+      });
+      actions.appendChild(btn);
+      this.textBodyEl.appendChild(actions);
+    }
+
+    if (item.links && item.links.length > 0) {
+      const credits = document.createElement("div");
+      credits.className = "collectible-credits";
+
+      const intro = document.createElement("div");
+      intro.className = "collectible-credits-intro";
+      intro.textContent = "感谢游玩《Parallel》——这个方格世界由以下两位作者共同打造，项目已在 GitHub 开源：";
+      credits.appendChild(intro);
+
+      const repoLinks = item.links.filter((l) => l.icon === "github");
+      const authorLinks = item.links.filter((l) => l.icon === "avatar");
+
+      const appendGroup = (label: string, groupLinks: readonly (typeof item.links)[number][]) => {
+        if (groupLinks.length === 0) return;
+        const row = document.createElement("div");
+        row.className = "collectible-credit-group";
+        const tag = document.createElement("span");
+        tag.className = "collectible-credit-group-label";
+        tag.textContent = label;
+        row.appendChild(tag);
+        for (const link of groupLinks) {
+          const a = document.createElement("a");
+          a.className = "collectible-credit-link";
+          a.href = link.url;
+          a.target = "_blank";
+          a.rel = "noopener noreferrer";
+          a.addEventListener("click", () => audio.play("select", { cooldown: 0.04 }));
+
+          if (link.icon === "github") {
+            const icon = document.createElement("span");
+            icon.className = "collectible-credit-icon";
+            icon.setAttribute("aria-hidden", "true");
+            icon.innerHTML =
+              '<svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor">' +
+              '<path d="M8 0c4.42 0 8 3.58 8 8a8.013 8.013 0 0 1-5.45 7.59c-.4.08-.55-.17-.55-.38' +
+              ' 0-.27.01-1.13.01-2.2 0-.75-.25-1.23-.54-1.48 1.78-.2 3.65-.88 3.65-3.95 0-.88-.31-1.59' +
+              '-.82-2.15.08-.2.36-1.02-.08-2.12 0 0-.67-.22-2.2.82-.64-.18-1.32-.27-2-.27-.68 0-1.36.09' +
+              '-2 .27-1.53-1.03-2.2-.82-2.2-.82-.44 1.1-.16 1.92-.08 2.12-.51.56-.82 1.28-.82 2.15 0 ' +
+              '3.06 1.86 3.75 3.64 3.95-.23.2-.44.55-.51 1.07-.46.21-1.61.55-2.33-.66-.15-.24-.6-.83' +
+              '-1.23-.82-.67.01-.27.38.01.53.34.19.73.9.82 1.13.16.45.68 1.31 2.69.94 0 .67.01 1.3.01 ' +
+              '1.49 0 .21-.15.45-.55.38A7.995 7.995 0 0 1 0 8c0-4.42 3.58-8 8-8Z"/></svg>';
+            a.appendChild(icon);
+          } else {
+            const avatarWrap = document.createElement("span");
+            avatarWrap.className = "collectible-credit-avatar";
+            const fallback = document.createElement("span");
+            fallback.className = "collectible-credit-initials";
+            fallback.textContent = link.fallbackInitials ?? link.label.slice(0, 2);
+            avatarWrap.appendChild(fallback);
+            if (link.avatarUrl) {
+              const img = document.createElement("img");
+              img.src = link.avatarUrl;
+              img.alt = link.label;
+              img.width = 20;
+              img.height = 20;
+              img.loading = "lazy";
+              img.addEventListener("load", () => {
+                img.classList.add("loaded");
+              });
+              img.addEventListener("error", () => {
+                img.remove();
+              });
+              avatarWrap.appendChild(img);
+            }
+            a.appendChild(avatarWrap);
+          }
+
+          const text = document.createElement("span");
+          text.className = "collectible-credit-label";
+          text.textContent = link.label;
+          a.appendChild(text);
+          row.appendChild(a);
+        }
+        credits.appendChild(row);
+      };
+
+      appendGroup("作者", authorLinks);
+      appendGroup("项目", repoLinks);
+      this.textBodyEl.appendChild(credits);
     }
   }
 
@@ -483,8 +584,13 @@ export class CollectibleModal {
     this.closeTimer = window.setTimeout(() => {
       this.closeTimer = null;
       const wasOpen = !this.closed;
+      const shouldReplay = this.replayAfterClose;
+      this.replayAfterClose = false;
       this.finishCleanup();
-      if (wasOpen) this.opts.onClosed(lastId);
+      if (wasOpen) {
+        this.opts.onClosed(lastId);
+        if (shouldReplay) this.opts.onReplayEndPoem?.();
+      }
     }, CLOSE_ANIM_MS);
   }
 
