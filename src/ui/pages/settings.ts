@@ -701,7 +701,7 @@ export class SettingsPage extends Page {
         });
       }
     }
-    // 两个键盘上下文：Tab / R 在侧栏与内容区之间切换，方向键跨区空间跳转（见 page.kbNavigate）
+    // 两个键盘上下文：按重置绑定键在侧栏与内容区之间切换，按方向绑定键跨区空间跳转（见 page.kbNavigate）
     this.kbContexts = [sidebarItems, contentItems];
     if (preserve && prevIndex !== null && prevContext >= 0 && prevContext < this.kbContexts.length) {
       const items = this.kbContexts[prevContext];

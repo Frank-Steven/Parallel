@@ -177,7 +177,7 @@ export interface GuideOverlayOptions {
   /** 这些按键被拦截并调用 onAdvance（不关闭叠层，由回调决定下一步） */
   advanceKeys?: readonly string[];
   onAdvance?: () => void;
-  /** 刻意跳过键：吞掉按键并关闭叠层（如 Esc；不会误触底层返回/继续） */
+  /** 刻意跳过键：吞掉按键并关闭叠层（如 back 绑定键；不会误触底层返回/继续） */
   skipKeys?: readonly string[];
   /** 默认 false（不轻易跳过）：未指定的其余按键吞掉但不关闭叠层 */
   dismissOnAnyKey?: boolean;

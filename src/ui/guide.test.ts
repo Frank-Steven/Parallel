@@ -10,6 +10,7 @@ import {
   markGuideSeen,
   resetAllGuides,
   resolveGuideTokens,
+  GuideManager,
 } from "./guide";
 import { DEFAULT_KEYMAP, keyName } from "./store";
 import type { Keymap } from "./store";
@@ -175,5 +176,39 @@ describe("新手引导全局只被确认一次记录", () => {
     const closeResolved = resolveGuideTokens(GUIDE_COPY.collectibleClose.footnote, customKm);
     const closeKeys = closeResolved.filter((p) => p.kind === "kbd").map((p) => p.label);
     expect(closeKeys).toEqual([keyName("Backspace"), keyName("Enter")]);
+  });
+
+  it("引导叠层的 skip/advance/passThrough 键集合只含绑定键，不含额外 Esc/空格/方向键", () => {
+    const customKm = {
+      ...DEFAULT_KEYMAP,
+      up: "I",
+      down: "K",
+      confirm: "Enter",
+      back: "Backspace",
+    };
+    localStorage.setItem("parallel:settings", JSON.stringify({ keymap: customKm }));
+    vi.stubGlobal("document", {
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      createElement: () => ({ className: "", textContent: "" }),
+    });
+    try {
+      const captured: { buildOptions: () => { advanceKeys?: string[]; skipKeys?: string[]; passThroughKeys?: string[] } }[] = [];
+      const gm = Object.create(GuideManager.prototype) as GuideManager;
+      Object.assign(gm, { current: null, enqueue: (item: (typeof captured)[number]) => captured.push(item) });
+      const internals = gm as unknown as {
+        notifyLevelClearGuide: (canShow: () => boolean, rect: () => { x: number; y: number; width: number; height: number }) => void;
+        buildCloseGuideOptions: () => { passThroughKeys?: string[] };
+      };
+      internals.notifyLevelClearGuide(() => true, () => ({ x: 0, y: 0, width: 100, height: 40 }));
+      const clearOpts = captured[captured.length - 1].buildOptions();
+      expect(clearOpts.skipKeys?.sort()).toEqual(["backspace", "enter"]);
+      expect(clearOpts.skipKeys).not.toContain(" ");
+
+      const closeOpts = internals.buildCloseGuideOptions();
+      expect(closeOpts.passThroughKeys?.sort()).toEqual(["backspace", "enter"]);
+    } finally {
+      vi.stubGlobal("document", undefined);
+    }
   });
 });

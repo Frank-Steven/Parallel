@@ -120,7 +120,7 @@ export class SceneManager {
   /** 当前按住的键（见过 keydown 未见 keyup） */
   private readonly heldKeys = new Set<string>();
   /** 转场开始时仍按住的键：其自动重复在抵达新场景后不得触发动作——否则
-   *  长按 Escape（或 keyup 丢失后的重复风暴）会穿过多级场景一路触发
+   *  长按返回键（或 keyup 丢失后的重复风暴）会穿过多级场景一路触发
    *  「返回」/「确认」，表现为无指令的页面连跳；松开重按（repeat=false）即恢复 */
   private readonly staleKeys = new Set<string>();
 

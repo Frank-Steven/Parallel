@@ -23,7 +23,7 @@ import { musicForLevel, type MusicKey } from "../../audio/music";
 import { isConveyor, isMovableEntity } from "../../core/entity";
 import type { Entity } from "../../core/entity";
 import type { ViewportRequest } from "../../renderer/viewport-layout";
-import { TRANSFER_DURATION } from "../../renderer/world";
+import { TRANSFER_DURATION, transferOrientationsFor } from "../../renderer/world";
 import type { ThumbnailPlan } from "../../renderer/world";
 import {
   displayMaps,
@@ -1241,7 +1241,13 @@ export class LevelPage extends Page {
                 mapId: echo.mapId,
               }))
             : undefined,
-          { from: prev.orientation, to: entity.orientation },
+          transferOrientationsFor(
+            prev.orientation,
+            entity.orientation,
+            prev.mapId,
+            entity.mapId,
+            box,
+          ),
         );
         // 单角色图的钻箱变焦（updateTiling 已登记）：进入从观测窗放大铺满槽，离开缩回
         if (this.dive && this.dive.source === prev.mapId && this.dive.target === entity.mapId) {
@@ -1282,7 +1288,7 @@ export class LevelPage extends Page {
           { position: entity.position, mapId: entity.mapId },
           undefined,
           undefined,
-          { from: prev.orientation, to: entity.orientation },
+          transferOrientationsFor(prev.orientation, entity.orientation, prev.mapId, entity.mapId),
         );
       }
     }

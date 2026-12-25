@@ -17,9 +17,9 @@ export interface ConfirmChainOptions {
 
 /**
  * 连续多次确认弹窗（用于删除存档等不可撤销操作）：
- * - 尖角纯色块版式；初始焦点与每次推进后的焦点都回到「取消」，防连按空格误删；
+ * - 尖角纯色块版式；初始焦点与每次推进后的焦点都回到「取消」，防连按确认键误删；
  * - 键盘由宿主页面 onKey 转发（拦截期间吞掉所有按键，不操作背后的舞台角色）；
- *   Esc 取消整条确认，左右/Tab 切换两个按钮，Space/Enter 激活当前按钮；
+ *   只认键位设置绑定键：返回键取消整条确认，左右键切换两个按钮，确认键激活当前按钮；
  * - 点击弹窗外暗色遮罩视为取消整条确认。
  */
 export class ConfirmChainModal {
@@ -183,21 +183,15 @@ export class ConfirmChainModal {
     event.stopPropagation();
     const key = event.key.toLowerCase();
     const km = loadSettings().keymap;
-    if (key === km.back.toLowerCase() || key === "escape") {
+    if (key === km.back.toLowerCase()) {
       if (!event.repeat) this.cancel();
       return true;
     }
-    if (
-      key === "tab" ||
-      key === km.left.toLowerCase() ||
-      key === km.right.toLowerCase() ||
-      key === "arrowleft" ||
-      key === "arrowright"
-    ) {
+    if (key === km.left.toLowerCase() || key === km.right.toLowerCase()) {
       this.setFocus(1 - this.focusIndex);
       return true;
     }
-    if (key === km.confirm.toLowerCase() || key === "enter" || key === " ") {
+    if (key === km.confirm.toLowerCase()) {
       if (!event.repeat) this.activateFocused();
       return true;
     }

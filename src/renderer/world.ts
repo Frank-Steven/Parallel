@@ -1,5 +1,11 @@
 import * as THREE from "three";
-import { DIRECTION_DELTAS, IDENTITY_ORIENTATION, inverseOrientation, opposite } from "../core/direction";
+import {
+  composeOrientation,
+  DIRECTION_DELTAS,
+  IDENTITY_ORIENTATION,
+  inverseOrientation,
+  opposite,
+} from "../core/direction";
 import type { Direction, Orientation, Vec2 } from "../core/direction";
 import type { GameState } from "../core/state";
 import { Background } from "./background";
@@ -271,6 +277,48 @@ export function transferFacingPose(
   };
 }
 
+/** 传送动画两侧各自的朝向区间：mesh 为源侧缩没原体，ghost 为目标侧钻出分身。 */
+export interface TransferOrientationSpec {
+  mesh: { from: Orientation; to: Orientation };
+  ghost: { from: Orientation; to: Orientation };
+}
+
+/** 按源/目标各自所处坐标系计算传送首尾朝向：
+ *  - 非悖论跨图（传送门等）或同图跳变：两侧直接按 prevO → toO 插值；
+ *  - 出悖论箱：内图原体保持 prevO（内图局部坐标）；外图分身从「窗内视朝向」compose(prevO, inv(boxO))
+ *    转到 toO（规则 exitOrientation 与此一致，故窗内与窗外视朝向连续，不会无故多转一次）；
+ *  - 进悖论箱：外图原体从 prevO 转到「目标在窗内的视朝向」compose(toO, inv(boxO))；内图分身按内图局部 toO 常量呈现。 */
+export function transferOrientationsFor(
+  prevO: Orientation,
+  toO: Orientation,
+  fromMapId: string,
+  toMapId: string,
+  box?: { mapId: string; target?: string; orientation?: Orientation } | undefined,
+): TransferOrientationSpec {
+  if (box && box.target && fromMapId !== toMapId) {
+    const boxO = box.orientation ?? IDENTITY_ORIENTATION;
+    if (box.mapId === fromMapId && box.target === toMapId) {
+      // 进入：mesh 在外图，ghost 在内图
+      return {
+        mesh: { from: prevO, to: composeOrientation(toO, inverseOrientation(boxO)) },
+        ghost: { from: toO, to: toO },
+      };
+    }
+    if (box.target === fromMapId && box.mapId === toMapId) {
+      // 离开：mesh 在内图，ghost 在外图
+      return {
+        mesh: { from: prevO, to: prevO },
+        ghost: { from: composeOrientation(prevO, inverseOrientation(boxO)), to: toO },
+      };
+    }
+  }
+  // 同图跳变/传送门（同一坐标系）：prevO→toO；其它特殊跨图（神谕等）：原体保持源朝向、分身直接以目标朝向呈现
+  if (fromMapId === toMapId) {
+    return { mesh: { from: prevO, to: toO }, ghost: { from: prevO, to: toO } };
+  }
+  return { mesh: { from: prevO, to: prevO }, ghost: { from: toO, to: toO } };
+}
+
 function objectPathFrom(root: THREE.Object3D, target: THREE.Object3D | undefined): number[] | null {
   if (!target) return null;
   const path: number[] = [];
@@ -526,8 +574,10 @@ export class WorldRenderer {
       t: number;
       fromLayer: number;
       toLayer: number;
-      fromOrientation: Orientation;
-      toOrientation: Orientation;
+      meshFromO: Orientation;
+      meshToO: Orientation;
+      ghostFromO: Orientation;
+      ghostToO: Orientation;
       paraboxFacing: boolean;
       meshFacing?: THREE.Object3D;
       ghostFacing?: THREE.Object3D;
@@ -2411,15 +2461,16 @@ export class WorldRenderer {
       ghost?: { position: Vec2; mapId?: string };
     },
     echo?: { position: Vec2; mapId?: string }[],
-    orientations?: { from: Orientation; to: Orientation },
+    orientations?: TransferOrientationSpec,
   ): void {
     this.invalidateRecordings();
     const entry = this.entities.get(id);
     if (!entry) return;
     const mesh = entry.object;
     this.cancelTransfer(id);
-    const fromO = orientations?.from ?? this.orientations.get(id) ?? IDENTITY_ORIENTATION;
-    const toO = orientations?.to ?? fromO;
+    const fallbackO = this.orientations.get(id) ?? IDENTITY_ORIENTATION;
+    const meshSpec = orientations?.mesh ?? { from: fallbackO, to: fallbackO };
+    const ghostSpec = orientations?.ghost ?? { from: fallbackO, to: fallbackO };
     const paraboxFacing = this.paraboxRigs.has(id);
     const sourceFacing = this.facingGroups.get(id) ?? this.paraboxRigs.get(id)?.rig.facing;
     const facingPath = sourceFacing ? objectPathFrom(mesh, sourceFacing) : null;
@@ -2459,11 +2510,17 @@ export class WorldRenderer {
     ghost.traverse((obj) => (obj.layers.mask = mask));
     const meshFacing = objectAtPath(mesh, facingPath);
     const ghostFacing = objectAtPath(ghost, facingPath);
-    const startPose = transferFacingPose(fromO, toO, 0, paraboxFacing);
-    for (const f of [meshFacing, ghostFacing, ...echoes.map((e) => e.facing)]) {
+    const startMeshPose = transferFacingPose(meshSpec.from, meshSpec.to, 0, paraboxFacing);
+    const startGhostPose = transferFacingPose(ghostSpec.from, ghostSpec.to, 0, paraboxFacing);
+    for (const f of [meshFacing, ...echoes.filter((e) => !e.grow).map((e) => e.facing)]) {
       if (!f) continue;
-      f.rotation.z = startPose.rotZ;
-      f.scale.x = startPose.scaleX;
+      f.rotation.z = startMeshPose.rotZ;
+      f.scale.x = startMeshPose.scaleX;
+    }
+    for (const f of [ghostFacing, ...echoes.filter((e) => e.grow).map((e) => e.facing)]) {
+      if (!f) continue;
+      f.rotation.z = startGhostPose.rotZ;
+      f.scale.x = startGhostPose.scaleX;
     }
     this.transferAnims.set(id, {
       ghost,
@@ -2475,8 +2532,10 @@ export class WorldRenderer {
       t: 0,
       fromLayer,
       toLayer,
-      fromOrientation: fromO,
-      toOrientation: toO,
+      meshFromO: meshSpec.from,
+      meshToO: meshSpec.to,
+      ghostFromO: ghostSpec.from,
+      ghostToO: ghostSpec.to,
       paraboxFacing,
       meshFacing,
       ghostFacing,
@@ -2517,7 +2576,7 @@ export class WorldRenderer {
       entry.object.traverse((obj) => obj.layers.set(anim.toLayer));
     }
     this.transferAnims.delete(id);
-    this.setOrientation(id, anim.toOrientation);
+    this.setOrientation(id, anim.ghostToO);
   }
 
   /** 重建目标点圆环：按绑定角色的颜色分段，未绑定的目标为中性色。
@@ -3253,11 +3312,21 @@ export class WorldRenderer {
       anim.t += dt / TRANSFER_DURATION;
       const k = Math.min(anim.t, 1);
       const ease = k * k * (3 - 2 * k);
-      const pose = transferFacingPose(anim.fromOrientation, anim.toOrientation, ease, anim.paraboxFacing);
-      for (const f of [anim.meshFacing, anim.ghostFacing, ...anim.echoes.map((e) => e.facing)]) {
-        if (!f) continue;
-        f.rotation.z = pose.rotZ;
-        f.scale.x = pose.scaleX;
+      const meshPose = transferFacingPose(anim.meshFromO, anim.meshToO, ease, anim.paraboxFacing);
+      const ghostPose = transferFacingPose(anim.ghostFromO, anim.ghostToO, ease, anim.paraboxFacing);
+      if (anim.meshFacing) {
+        anim.meshFacing.rotation.z = meshPose.rotZ;
+        anim.meshFacing.scale.x = meshPose.scaleX;
+      }
+      if (anim.ghostFacing) {
+        anim.ghostFacing.rotation.z = ghostPose.rotZ;
+        anim.ghostFacing.scale.x = ghostPose.scaleX;
+      }
+      for (const echo of anim.echoes) {
+        if (!echo.facing) continue;
+        const p = echo.grow ? ghostPose : meshPose;
+        echo.facing.rotation.z = p.rotZ;
+        echo.facing.scale.x = p.scaleX;
       }
       const entry = this.entities.get(id);
       if (!entry) {
@@ -3303,7 +3372,7 @@ export class WorldRenderer {
           obj.layers.set(latestMapId !== undefined ? this.layerOf(latestMapId) : anim.toLayer),
         );
         this.transferAnims.delete(id);
-        this.setOrientation(id, anim.toOrientation);
+        this.setOrientation(id, anim.ghostToO);
       }
     }
 

@@ -8,11 +8,11 @@ import type { KeyAction, Keymap } from "./store";
  * 新手引导调度与全局「只被确认一次」记录：
  * - 持久化在独立 localStorage 键 `parallel:guides-seen`（跨存档槽全局只记一次确认）；
  *   只有玩家按引导要求完成确认动作（点镂空目标/确认推进/穿透教学键，或按引导自身指定的确认键收起）
- *   才写入确认记录；按 Esc/back 跳过、未确认直接关掉弹窗、切场景静默收起都不会记入确认，
+ *   才写入确认记录；按 back 绑定键跳过、未确认直接关掉弹窗、切场景静默收起都不会记入确认，
  *   下次再触发同一引导条件时仍会出现，直到被确认一次为止；
  * - 同一时刻只显示一层引导叠层。连续多个引导：第一个有淡入，中间接续直接在原叠层实例上
  *   原地换镂空与文案（遮罩常亮、不淡出不重淡入），只有链尾最后一个正常淡出；
- * - 不轻易跳过：默认吞掉普通点击/按键但不关闭，只有前进类目标动作或刻意按 skipKeys（Esc 等）结束当前引导；
+ * - 不轻易跳过：默认吞掉普通点击/按键但不关闭，只有前进类目标动作或刻意按 skipKeys（back 绑定键）结束当前引导；
  * - 所有触发延迟到下一拍执行（SceneManager.onArrive 在 current/transitioning 复位之前调用）。
  */
 
@@ -81,7 +81,7 @@ interface QueuedGuide {
   confirmId?: GuideId;
   /** 哪些关闭原因算「确认」（默认前进类：点镂空 target / 遮罩确认 mask / 确认推进 advance / 穿透 pass） */
   confirmReasons?: readonly GuideDismissReason[];
-  /** 同组链标识：用户跳过（Esc/非前进键）时同组未播项一并略过本次（不记确认，下次还会再出） */
+  /** 同组链标识：用户跳过（back 键/非前进键）时同组未播项一并略过本次（不记确认，下次还会再出） */
   chainGroup?: string;
   /** 是否允许结束本项时原地接续下一个引导（默认 true）；穿透点击真实 UI 完成操作的引导设为 false，让本层正常淡出关闭 */
   chainable?: boolean;
@@ -136,11 +136,11 @@ function renderGuideTokens(
 }
 
 function backKeys(km: Keymap): string[] {
-  return [...new Set([km.back.toLowerCase(), "escape"])];
+  return [km.back.toLowerCase()];
 }
 
 function confirmKeys(km: Keymap): string[] {
-  return [...new Set([km.confirm.toLowerCase(), " ", "enter"])];
+  return [km.confirm.toLowerCase()];
 }
 
 /** 新手引导文案表（所有按键提示统一引用 KeyAction，实时跟随设置键位并用 `.kbd` 小框呈现） */
@@ -385,7 +385,7 @@ export class GuideManager {
         this.enqueue({
           key: `collectible-tour-${i}`,
           id: "collectible-panel",
-          // 四段导览全部点完最后一段才算确认 collectible-panel；中途 Esc 跳过不记确认
+          // 四段导览全部点完最后一段才算确认 collectible-panel；中途按 back 跳过不记确认
           confirmId: i === COLLECTIBLE_TOUR_STEPS.length - 1 ? "collectible-panel" : undefined,
           chainGroup: "collectible-modal",
           canShow: () => canShow() && !hasSeenGuide("collectible-panel"),
@@ -471,7 +471,7 @@ export class GuideManager {
       canShow: () => canShow() && !hasSeenGuide("unread-collectible") && findUnreadRow() !== null,
       buildOptions: () => {
         const km = loadSettings().keymap;
-        const selKeys = [...new Set([km.up.toLowerCase(), km.down.toLowerCase(), "arrowup", "arrowdown"])];
+        const selKeys = [...new Set([km.up.toLowerCase(), km.down.toLowerCase()])];
         return {
           shape: {
             kind: "rect",
@@ -786,7 +786,7 @@ export class GuideManager {
     };
   }
 
-  /** 链式接续判定：仅确认/前进类原因接下一个立即可播项；Esc 等跳过不记确认并略过同组本次剩余项。 */
+  /** 链式接续判定：仅确认/前进类原因接下一个立即可播项；back 键等跳过不记确认并略过同组本次剩余项。 */
   private handleTryChain(overlay: GuideOverlay, item: QueuedGuide, reason: GuideDismissReason): boolean {
     // 穿透点击真实 UI 元素完成任务的引导：不原地变形接续；确认完成时把同链组剩余项本次清出队列
     // （不标确认，下次开面板仍可独立播），让本层彻底淡出消失，而不是刚消失又紧跟着弹下一个引导。
@@ -809,7 +809,7 @@ export class GuideManager {
       overlay.updateOptions(this.wrapOptions(next, () => overlay, next.buildOptions()));
       return true;
     }
-    // 非确认跳过（如 Esc skipKeys）：同 chainGroup 的后续本次一并略过，但不写确认记录，下次触发还会出现
+    // 非确认跳过（如 back 键 skipKeys）：同 chainGroup 的后续本次一并略过，但不写确认记录，下次触发还会出现
     if (item.chainGroup) {
       for (let i = this.queue.length - 1; i >= 0; i--) {
         const q = this.queue[i];

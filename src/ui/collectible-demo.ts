@@ -11,7 +11,7 @@ import { GameState } from "../core/state";
 import { activeSignalSources, litLamps, openDoors } from "../core/signals";
 import { sealedEdges } from "../core/queries";
 import type { ViewportRequest } from "../renderer/viewport-layout";
-import { TRANSFER_DURATION, WorldRenderer } from "../renderer/world";
+import { TRANSFER_DURATION, WorldRenderer, transferOrientationsFor } from "../renderer/world";
 import {
   MAP_TINTS,
   SIGNAL_COLORS,
@@ -856,7 +856,7 @@ export class CollectibleDemo {
                 mapId: echo.mapId,
               }))
             : undefined,
-          { from: prev.orientation, to: entity.orientation },
+          transferOrientationsFor(prev.orientation, entity.orientation, prev.mapId, entity.mapId, box),
         );
         this.busyUntil = Math.max(this.busyUntil, now + TRANSFER_DURATION * 1000);
         if (this.dive && this.dive.source === prev.mapId && this.dive.target === entity.mapId) {
@@ -895,7 +895,7 @@ export class CollectibleDemo {
           { position: entity.position, mapId: entity.mapId },
           undefined,
           undefined,
-          { from: prev.orientation, to: entity.orientation },
+          transferOrientationsFor(prev.orientation, entity.orientation, prev.mapId, entity.mapId),
         );
         this.busyUntil = Math.max(this.busyUntil, now + TRANSFER_DURATION * 1000);
       }
