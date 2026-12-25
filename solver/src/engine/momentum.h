@@ -55,13 +55,15 @@ namespace parallel {
         return ArrivalKey{via ? 0 : 1, moveTypePriority(type)};
     }
 
-    /** 单个实体的动量表；`on` 是四个方向上的颜色 */
+    /** 单个实体的动量表；`type` 为四方向基色，`viaMask` 标记携带 `via: "parabox"` 的方向 */
     struct Momentum {
         int8_t given = -1;
         uint8_t type[kDirectionCount] = {};
+        uint8_t viaMask = 0;
 
         void reset() {
             given = -1;
+            viaMask = 0;
             for (uint8_t &value : type)
                 value = 0;
         }
@@ -79,16 +81,28 @@ namespace parallel {
             return type[static_cast<uint8_t>(direction)] != 0;
         }
 
+        bool hasVia(Direction direction) const {
+            return (viaMask & (uint8_t{1} << static_cast<uint8_t>(direction))) != 0;
+        }
+
         MoveType at(Direction direction) const {
             return static_cast<MoveType>(type[static_cast<uint8_t>(direction)]);
         }
 
-        void set(Direction direction, MoveType value) {
-            type[static_cast<uint8_t>(direction)] = static_cast<uint8_t>(value);
+        void set(Direction direction, MoveType value, bool via = false) {
+            const uint8_t d = static_cast<uint8_t>(direction);
+            type[d] = static_cast<uint8_t>(value);
+            const uint8_t bit = static_cast<uint8_t>(uint8_t{1} << d);
+            if (via)
+                viaMask |= bit;
+            else
+                viaMask &= static_cast<uint8_t>(~bit);
         }
 
         void remove(Direction direction) {
-            type[static_cast<uint8_t>(direction)] = 0;
+            const uint8_t d = static_cast<uint8_t>(direction);
+            type[d] = 0;
+            viaMask &= static_cast<uint8_t>(~(uint8_t{1} << d));
         }
 
         /** 唯一方向；不是恰好一个方向时返回 -1 */
@@ -105,6 +119,7 @@ namespace parallel {
         }
 
         void clear() {
+            viaMask = 0;
             for (uint8_t &value : type)
                 value = 0;
         }

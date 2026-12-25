@@ -4,6 +4,7 @@ import {
   computeInterIslandPaddingPx,
   computeLineOpacity,
   HANDOFF_BUFFER_CELLS,
+  POEM,
   sprintSpeedScale,
 } from "./end-poem";
 
@@ -59,5 +60,30 @@ describe("EndPoem 全篇双端淡入淡出与单屏间距计算", () => {
   it("charsClearedBottom 仅在全部角色越过屏幕底缘后返回 true", () => {
     expect(charsClearedBottom([{ x: 0, y: 12 }, { x: 8, y: 16 }], 14)).toBe(false);
     expect(charsClearedBottom([{ x: 0, y: 15 }, { x: 8, y: 16 }], 14)).toBe(true);
+  });
+
+  it("POEM 去除跳戏的 Minecraft 专有词并完整保留编排锚点与收尾结构", () => {
+    expect(POEM).not.toMatch(/矿工|白色的方块|牛奶和爱|烧沸自己的行星|太阳之父|DNA/);
+    expect(POEM).not.toMatch(/把光落在|森林叠在/);
+    const lines = POEM.split("\n").map((l) => l.trim()).filter(Boolean);
+    expect(lines[0]).toBe("终末之诗");
+    expect(lines).toContain("（一起）");
+    expect(lines).toContain("醒来。");
+    expect(lines[lines.length - 1]).toContain("献");
+    expect(lines.length).toBeGreaterThanOrEqual(150);
+    expect(lines.length).toBeLessThanOrEqual(205);
+
+    const choreoAnchors = [
+      "Albert：现在，把手放回键盘。",
+      "Kai：再往回走。",
+      "Kai：宇宙说：我看见你。",
+      "Kai：游戏结束了。",
+    ];
+    let prev = -1;
+    for (const anchor of choreoAnchors) {
+      const idx = lines.indexOf(anchor);
+      expect(idx, `缺少编排锚点：${anchor}`).toBeGreaterThan(prev);
+      prev = idx;
+    }
   });
 });
