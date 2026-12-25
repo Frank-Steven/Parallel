@@ -12,6 +12,7 @@ import { END_POEM_VIGNETTES } from "./end-poem-vignettes";
 import type { VignetteSpec } from "./end-poem-vignettes";
 import type { Stage } from "./stage";
 import { keyName, loadSettings } from "./store";
+import { awardAchievement } from "./achievements";
 
 /**
  * 终末之诗：通关最后一关后的谢幕字幕（不进转场黑场）。
@@ -402,6 +403,8 @@ export class EndPoem {
   private readonly choreo: EndPoemChoreography;
   private entered = false;
   private speed = 1;
+  /** 播放期间是否触发过加速或跳过（「一字不落」成就判定） */
+  private touchedPlayback = false;
   private phase: "scroll" | "outro" | "hold" | "done" = "scroll";
   private islandPhase: IslandPhase = "idle";
   private playingSlot: VignetteSlot | null = null;
@@ -538,6 +541,7 @@ export class EndPoem {
   /** 任意键/点击：常速 ↔ 加速（实时同步加速滚动与当前播放中的嵌入式演示）。 */
   toggleSpeed(): void {
     if (this.phase !== "scroll") return;
+    this.touchedPlayback = true;
     this.speed = this.speed === 1 ? FAST_FORWARD : 1;
     this.stage.setSpeedScale(1 / this.speed);
     this.updateHint();
@@ -547,6 +551,7 @@ export class EndPoem {
    *  收尾中跳到其余文字全部退出屏幕，短暂停留后收场。 */
   skip(): void {
     if (!this.view) return;
+    this.touchedPlayback = true;
     this.disposeActiveDemo();
     this.choreo.reset();
     this.backdrop.classList.remove("stage-focus");
@@ -962,6 +967,7 @@ export class EndPoem {
   private finish(): void {
     if (this.phase === "done") return;
     this.phase = "done";
+    if (!this.touchedPlayback) awardAchievement("read-every-word");
     this.disposeActiveDemo();
     this.choreo.reset();
     this.stage.setCharsActive(true);

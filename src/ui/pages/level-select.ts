@@ -30,6 +30,8 @@ import type { ButtonColorScheme } from "../blocks/button";
 import { ButtonGroup } from "../blocks/group";
 import { TextBlock } from "../blocks/text";
 import { CollectibleModal } from "../collectible";
+import { SPECIAL_EVENTS } from "../collectible-data";
+import { awardAchievement } from "../achievements";
 import { EndPoem } from "../end-poem";
 import { guide } from "../guide";
 import { audio } from "../../audio";
@@ -368,8 +370,20 @@ export class LevelSelectPage extends Page {
       lastExitId: slot?.lastCollectibleId ?? null,
       readIds: slot?.readCollectibles ?? [],
       stampedIds: slot?.stampedCollectibles ?? [],
+      achievements: slot?.achievements ?? [],
       onReadItems: (ids) => markCollectiblesRead(ids),
-      onStampItems: (ids) => markCollectiblesStamped(ids),
+      onStampItems: (ids) => {
+        markCollectiblesStamped(ids);
+        const stamped = new Set(activeSlot()?.slot.stampedCollectibles ?? []);
+        const allMainStamped =
+          chapters.length > 0 && chapters.every((ch) => stamped.has(`main:${ch.id}`));
+        const allSpecialStamped = SPECIAL_EVENTS.every((sp) =>
+          stamped.has(`special:${sp.file}`),
+        );
+        if (allMainStamped && allSpecialStamped) {
+          awardAchievement("full-collection");
+        }
+      },
       onReplayEndPoem: () => this.startEndPoemReplay(),
       onClosed: (lastItemId) => {
         this.collectible = null;

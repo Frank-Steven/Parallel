@@ -1471,6 +1471,9 @@ body {
 .collectible-list-item.special .collectible-item-mark {
   background: #a68cff;
 }
+.collectible-list-item.achievement .collectible-item-mark {
+  background: #4fd1a5;
+}
 .collectible-item-name {
   flex: 1;
   min-width: 0;
@@ -1486,6 +1489,9 @@ body {
 }
 .collectible-item-stamp.special.earned {
   background: #8e6fe8;
+}
+.collectible-item-stamp.achievement.earned {
+  background: #2fb88b;
 }
 .collectible-item-unread {
   width: 8px;
@@ -1706,6 +1712,10 @@ body {
 .collectible-stamp-seal.earned.special {
   background: #8e6fe8;
 }
+.collectible-stamp-seal.achievement.earned {
+  background: #2fb88b;
+  color: #0f1f1b;
+}
 .collectible-stamp-seal.stamping {
   animation: stamp-drop-flat 0.2s ease-in forwards;
 }
@@ -1770,6 +1780,9 @@ body {
 }
 .collectible-toast.stamp .collectible-toast-mark {
   background: #d45a4f;
+}
+.collectible-toast.achievement .collectible-toast-mark {
+  background: #4fd1a5;
 }
 
 /* 新手引导点击叠层（全屏淡遮罩 + SVG 镂空 + 尖角色块提示卡；只在引导开启时挂载） */

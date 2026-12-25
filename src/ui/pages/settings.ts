@@ -21,6 +21,7 @@ import { ButtonBlock, SwitchBlock } from "../blocks/button";
 import { ButtonGroup, SliderGroup } from "../blocks/group";
 import { TextBlock } from "../blocks/text";
 import { resetAllGuides } from "../guide";
+import { awardAchievement } from "../achievements";
 import { audio } from "../../audio";
 import type { MusicKey } from "../../audio/music";
 
@@ -181,6 +182,10 @@ export class SettingsPage extends Page {
             onChange: (index) => {
               this.settings.volumes[row.key] = index * 20;
               saveSettings(this.settings);
+              const { music, sfx, ui } = this.settings.volumes;
+              if (music === 0 && sfx === 0 && ui === 0) {
+                awardAchievement("total-silence");
+              }
             },
           },
           volumeRoot,
@@ -957,6 +962,9 @@ export class SettingsPage extends Page {
       this.settings.keymap[action] = key;
       saveSettings(this.settings);
       audio.play("keyRebindBound", { cooldown: 0.05 });
+      if (key.toLowerCase() !== DEFAULT_KEYMAP[action].toLowerCase()) {
+        awardAchievement("key-rebel");
+      }
     }
     // 结束捕获的按键在松开前抑制其连发（见 onKey）
     if (rawKey !== undefined) this.suppressKey = rawKey.toLowerCase();

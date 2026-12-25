@@ -127,6 +127,13 @@ export interface Settings {
   keymap: Keymap;
 }
 
+/** 跨关/累计类成就的持久化进度。 */
+export interface AchievementProgress {
+  oracles?: ("epsilon" | "infinity")[];
+  flawlessLevels?: string[];
+  flawlessStreak?: string[];
+}
+
 /** 一个存档槽：当前进行到的关卡 + 已解锁列表 + 已通关列表 + 最后更新时间。 */
 export interface SaveSlot {
   current: string;
@@ -145,6 +152,10 @@ export interface SaveSlot {
   acquiredCollectibles?: string[];
   /** 上次关闭收藏品弹窗时展示的卡片 id（被动弹窗无新获得记录时的回退定位） */
   lastCollectibleId?: string | null;
+  /** 已解锁的成就 id 列表（不含 "achievement:" 前缀） */
+  achievements?: string[];
+  /** 跨关/累计类成就的持久化进度 */
+  achievementProgress?: AchievementProgress;
 }
 
 export const SAVE_SLOT_COUNT = 3;
@@ -259,6 +270,57 @@ function migrateLevelUrl(url: string, fromVersion: number): string {
   return u;
 }
 
+/** 历史终末之诗卡片 ID 迁移：special:end-poem → achievement:end-poem。 */
+const LEGACY_END_POEM_ID = "special:end-poem";
+const MIGRATED_END_POEM_ID = "achievement:end-poem";
+
+function migrateCollectibleId(id: string): string {
+  return id === LEGACY_END_POEM_ID ? MIGRATED_END_POEM_ID : id;
+}
+
+function normalizeCollectibleIds(raw: unknown): { list: string[]; hadLegacyEndPoem: boolean } {
+  if (!Array.isArray(raw)) return { list: [], hadLegacyEndPoem: false };
+  let hadLegacyEndPoem = false;
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (typeof item !== "string") continue;
+    if (item === LEGACY_END_POEM_ID) hadLegacyEndPoem = true;
+    const migrated = migrateCollectibleId(item);
+    if (!seen.has(migrated)) {
+      seen.add(migrated);
+      out.push(migrated);
+    }
+  }
+  return { list: out, hadLegacyEndPoem };
+}
+
+function normalizeAchievementProgress(raw: unknown): AchievementProgress {
+  if (!raw || typeof raw !== "object") return {};
+  const obj = raw as Record<string, unknown>;
+  const out: AchievementProgress = {};
+  if (Array.isArray(obj.oracles)) {
+    out.oracles = [
+      ...new Set(
+        obj.oracles.filter(
+          (v): v is "epsilon" | "infinity" => v === "epsilon" || v === "infinity",
+        ),
+      ),
+    ];
+  }
+  if (Array.isArray(obj.flawlessLevels)) {
+    out.flawlessLevels = [
+      ...new Set(obj.flawlessLevels.filter((v): v is string => typeof v === "string")),
+    ];
+  }
+  if (Array.isArray(obj.flawlessStreak)) {
+    out.flawlessStreak = [
+      ...new Set(obj.flawlessStreak.filter((v): v is string => typeof v === "string")),
+    ];
+  }
+  return out;
+}
+
 function normalizeSlots(raw: unknown, fromVersion: number): (SaveSlot | null)[] {
   const list = Array.isArray(raw) ? (raw as (SaveSlot | null)[]) : [];
   return Array.from({ length: SAVE_SLOT_COUNT }, (_, i) => {
@@ -267,6 +329,28 @@ function normalizeSlots(raw: unknown, fromVersion: number): (SaveSlot | null)[] 
     const seen = Array.isArray(slot.collectibleSeen)
       ? slot.collectibleSeen.filter((id): id is string => typeof id === "string")
       : [];
+    const readNorm = Array.isArray(slot.readCollectibles)
+      ? normalizeCollectibleIds(slot.readCollectibles)
+      : { list: seen.map((id) => `main:${id}`), hadLegacyEndPoem: false };
+    const acquiredNorm = normalizeCollectibleIds(slot.acquiredCollectibles);
+    const stampedNorm = normalizeCollectibleIds(slot.stampedCollectibles);
+    const hadLegacyLast = slot.lastCollectibleId === LEGACY_END_POEM_ID;
+    const lastCollectibleId =
+      typeof slot.lastCollectibleId === "string"
+        ? migrateCollectibleId(slot.lastCollectibleId)
+        : null;
+    const achievements = Array.isArray(slot.achievements)
+      ? [...new Set(slot.achievements.filter((id): id is string => typeof id === "string"))]
+      : [];
+    if (
+      (readNorm.hadLegacyEndPoem ||
+        acquiredNorm.hadLegacyEndPoem ||
+        stampedNorm.hadLegacyEndPoem ||
+        hadLegacyLast) &&
+      !achievements.includes("end-poem")
+    ) {
+      achievements.push("end-poem");
+    }
     return {
       // 旧档可能存的是不带斜杠的文件名：统一补成 URL 形式；改名迁移按版本号只做一次
       current: migrateLevelUrl(slot.current, fromVersion),
@@ -282,16 +366,12 @@ function normalizeSlots(raw: unknown, fromVersion: number): (SaveSlot | null)[] 
         ? slot.stampedChapters.filter((id): id is string => typeof id === "string")
         : [],
       // 旧档无 readCollectibles 时把已展示过的章节主线卡视为已读，其余新卡保持未读
-      readCollectibles: Array.isArray(slot.readCollectibles)
-        ? slot.readCollectibles.filter((id): id is string => typeof id === "string")
-        : seen.map((id) => `main:${id}`),
-      acquiredCollectibles: Array.isArray(slot.acquiredCollectibles)
-        ? slot.acquiredCollectibles.filter((id): id is string => typeof id === "string")
-        : [],
-      stampedCollectibles: Array.isArray(slot.stampedCollectibles)
-        ? slot.stampedCollectibles.filter((id): id is string => typeof id === "string")
-        : [],
-      lastCollectibleId: typeof slot.lastCollectibleId === "string" ? slot.lastCollectibleId : null,
+      readCollectibles: readNorm.list,
+      acquiredCollectibles: acquiredNorm.list,
+      stampedCollectibles: stampedNorm.list,
+      lastCollectibleId,
+      achievements,
+      achievementProgress: normalizeAchievementProgress(slot.achievementProgress),
     };
   });
 }
@@ -527,6 +607,56 @@ export function markChapterStamped(chapterId: string): void {
   saveData(data);
 }
 
+/**
+ * 批量解锁成就（幂等，不改 updatedAt）：
+ * 新解锁的成就写入 slot.achievements，并按解锁顺序追加 `achievement:<id>` 到
+ * slot.acquiredCollectibles 末尾；无活动存档槽时安全返回空数组。
+ */
+export function unlockAchievements(ids: readonly string[]): string[] {
+  if (ids.length === 0) return [];
+  const data = loadData();
+  const index = data.active ?? pickWriteIndex(data);
+  const slot = data.slots[index];
+  if (!slot) return [];
+  const existing = new Set(slot.achievements ?? []);
+  const newlyUnlocked: string[] = [];
+  for (const id of ids) {
+    if (!existing.has(id)) {
+      existing.add(id);
+      newlyUnlocked.push(id);
+    }
+  }
+  if (newlyUnlocked.length === 0) return [];
+  const newCollectibleIds = newlyUnlocked.map((id) => `achievement:${id}`);
+  const prevAcquired = slot.acquiredCollectibles ?? [];
+  const nextAcquired = [
+    ...prevAcquired.filter((id) => !newCollectibleIds.includes(id)),
+    ...newCollectibleIds,
+  ];
+  data.slots[index] = {
+    ...slot,
+    achievements: [...existing],
+    acquiredCollectibles: nextAcquired,
+  };
+  saveData(data);
+  return newlyUnlocked;
+}
+
+/** 更新活动存档槽的跨关/累计成就进度（不改 updatedAt）；无活动存档槽时返回 null。 */
+export function updateAchievementProgress(
+  updater: (prev: AchievementProgress) => AchievementProgress,
+): AchievementProgress | null {
+  const data = loadData();
+  const index = data.active ?? pickWriteIndex(data);
+  const slot = data.slots[index];
+  if (!slot) return null;
+  const prev: AchievementProgress = slot.achievementProgress ?? {};
+  const next = normalizeAchievementProgress(updater(prev));
+  data.slots[index] = { ...slot, achievementProgress: next };
+  saveData(data);
+  return next;
+}
+
 /** 活动存档（关卡选择页展示进度用）。 */
 export function activeSlot(): { index: number; slot: SaveSlot } | null {
   const data = loadData();
@@ -558,6 +688,8 @@ export function startNewGame(index: number, firstUrl: string): void {
     stampedCollectibles: [],
     acquiredCollectibles: firstChapter ? [`main:${firstChapter.id}`] : [],
     lastCollectibleId: null,
+    achievements: [],
+    achievementProgress: {},
   };
   data.active = index;
   saveData(data);

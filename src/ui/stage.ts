@@ -16,6 +16,7 @@ import { findEdgeEntry, pickStation, planRoster, MAX_ENTER_STEPS } from "./roste
 import type { Entrance, RosterPlan } from "./roster";
 import { matchGrid, planWalk, straightPath, taperPath } from "./grid-match";
 import { audio } from "../audio";
+import { awardAchievement } from "./achievements";
 
 /**
  * 舞台：常驻世界 + 常驻角色们（数量不限，见 character.ts）。
@@ -48,6 +49,10 @@ const OVERLAP_DIST = 0.75;
  */
 function occupying(a: Vec2, b: Vec2): boolean {
   return Math.abs(a.x - b.x) < OVERLAP_DIST && Math.abs(a.y - b.y) < OVERLAP_DIST;
+}
+
+function sameRect(a: Rect, b: Rect): boolean {
+  return a.minX === b.minX && a.minY === b.minY && a.maxX === b.maxX && a.maxY === b.maxY;
 }
 
 /**
@@ -117,6 +122,8 @@ export class Stage {
   /** 待生效的挤压交互与其生效拍号（挤压在拍点上开始，数拍后生效） */
   private pendingEffect: { atBeat: number; effect: () => void } | null = null;
   private pendingInteraction: { rect: Rect; effect: () => void; onCancel?: () => void } | null = null;
+  /** 角色尚未到位时连续更换交互目标的次数（「三心二意」成就计数） */
+  private teaseStreak = 0;
   /** 排队的交互任务（如连续点击多个踏板；当前交互完成后依次执行） */
   private readonly jobs: (() => void)[] = [];
   private readonly idleCallbacks: (() => void)[] = [];
@@ -831,7 +838,12 @@ export class Stage {
    */
   interact(rect: Rect, effect: () => void, onCancel?: () => void): void {
     if (this.interactionLocked()) return;
-    this.cancelInteraction(); // 取消旧的待交互，walkAround 不被守卫拦住
+    const prev = this.pendingInteraction;
+    if (prev && !sameRect(prev.rect, rect)) {
+      this.teaseStreak++;
+      if (this.teaseStreak >= 3) awardAchievement("stage-tease");
+    }
+    this.cancelPending(false); // 取消旧的待交互，walkAround 不被守卫拦住
     this.walkAround(rect);
     this.pendingInteraction = {
       rect,
@@ -846,6 +858,11 @@ export class Stage {
 
   /** 取消待交互（被新交互/推箱取代、舞台停摆、转场）：恢复目标样式。 */
   cancelInteraction(): void {
+    this.cancelPending(true);
+  }
+
+  private cancelPending(resetTease: boolean): void {
+    if (resetTease) this.teaseStreak = 0;
     const pending = this.pendingInteraction;
     if (!pending) return;
     this.pendingInteraction = null;
@@ -1016,7 +1033,11 @@ export class Stage {
         ) {
           // 闲置时随意走动（转场走位中不游走：边界未设防，可能走出画面）
           const target = this.randomFreeCell(char, others);
-          if (target) char.path = findPath((x, y) => this.blocked(x, y), char.pos, target);
+          if (target) {
+            const path = findPath((x, y) => this.blocked(x, y), char.pos, target);
+            char.path = path;
+            if (path.length > 0) awardAchievement("idle-watcher");
+          }
           char.idleSince = now;
         }
       }
@@ -1082,6 +1103,7 @@ export class Stage {
     if (onBeat && this.pendingInteraction && this.characters.every((c) => !c.busy)) {
       const { rect, effect } = this.pendingInteraction;
       this.pendingInteraction = null;
+      this.teaseStreak = 0;
       this.squeezing = true;
       audio.play("squeeze", { cooldown: 0.05 });
       this.squeezeTowards(rect);

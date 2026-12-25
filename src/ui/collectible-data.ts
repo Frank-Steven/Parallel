@@ -2,6 +2,11 @@ import { Direction } from "../core/direction";
 import type { ChapterInfo } from "./levels";
 import { levelName, levelUrl } from "./levels";
 import { isChapterMainlineCleared } from "./progression";
+import { ACHIEVEMENTS, achievementCollectibleId } from "./achievements-defs";
+import type { AchievementId } from "./achievements-defs";
+
+export type { AchievementId };
+export type CollectibleKind = "main" | "special" | "achievement";
 
 export type LoreSegmentKind = "lore" | "note";
 
@@ -240,7 +245,7 @@ export interface CollectibleLink {
 
 export interface CollectibleItem {
   id: string;
-  kind: "main" | "special";
+  kind: CollectibleKind;
   chapterId: string;
   chapterIndex: number;
   title: string;
@@ -256,30 +261,8 @@ export interface CollectibleItem {
   links?: readonly CollectibleLink[];
 }
 
-/** 终末之诗藏品固定 ID（通关 10-3 后解锁，排在收藏列表最末） */
-export const END_POEM_COLLECTIBLE_ID = "special:end-poem";
-
-const END_POEM_CREDITS: readonly CollectibleLink[] = [
-  {
-    label: "GitHub 页面",
-    url: "https://github.com/Frank-Steven/parallel",
-    icon: "github",
-  },
-  {
-    label: "Frank Steven",
-    url: "https://github.com/Frank-Steven",
-    icon: "avatar",
-    avatarUrl: "https://github.com/Frank-Steven.png?size=64",
-    fallbackInitials: "FS",
-  },
-  {
-    label: "Zhou Chenyu",
-    url: "https://github.com/Castle-Zhou",
-    icon: "avatar",
-    avatarUrl: "https://github.com/Castle-Zhou.png?size=64",
-    fallbackInitials: "ZC",
-  },
-];
+/** 终末之诗藏品固定 ID（通关 10-3 后解锁，归类为成就章） */
+export const END_POEM_COLLECTIBLE_ID = achievementCollectibleId("end-poem");
 
 /** 章节展示用短名（"第 2 章 · 镜面" → "镜面"）。 */
 export function chapterShortTitle(chapter: ChapterInfo): string {
@@ -294,6 +277,8 @@ export interface CollectibleListInput {
   stampedIds?: Iterable<string>;
   /** 文件名 → 关卡名（缺省时退回文件名编号） */
   names?: Record<string, string>;
+  /** 已解锁的成就 id 集合 */
+  achievements?: Iterable<string>;
 }
 
 function mCode(file: string): string {
@@ -363,29 +348,49 @@ export function listCollectibles(input: CollectibleListInput): CollectibleItem[]
     }
   });
 
-  // 通关最后一关主线 10-3 后解锁终末之诗藏品卡，置放于收藏册最末作为终章收束
-  if (chapters.length > 0 && done.has(levelUrl("10-3.json"))) {
-    const lastIdx = chapters.length - 1;
-    const lastChapter = chapters[lastIdx];
+  // 成就章：显式解锁 + 3 项终局里程碑自动推导（兼容既有存档），排在收藏册最末
+  const unlockedAchievements = new Set<string>(input.achievements ?? []);
+  if (done.has(levelUrl("10-3.json"))) {
+    unlockedAchievements.add("end-poem");
+  }
+  if (
+    chapters.length > 0 &&
+    chapters.every(
+      (chapter) =>
+        chapter.levels.every((file) => done.has(levelUrl(file))) &&
+        (chapter.challenges ?? []).every((file) => done.has(levelUrl(file))),
+    )
+  ) {
+    unlockedAchievements.add("all-levels-cleared");
+  }
+  if (
+    chapters.length > 0 &&
+    chapters.every((chapter) => stampedSet.has(`main:${chapter.id}`)) &&
+    SPECIAL_EVENTS.every((spDef) => stampedSet.has(`special:${spDef.file}`))
+  ) {
+    unlockedAchievements.add("full-collection");
+  }
+
+  const lastChapterId = chapters[chapters.length - 1]?.id ?? "10";
+  const lastChapterIndex = Math.max(0, chapters.length - 1);
+  for (const def of ACHIEVEMENTS) {
+    if (!unlockedAchievements.has(def.id)) continue;
+    const itemId = achievementCollectibleId(def.id);
     items.push({
-      id: END_POEM_COLLECTIBLE_ID,
-      kind: "special",
-      chapterId: lastChapter.id,
-      chapterIndex: lastIdx,
-      title: "终末之诗",
-      archiveCode: "同行纪事 · 终章",
-      segments: [
-        lore("「你看见那个人了吗。」\n屏幕之外的节拍没有散去。走过最后一间阁楼，Albert 与 Kai 跨出方格边界，在星野微光里并肩回头望了一眼。"),
-        lore("所有同时迈出的步子、隔墙亮起的灯，以及一次次退回重来的耐心，都在这一刻落回同一个句点。谢谢你陪他们走到这里。"),
-        note("玩法注解：通关 10-3 即永久解锁本终章收藏；随时可点击下方按钮重温完整的《终末之诗》演出。"),
-      ],
-      stampText: "终末",
-      stampCaption: stampedSet.has(END_POEM_COLLECTIBLE_ID)
-        ? "终幕印章 · 已画押"
-        : "细读本卡后盖下「终末」印",
-      stampEarned: stampedSet.has(END_POEM_COLLECTIBLE_ID),
-      replayEndPoem: true,
-      links: END_POEM_CREDITS,
+      id: itemId,
+      kind: "achievement",
+      chapterId: lastChapterId,
+      chapterIndex: lastChapterIndex,
+      title: def.title,
+      archiveCode: def.archiveCode,
+      segments: [...def.segments],
+      stampText: def.stampText,
+      stampCaption: stampedSet.has(itemId)
+        ? `成就印章 · 已画押`
+        : `细读本卡后盖下「${def.stampText}」印`,
+      stampEarned: stampedSet.has(itemId),
+      replayEndPoem: def.replayEndPoem,
+      links: def.links,
     });
   }
   return items;
@@ -393,10 +398,10 @@ export function listCollectibles(input: CollectibleListInput): CollectibleItem[]
 
 /**
  * 盖章条件（是否到了该盖这枚章的阶段）：
- * - 特殊卡：始终可盖（阅读即盖）；
+ * - 特殊卡与成就卡：始终可盖（阅读即盖）；
  * - 主线卡：本章主线全通后才可盖。
  */
-export function canStampCollectible(kind: "main" | "special", chapterMainlineCleared: boolean): boolean {
+export function canStampCollectible(kind: CollectibleKind, chapterMainlineCleared: boolean): boolean {
   return kind === "main" ? chapterMainlineCleared : true;
 }
 
@@ -406,7 +411,7 @@ export function canStampCollectible(kind: "main" | "special", chapterMainlineCle
  */
 export function isStampIndicatorEarned(
   isStamped: boolean,
-  kind: "main" | "special",
+  kind: CollectibleKind,
   chapterMainlineCleared: boolean,
 ): boolean {
   return isStamped || canStampCollectible(kind, chapterMainlineCleared);
@@ -421,7 +426,7 @@ export function isStampIndicatorEarned(
 export function isCollectibleLampOn(
   isStamped: boolean,
   isRead: boolean,
-  kind: "main" | "special",
+  kind: CollectibleKind,
   chapterMainlineCleared: boolean,
 ): boolean {
   return !isStamped && (canStampCollectible(kind, chapterMainlineCleared) || !isRead);
@@ -433,7 +438,7 @@ export function isCollectibleLampOn(
  * 没有则退回「上次退出时的收藏品」lastExitId；再找不到退回 fallbackChapterIndex 的主线卡或首项。
  */
 export function resolvePassiveItemIndex(
-  items: readonly { id: string; kind?: "main" | "special"; chapterIndex?: number }[],
+  items: readonly { id: string; kind?: CollectibleKind; chapterIndex?: number }[],
   acquiredIds: readonly string[],
   lastExitId: string | null | undefined,
   fallbackChapterIndex = 0,

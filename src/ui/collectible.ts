@@ -27,6 +27,8 @@ export interface CollectibleModalOptions {
   readIds?: Iterable<string>;
   /** 已盖印章的卡片 id（已盖印章状态的持久化依据） */
   stampedIds?: Iterable<string>;
+  /** 已解锁的成就 id 集合 */
+  achievements?: Iterable<string>;
   /** 新盖下印章的增量回调 */
   onStampItems?: (ids: string[]) => void;
   /** 新转为已读的增量回调 */
@@ -191,6 +193,7 @@ export class CollectibleModal {
       cleared: this.opts.cleared,
       stampedIds: [...this.stampedSet],
       names: this.opts.names,
+      achievements: this.opts.achievements,
     });
   }
 
@@ -368,7 +371,10 @@ export class CollectibleModal {
     if (!item) return;
     const chapter = this.opts.chapters[item.chapterIndex];
     const short = chapter ? chapterShortTitle(chapter) : item.chapterId;
-    this.headerSubEl.textContent = `${short} · ${item.kind === "main" ? "主线" : "特殊事件"}`;
+    this.headerSubEl.textContent =
+      item.kind === "achievement"
+        ? "成就章"
+        : `${short} · ${item.kind === "main" ? "主线" : "特殊事件"}`;
     this.textTitleEl.textContent = item.title;
     this.renderSegments(item);
     this.textBodyEl.scrollTop = 0;
@@ -378,6 +384,7 @@ export class CollectibleModal {
     this.stampSealEl.classList.remove("stamping", "armed");
     this.stampSealEl.classList.toggle("earned", earned);
     this.stampSealEl.classList.toggle("special", item.kind === "special");
+    this.stampSealEl.classList.toggle("achievement", item.kind === "achievement");
     this.stampSealEl.textContent = earned ? item.stampText : "未印";
     this.stampCaptionEl.textContent = earned ? "已盖印" : "未盖印";
 
@@ -506,7 +513,7 @@ export class CollectibleModal {
   }
 
   private isChapterClearedFor(item: CollectibleItem): boolean {
-    if (item.kind === "special") return false;
+    if (item.kind !== "main") return false;
     const ch = this.opts.chapters[item.chapterIndex];
     return ch ? isChapterMainlineCleared(ch, this.opts.cleared) : false;
   }
@@ -540,6 +547,7 @@ export class CollectibleModal {
     this.clearStampTimers();
     this.stampSealEl.classList.remove("stamping", "earned");
     this.stampSealEl.classList.toggle("special", item.kind === "special");
+    this.stampSealEl.classList.toggle("achievement", item.kind === "achievement");
     this.stampSealEl.classList.add("armed");
     this.stampSealEl.textContent = "印";
     this.stampCaptionEl.textContent = "盖印中";
@@ -557,6 +565,8 @@ export class CollectibleModal {
         const ch = this.opts.chapters[item.chapterIndex];
         const short = ch ? chapterShortTitle(ch) : item.title;
         showCollectibleToast(`《${short}》同行印章已盖下`, "stamp");
+      } else if (item.kind === "achievement") {
+        showCollectibleToast(`成就印章已盖下 · ${item.title}`, "stamp");
       } else {
         showCollectibleToast(`特别印章已盖下 · ${item.title}`, "stamp");
       }

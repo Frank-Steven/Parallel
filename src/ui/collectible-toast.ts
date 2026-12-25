@@ -64,10 +64,13 @@ export function pinCollectibleToasts(): () => void {
 }
 
 /**
- * 解锁收藏品 / 盖章的全局 toast：挂在 document.body 最高层，避免被通关遮罩
+ * 解锁收藏品 / 盖章 / 成就章的全局 toast：挂在 document.body 最高层，避免被通关遮罩
  * 或收藏品弹窗盖住；多条同时解锁时纵向叠放，最老的多余 toast 提前退场。
  */
-export function showCollectibleToast(title: string, kind: "collectible" | "stamp" = "collectible"): void {
+export function showCollectibleToast(
+  title: string,
+  kind: "collectible" | "stamp" | "achievement" = "collectible",
+): void {
   if (typeof document === "undefined") return;
   if (!stackEl || !stackEl.isConnected) {
     stackEl = document.createElement("div");
