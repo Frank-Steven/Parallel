@@ -364,8 +364,11 @@ export class EndPoem {
   /** 收尾时留在中心的副本容器（「（一起）/醒来。」；屏幕锚定，不随世界滚动） */
   private readonly pin = document.createElement("div");
   private readonly hint = document.createElement("div");
-  /** 文本行（不含空行间隔）：全篇上下双端渐进淡入淡出由 tick 逐帧驱动 */
-  private readonly lines: HTMLElement[] = [];
+  /** 文本行（不含空行间隔）：缓存布局度量与上次透明度，避免每帧重复读布局与写样式 */
+  private readonly lines: { el: HTMLElement; top: number; height: number; lastOpacity: number }[] = [];
+  private metricsKey = "";
+  /** 收尾阶段（醒来定格后）纯 DOM 上滚位移（px）：冻结世界镜头与双角色，仅让上方余文滚出 */
+  private outroScrollPx = 0;
   /** 收尾留在中心的原行（文本流内；收尾开始时被副本替换、原位隐藏占位）。
    *  固定区间 = 「（一起）」到献词（含之间的空行间隔），整体垂直居中 */
   private togetherEl: HTMLElement | null = null;
@@ -434,6 +437,8 @@ export class EndPoem {
     }
     const camera = world.rig.primary;
     camera.padding = 0;
+    // 清除关卡 HUD/缩略条的顶部保留带，使有效区覆盖全画布（避免嵌入式场景在顶部提前被判出屏）
+    world.setContentInset(0);
     const rect = cf ? world.previewViewRect(insetRect(cf.frame, 0.5)) : world.currentViewRect();
     this.view = {
       cx: (rect.minX + rect.maxX) / 2,
@@ -491,8 +496,9 @@ export class EndPoem {
         this.startOutro();
       }
     } else if (this.phase === "outro") {
-      this.view.cy += SCROLL_SPEED * dt;
-      world.rig.primary.direct(this.view, true);
+      // 收尾：冻结世界镜头与双角色（不再滑动或走动），仅让其余 DOM 文字原速上滚退出
+      const cell = this.cellPx();
+      this.outroScrollPx += SCROLL_SPEED * cell * dt;
       this.positionText();
       if (this.textGone()) {
         this.phase = "hold";
@@ -551,10 +557,8 @@ export class EndPoem {
       return;
     }
     if (this.phase === "outro") {
-      const dy = (topScreen + this.el.offsetHeight - area.y) / cell + 1;
-      if (dy > 0) this.view.cy += dy;
-      world.rig.primary.direct(this.view, true);
-      this.enterChars(true, "curtain");
+      const dyPx = topScreen - this.outroScrollPx + this.el.offsetHeight - area.y + cell;
+      if (dyPx > 0) this.outroScrollPx += dyPx;
       this.positionText();
       this.phase = "hold";
       this.holdAt = performance.now() + SKIP_HOLD_MS;
@@ -606,7 +610,7 @@ export class EndPoem {
         for (const [key, anchor] of choreoEntries) {
           if (line === anchor) this.choreoAnchors[key] = div;
         }
-        this.lines.push(div);
+        this.lines.push({ el: div, top: 0, height: 0, lastOpacity: 0 });
       }
       this.el.appendChild(div);
 
@@ -684,7 +688,8 @@ export class EndPoem {
     }
 
     if (this.islandPhase === "exiting") {
-      if (frameBottom < area.y - 60) {
+      // 确保画框底缘彻底离开视口顶缘（y = 0）以上再卸载，杜绝在屏幕内提前消失
+      if (frameBottom < Math.min(area.y, 0) - 60) {
         this.disposeActiveDemo();
         slot.frameEl.classList.remove("ready");
         this.islandIndex += 1;
@@ -742,29 +747,35 @@ export class EndPoem {
   }
 
   /** 文本列/提示逐帧投影：左右留边距（有效区内），顶缘随镜头滚动上移；
-   *  全篇上下双端渐进淡入淡出，嵌入式场景居中播放时邻近文字柔和让位。 */
+   *  全篇上下双端渐进淡入淡出，缓存行度量并跳过未变化的屏外行以保证 60fps 流畅。 */
   private positionText(): void {
     const world = this.stage.world;
     const area = world.effectiveArea();
     this.el.style.left = `${area.x + area.w * TEXT_MARGIN_X}px`;
     this.el.style.width = `${area.w * (1 - TEXT_MARGIN_X * 2)}px`;
-    const topScreen = world.worldToScreen({ x: 0, y: this.textTopY }).y;
+    const topScreen = world.worldToScreen({ x: 0, y: this.textTopY }).y - this.outroScrollPx;
     this.el.style.top = `${topScreen}px`;
     const cell = this.cellPx();
     this.el.style.fontSize = `${cell * 0.38}px`;
 
+    const nextKey = `${Math.round(area.w)}:${Math.round(cell * 10)}`;
+    if (nextKey !== this.metricsKey) {
+      this.metricsKey = nextKey;
+      for (const item of this.lines) {
+        item.top = item.el.offsetTop;
+        item.height = item.el.offsetHeight || cell * 0.8;
+      }
+    }
+
     const stageDim = this.islandPhase === "playing" ? 0.38 : 1;
-    for (const line of this.lines) {
-      const lineTop = topScreen + line.offsetTop;
-      const alpha = computeLineOpacity(
-        lineTop,
-        line.offsetHeight || cell * 0.8,
-        area.y,
-        area.h,
-        cell,
-        stageDim,
-      );
-      line.style.opacity = String(alpha);
+    for (const item of this.lines) {
+      const lineTop = topScreen + item.top;
+      const raw = computeLineOpacity(lineTop, item.height, area.y, area.h, cell, stageDim);
+      const quantized = Math.round(raw * 50) / 50;
+      if (quantized !== item.lastOpacity) {
+        item.lastOpacity = quantized;
+        item.el.style.opacity = String(quantized);
+      }
     }
 
     this.hint.style.left = `${area.x}px`;
@@ -807,15 +818,18 @@ export class EndPoem {
   private textGone(): boolean {
     const world = this.stage.world;
     const area = world.effectiveArea();
-    const topScreen = world.worldToScreen({ x: 0, y: this.textTopY }).y;
+    const topScreen = world.worldToScreen({ x: 0, y: this.textTopY }).y - this.outroScrollPx;
     return topScreen + this.el.offsetHeight < area.y;
   }
 
   /** 进入收尾：固定区间（「（一起）」到献词）用屏幕锚定的副本留在中心，
-   *  双角色缓缓走至「醒来。」两侧对称的谢幕站位。 */
+   *  冻结镜头与双角色（停在原地不再滑动或走动），仅让其余上方文字淡出退出。 */
   private startOutro(): void {
     this.phase = "outro";
+    this.outroScrollPx = 0;
     this.stage.setSpeedScale(1);
+    for (const id of this.chars) this.stage.haltChar(id);
+    this.stage.setCharsActive(false);
     const tail = this.pinTail();
     let node: HTMLElement | null = this.togetherEl;
     let first = true;
@@ -830,7 +844,6 @@ export class EndPoem {
       node = node.nextElementSibling as HTMLElement | null;
     }
     this.positionText();
-    this.chars.forEach((id, i) => this.stage.walkToStation(id, this.stationOf(i, "curtain")));
   }
 
   /** 角色入场：从两侧屏外走进来（direct = 快进时直接落到目标站位）。 */
@@ -863,12 +876,16 @@ export class EndPoem {
     return world.screenToWorld({ x: area.x + area.w * st.fx, y: area.y + area.h * st.fy });
   }
 
-  /** 角色走位与轻量编排：全程不阻塞滚动，按段落平滑跟随或停步观演/谢幕。 */
+  /** 角色走位与轻量编排：醒来收尾阶段双角色完全静止（不走动不滑动），仅保持轻眨眼致意。 */
   private updateCharacters(now: number, section: PoemChoreoSection): void {
     if (!this.entered) return;
-    if (section === "curtain" || section === "watching") {
+    if (section === "curtain") {
+      this.choreo.tick(now, "curtain", 1);
+      return;
+    }
+    if (section === "watching") {
       this.chars.forEach((id, i) => this.stage.walkToStation(id, this.stationOf(i, section)));
-      this.choreo.tick(now, section, section === "curtain" ? 1 : this.speed);
+      this.choreo.tick(now, section, this.speed);
       return;
     }
     this.chars.forEach((id, i) => this.stage.trackStation(id, this.stationOf(i, section)));
@@ -887,6 +904,7 @@ export class EndPoem {
     this.phase = "done";
     this.disposeActiveDemo();
     this.choreo.reset();
+    this.stage.setCharsActive(true);
     this.stage.setSpeedScale(1);
     const world = this.stage.world;
     for (const id of this.chars) {

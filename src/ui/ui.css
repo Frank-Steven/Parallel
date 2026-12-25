@@ -727,7 +727,6 @@ body {
   height: 100%;
   z-index: 14;
   pointer-events: none;
-  mix-blend-mode: screen;
   transition: opacity 0.6s ease;
 }
 
