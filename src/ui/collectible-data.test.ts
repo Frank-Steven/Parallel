@@ -155,13 +155,13 @@ describe("章节收藏品与特殊事件列表规则", () => {
     expect(loreText("9-1.json")).not.toContain("四格一圈");
     expect(loreText("7-c5.json")).not.toContain("切掉两张图");
     expect(loreText("6-c5.json")).not.toContain("三格见方");
-    // 第 7 章保持门槛视角、无“按下的方向”失配；10-1 / 7-c3 无语病
+    // 第 7 章保持门槛视角、无“按下的方向”失配；10-2 / 7-c3 无语病
     const ch7Lore = CHAPTER_COLLECTIBLES["7"].segments
       .filter((s) => s.kind === "lore")
       .map((s) => s.text)
       .join("\n");
     expect(ch7Lore).not.toMatch(/按下的方向|在走进这一章之前/);
-    expect(loreText("10-1.json")).not.toContain("忽然豁然");
+    expect(loreText("10-2.json")).not.toContain("忽然豁然");
     expect(loreText("7-c3.json")).not.toContain("挥了挥眼皮");
   });
 });

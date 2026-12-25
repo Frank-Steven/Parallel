@@ -1,11 +1,11 @@
 # Parallel 关卡
 
-> 65 关（10 章：36 主线 + 29 不阻塞主线的挑战关 ★）的清单、逐关数据与设计标准。关卡 JSON 的字段、加载期校验与状态快照见 [关卡 JSON 格式](level-format.md)。
+> 64 关（10 章：36 主线 + 28 不阻塞主线的挑战关 ★）的清单、逐关数据与设计标准。关卡 JSON 的字段、加载期校验与状态快照见 [关卡 JSON 格式](level-format.md)。
 
-- 状态：**65 / 65 可解**；已知最短步数合计 **1484**。
-- 推进规则：每章主线 3–4 关，按顺序解锁下一主线关与下一章；挑战关（`challenges` / `★`）随所在章解锁，不阻塞主线推进，也不触发终末之诗（终末之诗仅在最后一主线关 `10-3 定影` 通关后触发）。
-- 验证：62 关已由 BFS 或可采纳 A*（`--astar-safe`）证明最短；3 关为已验证 witness（`7-c5`、`9-c3`、`10-1`）。
-- `L` = 已知最短步数。完整 65 条解见 `solver/tests/witnesses.txt`，CI 逐关 `--verify`。
+- 状态：**64 / 64 可解**；已知最短步数合计 **1457**。
+- 推进规则：每章主线 3–4 关，按顺序解锁下一主线关与下一章；挑战关（`challenges` / `★`）随所在章解锁，不阻塞主线推进，也不触发终末之诗（终末之诗仅在最后一主线关 `10-3 阁楼` 通关后触发）。
+- 验证：61 关已由 BFS 或可采纳 A*（`--astar-safe`）证明最短；3 关为已验证 witness（`7-c5`、`9-c3`、`10-2`）。
+- `L` = 已知最短步数。完整 64 条解见 `solver/tests/witnesses.txt`，CI 逐关 `--verify`。
 
 ## 章节
 
@@ -20,7 +20,7 @@
 | 7 | 坍缩 | 4 主线 + 6 挑战 | 切父箱切图、克隆退化 + 传送门/旋转箱回归 | `map-cut` + `entity-cut` + `self-contain` |
 | 8 | 神谕 | 3 主线 + 2 挑战 | 无穷小 ε 与无穷大 ∞ 神谕 + 旋转箱 | `enter-oracle` + `match` + `map-cut` |
 | 9 | 永动 | 4 主线 + 3 挑战 | 传送带与构造真循环 + 镜像/自含回归 | `loop` + `self-contain` + `match` |
-| 10 | 谢幕 | 3 主线 + 3 挑战 | 终局收束与循环大演出谢幕 | `loop` + `self-contain` + `enter-oracle` + `map-cut` |
+| 10 | 谢幕 | 3 主线 + 2 挑战 | 终局收束与循环大演出谢幕 | `loop` + `self-contain` + `map-cut` + `entity-cut` |
 
 ## 逐关数据
 
@@ -85,21 +85,20 @@
 | `9-c1` | 目送 | 挑战 ★ | 28 | `match+loop` | BFS / A* safe |
 | `9-c2` | 余温 | 挑战 ★ | 30 | `loop+map-cut+lamps on+match` | BFS / A* safe |
 | `9-c3` | 接力 | 挑战 ★ | 43 | `match+loop` | witness |
-| `10-1` | 借刀 | 主线 | 26 | `self-contain+map-cut+entity-cut+match` | witness |
-| `10-2` | 阁楼 | 主线 | 30 | `loop+self-contain+map-cut+match` | BFS / A* safe |
-| `10-3` | 定影 | 主线 | 27 | `loop+self-contain+enter-oracle(epsilon)+match` | BFS / A* safe |
+| `10-1` | 上弦 | 主线 | 20 | `self-contain+loop+match` | BFS / A* safe |
+| `10-2` | 借刀 | 主线 | 26 | `self-contain+map-cut+entity-cut+match` | witness |
+| `10-3` | 阁楼 | 主线 | 30 | `loop+self-contain+map-cut+match` | BFS / A* safe |
 | `10-c1` | 自影 | 挑战 ★ | 32 | `match+self-contain+lamps off` | BFS / A* safe |
 | `10-c2` | 入夜 | 挑战 ★ | 33 | `map-cut+match+lamps off` | BFS / A* safe |
-| `10-c3` | 上弦 | 挑战 ★ | 20 | `self-contain+loop+match` | BFS / A* safe |
 
 ## witness
 
-`solver/tests/witnesses.txt` 保存 65 关各一条已验证解，长度与表中的 `L` 一致；CI 逐关 `--verify`。下表列出仍未证明最短的 3 关，长度为当前已知最好解：
+`solver/tests/witnesses.txt` 保存 64 关各一条已验证解，长度与表中的 `L` 一致；CI 逐关 `--verify`。下表列出仍未证明最短的 3 关，长度为当前已知最好解：
 
 ```text
 7-c5   41 步  NNSWSSSSWSSNESWWWWWWSSSEEEENESEEESSWWWWWW
 9-c3   43 步  WENWWWEESEEENWWWSWSSSSWWWNWWWNNEWSESSEEEEES
-10-1   26 步  EEENNNWWWWSSSESSESENNSSSSS
+10-2   26 步  EEENNNWWWWSSSESSESENNSSSSS
 ```
 
 `loop` 关以 `--verify` 为准，A* 对 loop 可能返回假解。
