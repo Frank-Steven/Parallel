@@ -54,6 +54,18 @@ async function main(): Promise<void> {
   manager.register(new SavesPage(stage, manager));
   manager.register(new LevelSelectPage(stage, manager));
 
+  // dev 调试函数：在控制台调用 getStateJson() 返回当前游戏状态的序列化 JSON
+  // （可直接作为关卡 JSON 回读，与 solver --state / levelStateJson 格式一致）
+  if (import.meta.env.DEV) {
+    window.getStateJson = () => {
+      const scene = manager.currentScene();
+      if (!(scene instanceof LevelPage)) {
+        throw new Error("当前不在关卡中，无法导出游戏状态");
+      }
+      return scene.stateJson();
+    };
+  }
+
   // 虚拟按键（gameboy 模式）：按设置与屏幕比例切换镜头取景有效区 +
   // 容器模式类（虚拟按键呈现的挂载点）；旋转窗口/改动设置时重评估。
   // 三种状态切换平滑过渡（ui.css 的 vpad-off 滑出态 + transform 补间）：

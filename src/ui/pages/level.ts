@@ -6,6 +6,7 @@ import { normalizeOrientation } from "../../core/level";
 import type { LevelData, WinCondition } from "../../core/level";
 import { GameState } from "../../core/state";
 import type { MovementResult } from "../../core/state";
+import { gameStateJson } from "../../core/state-json";
 import { audio } from "../../audio";
 import { musicForLevel, type MusicKey } from "../../audio/music";
 import { isConveyor } from "../../core/entity";
@@ -17,8 +18,8 @@ import {
   displayMaps,
   emptyConflictCells,
   hudModeFor,
-  isBoxLike,
   layoutThumbnailCards,
+  layoutThumbnailOverlayRect,
   mainMaps,
   thumbMaps,
 } from "../level-views";
@@ -31,7 +32,7 @@ import { uiScale, uiSpace } from "../scale";
 import type { Rect } from "../../renderer/geometry";
 import { insetRect } from "../../renderer/geometry";
 import type { TerrainSpec } from "../../renderer/map-view";
-import { assignBoxColors, CONFLICT_RED_CSS, KEY_COLORS, KEY_SHAPES, LAMP_MULTI_COLOR, MAP_TINTS, PARABOX_WINDOW, SIGNAL_COLORS, makeTerrain, PORTAL_COLORS } from "../../renderer/theme";
+import { assignIdentityColors, CONFLICT_RED_CSS, KEY_COLORS, KEY_SHAPES, LAMP_MULTI_COLOR, MAP_TINTS, PARABOX_WINDOW, SIGNAL_COLORS, makeTerrain, PORTAL_COLORS } from "../../renderer/theme";
 import type { KeyShape } from "../../renderer/theme";
 import type { CharacterSpec } from "../character";
 import { Page, kbd } from "../page";
@@ -60,6 +61,9 @@ const FRAME_MS = 140;
 const DIVE_MS = 400;
 /** 神谕空间变焦时长（毫秒）：无穷放大/缩小要读出加速感，稍长 */
 const ORACLE_DIVE_MS = 650;
+/** 缩略卡长按阈值（毫秒）与触发长按前允许的位移（px） */
+const THUMB_LONG_PRESS_MS = 350;
+const THUMB_PRESS_MOVE_EPS = 10;
 
 /** 动作队列容量：播放中至多为用户保留 2 个操作（队列满则新输入不入队） */
 const QUEUE_MAX = 2;
@@ -207,6 +211,18 @@ export class LevelPage extends Page {
   private thumbPlanSignature = "";
   /** 最近一次布局的缩略卡屏幕矩形：主/缩略交接取旧卡位用 */
   private thumbCardRects = new Map<string, PxRect>();
+  /** 缩略卡指针按压跟踪（未到长按阈值时计时取消/触发长按放大） */
+  private thumbPress: {
+    pointerId: number;
+    mapId: string;
+    startX: number;
+    startY: number;
+    timer: number;
+    longTriggered: boolean;
+  } | null = null;
+  /** 缩略卡放大预览模式：none 无；pin 点击弹出（任意键缩回）；hold 长按按住放大（松手缩回） */
+  private thumbOverlayMode: "none" | "pin" | "hold" = "none";
+  private thumbOverlayMap: string | null = null;
   /** 进行中的钻箱变焦（docs/multiview-parabox.md 7.3/7.8）：hold 时槽留在来源图
    *  直到变焦完成（同一槽换图）；否则槽立即按正常逻辑换图 */
   private dive: {
@@ -384,6 +400,20 @@ export class LevelPage extends Page {
       },
       { signal: this.abort.signal },
     );
+
+    // 缩略卡点击/长按放大预览：卡片是 WebGL 四边形，在 window 上做命中与按压跟踪
+    window.addEventListener("pointerdown", (e) => this.onThumbPointerDown(e), {
+      signal: this.abort.signal,
+    });
+    window.addEventListener("pointermove", (e) => this.onThumbPointerMove(e), {
+      signal: this.abort.signal,
+    });
+    window.addEventListener("pointerup", (e) => this.onThumbPointerUp(e), {
+      signal: this.abort.signal,
+    });
+    window.addEventListener("pointercancel", (e) => this.onThumbPointerCancel(e), {
+      signal: this.abort.signal,
+    });
   }
 
   /** 最终槽位布局的预先求解（懒算缓存）：世界排布镜像槽位布局
@@ -485,6 +515,22 @@ export class LevelPage extends Page {
       }
     }
     this.updateThumbnailPlans();
+    if (this.thumbOverlayMode !== "none" && this.thumbOverlayMap) {
+      const mapId = this.thumbOverlayMap;
+      if (this.thumbnailsHidden || this.leaving || !this.thumbs.includes(mapId)) {
+        this.closeThumbOverlay();
+      } else {
+        const target = layoutThumbnailOverlayRect(
+          this.stage.world.contentAreaWithInset(this.topInset),
+          this.mapCells(mapId),
+        );
+        const targetViewport = this.toViewportRect(target);
+        this.stage.world.setThumbnailOverlayTarget(
+          targetViewport,
+          this.stage.world.thumbnailCardRect(mapId) ?? targetViewport,
+        );
+      }
+    }
     // 终末之诗：滚动/文本投影/角色走位由镜头逐帧驱动
     this.poem?.tick(performance.now());
   }
@@ -668,6 +714,10 @@ export class LevelPage extends Page {
    *  条位预留。重新显示时刷新 HUD 形状（标题 FLIP 到条的左侧）并让
    *  缩略卡在下一帧重新量取、出现。 */
   private setThumbnailsHidden(hidden: boolean): void {
+    if (hidden) {
+      this.cancelThumbPress();
+      if (this.thumbOverlayMode !== "none") this.closeThumbOverlay();
+    }
     if (this.thumbnailsHidden === hidden) return;
     this.thumbnailsHidden = hidden;
     if (hidden) {
@@ -680,8 +730,8 @@ export class LevelPage extends Page {
 
   /**
    * 缩略卡：从当前模式的有效条槽位量出屏幕矩形，纯布局函数算出每张卡的
-   * 外框，再换算成 WorldRenderer 的归一化屏幕矩形。卡片只读；正在主区
-   * 交接（还有主槽）的图先隐藏，等主槽退出后卡片出现。
+   * 外框，再换算成 WorldRenderer 的归一化屏幕矩形。支持点击/长按放大预览；
+   * 正在主区交接（还有主槽）的图先隐藏，等主槽退出后卡片出现。
    */
   private updateThumbnailPlans(): void {
     if (this.thumbnailsHidden || this.thumbs.length === 0) {
@@ -827,9 +877,8 @@ export class LevelPage extends Page {
         this.conveyorCells.add(`${entity.mapId}:${entity.position.x},${entity.position.y}`);
       }
     }
-    // 箱子配色：被条件引用的箱子（match / entity-cut / enter-oracle）都算唯一，
-    // 保留原顺序取到的颜色；其余箱子统一用中性灰蓝，避免一屏杂色。
-    const playerCount = entities.filter((e) => e.type === "player").length;
+    // 统一身份配色：不同玩家、唯一普通箱、不同悖论盒系列之间保持最小感知色差；
+    // 悖论盒与它的克隆同系列并尽量贴目标地图染色色相；普通箱未引用仍用中性灰蓝。
     const uniqueBoxes = new Set<string>();
     for (const condition of this.level.conditions) {
       if (
@@ -842,8 +891,15 @@ export class LevelPage extends Page {
     }
     const boxColors = this.boxColors;
     boxColors.clear();
-    const boxIds = entities.filter(isBoxLike).map((entity) => entity.id);
-    for (const [id, color] of assignBoxColors(playerCount, boxIds, uniqueBoxes)) {
+    for (const [id, color] of assignIdentityColors({
+      playerColors: entities.filter((e) => e.type === "player").map((e) => stage.charColor(e.id)),
+      boxIds: entities.filter((e) => e.type === "box").map((entity) => entity.id),
+      paraboxEntries: entities
+        .filter((e) => e.type === "parabox" || e.type === "clone")
+        .map((e) => ({ id: e.id, target: e.target, clone: e.type === "clone" })),
+      uniqueIds: uniqueBoxes,
+      mapTintOf: (mapId) => this.tintOf(mapId),
+    })) {
       boxColors.set(id, color);
     }
     stage.world.setBoxes(
@@ -1816,8 +1872,120 @@ export class LevelPage extends Page {
     );
   }
 
+  /** 导出当前游戏状态为可回读的关卡 JSON（dev 调试函数使用）。 */
+  stateJson(): string {
+    return gameStateJson(this.state, this.level);
+  }
+
+  private openThumbOverlay(mapId: string, mode: "pin" | "hold"): void {
+    const target = this.toViewportRect(
+      layoutThumbnailOverlayRect(
+        this.stage.world.contentAreaWithInset(this.topInset),
+        this.mapCells(mapId),
+      ),
+    );
+    const source = this.stage.world.thumbnailCardRect(mapId) ?? target;
+    this.thumbOverlayMode = mode;
+    this.thumbOverlayMap = mapId;
+    this.stage.world.openThumbnailOverlay(mapId, target, source, this.tints.get(mapId));
+  }
+
+  private closeThumbOverlay(): void {
+    this.thumbOverlayMode = "none";
+    this.thumbOverlayMap = null;
+    this.stage.world.closeThumbnailOverlay();
+  }
+
+  private cancelThumbPress(): void {
+    if (!this.thumbPress) return;
+    window.clearTimeout(this.thumbPress.timer);
+    this.thumbPress = null;
+  }
+
+  private thumbPointerInteractive(): boolean {
+    return (
+      this.manager.isActive(this) &&
+      !this.leaving &&
+      !this.introEl &&
+      !this.poem &&
+      !this.thumbnailsHidden &&
+      !this.clearShown &&
+      !document.getElementById("overlay")!.classList.contains("show")
+    );
+  }
+
+  private onThumbPointerDown(event: PointerEvent): void {
+    if (event.pointerType === "mouse" && event.button !== 0) return;
+    if (!this.thumbPointerInteractive() || this.thumbPress) return;
+    const hit = this.stage.world.thumbnailCardAt(event.clientX, event.clientY);
+    if (!hit) {
+      // 点击弹出态下点画面其它位置也缩回（触屏无键盘时同样能关闭）
+      if (this.thumbOverlayMode === "pin") this.closeThumbOverlay();
+      return;
+    }
+    const press = {
+      pointerId: event.pointerId,
+      mapId: hit,
+      startX: event.clientX,
+      startY: event.clientY,
+      timer: -1,
+      longTriggered: false,
+    };
+    press.timer = window.setTimeout(() => {
+      if (this.thumbPress !== press || press.longTriggered) return;
+      press.longTriggered = true;
+      if (!this.thumbPointerInteractive()) {
+        this.cancelThumbPress();
+        return;
+      }
+      this.openThumbOverlay(press.mapId, "hold");
+    }, THUMB_LONG_PRESS_MS);
+    this.thumbPress = press;
+  }
+
+  private onThumbPointerMove(event: PointerEvent): void {
+    const press = this.thumbPress;
+    if (!press || event.pointerId !== press.pointerId || press.longTriggered) return;
+    if (Math.hypot(event.clientX - press.startX, event.clientY - press.startY) > THUMB_PRESS_MOVE_EPS) {
+      this.cancelThumbPress();
+    }
+  }
+
+  private onThumbPointerUp(event: PointerEvent): void {
+    const press = this.thumbPress;
+    if (!press || event.pointerId !== press.pointerId) return;
+    const { mapId, longTriggered } = press;
+    this.cancelThumbPress();
+    if (longTriggered) {
+      if (this.thumbOverlayMode === "hold") this.closeThumbOverlay();
+      return;
+    }
+    // 短按松开时手指已离开原卡：不触发点击放大
+    if (this.stage.world.thumbnailCardAt(event.clientX, event.clientY) !== mapId) return;
+    if (this.thumbOverlayMode === "hold") {
+      this.closeThumbOverlay();
+    } else if (this.thumbOverlayMode === "pin" && this.thumbOverlayMap === mapId) {
+      this.closeThumbOverlay();
+    } else {
+      this.openThumbOverlay(mapId, "pin");
+    }
+  }
+
+  private onThumbPointerCancel(event: PointerEvent): void {
+    if (this.thumbPress && this.thumbPress.pointerId === event.pointerId) {
+      this.cancelThumbPress();
+    }
+    if (this.thumbOverlayMode === "hold") this.closeThumbOverlay();
+  }
+
   onKey(event: KeyboardEvent): void {
     if (!this.manager.isActive(this)) return;
+    // 缩略卡放大预览：按任意键缩回（消费该键，不触发移动/撤销/返回等关卡操作）
+    if (this.thumbOverlayMode !== "none") {
+      event.preventDefault();
+      this.closeThumbOverlay();
+      return;
+    }
     // 终末之诗：任意键切换常速/加速，选关键快进到诗尾（消费该键）
     if (this.poem) {
       event.preventDefault();

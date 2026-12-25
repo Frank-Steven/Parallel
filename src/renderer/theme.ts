@@ -30,47 +30,51 @@ export const PLAYER_COLORS = [
   0xd0bfff,
 ];
 
-/** 取一个未被占用的身份色；调色板用尽时按黄金角生成，保证不与 used 撞色。 */
-function unusedIdentityColor(used: ReadonlySet<number>): number {
-  for (const color of PLAYER_COLORS) {
-    if (!used.has(color)) return color;
-  }
-  let seed = used.size;
-  for (;;) {
-    const color = new THREE.Color()
-      .setHSL((seed * 0.618033988749895) % 1, 0.55, 0.62)
-      .getHex();
-    seed++;
-    if (!used.has(color)) return color;
-  }
+/** 不同身份物体间的最小感知色差（OKLab ΔE76）：低于该值判为过近 */
+export const IDENTITY_MIN_COLOR_DIST = 0.18;
+
+function toOklab(hex: number): [number, number, number] {
+  const { r, g, b } = new THREE.Color(hex);
+  const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+  const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+  const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+  return [
+    0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s,
+    1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s,
+    0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s,
+  ];
 }
 
-/**
- * 箱子配色：唯一箱子（match / entity-cut / enter-oracle 引用）使用身份色，
- * 与玩家角色及其它唯一箱子都不撞色；其余箱子统一 BOX_COLOR 中性灰蓝。
- * 唯一箱子优先沿用原色位，只有撞色时才取未占用色，保持既有配色不变。
- */
-export function assignBoxColors(
-  playerCount: number,
-  boxIds: readonly string[],
-  uniqueBoxes: ReadonlySet<string>,
-): Map<string, number> {
-  const colors = new Map<string, number>();
-  const used = new Set<number>();
-  for (let i = 0; i < playerCount; i++) {
-    used.add(PLAYER_COLORS[i % PLAYER_COLORS.length]);
-  }
-  boxIds.forEach((id, index) => {
-    if (!uniqueBoxes.has(id)) {
-      colors.set(id, BOX_COLOR);
-      return;
+/** 两个颜色的 OKLab 感知距离（越大越容易区分） */
+export function colorDistance(a: number, b: number): number {
+  const x = toOklab(a);
+  const y = toOklab(b);
+  return Math.hypot(x[0] - y[0], x[1] - y[1], x[2] - y[2]);
+}
+
+function minColorDist(color: number, used: readonly number[]): number {
+  let min = Infinity;
+  for (const u of used) min = Math.min(min, colorDistance(color, u));
+  return min;
+}
+
+/** 取第一个与 used 中所有颜色距离都不小于 minDist 的候选；无解时取最小距离最大者兜底 */
+function pickSeparatedColor(
+  candidates: readonly number[],
+  used: readonly number[],
+  minDist: number,
+): number {
+  let best = candidates[0];
+  let bestMin = -1;
+  for (const c of candidates) {
+    const md = minColorDist(c, used);
+    if (md >= minDist) return c;
+    if (md > bestMin) {
+      bestMin = md;
+      best = c;
     }
-    const legacy = PLAYER_COLORS[(playerCount + index) % PLAYER_COLORS.length];
-    const color = used.has(legacy) ? unusedIdentityColor(used) : legacy;
-    used.add(color);
-    colors.set(id, color);
-  });
-  return colors;
+  }
+  return best;
 }
 
 export const BLOCK_BORDER = new THREE.Color(0x2a3052);
@@ -100,6 +104,142 @@ export const PORTAL_COLORS = [0xff4fd8, 0x4d7dff, 0xe8f4ff, 0xb6ff4d, 0xc7d2e8];
  * docs/multiview-parabox.md——「每一个地图颜色不同，parabox 显示一样的颜色」）。
  */
 export const MAP_TINTS = [0x8fb0ff, 0x7fd8c0, 0xe0a4c0, 0xd8c690, 0xb6a4e8, 0x9fc8e8];
+
+/** parabox 同系列配色的饱和度/明度槽位：0 为父箱基础色，其后依次为克隆体槽位 */
+const PARABOX_SERIES_SHADES = [
+  { s: 0.8, l: 0.5 },
+  { s: 0.72, l: 0.68 },
+  { s: 0.85, l: 0.36 },
+  { s: 0.85, l: 0.8 },
+] as const;
+
+/**
+ * 取 parabox 系列色：基础色相为 tint 色相（hueShift 为相对该色相的偏移圈数），
+ * 同族内用饱和/明度梯度区分父箱与不同克隆（显式 sRGB 色彩空间）。
+ */
+export function paraboxSeriesColor(
+  tint: number,
+  variant: number,
+  hueShift = 0,
+): number {
+  const hsl = { h: 0, s: 0, l: 0 };
+  new THREE.Color(tint).getHSL(hsl, THREE.SRGBColorSpace);
+  const index = Math.max(0, Math.floor(variant));
+  const shade = PARABOX_SERIES_SHADES[index % PARABOX_SERIES_SHADES.length];
+  const cycle = Math.floor(index / PARABOX_SERIES_SHADES.length);
+  const l =
+    cycle === 0
+      ? shade.l
+      : Math.min(0.88, Math.max(0.32, shade.l + (cycle % 2 === 1 ? 0.05 * cycle : -0.04 * cycle)));
+  const h = (((hsl.h + hueShift) % 1) + 1) % 1;
+  return new THREE.Color().setHSL(h, shade.s, l, THREE.SRGBColorSpace).getHex();
+}
+
+const IDENTITY_HUE_SHIFTS: readonly number[] = (() => {
+  const shifts = [0];
+  for (let k = 1; k <= 50; k++) shifts.push(k * 0.02, -k * 0.02);
+  return shifts;
+})();
+
+const IDENTITY_BOX_CANDIDATES: readonly number[] = (() => {
+  const list = [...PLAYER_COLORS];
+  for (let i = 0; i < 36; i++) {
+    for (const l of [0.56, 0.64, 0.46]) {
+      list.push(new THREE.Color().setHSL(i / 36, 0.8, l, THREE.SRGBColorSpace).getHex());
+    }
+  }
+  return list;
+})();
+
+const CLONE_VARIANT_LIGHTNESSES = [0.5, 0.62, 0.4, 0.72, 0.56, 0.82, 0.34] as const;
+const CLONE_SAT_OFFSETS = [0, 0.1, -0.1, 0.18] as const;
+
+export interface IdentityColorOptions {
+  /** 场上玩家实际颜色（优先保留，其它身份色必须与它们保持最小感知距离） */
+  playerColors: readonly number[];
+  /** 普通箱子 id（非引用的保持 BOX_COLOR 中性色） */
+  boxIds: readonly string[];
+  /** parabox/clone 条目（target 已解析为运行时目标地图 id） */
+  paraboxEntries: readonly { id: string; target: string; clone: boolean }[];
+  /** 需要身份标识的实体 id 集合（match / entity-cut / enter-oracle 引用） */
+  uniqueIds: ReadonlySet<string>;
+  mapTintOf: (mapId: string) => number;
+}
+
+/**
+ * 统一身份配色：保证不同持有者（玩家、唯一普通箱、不同 parabox 系列）的颜色
+ * OKLab 距离不小于 IDENTITY_MIN_COLOR_DIST。
+ * 1) parabox 按 target 分组为同一家族：父箱定家族色相（优先 0 偏移贴目标图
+ *    染色，与已有颜色过近时按最小偏移量微调），克隆沿用该家族色相、只在需要
+ *    时调明度/饱和度避开他人；同一家族成员之间豁免色相距离要求（共享系列色）。
+ * 2) 普通唯一箱最后从身份色池与高饱和候选网格里挑第一个避开所有已用色者。
+ */
+export function assignIdentityColors(opts: IdentityColorOptions): Map<string, number> {
+  const { playerColors, boxIds, paraboxEntries, uniqueIds, mapTintOf } = opts;
+  const colors = new Map<string, number>();
+  const used: number[] = [...playerColors, BOX_COLOR];
+
+  const targets: string[] = [];
+  for (const e of paraboxEntries) if (!targets.includes(e.target)) targets.push(e.target);
+  for (const target of targets) {
+    const fam = paraboxEntries.filter((e) => e.target === target);
+    const ordered = [...fam.filter((e) => !e.clone), ...fam.filter((e) => e.clone)];
+    const baseTint = mapTintOf(target);
+
+    let chosenShift = 0;
+    let found = false;
+    for (const shift of IDENTITY_HUE_SHIFTS) {
+      if (minColorDist(paraboxSeriesColor(baseTint, 0, shift), used) >= IDENTITY_MIN_COLOR_DIST) {
+        chosenShift = shift;
+        found = true;
+        break;
+      }
+    }
+    if (!found) {
+      let bestMd = -1;
+      for (const shift of IDENTITY_HUE_SHIFTS) {
+        const md = minColorDist(paraboxSeriesColor(baseTint, 0, shift), used);
+        if (md > bestMd) {
+          bestMd = md;
+          chosenShift = shift;
+        }
+      }
+    }
+
+    ordered.forEach((entry, index) => {
+      let hex = paraboxSeriesColor(baseTint, index, chosenShift);
+      if (uniqueIds.has(entry.id) && minColorDist(hex, used) < IDENTITY_MIN_COLOR_DIST) {
+        const sh = { h: 0, s: 0, l: 0 };
+        new THREE.Color(hex).getHSL(sh, THREE.SRGBColorSpace);
+        const cands: number[] = [];
+        for (const l of CLONE_VARIANT_LIGHTNESSES) {
+          for (const ds of CLONE_SAT_OFFSETS) {
+            const s = Math.min(0.92, Math.max(0.5, sh.s + ds));
+            cands.push(new THREE.Color().setHSL(sh.h, s, l, THREE.SRGBColorSpace).getHex());
+          }
+        }
+        hex = pickSeparatedColor(cands, used, IDENTITY_MIN_COLOR_DIST);
+      }
+      colors.set(entry.id, hex);
+      if (uniqueIds.has(entry.id)) used.push(hex);
+    });
+  }
+
+  const playerCount = playerColors.length;
+  let legacyIdx = 0;
+  for (const id of boxIds) {
+    if (!uniqueIds.has(id)) {
+      colors.set(id, BOX_COLOR);
+      continue;
+    }
+    const legacy = PLAYER_COLORS[(playerCount + legacyIdx++) % PLAYER_COLORS.length];
+    const candidates = [legacy, ...IDENTITY_BOX_CANDIDATES.filter((c) => c !== legacy)];
+    const pick = pickSeparatedColor(candidates, used, IDENTITY_MIN_COLOR_DIST);
+    colors.set(id, pick);
+    used.push(pick);
+  }
+  return colors;
+}
 
 /** 地板的染色（tint 缺省为原色）：低饱和，只染约一成。 */
 export function tintedFloor(tint?: number): THREE.Color {

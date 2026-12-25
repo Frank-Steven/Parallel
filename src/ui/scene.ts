@@ -176,6 +176,10 @@ export class SceneManager {
     return this.current === scene && !this.transitioning;
   }
 
+  currentScene(): Scene | null {
+    return this.current;
+  }
+
   later(fn: () => void, ms: number): void {
     const id = window.setTimeout(() => {
       this.timeouts.delete(id);

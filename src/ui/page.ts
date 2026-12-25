@@ -68,7 +68,7 @@ export function kbd(label: string): HTMLElement {
 export abstract class Page implements Scene {
   readonly layer = document.createElement("div");
   protected readonly projected: Projected[] = [];
-  /** 键盘导航的上下文列表：重置键在上下文之间切换（如设置页的侧栏与内容区），上下文内上下移动 */
+  /** 键盘导航的上下文列表：重置键在多上下文页面之间切换上下文（如设置页的侧栏与内容区） */
   protected kbContexts: KbItem[][] = [];
   protected kbContext = 0;
   protected kbIndex: number | null = null;
@@ -469,9 +469,9 @@ export abstract class Page implements Scene {
   }
 
   /**
-   * 键盘导航：重置键切换上下文（Shift 反向；只有一个上下文时充当上下移动）、
-   * 方向键按控件实际位置空间移动（区域内到头可跳往该方向上的其他区域；
-   * 定义了 left/right 的项左右键是调整语义）、确认点击；返回 true = 已处理。
+   * 键盘导航：重置键仅在多上下文页面切换上下文（Shift 反向；主菜单等单上下文页面
+   * 不响应、不移动光标）、方向键按控件实际位置空间移动（区域内到头可跳往该方向上
+   * 的其他区域；定义了 left/right 的项左右键是调整语义）、确认点击；返回 true = 已处理。
    * 页面忙（如设置页内容切换中）时导航整体忽略——此时 kbContexts 正要被替换，
    * 操作旧项会留下残留的焦点样式。
    */
@@ -483,22 +483,19 @@ export abstract class Page implements Scene {
     const is = (action: KeyAction): boolean => key === km[action].toLowerCase();
     const contexts = this.kbContexts;
     if (contexts.length === 0) return false;
-    // 切换上下文复用键位定义中的「重置」键（菜单里它原本无作用；关卡不经过这里）
+    // 切换上下文复用键位定义中的「重置」键（仅多上下文页面；关卡不经过这里）
     if (is("reset")) {
+      if (contexts.length <= 1) return false;
       event.preventDefault();
       const dir = event.shiftKey ? -1 : 1;
-      if (contexts.length > 1) {
-        // 与 moveKb 相同：首次进入键盘导航时清掉鼠标残留的悬停态
-        if (this.kbIndex === null) this.clearMouseHovers();
-        else this.blurKb();
-        this.kbContext = (this.kbContext + dir + contexts.length) % contexts.length;
-        // 切入区域的起点与「忘记高亮后重新定位」一致（分页菜单 = 当前页对应的按钮）
-        const items = contexts[this.kbContext] ?? [];
-        this.kbIndex = Math.max(0, Math.min(this.kbStartIndex(this.kbContext), items.length - 1));
-        this.focusKb();
-      } else {
-        this.moveKb(dir);
-      }
+      // 与 moveKb 相同：首次进入键盘导航时清掉鼠标残留的悬停态
+      if (this.kbIndex === null) this.clearMouseHovers();
+      else this.blurKb();
+      this.kbContext = (this.kbContext + dir + contexts.length) % contexts.length;
+      // 切入区域的起点与「忘记高亮后重新定位」一致（分页菜单 = 当前页对应的按钮）
+      const items = contexts[this.kbContext] ?? [];
+      this.kbIndex = Math.max(0, Math.min(this.kbStartIndex(this.kbContext), items.length - 1));
+      this.focusKb();
       return true;
     }
     // 方向只认键位定义中的绑定键（方向键要生效需在键位设置里绑定）

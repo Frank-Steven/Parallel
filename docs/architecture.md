@@ -32,7 +32,8 @@ parallel/
 │   │   ├── signals.ts        # 关联状态推导：信号源激活、门开合、关门切开与切图
 │   │   ├── turn.ts           # 一轮输入的四阶段推进、末位置仲裁与循环检测
 │   │   ├── queries.ts        # 核心查询：落点实体、传送带、传送门、可移动/占格判断
-│   │   └── state.ts          # GameState：每帧动态实体表、锁存/派生状态与对外入口
+│   │   ├── state.ts          # GameState：每帧动态实体表、锁存/派生状态与对外入口
+│   │   └── state-json.ts     # 把当前 GameState 导出为可回读的关卡 JSON（与 solver state-json 同格式）
 │   ├── renderer/          # three.js 显示层：统一的世界渲染与镜头
 │   │   ├── geometry.ts    # Rect：格子空间的矩形——镜头追踪、块覆盖、走位范围的统一表达
 │   │   ├── camera.ts      # 镜头：追踪一个矩形让它合适居中（整图/角色包围盒/角色附近同构），

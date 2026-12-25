@@ -124,6 +124,30 @@ interface ThumbnailQuad {
 const THUMBNAIL_TWEEN_SPEED = 9;
 /** 缩略卡边框（tint 底板）每边的屏幕 px */
 const THUMBNAIL_BORDER = 2;
+/** 缩略卡放大预览补间速度与收回兜底时长（秒） */
+const THUMBNAIL_OVERLAY_TWEEN_SPEED = 16;
+const THUMBNAIL_OVERLAY_CLOSE_SECONDS = 0.4;
+const THUMBNAIL_OVERLAY_BACKDROP_OPACITY = 0.45;
+
+/** 缩略卡放大预览叠加层：独立高清录制纹理 + tint 边框 + 地图纹理四边形。 */
+interface ThumbnailOverlay {
+  mapId: string;
+  tint?: number;
+  map: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>;
+  frame: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>;
+  /** 放大预览专属的高清录制目标（不挤占缩略条共享纹理的分辨率） */
+  renderTarget: THREE.WebGLRenderTarget;
+  camera: THREE.OrthographicCamera;
+  color: THREE.Color;
+  /** 当前呈现矩形（合成层 px，左下原点） */
+  rect: ViewportRect;
+  open: boolean;
+  /** 放大目标（归一化 y 自底向上）与收回时的条卡目标 */
+  target: ViewportRect;
+  returnRect: ViewportRect;
+  alpha: number;
+  closeElapsed: number;
+}
 
 /** 缩略卡被切：左右两半分离 + 红色切线，屏幕空间效果。
  *  每半由地图纹理（半张）与其下的 tint 边框/背板平板组成——切割开始时
@@ -343,6 +367,9 @@ export class WorldRenderer {
    *  四边形本身在 sync 时换算成屏幕 px 补间） */
   private thumbnailPlans: readonly ThumbnailPlan[] = [];
   private readonly thumbnailQuads = new Map<string, ThumbnailQuad>();
+  /** 放大预览叠加层列表：切换时旧实例收回、新实例同时放大，可有短暂两个并存 */
+  private thumbnailOverlays: ThumbnailOverlay[] = [];
+  private thumbnailOverlayBackdrop: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial> | null = null;
   /** 正在播缩略卡切割的图：正常卡先隐藏，碎片/切线在 composite 上播 */
   private readonly thumbnailCutting = new Set<string>();
   private readonly thumbnailCuts: ThumbnailCutAnim[] = [];
@@ -739,11 +766,21 @@ export class WorldRenderer {
     return this.mapLayers.get(mapId ?? this.defaultMapId) ?? 0;
   }
 
-  /** 录制缓存：标记某图本帧有视觉活动（需重录）。归属不明时宁可全图重录，
-   *  也不冒纹理滞留的风险（漏标 = 安静图显示过期内容）。 */
+  /** 录制缓存：标记某图本帧有视觉活动（需重录），并沿观测窗依赖向上传播——
+   *  本图重录会改变引用本图的 parabox 观测窗内容，父图若跳过重录，窗面就会
+   *  一直停留在旧帧直到 RECORD_REFRESH_FRAMES 兜底。传播键与 recordMaps 的
+   *  visit 拓扑排序一致（parabox 的 entityMap），保证父图在目标图之后录制。
+   *  归属不明时宁可全图重录，也不冒纹理滞留的风险。 */
   private markMapActive(mapId: string | undefined): void {
-    if (mapId === undefined) this.recordAllMaps = true;
-    else this.recordActiveMaps.add(mapId);
+    if (mapId === undefined) {
+      this.recordAllMaps = true;
+      return;
+    }
+    if (this.recordActiveMaps.has(mapId)) return;
+    this.recordActiveMaps.add(mapId);
+    for (const [id, parabox] of this.paraboxRigs) {
+      if (parabox.target === mapId) this.markMapActive(this.entityMap.get(id));
+    }
   }
 
   /** 结构性视觉变更（换地形/换位/朝向/机关重建等）：强制全图重录两帧——
@@ -815,6 +852,257 @@ export class WorldRenderer {
     const w = this.container.clientWidth || 1;
     const h = this.container.clientHeight || 1;
     return { x: quad.rect.x / w, y: quad.rect.y / h, w: quad.rect.w / w, h: quad.rect.h / h };
+  }
+
+  /** 屏幕 client 坐标命中的可见缩略卡 mapId（按当前呈现矩形，跳过隐藏/切割中的卡）。 */
+  thumbnailCardAt(clientX: number, clientY: number): string | undefined {
+    const canvas = this.renderer.domElement;
+    const bounds = canvas.getBoundingClientRect();
+    const h = canvas.height / this.renderer.getPixelRatio();
+    const px = clientX - bounds.left;
+    const py = h - (clientY - bounds.top);
+    for (const [mapId, quad] of [...this.thumbnailQuads.entries()].reverse()) {
+      if (!quad.visible || !quad.map.visible || this.thumbnailCutting.has(mapId)) continue;
+      const r = quad.rect;
+      if (px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h) return mapId;
+    }
+    return undefined;
+  }
+
+  /** 打开缩略卡放大预览：已在放大的其它实例立即转入收回，新实例从 sourceRect
+   *  平滑长大到 rect（切换时原图缩回、新图放大同时进行）。 */
+  openThumbnailOverlay(
+    mapId: string,
+    rect: ViewportRect,
+    sourceRect: ViewportRect,
+    tint?: number,
+  ): void {
+    this.closeThumbnailOverlay();
+    const color = this.mapColors.get(mapId)?.clone() ?? new THREE.Color(0x161a2e);
+    const map = new THREE.Mesh(
+      new THREE.PlaneGeometry(1, 1),
+      new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false }),
+    );
+    const frame = new THREE.Mesh(
+      new THREE.PlaneGeometry(1, 1),
+      new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.85, depthWrite: false }),
+    );
+    const cells = this.mapCells.get(mapId) ?? { w: 1, h: 1 };
+    const texel = this.thumbnailOverlayTexel(rect, this.cssSize().w, this.cssSize().h, cells);
+    const renderTarget = new THREE.WebGLRenderTarget(
+      Math.max(1, Math.round(cells.w * texel)),
+      Math.max(1, Math.round(cells.h * texel)),
+      { samples: 4 },
+    );
+    const camera = new THREE.OrthographicCamera();
+    this.compositeScene.add(frame, map);
+    const w = this.container.clientWidth || 1;
+    const h = this.container.clientHeight || 1;
+    this.thumbnailOverlays.push({
+      mapId,
+      tint,
+      map,
+      frame,
+      renderTarget,
+      camera,
+      color,
+      rect: {
+        x: sourceRect.x * w,
+        y: sourceRect.y * h,
+        w: sourceRect.w * w,
+        h: sourceRect.h * h,
+      },
+      open: true,
+      target: { ...rect },
+      returnRect: { ...sourceRect },
+      alpha: 0,
+      closeElapsed: 0,
+    });
+    if (!this.thumbnailOverlayBackdrop) {
+      this.thumbnailOverlayBackdrop = new THREE.Mesh(
+        new THREE.PlaneGeometry(1, 1),
+        new THREE.MeshBasicMaterial({
+          color: 0x0b0e1a,
+          transparent: true,
+          opacity: 0,
+          depthWrite: false,
+        }),
+      );
+      this.compositeScene.add(this.thumbnailOverlayBackdrop);
+    }
+  }
+
+  private cssSize(): { w: number; h: number } {
+    const canvas = this.renderer.domElement;
+    return {
+      w: canvas.width / this.renderer.getPixelRatio(),
+      h: canvas.height / this.renderer.getPixelRatio(),
+    };
+  }
+
+  /** 放大预览高清录制的每格像素数：对齐放大目标的实际屏幕像素（含像素比），限制在 64–256。 */
+  private thumbnailOverlayTexel(
+    target: ViewportRect,
+    w: number,
+    h: number,
+    cells: { w: number; h: number },
+  ): number {
+    const pixelRatio = this.renderer.getPixelRatio();
+    const pxW = (target.w * w * pixelRatio) / Math.max(cells.w, 1);
+    const pxH = (target.h * h * pixelRatio) / Math.max(cells.h, 1);
+    return Math.min(256, Math.max(64, Math.round(Math.max(pxW, pxH))));
+  }
+
+  /** 更新打开放大预览的目标/收回矩形（resize 或条卡移动时逐帧跟随）。 */
+  setThumbnailOverlayTarget(
+    target: ViewportRect,
+    returnRect: ViewportRect,
+  ): void {
+    for (const ov of this.thumbnailOverlays) {
+      if (!ov.open) continue;
+      ov.target = { ...target };
+      ov.returnRect = { ...returnRect };
+    }
+  }
+
+  /** 收回所有仍在放大的预览（平滑缩回条卡当前位置后销毁）。 */
+  closeThumbnailOverlay(returnRect?: ViewportRect): void {
+    for (const ov of this.thumbnailOverlays) {
+      if (returnRect) ov.returnRect = { ...returnRect };
+      if (ov.open) {
+        ov.open = false;
+        ov.closeElapsed = 0;
+      }
+    }
+  }
+
+  private disposeThumbnailOverlay(ov: ThumbnailOverlay): void {
+    for (const mesh of [ov.map, ov.frame]) {
+      mesh.removeFromParent();
+      mesh.geometry.dispose();
+      mesh.material.dispose();
+    }
+    ov.renderTarget.dispose();
+  }
+
+  private disposeThumbnailOverlayBackdrop(): void {
+    const backdrop = this.thumbnailOverlayBackdrop;
+    if (!backdrop) return;
+    backdrop.removeFromParent();
+    backdrop.geometry.dispose();
+    backdrop.material.dispose();
+    this.thumbnailOverlayBackdrop = null;
+  }
+
+  private syncThumbnailOverlay(w: number, h: number, dt: number): void {
+    if (this.thumbnailOverlays.length === 0) {
+      this.disposeThumbnailOverlayBackdrop();
+      return;
+    }
+    const k = 1 - Math.exp(-THUMBNAIL_OVERLAY_TWEEN_SPEED * dt);
+    const previousBg = this.scene.background;
+
+    for (let i = this.thumbnailOverlays.length - 1; i >= 0; i--) {
+      const ov = this.thumbnailOverlays[i];
+      const view = this.mapViews.get(ov.mapId);
+      const cells = this.mapCells.get(ov.mapId);
+      const color = this.mapColors.get(ov.mapId);
+      if (!view || !cells || !color) {
+        this.disposeThumbnailOverlay(ov);
+        this.thumbnailOverlays.splice(i, 1);
+        continue;
+      }
+
+      // 专属高清录制：按最终放大目标像素尺寸维护 target，取景精确覆盖本图
+      const texel = this.thumbnailOverlayTexel(ov.target, w, h, cells);
+      const rtW = Math.max(1, Math.round(cells.w * texel));
+      const rtH = Math.max(1, Math.round(cells.h * texel));
+      if (
+        Math.abs(ov.renderTarget.width - rtW) > rtW * 0.15 ||
+        Math.abs(ov.renderTarget.height - rtH) > rtH * 0.15
+      ) {
+        ov.renderTarget.setSize(rtW, rtH);
+      }
+      const half = (cells.h / 2) * view.scale;
+      const aspect = cells.w / cells.h;
+      const center = localToWorld(view, { x: (cells.w - 1) / 2, y: (cells.h - 1) / 2 });
+      const cam = ov.camera;
+      cam.position.set(center.x, 10, center.y);
+      cam.up.set(0, 0, -1);
+      cam.lookAt(center.x, 0, center.y);
+      cam.top = half;
+      cam.bottom = -half;
+      cam.left = -half * aspect;
+      cam.right = half * aspect;
+      cam.layers.set(this.layerOf(ov.mapId));
+      cam.updateProjectionMatrix();
+
+      this.scene.background = ov.color;
+      this.renderer.setRenderTarget(ov.renderTarget);
+      this.renderer.render(this.scene, cam);
+      this.renderer.setRenderTarget(null);
+      this.scene.background = previousBg;
+
+      const cardQuad = this.thumbnailQuads.get(ov.mapId);
+      const cardRectPx =
+        cardQuad && cardQuad.visible && cardQuad.map.visible ? cardQuad.rect : undefined;
+      if (cardRectPx) {
+        ov.returnRect = {
+          x: cardRectPx.x / w,
+          y: cardRectPx.y / h,
+          w: cardRectPx.w / w,
+          h: cardRectPx.h / h,
+        };
+      }
+      const goalNorm = ov.open ? ov.target : cardRectPx ? undefined : ov.returnRect;
+      const goal = goalNorm
+        ? { x: goalNorm.x * w, y: goalNorm.y * h, w: goalNorm.w * w, h: goalNorm.h * h }
+        : cardRectPx!;
+
+      ov.rect.x += (goal.x - ov.rect.x) * k;
+      ov.rect.y += (goal.y - ov.rect.y) * k;
+      ov.rect.w += (goal.w - ov.rect.w) * k;
+      ov.rect.h += (goal.h - ov.rect.h) * k;
+      ov.alpha += ((ov.open ? 1 : 0) - ov.alpha) * k;
+
+      if (!ov.open) {
+        ov.closeElapsed += dt;
+        const residual =
+          Math.abs(goal.x - ov.rect.x) +
+          Math.abs(goal.y - ov.rect.y) +
+          Math.abs(goal.w - ov.rect.w) +
+          Math.abs(goal.h - ov.rect.h);
+        if (residual < 1.5 || ov.alpha < 0.01 || ov.closeElapsed >= THUMBNAIL_OVERLAY_CLOSE_SECONDS) {
+          this.disposeThumbnailOverlay(ov);
+          this.thumbnailOverlays.splice(i, 1);
+          continue;
+        }
+      }
+
+      const rect = ov.rect;
+      const cx = rect.x + rect.w / 2;
+      const cy = rect.y + rect.h / 2;
+      ov.frame.position.set(cx, cy, 0.09);
+      ov.frame.scale.set(rect.w + THUMBNAIL_BORDER * 2, rect.h + THUMBNAIL_BORDER * 2, 1);
+      ov.frame.material.color.copy(this.thumbnailFrameColor(ov.mapId, ov.tint));
+      ov.map.position.set(cx, cy, 0.1);
+      ov.map.scale.set(Math.max(rect.w, 1), Math.max(rect.h, 1), 1);
+      if (ov.map.material.map !== ov.renderTarget.texture) {
+        ov.map.material.map = ov.renderTarget.texture;
+        ov.map.material.needsUpdate = true;
+      }
+    }
+
+    const backdrop = this.thumbnailOverlayBackdrop;
+    if (backdrop) {
+      const maxAlpha = this.thumbnailOverlays.reduce((m, ov) => Math.max(m, ov.alpha), 0);
+      backdrop.visible = maxAlpha > 0.005;
+      // z 0.03：在主图槽四边形（0）之上、缩略条小卡（0.04/0.05）之下——只压暗主可视区，小图不被遮罩盖住
+      backdrop.position.set(w / 2, h / 2, 0.03);
+      backdrop.scale.set(w, h, 1);
+      backdrop.material.opacity = THUMBNAIL_OVERLAY_BACKDROP_OPACITY * maxAlpha;
+    }
+    if (this.thumbnailOverlays.length === 0) this.disposeThumbnailOverlayBackdrop();
   }
 
   /** 缩略卡的边框/背板色：显式 tint 优先，否则取地图地板色提亮一点。 */
@@ -953,6 +1241,9 @@ export class WorldRenderer {
 
   /** 清掉缩略卡与切割碎片（缩略条整组消失时调用；特效另由 Effects.clear 处理）。 */
   private clearThumbnailEffects(): void {
+    for (const ov of this.thumbnailOverlays) this.disposeThumbnailOverlay(ov);
+    this.thumbnailOverlays = [];
+    this.disposeThumbnailOverlayBackdrop();
     this.thumbnailPlans = [];
     this.thumbnailCutting.clear();
     for (const quad of this.thumbnailQuads.values()) {
@@ -2754,6 +3045,7 @@ export class WorldRenderer {
     this.syncQuads(plans, w, h);
     this.syncThumbnailQuads(w, h, dt);
     this.renderDiveOverlays(plans, w, h);
+    this.syncThumbnailOverlay(w, h, dt);
     // 合成层黑场：地图纹理经录制内的透明度打孔随黑场淡出（星空从地图
     // 区域透出，角色保持常亮），这里只淡化合成层背景（星空）与全局黑场
     // 同值——地图排列保持到遮满
