@@ -701,6 +701,31 @@ export class Stage {
     if (steps.length > 0) char.path.push(...steps);
   }
 
+  /**
+   * 终末之诗的双向站位走位（先横后纵，支持上下任意方向）：用于赶场离屏、
+   * 追赶归位与终幕对称谢幕站位。目标格未变化时保留现有路径（不破坏绕行）。
+   */
+  walkToStation(id: string, station: Vec2): void {
+    const char = this.characters.find((c) => c.id === id);
+    if (!char) return;
+    const tx = Math.round(station.x);
+    const ty = Math.round(station.y);
+    const currentGoal = char.path.length > 0 ? char.path[char.path.length - 1] : char.pos;
+    if (Math.round(currentGoal.x) === tx && Math.round(currentGoal.y) === ty) return;
+    let x = Math.round(char.pos.x);
+    let y = Math.round(char.pos.y);
+    const steps: Vec2[] = [];
+    while (x !== tx) {
+      x += Math.sign(tx - x);
+      steps.push({ x, y });
+    }
+    while (y !== ty) {
+      y += Math.sign(ty - y);
+      steps.push({ x, y });
+    }
+    char.path = steps;
+  }
+
   // ---------- 交互 ----------
 
   /** 是否有进行中的交互（待挤压/挤压中/推箱）。 */

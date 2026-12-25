@@ -645,12 +645,24 @@ body {
   z-index: 14;
   background: rgba(6, 8, 16, 0.45);
   opacity: 0;
-  transition: opacity 1.2s;
+  transition: opacity 0.9s ease, background 1.2s ease;
   pointer-events: none;
 }
 
 .end-poem-backdrop.visible {
   opacity: 1;
+}
+
+/* 演出岛居中驻留期间柔和淡化压暗层，让机关与 parabox 观测窗清晰通透 */
+.end-poem-backdrop.visible.stage-focus {
+  opacity: 0.36;
+}
+
+/* 第 6 幕宇宙/呼吸段：极克制的半透明回忆微光与时间线氛围 */
+.end-poem-backdrop.visible.timeline-glow {
+  background:
+    radial-gradient(ellipse 68% 54% at 50% 50%, rgba(110, 150, 235, 0.12), rgba(6, 8, 16, 0.46) 72%),
+    rgba(6, 8, 16, 0.42);
 }
 
 .end-poem-backdrop.fade {
@@ -674,12 +686,17 @@ body {
 .end-poem-line {
   line-height: 2.05;
   letter-spacing: 0.1em;
-  /* 逐行入场淡入（end-poem.ts positionText 逐帧写目标值，这里平滑补间） */
-  transition: opacity 0.35s;
+  /* 全篇上下双端渐进淡入淡出（end-poem.ts positionText 逐帧写目标值，这里平滑补间） */
+  transition: opacity 0.42s ease;
 }
 
 .end-poem-gap {
   height: 1.1em;
+}
+
+.end-poem-stage-gap,
+.end-poem-stanza-pad {
+  pointer-events: none;
 }
 
 .end-poem-title {
