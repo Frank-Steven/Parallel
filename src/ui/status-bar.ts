@@ -1,6 +1,3 @@
-import { SETTINGS_CHANGED, loadSettings } from "./store";
-import { setFullscreen } from "./fullscreen";
-
 export interface SafeAreaInsets {
   top: number;
   left: number;
@@ -19,7 +16,6 @@ function tauriInvoke(): TauriCoreInvoke["invoke"] | null {
 }
 
 let probeEl: HTMLDivElement | null = null;
-let lastAppliedHidden: boolean | null = null;
 let insetTimers: number[] = [];
 
 function cssEnvInsets(): SafeAreaInsets {
@@ -82,63 +78,31 @@ function scheduleInsetRefresh(): void {
   );
 }
 
-/** 隐藏/恢复系统状态栏（Android Tauri 走原生沉浸式命令；纯 web 在用户手势下退化为全屏 API）。 */
-export async function applyStatusBarVisibility(
-  hidden: boolean,
-  opts?: { userGesture?: boolean },
-): Promise<void> {
+/** 原生移动端自动沉浸式隐藏系统状态栏（无开关，恒默认隐藏）并刷新安全区。 */
+async function hideNativeStatusBar(): Promise<void> {
   const invoke = tauriInvoke();
-  if (invoke) {
-    try {
-      await invoke("set_status_bar_hidden", { hidden });
-    } catch {
-      /* 原生暂不可用时静默忽略，不影响界面 */
-    }
-    scheduleInsetRefresh();
-    return;
+  if (!invoke) return;
+  try {
+    await invoke("set_status_bar_hidden", { hidden: true });
+  } catch {
+    /* 非 Android 平台或未就绪时静默忽略 */
   }
-  if (opts?.userGesture) {
-    await setFullscreen(hidden).catch(() => {});
-    scheduleInsetRefresh();
-  }
+  scheduleInsetRefresh();
 }
 
-/** 设置页开关点击入口（带用户手势；同步内部标记避免 SETTINGS_CHANGED 重复触发一次）。 */
-export async function applyStatusBarFromUi(hidden: boolean): Promise<void> {
-  lastAppliedHidden = hidden;
-  await applyStatusBarVisibility(hidden, { userGesture: true });
-}
-
-/** 启动初始化：按设置应用隐藏状态栏、发布安全区 CSS 变量，并监听设置/窗口尺寸/回前台恢复。 */
+/** 启动初始化：自动隐藏原生状态栏、发布安全区 CSS 变量，并在回前台/尺寸变化时恢复与刷新。 */
 export function initStatusBarAndSafeArea(): void {
   if (typeof window === "undefined") return;
   writeSafeAreaVars(cssEnvInsets());
-  void (async () => {
-    const h = loadSettings().hideStatusBar;
-    lastAppliedHidden = h;
-    await applyStatusBarVisibility(h, { userGesture: false });
-  })();
+  void hideNativeStatusBar();
 
-  window.addEventListener(SETTINGS_CHANGED, () => {
-    const h = loadSettings().hideStatusBar;
-    if (lastAppliedHidden !== h) {
-      lastAppliedHidden = h;
-      void applyStatusBarVisibility(h, { userGesture: false });
-    } else {
-      void refreshSafeAreaInsets();
-    }
-  });
   window.addEventListener("resize", () => void refreshSafeAreaInsets());
   window.addEventListener("orientationchange", () => void refreshSafeAreaInsets());
   window.visualViewport?.addEventListener("resize", () => void refreshSafeAreaInsets());
   const onResume = () => {
     if (document.visibilityState === "hidden") return;
-    // Android 切后台回来/弹窗关闭后系统栏可能自动恢复：若开启隐藏则重新隐藏
-    if (loadSettings().hideStatusBar && lastAppliedHidden === true) {
-      void applyStatusBarVisibility(true, { userGesture: false });
-    } else {
-      void refreshSafeAreaInsets();
-    }
+    // Android 切后台回来/弹窗关闭后系统栏可能自动恢复：重新隐藏
+    void hideNativeStatusBar();
   };
   window.addEventListener("focus", onResume);
   document.addEventListener("visibilitychange", onResume);

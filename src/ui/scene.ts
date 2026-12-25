@@ -373,6 +373,14 @@ export class SceneManager {
       await opened;
     } catch (error) {
       console.error(error);
+      // 转场异常兜底解锁：绝不能让 transitioning 永久为 true 把游戏锁死在黑场/旧页
+      if (seq === this.transitionSeq) {
+        this.transitioning = false;
+        this.stage.setTraveling(false);
+        this.stage.setSpeedScale(1);
+        this.stage.setCharsActive(!this.current?.gameplay);
+        this.stage.world.blackout.set(0, () => {});
+      }
     } finally {
       // 布局解冻：过期转场（seq 已变）不解冻，布局冻结已属下一场转场；
       // 其余情况（含异常中断）都必须解冻，否则冻结残留会让关卡内的 resize

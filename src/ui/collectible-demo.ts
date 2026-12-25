@@ -856,6 +856,7 @@ export class CollectibleDemo {
                 mapId: echo.mapId,
               }))
             : undefined,
+          { from: prev.orientation, to: entity.orientation },
         );
         this.busyUntil = Math.max(this.busyUntil, now + TRANSFER_DURATION * 1000);
         if (this.dive && this.dive.source === prev.mapId && this.dive.target === entity.mapId) {
@@ -892,6 +893,9 @@ export class CollectibleDemo {
           entity.id,
           { position: prev.position, mapId: prev.mapId },
           { position: entity.position, mapId: entity.mapId },
+          undefined,
+          undefined,
+          { from: prev.orientation, to: entity.orientation },
         );
         this.busyUntil = Math.max(this.busyUntil, now + TRANSFER_DURATION * 1000);
       }

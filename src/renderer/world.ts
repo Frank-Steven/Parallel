@@ -246,6 +246,54 @@ function setFacing(group: THREE.Group, orientation: Orientation): void {
   group.scale.x = orientation.mirrored ? -1 : 1;
 }
 
+/** 传送/进出悖论缩放期间 facing 组的旋转角与 x 缩放插值：
+ *  首尾端点严格等于 setFacing 的结果（parabox 观测窗面按其逆朝向公式），镜像翻转平滑穿过 0。 */
+export function transferFacingPose(
+  fromO: Orientation,
+  toO: Orientation,
+  ease: number,
+  paraboxFacing = false,
+): { rotZ: number; scaleX: number } {
+  const f0 = paraboxFacing ? inverseOrientation(fromO) : fromO;
+  const f1 = paraboxFacing ? inverseOrientation(toO) : toO;
+  const angleOf = (o: Orientation) => (o.mirrored ? 1 : -1) * o.rotation * (Math.PI / 2);
+  const a0 = angleOf(f0);
+  const a1 = angleOf(f1);
+  let delta = a1 - a0;
+  while (delta > Math.PI) delta -= Math.PI * 2;
+  while (delta <= -Math.PI) delta += Math.PI * 2;
+  const e = Math.min(Math.max(ease, 0), 1);
+  const sx0 = f0.mirrored ? -1 : 1;
+  const sx1 = f1.mirrored ? -1 : 1;
+  return {
+    rotZ: a0 + delta * e,
+    scaleX: sx0 + (sx1 - sx0) * e,
+  };
+}
+
+function objectPathFrom(root: THREE.Object3D, target: THREE.Object3D | undefined): number[] | null {
+  if (!target) return null;
+  const path: number[] = [];
+  let cur: THREE.Object3D | null = target;
+  while (cur && cur !== root) {
+    const parent: THREE.Object3D | null = cur.parent;
+    if (!parent) return null;
+    path.unshift(parent.children.indexOf(cur));
+    cur = parent;
+  }
+  return cur === root ? path : null;
+}
+
+function objectAtPath(root: THREE.Object3D, path: number[] | null): THREE.Object3D | undefined {
+  if (!path) return undefined;
+  let cur: THREE.Object3D | undefined = root;
+  for (const i of path) {
+    if (!cur || i < 0 || i >= cur.children.length) return undefined;
+    cur = cur.children[i];
+  }
+  return cur;
+}
+
 /** 角色的动画状态。坐标均在 tilt 系（x 向东、y 向北）。 */
 interface PlayerRig {
   squash: THREE.Group;
@@ -278,8 +326,11 @@ interface PlayerRig {
 /** 实体登记项：网格与它的逻辑位置/补间目标。位置协议的类型化收口——
  *  取代 mesh.userData.pos/target 的隐式约定（docs/renderer-robustness.md 2.2），
  *  所有读写经记录进行，坐标均为世界格。 */
+type EntityKind = "player" | "box" | "key" | "parabox" | "clone";
+
 interface EntityEntry {
   object: THREE.Object3D;
+  kind: EntityKind;
   /** 当前渲染位置（经补间后的实际画面位置） */
   pos: Vec2;
   /** 补间目标（undefined = 静止在 pos） */
@@ -467,7 +518,7 @@ export class WorldRenderer {
     string,
     {
       ghost: THREE.Object3D;
-      echoes: { obj: THREE.Object3D; ox: number; oy: number; grow: boolean }[];
+      echoes: { obj: THREE.Object3D; ox: number; oy: number; grow: boolean; facing?: THREE.Object3D }[];
       meshFrom: Vec2;
       meshTo: Vec2;
       ghostFrom: Vec2;
@@ -475,6 +526,11 @@ export class WorldRenderer {
       t: number;
       fromLayer: number;
       toLayer: number;
+      fromOrientation: Orientation;
+      toOrientation: Orientation;
+      paraboxFacing: boolean;
+      meshFacing?: THREE.Object3D;
+      ghostFacing?: THREE.Object3D;
     }
   >();
   /** 钻箱变焦（docs/multiview-parabox.md 7.3/7.8）：
@@ -1932,7 +1988,7 @@ export class WorldRenderer {
     root.add(tilt);
     // 角色高于黑场遮罩，场景变暗时保持常亮（见 blackout.ts）
     root.position.set(position.x, LAYER.player, position.y);
-    this.entities.set(id, { object: root, pos: { x: position.x, y: position.y } });
+    this.entities.set(id, { object: root, kind: "player", pos: { x: position.x, y: position.y } });
     this.facingGroups.set(id, facing);
     this.playerRigs.set(id, {
       squash,
@@ -2106,14 +2162,17 @@ export class WorldRenderer {
    *  color：区分色（与绑定目标圆环同色），缺省中性灰蓝。 */
   ensureBox(id: string, position: Vec2, color?: number): void {
     this.invalidateRecordings();
-    if (this.entities.has(id)) return;
+    const existing = this.entities.get(id);
+    // 跨关同名但类型不同（如上一关 parabox q、下一关普通箱 q）：旧对象必须移除重建
+    if (existing && existing.kind !== "box") this.removeNonPlayerEntity(id);
+    else if (existing) return;
     const mesh = new THREE.Mesh(
       new THREE.PlaneGeometry(0.7, 0.7),
       new THREE.MeshBasicMaterial({ color: color ?? BOX_COLOR, transparent: true }),
     );
     mesh.rotation.x = -Math.PI / 2;
     mesh.position.set(position.x, LAYER.movable, position.y);
-    this.entities.set(id, { object: mesh, pos: { x: position.x, y: position.y } });
+    this.entities.set(id, { object: mesh, kind: "box", pos: { x: position.x, y: position.y } });
     this.scene.add(mesh);
   }
 
@@ -2190,18 +2249,28 @@ export class WorldRenderer {
     });
   }
 
+  /** 移除单个非角色动态实体（普通箱/钥匙/悖论箱/克隆）并释放其网格资源。 */
+  private removeNonPlayerEntity(id: string): void {
+    const entry = this.entities.get(id);
+    if (!entry || this.playerRigs.has(id)) return;
+    this.invalidateRecordings();
+    this.scene.remove(entry.object);
+    entry.object.traverse((obj) => {
+      (obj as THREE.Mesh).geometry?.dispose();
+      const mat = (obj as THREE.Mesh).material as THREE.Material | undefined;
+      mat?.dispose?.();
+    });
+    this.entities.delete(id);
+    this.paraboxRigs.delete(id);
+    this.orientations?.delete(id);
+  }
+
   /** 移除不在保留列表中的箱子/钥匙/parabox（角色常驻不由这里移除；黑场掩护下调用）。 */
   removeBoxesExcept(keep: ReadonlySet<string>): void {
     this.invalidateRecordings();
-    for (const [id, entry] of this.entities) {
+    for (const id of [...this.entities.keys()]) {
       if (this.playerRigs.has(id) || keep.has(id)) continue;
-      this.scene.remove(entry.object);
-      entry.object.traverse((obj) => {
-        (obj as THREE.Mesh).geometry?.dispose();
-        ((obj as THREE.Mesh).material as THREE.Material | undefined)?.dispose?.();
-      });
-      this.entities.delete(id);
-      this.paraboxRigs.delete(id);
+      this.removeNonPlayerEntity(id);
     }
   }
 
@@ -2217,9 +2286,9 @@ export class WorldRenderer {
     for (const box of boxes) {
       const position = this.worldPos(box.position, box.mapId);
       this.ensureBox(box.id, position, box.color);
-      const mesh = this.entities.get(box.id)?.object as THREE.Mesh | undefined;
-      if (!mesh) continue;
-      (mesh.material as THREE.MeshBasicMaterial).color.set(box.color ?? BOX_COLOR);
+      const mesh = this.entities.get(box.id)?.object;
+      if (!mesh || !(mesh as THREE.Mesh).isMesh) continue;
+      ((mesh as THREE.Mesh).material as THREE.MeshBasicMaterial).color.set(box.color ?? BOX_COLOR);
       this.teleportEntity(box.id, position);
     }
   }
@@ -2342,12 +2411,18 @@ export class WorldRenderer {
       ghost?: { position: Vec2; mapId?: string };
     },
     echo?: { position: Vec2; mapId?: string }[],
+    orientations?: { from: Orientation; to: Orientation },
   ): void {
     this.invalidateRecordings();
     const entry = this.entities.get(id);
     if (!entry) return;
     const mesh = entry.object;
     this.cancelTransfer(id);
+    const fromO = orientations?.from ?? this.orientations.get(id) ?? IDENTITY_ORIENTATION;
+    const toO = orientations?.to ?? fromO;
+    const paraboxFacing = this.paraboxRigs.has(id);
+    const sourceFacing = this.facingGroups.get(id) ?? this.paraboxRigs.get(id)?.rig.facing;
+    const facingPath = sourceFacing ? objectPathFrom(mesh, sourceFacing) : null;
     const fromW = this.worldPos(from.position, from.mapId);
     const toW = this.worldPos(to.position, to.mapId);
     const dirIn = this.portalDirection(fromW, false);
@@ -2362,7 +2437,7 @@ export class WorldRenderer {
     ghost.scale.setScalar(0.001);
     this.scene.add(ghost);
     // 本体/克隆同族箱格上的复制动画（纯视觉）：跟随所属部分（缩没/长出）平移缩放
-    const echoes: { obj: THREE.Object3D; ox: number; oy: number; grow: boolean }[] = [];
+    const echoes: { obj: THREE.Object3D; ox: number; oy: number; grow: boolean; facing?: THREE.Object3D }[] = [];
     for (const cell of echo ?? []) {
       const eW = this.worldPos(cell.position, cell.mapId);
       const grow = anchor?.ghost !== undefined;
@@ -2374,7 +2449,7 @@ export class WorldRenderer {
       obj.position.set(start.x + eW.x - base.x, mesh.position.y, start.y + eW.y - base.y);
       obj.scale.setScalar(grow ? 0.001 : 1);
       this.scene.add(obj);
-      echoes.push({ obj, ox: eW.x - base.x, oy: eW.y - base.y, grow });
+      echoes.push({ obj, ox: eW.x - base.x, oy: eW.y - base.y, grow, facing: objectAtPath(obj, facingPath) });
     }
     entry.target = { x: toW.x, y: toW.y };
     const toLayer = this.layerOf(to.mapId);
@@ -2382,6 +2457,14 @@ export class WorldRenderer {
     const mask = (1 << fromLayer) | (1 << toLayer);
     mesh.traverse((obj) => (obj.layers.mask = mask));
     ghost.traverse((obj) => (obj.layers.mask = mask));
+    const meshFacing = objectAtPath(mesh, facingPath);
+    const ghostFacing = objectAtPath(ghost, facingPath);
+    const startPose = transferFacingPose(fromO, toO, 0, paraboxFacing);
+    for (const f of [meshFacing, ghostFacing, ...echoes.map((e) => e.facing)]) {
+      if (!f) continue;
+      f.rotation.z = startPose.rotZ;
+      f.scale.x = startPose.scaleX;
+    }
     this.transferAnims.set(id, {
       ghost,
       echoes,
@@ -2392,6 +2475,11 @@ export class WorldRenderer {
       t: 0,
       fromLayer,
       toLayer,
+      fromOrientation: fromO,
+      toOrientation: toO,
+      paraboxFacing,
+      meshFacing,
+      ghostFacing,
     });
   }
 
@@ -2429,6 +2517,7 @@ export class WorldRenderer {
       entry.object.traverse((obj) => obj.layers.set(anim.toLayer));
     }
     this.transferAnims.delete(id);
+    this.setOrientation(id, anim.toOrientation);
   }
 
   /** 重建目标点圆环：按绑定角色的颜色分段，未绑定的目标为中性色。
@@ -2460,11 +2549,13 @@ export class WorldRenderer {
   setKeys(keys: { id: string; position: Vec2; shape: KeyShape; color: number; mapId?: string }[]): void {
     this.invalidateRecordings();
     for (const key of keys) {
-      if (this.entities.has(key.id)) continue;
+      const existing = this.entities.get(key.id);
+      // 同名跨类型直接重建；同 id 钥匙跨关形状/配色可能变化，也按新声明重建（setKeys 仅换场景时调用）
+      if (existing) this.removeNonPlayerEntity(key.id);
       const group = makeKeyMesh(key.shape, key.color);
       const position = this.worldPos(key.position, key.mapId);
       group.position.set(position.x, 0, position.y);
-      this.entities.set(key.id, { object: group, pos: { x: position.x, y: position.y } });
+      this.entities.set(key.id, { object: group, kind: "key", pos: { x: position.x, y: position.y } });
       this.setEntityLayer(key.id, this.mapViewFor(key.mapId)?.mapId ?? this.defaultMapId);
       this.scene.add(group);
     }
@@ -2487,11 +2578,19 @@ export class WorldRenderer {
   ): void {
     this.invalidateRecordings();
     for (const box of boxes) {
-      if (this.entities.has(box.id)) continue;
+      const expectedKind: EntityKind = box.clone ? "clone" : "parabox";
+      const existing = this.entities.get(box.id);
+      if (existing && (existing.kind !== expectedKind || this.paraboxRigs.get(box.id)?.target !== box.target)) {
+        this.removeNonPlayerEntity(box.id);
+      }
+      if (this.entities.has(box.id)) {
+        this.setOrientation(box.id, box.orientation ?? IDENTITY_ORIENTATION);
+        continue;
+      }
       const rig = makeParabox(box.clone ?? false, box.color);
       const position = this.worldPos(box.position, box.mapId);
       rig.group.position.set(position.x, 0, position.y);
-      this.entities.set(box.id, { object: rig.group, pos: { x: position.x, y: position.y } });
+      this.entities.set(box.id, { object: rig.group, kind: expectedKind, pos: { x: position.x, y: position.y } });
       this.paraboxRigs.set(box.id, { rig, target: box.target });
       this.setOrientation(box.id, box.orientation ?? IDENTITY_ORIENTATION);
       this.setEntityLayer(box.id, this.mapViewFor(box.mapId)?.mapId ?? this.defaultMapId);
@@ -2754,10 +2853,13 @@ export class WorldRenderer {
           entry.target = world;
         }
       }
-      // 传送动画期间双 layer 掩码由动画持有，落定后归还目标图
-      if (!this.transferAnims.has(entity.id)) this.setEntityLayer(entity.id, entity.mapId);
-      else this.entityMap.set(entity.id, entity.mapId);
-      this.setOrientation(entity.id, entity.orientation);
+      // 传送动画期间双 layer 掩码与朝向插值由动画持有，落定后归还目标图/目标朝向
+      if (!this.transferAnims.has(entity.id)) {
+        this.setEntityLayer(entity.id, entity.mapId);
+        this.setOrientation(entity.id, entity.orientation);
+      } else {
+        this.entityMap.set(entity.id, entity.mapId);
+      }
       const rig = this.playerRigs.get(entity.id);
       // 眼睛看向实际移动方向并保持
       if (rig && previous) {
@@ -3151,6 +3253,12 @@ export class WorldRenderer {
       anim.t += dt / TRANSFER_DURATION;
       const k = Math.min(anim.t, 1);
       const ease = k * k * (3 - 2 * k);
+      const pose = transferFacingPose(anim.fromOrientation, anim.toOrientation, ease, anim.paraboxFacing);
+      for (const f of [anim.meshFacing, anim.ghostFacing, ...anim.echoes.map((e) => e.facing)]) {
+        if (!f) continue;
+        f.rotation.z = pose.rotZ;
+        f.scale.x = pose.scaleX;
+      }
       const entry = this.entities.get(id);
       if (!entry) {
         anim.ghost.removeFromParent();
@@ -3195,6 +3303,7 @@ export class WorldRenderer {
           obj.layers.set(latestMapId !== undefined ? this.layerOf(latestMapId) : anim.toLayer),
         );
         this.transferAnims.delete(id);
+        this.setOrientation(id, anim.toOrientation);
       }
     }
 

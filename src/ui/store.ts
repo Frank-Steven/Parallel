@@ -5,7 +5,7 @@ import type { ChapterInfo } from "./levels";
 import { computeUnlockedUrls, isChapterMainlineCleared, isChapterUnlocked } from "./progression";
 import { listCollectibles } from "./collectible-data";
 
-/** 可重绑定的动作。方向键永远是移动的备选键，不占用绑定槽。 */
+/** 可重绑定的动作。按键控制按绑定键生效（方向键需绑定到对应动作）。 */
 export type KeyAction =
   | "up"
   | "down"
@@ -124,8 +124,6 @@ export interface Settings {
   virtualButtons: boolean | "auto";
   /** 虚拟按键的尺寸倍率（设置/画面的「按键尺寸」滑条，见 gameboy.ts vpadSpec） */
   gameboyScale: number;
-  /** 移动端隐藏系统状态栏（Android 原生沉浸式隐藏；默认开启） */
-  hideStatusBar: boolean;
   keymap: Keymap;
 }
 
@@ -180,7 +178,6 @@ const DEFAULT_SETTINGS: Settings = {
   fullscreen: false,
   virtualButtons: "auto",
   gameboyScale: 1,
-  hideStatusBar: true,
   keymap: DEFAULT_KEYMAP,
 };
 
@@ -206,8 +203,6 @@ export function loadSettings(): Settings {
         typeof scale === "number" && scale >= GAMEBOY_SCALE_MIN && scale <= GAMEBOY_SCALE_MAX
           ? scale
           : DEFAULT_SETTINGS.gameboyScale,
-      hideStatusBar:
-        typeof raw?.hideStatusBar === "boolean" ? raw.hideStatusBar : DEFAULT_SETTINGS.hideStatusBar,
       keymap: { ...DEFAULT_KEYMAP, ...raw?.keymap },
     };
   } catch {
@@ -216,7 +211,6 @@ export function loadSettings(): Settings {
       fullscreen: DEFAULT_SETTINGS.fullscreen,
       virtualButtons: DEFAULT_SETTINGS.virtualButtons,
       gameboyScale: DEFAULT_SETTINGS.gameboyScale,
-      hideStatusBar: DEFAULT_SETTINGS.hideStatusBar,
       keymap: { ...DEFAULT_KEYMAP },
     };
   }
