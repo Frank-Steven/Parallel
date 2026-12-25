@@ -36,6 +36,10 @@ const SCROLL_SPEED = 0.9;
 const FAST_FORWARD = 4;
 /** 起步缓入时长（毫秒）：滚动从静止平滑加到全速 */
 const RAMP_MS = 2500;
+/** 终末之诗固定标准镜头半高（世界格数）：无论从哪座岛进入，镜头均平滑收敛至此比例，保持角色与字号恒定 */
+const POEM_VIEW_H = 5.5;
+/** 镜头半高向标准比例收敛的指数速率（每秒） */
+const VIEW_ZOOM_RATE = 1.6;
 /** 收尾退完后的停留（毫秒） */
 const HOLD_MS = 2000;
 /** 快进后的停留（毫秒） */
@@ -487,6 +491,12 @@ export class EndPoem {
 
       const ramp = 0.25 + 0.75 * Math.min(1, (now - this.startedAt) / RAMP_MS);
       this.view.cy += SCROLL_SPEED * this.speed * ramp * this.scrollFactor * dt;
+      if (Math.abs(this.view.h - POEM_VIEW_H) > 0.005) {
+        const k = 1 - Math.exp(-VIEW_ZOOM_RATE * Math.max(this.speed, 1) * dt);
+        this.view.h += (POEM_VIEW_H - this.view.h) * k;
+      } else {
+        this.view.h = POEM_VIEW_H;
+      }
       world.rig.primary.direct(this.view, true);
 
       if (!this.entered && world.currentViewRect().minY > this.mapBottom + 1) {
@@ -545,6 +555,11 @@ export class EndPoem {
     this.stage.setSpeedScale(1);
 
     const world = this.stage.world;
+    if (this.view.h !== POEM_VIEW_H) {
+      this.view.h = POEM_VIEW_H;
+      world.rig.primary.direct(this.view, true);
+      this.positionText();
+    }
     const cell = this.cellPx();
     const area = world.effectiveArea();
     const topScreen = world.worldToScreen({ x: 0, y: this.textTopY }).y;

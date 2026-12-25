@@ -244,8 +244,8 @@ export class SceneManager {
    * 退场角色退出，进场角色走位到指定地点；四、新场景淡入。
    * 二~四的异步编排见 runTransition。
    */
-  go(scene: Scene): void {
-    if (this.transitioning || this.current === scene) return;
+  go(scene: Scene, force = false): void {
+    if (this.transitioning || (!force && this.current === scene)) return;
     if (!this.scenes.has(scene.name)) this.register(scene);
     // 进入 gameplay 关卡时不放转场 whoosh（听感反馈：进关太吵）；菜单间保留
     if (!scene.gameplay) audio.play("transitionOut", { cooldown: 0.2 });
@@ -515,6 +515,11 @@ export class SceneManager {
   goTo(name: string): void {
     const scene = this.scenes.get(name);
     if (scene) this.go(scene);
+  }
+
+  /** 重新进入当前场景（用于选关页重播终末之诗后走标准黑场转场恢复岛屿、角色与音乐）。 */
+  reenter(scene: Scene): void {
+    this.go(scene, true);
   }
 
   /** 取常驻场景（页面间协调用，如主菜单通知存档页进入新游戏选槽模式）。 */

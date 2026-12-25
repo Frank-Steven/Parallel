@@ -230,6 +230,14 @@ export const SPECIAL_EVENTS: readonly SpecialEventLore[] = [
   sp("10-c2.json", "入夜熄灯", "所有该暗的灯逐一熄灭，最后一面旗在暗蓝里泛着安静的光。夜深了，屋子收拾得整整齐齐，可以安心歇一会儿了。", "玩法注解：混合关卡的亮灯与熄灯条件需同时满足，操作信号源前可先观察各灯座上的对应色条。"),
 ];
 
+export interface CollectibleLink {
+  label: string;
+  url: string;
+  icon: "github" | "avatar";
+  avatarUrl?: string;
+  fallbackInitials?: string;
+}
+
 export interface CollectibleItem {
   id: string;
   kind: "main" | "special";
@@ -242,7 +250,36 @@ export interface CollectibleItem {
   stampText: string;
   stampCaption: string;
   stampEarned: boolean;
+  /** 终末之诗藏品卡：展示「重温终末之诗」入口按钮 */
+  replayEndPoem?: boolean;
+  /** 项目与制作者外链（GitHub 页面与作者主页） */
+  links?: readonly CollectibleLink[];
 }
+
+/** 终末之诗藏品固定 ID（通关 10-3 后解锁，排在收藏列表最末） */
+export const END_POEM_COLLECTIBLE_ID = "special:end-poem";
+
+const END_POEM_CREDITS: readonly CollectibleLink[] = [
+  {
+    label: "GitHub 页面",
+    url: "https://github.com/Frank-Steven/parallel",
+    icon: "github",
+  },
+  {
+    label: "Frank Steven",
+    url: "https://github.com/Frank-Steven",
+    icon: "avatar",
+    avatarUrl: "https://github.com/Frank-Steven.png?size=64",
+    fallbackInitials: "FS",
+  },
+  {
+    label: "Zhou Chenyu",
+    url: "https://github.com/Castle-Zhou",
+    icon: "avatar",
+    avatarUrl: "https://github.com/Castle-Zhou.png?size=64",
+    fallbackInitials: "ZC",
+  },
+];
 
 /** 章节展示用短名（"第 2 章 · 镜面" → "镜面"）。 */
 export function chapterShortTitle(chapter: ChapterInfo): string {
@@ -325,6 +362,32 @@ export function listCollectibles(input: CollectibleListInput): CollectibleItem[]
       });
     }
   });
+
+  // 通关最后一关主线 10-3 后解锁终末之诗藏品卡，置放于收藏册最末作为终章收束
+  if (chapters.length > 0 && done.has(levelUrl("10-3.json"))) {
+    const lastIdx = chapters.length - 1;
+    const lastChapter = chapters[lastIdx];
+    items.push({
+      id: END_POEM_COLLECTIBLE_ID,
+      kind: "special",
+      chapterId: lastChapter.id,
+      chapterIndex: lastIdx,
+      title: "终末之诗",
+      archiveCode: "同行纪事 · 终章",
+      segments: [
+        lore("「你看见那个人了吗。」\n屏幕之外的节拍没有散去。走过最后一间阁楼，Albert 与 Kai 跨出方格边界，在星野微光里并肩回头望了一眼。"),
+        lore("所有同时迈出的步子、隔墙亮起的灯，以及一次次退回重来的耐心，都在这一刻落回同一个句点。谢谢你陪他们走到这里。"),
+        note("玩法注解：通关 10-3 即永久解锁本终章收藏；随时可点击下方按钮重温完整的《终末之诗》演出。"),
+      ],
+      stampText: "终末",
+      stampCaption: stampedSet.has(END_POEM_COLLECTIBLE_ID)
+        ? "终幕印章 · 已画押"
+        : "细读本卡后盖下「终末」印",
+      stampEarned: stampedSet.has(END_POEM_COLLECTIBLE_ID),
+      replayEndPoem: true,
+      links: END_POEM_CREDITS,
+    });
+  }
   return items;
 }
 

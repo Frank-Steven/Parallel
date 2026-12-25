@@ -875,6 +875,7 @@ export class CollectibleDemo {
     this.dive = null;
     this.state = GameState.fromLevel(this.level);
     this.focusMap = this.level.maps[0].id;
+    this.scriptIndex = 0;
     this.frameQueue.length = 0;
     this.loopCycle = null;
     this.loopIdx = 0;

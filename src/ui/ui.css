@@ -1573,6 +1573,111 @@ body {
   margin: 8px 0 10px;
   border-radius: 0;
 }
+.collectible-actions {
+  margin: 12px 0 10px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.collectible-replay-btn {
+  appearance: none;
+  border: 1px solid #d4b06a;
+  background: #332c20;
+  color: #ffe6a8;
+  font-family: inherit;
+  font-size: 14px;
+  letter-spacing: 0.08em;
+  padding: 8px 16px;
+  border-radius: 0;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+.collectible-replay-btn:hover {
+  background: #4a3f28;
+  border-color: #f0cf85;
+}
+.collectible-credits {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid #2b3656;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.collectible-credits-intro {
+  font-size: 13px;
+  line-height: 1.6;
+  color: #a6b2d4;
+  margin-bottom: 2px;
+}
+.collectible-credit-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.collectible-credit-group-label {
+  font-size: 12px;
+  color: #7d8bb2;
+  letter-spacing: 0.08em;
+  min-width: 32px;
+}
+.collectible-credit-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px 6px 8px;
+  background: #232d49;
+  border: 1px solid #34436a;
+  color: #dce4ff;
+  font-size: 13px;
+  text-decoration: none;
+  letter-spacing: 0.02em;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+.collectible-credit-link:hover {
+  background: #2e3b5e;
+  border-color: #6c82ba;
+  color: #ffffff;
+}
+.collectible-credit-icon {
+  width: 20px;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #dce4ff;
+  flex-shrink: 0;
+}
+.collectible-credit-avatar {
+  width: 20px;
+  height: 20px;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: #34436a;
+  color: #dce4ff;
+  font-size: 10px;
+  font-weight: 600;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+.collectible-credit-avatar img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0;
+  transition: opacity 0.16s ease;
+}
+.collectible-credit-avatar img.loaded {
+  opacity: 1;
+}
+.collectible-credit-label {
+  line-height: 1.2;
+}
 .collectible-stamp-box {
   width: 112px;
   flex-shrink: 0;
