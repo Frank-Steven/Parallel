@@ -326,7 +326,7 @@ Albert：该醒了。
 Kai：该醒了。
 
 （一起）
-醒来。
+醒来
 
 ——献给每一个同时按下同一个方向的人`;
 
@@ -336,7 +336,7 @@ function kindOf(line: string): LineKind {
   if (line.startsWith("Albert：")) return "albert";
   if (line.startsWith("Kai：")) return "kai";
   if (line.startsWith("（一起）")) return "together";
-  if (line === "醒来。") return "wake";
+  if (line === "醒来" || line === "醒来。") return "wake";
   // 「——」起头：献词或副标题
   return line.includes("献") ? "dedication" : "subtitle";
 }
@@ -352,6 +352,8 @@ interface VignetteSlot {
   demo: CollectibleDemo | null;
   played: boolean;
   lastOpacity: number;
+  top: number;
+  height: number;
 }
 
 type IslandPhase = "idle" | "playing";
@@ -370,6 +372,10 @@ export class EndPoem {
   /** 文本行（不含空行间隔）：缓存布局度量与上次透明度，避免每帧重复读布局与写样式 */
   private readonly lines: { el: HTMLElement; top: number; height: number; lastOpacity: number }[] = [];
   private metricsKey = "";
+  private elHeight = 0;
+  private pinHeadTop = 0;
+  private pinTailBottom = 0;
+  private readonly choreoAnchorTops: Partial<Record<keyof typeof CHOREO_ANCHORS, number>> = {};
   /** 收尾阶段（醒来定格后）纯 DOM 上滚位移（px）：冻结世界镜头与双角色，仅让上方余文滚出 */
   private outroScrollPx = 0;
   /** 收尾留在中心的原行（文本流内；收尾开始时被副本替换、原位隐藏占位）。
@@ -626,7 +632,16 @@ export class EndPoem {
         frameEl.className = "end-poem-stage-frame";
         gapEl.appendChild(frameEl);
         this.el.appendChild(gapEl);
-        this.vignettes.push({ spec, gapEl, frameEl, demo: null, played: false, lastOpacity: 0 });
+        this.vignettes.push({
+          spec,
+          gapEl,
+          frameEl,
+          demo: null,
+          played: false,
+          lastOpacity: 0,
+          top: 0,
+          height: 0,
+        });
       }
     }
   }
@@ -641,8 +656,8 @@ export class EndPoem {
     const mountBottom = area.y + area.h + 100;
 
     for (const slot of this.vignettes) {
-      const frameTop = topScreen + slot.gapEl.offsetTop;
-      const frameHeight = slot.gapEl.offsetHeight;
+      const frameTop = topScreen + slot.top;
+      const frameHeight = slot.height;
       const frameBottom = frameTop + frameHeight;
       const frameCenter = frameTop + frameHeight / 2;
 
@@ -733,13 +748,15 @@ export class EndPoem {
     const area = world.effectiveArea();
     const centerScreenY = area.y + area.h * 0.55;
     const topScreen = world.worldToScreen({ x: 0, y: this.textTopY }).y;
-    const passed = (el: HTMLElement | undefined): boolean =>
-      el !== undefined && topScreen + el.offsetTop <= centerScreenY;
+    const passed = (key: keyof typeof CHOREO_ANCHORS): boolean => {
+      const y = this.choreoAnchorTops[key];
+      return y !== undefined && topScreen + y <= centerScreenY;
+    };
 
-    if (passed(this.choreoAnchors.endCosmic)) return "default";
-    if (passed(this.choreoAnchors.embrace)) return "embrace";
-    if (passed(this.choreoAnchors.stars)) return "stars";
-    if (passed(this.choreoAnchors.breath)) return "breath";
+    if (passed("endCosmic")) return "default";
+    if (passed("embrace")) return "embrace";
+    if (passed("stars")) return "stars";
+    if (passed("breath")) return "breath";
     return "default";
   }
 
@@ -759,24 +776,50 @@ export class EndPoem {
     this.atmosphere.tick(dt, mode, area, screenA, screenB);
   }
 
-  /** 文本列/提示逐帧投影：左右留边距（有效区内），顶缘随镜头滚动上移；
-   *  全篇上下双端渐进淡入淡出，缓存行度量并跳过未变化的屏外行以保证 60fps 流畅。 */
+  /** 文本列/提示逐帧投影：用 GPU translate3d 驱动纵向滚动（零 Layout/Paint），
+   *  所有 offsetTop/offsetHeight 度量只在尺寸或字号变化时缓存一次。 */
   private positionText(): void {
     const world = this.stage.world;
     const area = world.effectiveArea();
-    this.el.style.left = `${area.x + area.w * TEXT_MARGIN_X}px`;
-    this.el.style.width = `${area.w * (1 - TEXT_MARGIN_X * 2)}px`;
-    const topScreen = world.worldToScreen({ x: 0, y: this.textTopY }).y - this.outroScrollPx;
-    this.el.style.top = `${topScreen}px`;
     const cell = this.cellPx();
-    this.el.style.fontSize = `${cell * 0.38}px`;
+    const topScreen = world.worldToScreen({ x: 0, y: this.textTopY }).y - this.outroScrollPx;
+    this.el.style.transform = `translate3d(0, ${topScreen}px, 0)`;
 
-    const nextKey = `${Math.round(area.w)}:${Math.round(cell * 10)}`;
+    const nextKey = `${Math.round(area.x)}:${Math.round(area.y)}:${Math.round(area.w)}:${Math.round(area.h)}:${Math.round(cell * 10)}`;
     if (nextKey !== this.metricsKey) {
       this.metricsKey = nextKey;
+      const leftPx = `${area.x + area.w * TEXT_MARGIN_X}px`;
+      const widthPx = `${area.w * (1 - TEXT_MARGIN_X * 2)}px`;
+      const fontPx = `${cell * 0.38}px`;
+      this.el.style.left = leftPx;
+      this.el.style.width = widthPx;
+      this.el.style.fontSize = fontPx;
+      this.hint.style.left = `${area.x}px`;
+      this.hint.style.width = `${area.w}px`;
+      this.hint.style.top = `${area.y + area.h - 30}px`;
+
       for (const item of this.lines) {
         item.top = item.el.offsetTop;
         item.height = item.el.offsetHeight || cell * 0.8;
+      }
+      for (const slot of this.vignettes) {
+        slot.top = slot.gapEl.offsetTop;
+        slot.height = slot.gapEl.offsetHeight;
+      }
+      for (const key of Object.keys(CHOREO_ANCHORS) as (keyof typeof CHOREO_ANCHORS)[]) {
+        const anchorEl = this.choreoAnchors[key];
+        if (anchorEl) this.choreoAnchorTops[key] = anchorEl.offsetTop;
+      }
+      this.elHeight = this.el.offsetHeight;
+      if (this.togetherEl) this.pinHeadTop = this.togetherEl.offsetTop;
+      const tail = this.pinTail();
+      if (tail) this.pinTailBottom = tail.offsetTop + tail.offsetHeight;
+
+      if (this.pin.firstChild) {
+        this.pin.style.left = leftPx;
+        this.pin.style.width = widthPx;
+        this.pin.style.fontSize = fontPx;
+        this.pin.style.top = `${area.y + area.h / 2 - this.pin.offsetHeight / 2}px`;
       }
     }
 
@@ -789,16 +832,6 @@ export class EndPoem {
         item.lastOpacity = quantized;
         item.el.style.opacity = String(quantized);
       }
-    }
-
-    this.hint.style.left = `${area.x}px`;
-    this.hint.style.width = `${area.w}px`;
-    this.hint.style.top = `${area.y + area.h - 30}px`;
-    if (this.pin.firstChild) {
-      this.pin.style.left = this.el.style.left;
-      this.pin.style.width = this.el.style.width;
-      this.pin.style.fontSize = this.el.style.fontSize;
-      this.pin.style.top = `${area.y + area.h / 2 - this.pin.offsetHeight / 2}px`;
     }
   }
 
@@ -817,13 +850,11 @@ export class EndPoem {
 
   /** 诗尾触发：固定区间（「（一起）」到献词）的中心到达有效区中心。 */
   private wakeReachedCenter(): boolean {
-    const tail = this.pinTail();
-    const head = this.togetherEl;
-    if (!tail || !head) return false;
+    if (!this.togetherEl || !this.pinTail()) return false;
     const world = this.stage.world;
     const area = world.effectiveArea();
-    const topScreen = world.worldToScreen({ x: 0, y: this.textTopY }).y;
-    const mid = topScreen + (head.offsetTop + tail.offsetTop + tail.offsetHeight) / 2;
+    const topScreen = world.worldToScreen({ x: 0, y: this.textTopY }).y - this.outroScrollPx;
+    const mid = topScreen + (this.pinHeadTop + this.pinTailBottom) / 2;
     return mid <= area.y + area.h / 2;
   }
 
@@ -832,7 +863,7 @@ export class EndPoem {
     const world = this.stage.world;
     const area = world.effectiveArea();
     const topScreen = world.worldToScreen({ x: 0, y: this.textTopY }).y - this.outroScrollPx;
-    return topScreen + this.el.offsetHeight < area.y;
+    return topScreen + this.elHeight < area.y;
   }
 
   /** 进入收尾：固定区间（「（一起）」到献词）用屏幕锚定的副本留在中心，
@@ -856,6 +887,7 @@ export class EndPoem {
       if (node === tail) break;
       node = node.nextElementSibling as HTMLElement | null;
     }
+    this.metricsKey = "";
     this.positionText();
   }
 

@@ -1,4 +1,5 @@
 import { audio, type SoundKey } from "../audio";
+import type { Cell } from "../core/cell";
 import { applyOrientation, sameCell } from "../core/direction";
 import type { Direction, Orientation, Vec2 } from "../core/direction";
 import { isConveyor } from "../core/entity";
@@ -20,6 +21,7 @@ import { chapterDemo } from "./collectible-data";
 import {
   doorRotationFor,
   echoBoxesFor,
+  emptyConflictCells,
   keyStylesFor,
   portalSpecFor,
   transferBoxFor,
@@ -123,7 +125,7 @@ export class CollectibleDemo {
   /** 动量循环帧（间隔/停留期持续无缝回放，直到下一步或到点重置，不计圈数停表） */
   private loopCycle: GameState[] | null = null;
   private loopIdx = 0;
-  private readonly frameQueue: GameState[] = [];
+  private readonly frameQueue: { state: GameState; conflicts: Cell[] }[] = [];
 
   static fromSpec(host: HTMLElement, spec: DemoSpec, options?: DemoOptions): CollectibleDemo {
     return new CollectibleDemo(host, spec, options);
@@ -830,12 +832,25 @@ export class CollectibleDemo {
     }
   }
 
-  private applyFrame(next: GameState, previous: GameState, repeat: boolean): void {
+  /** 冲突格红叉：与 LevelPage.flashConflicts 同源，空格上触发落点仲裁时压红叉。 */
+  private flashConflicts(state: GameState, cells: readonly Cell[]): void {
+    if (cells.length === 0) return;
+    const emptyCells = emptyConflictCells(state, cells);
+    if (emptyCells.length > 0) this.world.effects.markConflicts(emptyCells);
+  }
+
+  private applyFrame(
+    next: GameState,
+    previous: GameState,
+    repeat: boolean,
+    conflicts: readonly Cell[] = [],
+  ): void {
     this.state = next;
     if (!repeat) {
       this.updateTiling(next, previous, true);
       this.playCuts(previous, next);
       this.playTransfers(previous, next);
+      this.flashConflicts(next, conflicts);
       if (this.movedPlayersOffConveyor(previous, next) > 0) this.playStep();
       this.playDeviceSounds(previous, next);
     } else if (this.movedPlayersOffConveyor(previous, next) > 0) {
@@ -882,8 +897,8 @@ export class CollectibleDemo {
     if (this.frameQueue.length > 0) {
       if (now >= this.nextFrameAt) {
         const previous = this.state;
-        const state = this.frameQueue.shift()!;
-        this.applyFrame(state, previous, false);
+        const item = this.frameQueue.shift()!;
+        this.applyFrame(item.state, previous, false, item.conflicts);
         this.nextFrameAt = now + frameInterval;
         if (this.frameQueue.length === 0) {
           // 当前动作最后一帧呈现完毕：以此刻记为动作完成锚点
@@ -930,12 +945,15 @@ export class CollectibleDemo {
     if (result.states.length === 0) {
       this.playSfx("blocked", { cooldown: 0.08 });
       this.nudgeUnmoved(before, before, direction);
+      this.flashConflicts(before, result.conflicts[0] ?? []);
       this.lastActionDoneAt = now;
       this.nextStepAt = now + stepGap;
       return;
     }
     this.nudgeUnmoved(before, result.states[0], direction);
-    for (const s of result.states) this.frameQueue.push(s);
+    result.states.forEach((state, i) =>
+      this.frameQueue.push({ state, conflicts: result.conflicts[i] ?? [] }),
+    );
     this.nextFrameAt = now;
     if (result.loopFrom !== undefined && result.loopFrom < result.states.length - 1) {
       this.loopCycle = result.states.slice(result.loopFrom);
