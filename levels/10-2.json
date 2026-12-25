@@ -3,35 +3,37 @@
   {
    "id": "m",
    "tiles": [
-    "WWWWWWWWWWWWW",
-    "W.W.W......WW",
-    "W.........W.W",
-    "W.W.W.......W",
-    "W...........W",
-    "W.WWWW..WW..W",
-    "WW..........W",
-    "W..WWW...W..W",
-    "WWWWWWWWWWWWW"
+    "WWWWWWWWW",
+    "W.......W",
+    "WaA...BbW",
+    "W.......W",
+    "WWWWWWWWW"
    ]
   },
   {
-   "id": "t",
+   "id": "P",
    "tiles": [
-    "WWWWW",
-    "W...W",
-    "W...W",
-    "W...W",
-    "WWWWW"
+    ".........",
+    ".........",
+    ".........",
+    ".........",
+    ".........",
+    ".........",
+    ".........",
+    ".........",
+    "..W......"
    ]
   },
   {
-   "id": "s",
+   "id": "Q",
    "tiles": [
-    "WWWWW",
-    "W...W",
-    "W...W",
-    "W...W",
-    "WWWWW"
+    ".......",
+    ".......",
+    ".......",
+    ".......",
+    ".......",
+    ".......",
+    "......."
    ]
   }
  ],
@@ -41,8 +43,8 @@
    "id": "A",
    "map": "m",
    "position": {
-    "x": 8,
-    "y": 7
+    "x": 2,
+    "y": 2
    }
   },
   {
@@ -50,214 +52,167 @@
    "id": "B",
    "map": "m",
    "position": {
-    "x": 1,
-    "y": 1
+    "x": 6,
+    "y": 2
    }
   },
   {
    "type": "parabox",
    "id": "p",
-   "map": "m",
+   "map": "Q",
    "position": {
-    "x": 5,
-    "y": 6
+    "x": 2,
+    "y": 1
    },
-   "target": "t"
-  },
-  {
-   "type": "portal",
-   "id": "PT",
-   "a": {
-    "mapId": "m",
-    "position": {
-     "x": 1,
-     "y": 6
-    },
-    "direction": "east"
-   },
-   "b": {
-    "mapId": "t",
-    "position": {
-     "x": 2,
-     "y": 0
-    },
-    "direction": "south"
-   }
-  },
-  {
-   "type": "plate",
-   "id": "q_t",
-   "map": "t",
-   "position": {
-    "x": 2,
-    "y": 3
-   }
-  },
-  {
-   "type": "box",
-   "id": "b2",
-   "map": "m",
-   "position": {
-    "x": 2,
-    "y": 2
-   }
-  },
-  {
-   "type": "plate",
-   "id": "r2",
-   "map": "m",
-   "position": {
-    "x": 2,
-    "y": 2
-   }
+   "target": "P"
   },
   {
    "type": "parabox",
-   "id": "p2",
-   "map": "m",
+   "id": "q",
+   "map": "P",
    "position": {
-    "x": 4,
+    "x": 2,
     "y": 2
    },
-   "target": "s"
+   "target": "Q"
   },
   {
-   "type": "door",
-   "id": "g2",
+   "type": "clone",
+   "id": "cp",
+   "of": "p",
    "map": "m",
    "position": {
-    "x": 4,
+    "x": 1,
     "y": 2
-   },
-   "signals": [
-    "r2"
-   ]
-  },
-  {
-   "type": "door",
-   "id": "dB",
-   "map": "m",
-   "position": {
-    "x": 9,
-    "y": 1
-   },
-   "signals": [
-    "q_t"
-   ]
-  },
-  {
-   "type": "flag",
-   "id": "fb",
-   "map": "m",
-   "position": {
-    "x": 10,
-    "y": 1
    }
   },
   {
-   "type": "door",
-   "id": "d",
+   "type": "clone",
+   "id": "cq",
+   "of": "q",
    "map": "m",
    "position": {
     "x": 7,
-    "y": 6
-   },
-   "signals": [
-    "q_s"
-   ]
-  },
-  {
-   "type": "box",
-   "id": "w",
-   "map": "m",
-   "position": {
-    "x": 9,
-    "y": 6
+    "y": 2
    }
   },
   {
-   "type": "conveyor",
-   "id": "k1",
-   "map": "m",
+   "type": "door",
+   "id": "dQ",
+   "map": "P",
    "position": {
-    "x": 10,
-    "y": 6
+    "x": 2,
+    "y": 2
    },
-   "entrance": "west",
-   "exit": "east"
+   "signals": [
+    "swQ"
+   ]
   },
   {
-   "type": "conveyor",
-   "id": "k2",
-   "map": "m",
+   "type": "switch",
+   "id": "swQ",
+   "map": "P",
    "position": {
-    "x": 11,
-    "y": 6
+    "x": 1,
+    "y": 5
    },
-   "entrance": "north",
-   "exit": "south"
+   "active": true
   },
   {
-   "type": "conveyor",
-   "id": "k3",
-   "map": "m",
+   "type": "door",
+   "id": "dS",
+   "map": "P",
    "position": {
-    "x": 11,
+    "x": 7,
+    "y": 1
+   },
+   "signals": [
+    "swS"
+   ]
+  },
+  {
+   "type": "switch",
+   "id": "swS",
+   "map": "P",
+   "position": {
+    "x": 1,
     "y": 7
    },
-   "entrance": "east",
-   "exit": "west"
+   "active": true
   },
   {
-   "type": "conveyor",
-   "id": "k4",
-   "map": "m",
+   "type": "box",
+   "id": "sac",
+   "map": "P",
    "position": {
-    "x": 10,
-    "y": 7
-   },
-   "entrance": "south",
-   "exit": "north"
+    "x": 7,
+    "y": 2
+   }
   },
   {
    "type": "flag",
    "id": "fa",
+   "map": "P",
+   "position": {
+    "x": 7,
+    "y": 7
+   }
+  },
+  {
+   "type": "flag",
+   "id": "fb",
+   "map": "P",
+   "position": {
+    "x": 1,
+    "y": 8
+   }
+  },
+  {
+   "type": "door",
+   "id": "dC",
    "map": "m",
    "position": {
-    "x": 9,
-    "y": 6
-   }
+    "x": 1,
+    "y": 2
+   },
+   "signals": [
+    "swQ"
+   ]
   },
   {
    "type": "plate",
-   "id": "q_s",
-   "map": "s",
+   "id": "qS",
+   "map": "P",
    "position": {
-    "x": 2,
+    "x": 7,
     "y": 2
    }
   },
   {
-   "type": "box",
-   "id": "b_s",
-   "map": "s",
+   "type": "door",
+   "id": "dX",
+   "map": "P",
    "position": {
-    "x": 2,
-    "y": 2
-   }
+    "x": 0,
+    "y": 8
+   },
+   "signals": [
+    "qS"
+   ]
   }
  ],
  "conditions": [
-  {
-   "type": "loop"
-  },
   {
    "type": "self-contain",
    "player": "p"
   },
   {
    "type": "map-cut",
-   "map": "s"
+   "map": "Q"
+  },
+  {
+   "type": "entity-cut",
+   "player": "sac"
   },
   {
    "type": "match",
