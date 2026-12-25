@@ -1,8 +1,16 @@
 import { entityCell, isBlockedByTerrain, isBoundaryCell } from "./cell";
 import type { Cell } from "./cell";
 import { Direction, opposite, sameCell } from "./direction";
-import type { Vec2 } from "./direction";
-import { enterDirection, entryLanding, exitStep, stepPortal } from "./parabox";
+import type { Orientation, Vec2 } from "./direction";
+import {
+  enterDirection,
+  enterOrientation,
+  entryLanding,
+  exitOrientation,
+  exitStep,
+  oracleSpawn,
+  stepPortal,
+} from "./parabox";
 import {
   isClone,
   isConveyor,
@@ -65,6 +73,499 @@ export function stepEdge(
     conveyor,
     blocked,
   };
+}
+
+/**
+ * 跨打开容器的统一空间步进结果
+ * @description 将平地、传送门、进入/离开已打开容器（含嵌套越界、边界续出与 Oracle）统一为同一原语。
+ */
+export interface UnifiedStep {
+  cell: Cell;
+  direction: Direction;
+  viaParabox: boolean;
+  /** 本步最后一段是否经传送门折叠（落传送带不降级为 insert） */
+  viaPortal: boolean;
+  /** 本步过程中是否经过至少一次传送门（使基色降为 passive） */
+  passedPortal: boolean;
+  conveyor: ConveyorEntry;
+  /** 仅对 player 有效：经由旋转/镜像容器变换后的新朝向 */
+  orientation?: Orientation;
+  blocked: boolean;
+  /** 若在地图边界或嵌套越界中受阻于尚未打开的父箱（且该父箱出口非静态封死/非自落） */
+  blockedByParent?: Entity;
+  /** 若离开落点落在父图空边界格且外层父箱尚未打开（非静态封死/非自落） */
+  touchedBoundaryParent?: Entity;
+}
+
+function sameFullCell(a: Cell, b: Cell): boolean {
+  return a.mapId === b.mapId && sameCell(a.position, b.position);
+}
+
+/** 检查从 `moveDir` 进入容器 `box` 是否静态可行（非墙、非传送带出口、非原地自落） */
+export function canStaticEnter(
+  state: GameState,
+  box: Entity,
+  moveDir: Direction,
+  origin: Cell,
+): boolean {
+  const landing = entryLanding(state.rules, state.cutMaps, box, moveDir);
+  if (!landing) return false;
+  const innerDir = enterDirection(box, moveDir);
+  if (conveyorEntry(state, landing, innerDir) === "blocked") return false;
+  if (sameFullCell(landing, origin)) return false;
+  return true;
+}
+
+/** 检查 `entity` 经父箱 `parent` 沿 `outwardDir` 离开是否静态可行（非墙/非传送带出口/非自落/非无父箱越界） */
+export function canStaticExit(
+  state: GameState,
+  entity: Entity,
+  parent: Entity,
+  outwardDir: Direction,
+  origin: Cell,
+  fromMapId: string = entity.mapId,
+): boolean {
+  if (parent.id === entity.id) return false;
+  const exit = exitStep(state.rules, state.cutMaps, parent, outwardDir);
+  if (exit.kind === "blocked") return false;
+  if (exit.kind === "out-of-bounds") {
+    if (parent.mapId === fromMapId) {
+      const oracleId = state.rules.oracleOf(fromMapId, "infinity");
+      if (!oracleId) return false;
+      const spawn: Cell = {
+        mapId: oracleId,
+        position: oracleSpawn("infinity", outwardDir),
+      };
+      if (
+        blocksTerrain(state, spawn) ||
+        conveyorEntry(state, spawn, outwardDir) === "blocked"
+      ) {
+        return false;
+      }
+      return !sameFullCell(spawn, origin);
+    }
+    const outerParentId = state.rules.parentOfMap(exit.mapId);
+    if (outerParentId === undefined || outerParentId === entity.id) {
+      return false;
+    }
+    const outerParent = state.entities.get(outerParentId);
+    return outerParent !== undefined && isParaboxLike(state, outerParent);
+  }
+  if (conveyorEntry(state, exit.landing, exit.landingDirection) === "blocked") {
+    return false;
+  }
+  if (parent.mapId === fromMapId && sameFullCell(exit.landing, origin)) {
+    return false;
+  }
+  return true;
+}
+
+function resolveOracleLanding(
+  state: GameState,
+  origin: Cell,
+  sourceMap: string,
+  kind: "epsilon" | "infinity",
+  moveDir: Direction,
+  isPlayer: boolean,
+  orientation: Orientation,
+  passedPortal: boolean,
+): UnifiedStep {
+  const blocked: UnifiedStep = {
+    cell: origin,
+    direction: moveDir,
+    viaParabox: true,
+    viaPortal: false,
+    passedPortal,
+    conveyor: undefined,
+    blocked: true,
+  };
+  const oracleId = state.rules.oracleOf(sourceMap, kind);
+  if (!oracleId) return blocked;
+  const spawn: Cell = {
+    mapId: oracleId,
+    position: oracleSpawn(kind, moveDir),
+  };
+  const conv = conveyorEntry(state, spawn, moveDir);
+  if (blocksTerrain(state, spawn) || conv === "blocked") return blocked;
+  if (sameFullCell(spawn, origin)) return blocked;
+  return {
+    cell: spawn,
+    direction: moveDir,
+    viaParabox: true,
+    viaPortal: false,
+    passedPortal,
+    conveyor: conv,
+    orientation: isPlayer ? orientation : undefined,
+    blocked: false,
+  };
+}
+
+/**
+ * 在已知 `openContainers` 集合下的统一单步空间转移原语
+ * @description
+ * - 传送门优先折叠，不误触发边界离开；
+ * - 命中 `openContainers` 中的容器或处于已打开父箱的边界时，沿容器链连续解析进/出、嵌套越界、边界续出与 Oracle；
+ * - 原地自落（`viaParabox && landing === origin`）一律判 `blocked`，避免假腾空与原地改朝向。
+ */
+export function stepUnified(
+  state: GameState,
+  entity: Entity,
+  from: Cell,
+  direction: Direction,
+  orientation: Orientation,
+  openContainers: ReadonlySet<Entity>,
+  doors: ReadonlySet<string>,
+): UnifiedStep {
+  const isPlayer = entity.type === "player";
+  const blockedResult = (
+    extra?: Pick<UnifiedStep, "blockedByParent">,
+  ): UnifiedStep => ({
+    cell: from,
+    direction,
+    viaParabox: false,
+    viaPortal: false,
+    passedPortal: false,
+    conveyor: undefined,
+    blocked: true,
+    ...extra,
+  });
+
+  const openContainerAt = (cell: Cell): Entity | undefined =>
+    getEntityAt(state, cell).find((e) => openContainers.has(e));
+
+  const portal = stepPortal(state.rules, from, direction);
+
+  let action: "enter" | "exit" | undefined;
+  let landing: Cell | undefined;
+  let curDirection = direction;
+  let landingDirection = direction;
+  let curOrientation = orientation;
+  let curViaPortal = false;
+  let passedPortal = false;
+  let allowBoundaryContinue = false;
+  let targetId = "";
+  const oobVisited = new Set<string>();
+  let pendingExitOobMap: string | undefined;
+
+  if (portal.viaPortal) {
+    const conv = conveyorEntry(state, portal.cell, portal.direction);
+    if (conv === "blocked" || blocksTerrain(state, portal.cell)) {
+      return blockedResult();
+    }
+    const box = openContainerAt(portal.cell);
+    if (!box) {
+      return {
+        cell: portal.cell,
+        direction: portal.direction,
+        viaParabox: false,
+        viaPortal: true,
+        passedPortal: true,
+        conveyor: conv,
+        orientation: isPlayer ? orientation : undefined,
+        blocked: false,
+      };
+    }
+    const innerDir = enterDirection(box, portal.direction);
+    const nextLanding = entryLanding(
+      state.rules,
+      state.cutMaps,
+      box,
+      portal.direction,
+    );
+    if (!nextLanding || conveyorEntry(state, nextLanding, innerDir) === "blocked") {
+      return blockedResult();
+    }
+    action = "enter";
+    landing = nextLanding;
+    curDirection = innerDir;
+    landingDirection = innerDir;
+    if (isPlayer) curOrientation = enterOrientation(curOrientation, box);
+    curViaPortal = false;
+    passedPortal = true;
+    allowBoundaryContinue = false;
+    targetId = box.id;
+  } else {
+    const map = state.rules.maps.get(from.mapId);
+    if (map && isBoundaryCell(map, from.position, direction)) {
+      const parent = containerParent(state, entity);
+      if (!parent || parent.id === entity.id) return blockedResult();
+      if (!openContainers.has(parent)) {
+        return canStaticExit(state, entity, parent, direction, from, from.mapId)
+          ? blockedResult({ blockedByParent: parent })
+          : blockedResult();
+      }
+      if (isPlayer) curOrientation = exitOrientation(curOrientation, parent);
+      const exit = exitStep(state.rules, state.cutMaps, parent, direction);
+      if (exit.kind === "blocked") return blockedResult();
+      if (exit.kind === "out-of-bounds") {
+        if (parent.mapId === from.mapId) {
+          return resolveOracleLanding(
+            state,
+            from,
+            from.mapId,
+            "infinity",
+            direction,
+            isPlayer,
+            curOrientation,
+            false,
+          );
+        }
+        oobVisited.add(`${from.mapId}:${direction}`);
+        action = "exit";
+        pendingExitOobMap = exit.mapId;
+        landingDirection = exit.direction;
+        targetId = parent.id;
+      } else {
+        if (
+          conveyorEntry(state, exit.landing, exit.landingDirection) === "blocked"
+        ) {
+          return blockedResult();
+        }
+        action = "exit";
+        landing = exit.landing;
+        curDirection = exit.viaPortal ? exit.landingDirection : direction;
+        landingDirection = exit.landingDirection;
+        curViaPortal = exit.viaPortal;
+        if (exit.viaPortal) passedPortal = true;
+        allowBoundaryContinue = !exit.viaPortal && parent.mapId !== from.mapId;
+        targetId = parent.id;
+      }
+    } else {
+      const conv = conveyorEntry(state, portal.cell, direction);
+      if (conv === "blocked" || blocksTerrain(state, portal.cell)) {
+        return blockedResult();
+      }
+      const box = openContainerAt(portal.cell);
+      if (!box) {
+        return {
+          cell: portal.cell,
+          direction,
+          viaParabox: false,
+          viaPortal: false,
+          passedPortal: false,
+          conveyor: conv,
+          orientation: isPlayer ? orientation : undefined,
+          blocked: false,
+        };
+      }
+      const innerDir = enterDirection(box, direction);
+      const nextLanding = entryLanding(
+        state.rules,
+        state.cutMaps,
+        box,
+        direction,
+      );
+      if (!nextLanding || conveyorEntry(state, nextLanding, innerDir) === "blocked") {
+        return blockedResult();
+      }
+      action = "enter";
+      landing = nextLanding;
+      curDirection = innerDir;
+      landingDirection = innerDir;
+      if (isPlayer) curOrientation = enterOrientation(curOrientation, box);
+      curViaPortal = false;
+      allowBoundaryContinue = false;
+      targetId = box.id;
+    }
+  }
+
+  /** 沿外层已打开父箱链离开 `fromMapId` */
+  const advanceOutOfMap = (
+    fromMapId: string,
+    outwardDir: Direction,
+  ):
+    | { kind: "landing" }
+    | { kind: "blocked" }
+    | { kind: "need-parent"; parent: Entity }
+    | { kind: "infinity"; sourceMap: string; direction: Direction } => {
+    let mapId = fromMapId;
+    let outward = outwardDir;
+    while (true) {
+      const parentId = state.rules.parentOfMap(mapId);
+      if (parentId === undefined) return { kind: "blocked" };
+      const parent = state.entities.get(parentId);
+      if (!parent || !isParaboxLike(state, parent) || parent.id === entity.id) {
+        return { kind: "blocked" };
+      }
+      if (!openContainers.has(parent)) {
+        return canStaticExit(state, entity, parent, outward, from, mapId)
+          ? { kind: "need-parent", parent }
+          : { kind: "blocked" };
+      }
+      const exit = exitStep(state.rules, state.cutMaps, parent, outward);
+      if (exit.kind === "blocked") return { kind: "blocked" };
+      if (exit.kind === "out-of-bounds") {
+        if (parent.mapId === mapId) {
+          return { kind: "infinity", sourceMap: mapId, direction: outward };
+        }
+        const oobKey = `${mapId}:${outward}`;
+        if (oobVisited.has(oobKey)) {
+          return { kind: "infinity", sourceMap: mapId, direction: outward };
+        }
+        oobVisited.add(oobKey);
+        if (isPlayer) curOrientation = exitOrientation(curOrientation, parent);
+        targetId = parent.id;
+        mapId = exit.mapId;
+        outward = exit.direction;
+        continue;
+      }
+      if (
+        conveyorEntry(state, exit.landing, exit.landingDirection) === "blocked"
+      ) {
+        return { kind: "blocked" };
+      }
+      if (isPlayer) curOrientation = exitOrientation(curOrientation, parent);
+      curViaPortal = exit.viaPortal;
+      if (exit.viaPortal) passedPortal = true;
+      curDirection = exit.viaPortal ? exit.landingDirection : outward;
+      landing = exit.landing;
+      landingDirection = exit.landingDirection;
+      allowBoundaryContinue = !exit.viaPortal && parent.mapId !== mapId;
+      targetId = parent.id;
+      return { kind: "landing" };
+    }
+  };
+
+  if (pendingExitOobMap !== undefined) {
+    const stepped = advanceOutOfMap(pendingExitOobMap, landingDirection);
+    if (stepped.kind === "blocked") return blockedResult();
+    if (stepped.kind === "need-parent") {
+      return blockedResult({ blockedByParent: stepped.parent });
+    }
+    if (stepped.kind === "infinity") {
+      return resolveOracleLanding(
+        state,
+        from,
+        stepped.sourceMap,
+        "infinity",
+        stepped.direction,
+        isPlayer,
+        curOrientation,
+        passedPortal,
+      );
+    }
+  }
+
+  const visited = new Set<string>();
+  let touchedBoundaryParent: Entity | undefined;
+
+  while (landing && action) {
+    const moveDir = action === "enter" ? curDirection : landingDirection;
+    const visitKey = `${action};${landing.mapId};${landing.position.x},${landing.position.y};${moveDir};${curOrientation.rotation}${curOrientation.mirrored ? "m" : ""};${targetId}`;
+    if (visited.has(visitKey)) {
+      return resolveOracleLanding(
+        state,
+        from,
+        landing.mapId,
+        action === "enter" ? "epsilon" : "infinity",
+        moveDir,
+        isPlayer,
+        curOrientation,
+        passedPortal,
+      );
+    }
+    visited.add(visitKey);
+
+    if (action === "exit" && allowBoundaryContinue) {
+      const landingMap = state.rules.maps.get(landing.mapId);
+      if (
+        landingMap &&
+        isBoundaryCell(landingMap, landing.position, landingDirection) &&
+        blockingAt(state, doors, landing).every((e) => e === entity)
+      ) {
+        const outerParentId = state.rules.parentOfMap(landing.mapId);
+        const outerParent =
+          outerParentId !== undefined
+            ? state.entities.get(outerParentId)
+            : undefined;
+        if (outerParent && isParaboxLike(state, outerParent)) {
+          if (outerParent.id === entity.id) {
+            return blockedResult();
+          }
+          if (openContainers.has(outerParent)) {
+            const stepped = advanceOutOfMap(landing.mapId, landingDirection);
+            if (stepped.kind === "blocked") return blockedResult();
+            if (stepped.kind === "need-parent") {
+              return blockedResult({ blockedByParent: stepped.parent });
+            }
+            if (stepped.kind === "infinity") {
+              return resolveOracleLanding(
+                state,
+                from,
+                stepped.sourceMap,
+                "infinity",
+                stepped.direction,
+                isPlayer,
+                curOrientation,
+                passedPortal,
+              );
+            }
+            continue;
+          }
+          if (
+            canStaticExit(
+              state,
+              entity,
+              outerParent,
+              landingDirection,
+              from,
+              landing.mapId,
+            )
+          ) {
+            touchedBoundaryParent = outerParent;
+          }
+        }
+      }
+    }
+
+    const nextBox = openContainerAt(landing);
+    if (nextBox) {
+      const innerDir = enterDirection(nextBox, moveDir);
+      if (isPlayer) curOrientation = enterOrientation(curOrientation, nextBox);
+      const nextLanding = entryLanding(
+        state.rules,
+        state.cutMaps,
+        nextBox,
+        moveDir,
+      );
+      if (
+        !nextLanding ||
+        conveyorEntry(state, nextLanding, innerDir) === "blocked"
+      ) {
+        return blockedResult();
+      }
+      curDirection = innerDir;
+      landingDirection = innerDir;
+      landing = nextLanding;
+      action = "enter";
+      allowBoundaryContinue = false;
+      curViaPortal = false;
+      targetId = nextBox.id;
+      touchedBoundaryParent = undefined;
+      continue;
+    }
+
+    // 原地自落严格判为受阻：不允许穿容器落回自己原格
+    if (sameFullCell(landing, from)) {
+      return blockedResult();
+    }
+
+    const conv = conveyorEntry(state, landing, moveDir);
+    if (conv === "blocked") return blockedResult();
+    return {
+      cell: landing,
+      direction: moveDir,
+      viaParabox: true,
+      viaPortal: curViaPortal,
+      passedPortal,
+      conveyor: conv,
+      orientation: isPlayer ? curOrientation : undefined,
+      blocked: false,
+      touchedBoundaryParent,
+    };
+  }
+
+  return blockedResult();
 }
 
 /**
@@ -230,9 +731,10 @@ function blockingAt(
 }
 
 /**
- * 转移落点能否真正落位（与 resolveTransferChain / collectPushChain 一致）：
+ * 转移落点能否真正落位（与统一引擎 `stepUnified` + 前沿容器扩张一致）：
  * 落点不可从传送带出口进入；空则落；有静止可推物体时沿 `stepEdge` 延展推箱链直到空地
- * （经传送门折叠、遵守传送带出口阻挡与 `acceptsMomentum`）；推不动时若为容器则检查入口是否可用。
+ * （经传送门折叠、遵守传送带出口阻挡与 `acceptsMomentum`）；推不动时若链上任一容器入口可用，
+ * 上游推手即可进入该容器腾出空间。
  */
 function landingOpen(
   state: GameState,
@@ -248,6 +750,7 @@ function landingOpen(
   if (occupants.length > 1) return false;
 
   const first = occupants[0];
+  const chain: { entity: Entity; dir: Direction }[] = [];
   if (canMove(state, first) && acceptsMomentum(state, first)) {
     const visited = new Set<string>();
     let current = first;
@@ -257,6 +760,7 @@ function landingOpen(
       const visitKey = `${current.id}:${heading}`;
       if (visited.has(visitKey)) break;
       visited.add(visitKey);
+      chain.push({ entity: current, dir: heading });
 
       const edge = stepEdge(state, entityCell(current), heading);
       if (edge.blocked) break;
@@ -266,18 +770,18 @@ function landingOpen(
       current = nextOccupants[0];
       heading = edge.direction;
     }
+  } else {
+    chain.push({ entity: first, dir: landingDirection });
   }
 
-  if (isParaboxLike(state, first)) {
-    const innerLanding = entryLanding(
-      state.rules,
-      state.cutMaps,
-      first,
-      landingDirection,
-    );
-    if (!innerLanding) return false;
-    const innerDirection = enterDirection(first, landingDirection);
-    return conveyorEntry(state, innerLanding, innerDirection) !== "blocked";
+  for (const { entity, dir } of chain) {
+    if (!isParaboxLike(state, entity)) continue;
+    const innerLanding = entryLanding(state.rules, state.cutMaps, entity, dir);
+    if (!innerLanding) continue;
+    const innerDirection = enterDirection(entity, dir);
+    if (conveyorEntry(state, innerLanding, innerDirection) !== "blocked") {
+      return true;
+    }
   }
 
   return false;
