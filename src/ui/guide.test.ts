@@ -71,6 +71,21 @@ describe("引导叠层几何", () => {
     const p4 = layoutGuideCard(normalizeHole({ kind: "none" }, 1000, 700), 400, 100, 1000, 700);
     expect(p4).toEqual({ left: 300, top: 300 });
   });
+
+  it("avoidRects 避让虚拟按键带：无镂空时不压底部按键区，有镂空时也不压左右按键带", () => {
+    const bottomBand = { x: 0, y: 420, width: 800, height: 180 };
+    const noneHole = normalizeHole({ kind: "none" }, 800, 600);
+    const pNone = layoutGuideCard(noneHole, 420, 150, 800, 600, "auto", [bottomBand]);
+    expect(pNone.top + 150 <= bottomBand.y).toBe(true);
+
+    const leftBand = { x: 0, y: 0, width: 220, height: 600 };
+    const hole = normalizeHole({ kind: "rect", rect: { x: 380, y: 120, width: 100, height: 60 } }, 1000, 700);
+    const pHole = layoutGuideCard(hole, 360, 140, 1000, 700, "auto", [leftBand]);
+    const card = { x: pHole.left, y: pHole.top, width: 360, height: 140 };
+    const overlap = Math.max(0, Math.min(card.x + card.width, leftBand.x + leftBand.width) - Math.max(card.x, leftBand.x)) *
+      Math.max(0, Math.min(card.y + card.height, leftBand.y + leftBand.height) - Math.max(card.y, leftBand.y));
+    expect(overlap).toBe(0);
+  });
 });
 
 describe("新手引导全局只被确认一次记录", () => {

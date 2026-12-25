@@ -94,10 +94,6 @@ export function isPointInHole(hole: NormalizedHole, x: number, y: number): boole
   return x >= hole.x && x <= hole.x + hole.width && y >= hole.y && y <= hole.y + hole.height;
 }
 
-function rectsOverlap(a: Box, b: Box): boolean {
-  return a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y;
-}
-
 /**
  * 计算文字提示卡左上角（屏幕 px）：优先避开镂空且不重叠、不越界；
  * 四周都放不下时选与镂空重叠面积最小者并夹回视口内；none 恒居中。
@@ -109,39 +105,50 @@ export function layoutGuideCard(
   vpW: number,
   vpH: number,
   placement: GuideCardPlacement = "auto",
+  avoidRects: readonly Box[] = [],
 ): { left: number; top: number } {
   const margin = 20;
   const gap = 24;
-  if (hole.kind === "none" || placement === "center") {
+  if ((hole.kind === "none" || placement === "center") && avoidRects.length === 0) {
     return {
       left: Math.round(Math.max(margin, (vpW - cardW) / 2)),
       top: Math.round(Math.max(margin, (vpH - cardH) / 2)),
     };
   }
-  const box: Box = { x: hole.x, y: hole.y, width: hole.width, height: hole.height };
-  const candidates: { kind: Exclude<GuideCardPlacement, "auto" | "center">; left: number; top: number }[] = [
-    { kind: "bottom", left: hole.cx - cardW / 2, top: hole.y + hole.height + gap },
-    { kind: "top", left: hole.cx - cardW / 2, top: hole.y - gap - cardH },
-    { kind: "right", left: hole.x + hole.width + gap, top: hole.cy - cardH / 2 },
-    { kind: "left", left: hole.x - gap - cardW, top: hole.cy - cardH / 2 },
-  ];
-  if (placement !== "auto") {
+  const box: Box | null = hole.kind === "none" ? null : { x: hole.x, y: hole.y, width: hole.width, height: hole.height };
+  const candidates: { kind: Exclude<GuideCardPlacement, "auto" | "center">; left: number; top: number }[] = box
+    ? [
+        { kind: "bottom", left: hole.cx - cardW / 2, top: hole.y + hole.height + gap },
+        { kind: "top", left: hole.cx - cardW / 2, top: hole.y - gap - cardH },
+        { kind: "right", left: hole.x + hole.width + gap, top: hole.cy - cardH / 2 },
+        { kind: "left", left: hole.x - gap - cardW, top: hole.cy - cardH / 2 },
+      ]
+    : [
+        { kind: "center" as never, left: (vpW - cardW) / 2, top: (vpH - cardH) / 2 },
+        { kind: "top", left: (vpW - cardW) / 2, top: margin + 8 },
+        { kind: "bottom", left: (vpW - cardW) / 2, top: vpH - margin - cardH - 8 },
+        { kind: "left", left: margin + 8, top: (vpH - cardH) / 2 },
+        { kind: "right", left: vpW - margin - cardW - 8, top: (vpH - cardH) / 2 },
+      ];
+  if (placement !== "auto" && box) {
     candidates.sort((a, b) => (a.kind === placement ? -1 : b.kind === placement ? 1 : 0));
   }
   const clampX = (v: number) => Math.min(Math.max(margin, v), Math.max(margin, vpW - cardW - margin));
   const clampY = (v: number) => Math.min(Math.max(margin, v), Math.max(margin, vpH - cardH - margin));
-  const overlapArea = (left: number, top: number): number => {
-    const w = Math.min(left + cardW, box.x + box.width) - Math.max(left, box.x);
-    const h = Math.min(top + cardH, box.y + box.height) - Math.max(top, box.y);
+  const overlapArea = (left: number, top: number, b: Box): number => {
+    const w = Math.min(left + cardW, b.x + b.width) - Math.max(left, b.x);
+    const h = Math.min(top + cardH, b.height + b.y) - Math.max(top, b.y);
     return Math.max(0, w) * Math.max(0, h);
   };
+  const overlapScore = (left: number, top: number): number =>
+    (box ? overlapArea(left, top, box) : 0) + avoidRects.reduce((sum, r) => sum + overlapArea(left, top, r), 0);
   const fitsViewport = (left: number, top: number) =>
     left >= margin && top >= margin && left + cardW <= vpW - margin && top + cardH <= vpH - margin;
 
   for (const c of candidates) {
     const left = clampX(c.left);
     const top = clampY(c.top);
-    if (fitsViewport(left, top) && !rectsOverlap({ x: left, y: top, width: cardW, height: cardH }, box)) {
+    if (fitsViewport(left, top) && overlapScore(left, top) === 0) {
       return { left: Math.round(left), top: Math.round(top) };
     }
   }
@@ -149,7 +156,7 @@ export function layoutGuideCard(
   for (const c of candidates) {
     const left = clampX(c.left);
     const top = clampY(c.top);
-    const area = overlapArea(left, top);
+    const area = overlapScore(left, top);
     if (area < best.score) best = { left, top, score: area };
   }
   return { left: Math.round(best.left), top: Math.round(best.top) };
@@ -213,6 +220,8 @@ export class GuideOverlay {
   private listenersAttached = false;
   private rafId: number | null = null;
   private opts: GuideOverlayOptions;
+  private vpadEl: HTMLElement | null = null;
+  private vpadPrevZIndex = "";
   private lastVpKey = "";
   private lastHoleKey = "";
   private lastPosKey = "";
@@ -282,6 +291,7 @@ export class GuideOverlay {
 
     root.append(svg, ring, card);
     document.body.appendChild(root);
+    this.raiseVirtualPad();
 
     this.attachListeners();
     this.refresh();
@@ -345,7 +355,7 @@ export class GuideOverlay {
 
     const cw = this.card.offsetWidth;
     const ch = this.card.offsetHeight;
-    const pos = layoutGuideCard(hole, cw, ch, vw, vh, this.opts.placement ?? "auto");
+    const pos = layoutGuideCard(hole, cw, ch, vw, vh, this.opts.placement ?? "auto", this.virtualPadZones());
 
     const vpKey = `${vw}|${vh}`;
     const r2 = (n: number) => Math.round(n * 100) / 100;
@@ -416,12 +426,37 @@ export class GuideOverlay {
     }
   }
 
+  /** 引导显示期间把虚拟按键层抬到引导之上（不被遮罩压暗），销毁时恢复原层级 */
+  private raiseVirtualPad(): void {
+    if (this.vpadEl) return;
+    const el = document.querySelector<HTMLElement>(".vpad");
+    if (!el) return;
+    this.vpadEl = el;
+    this.vpadPrevZIndex = el.style.zIndex;
+    el.style.zIndex = "100001";
+  }
+
+  private virtualPadZones(): Box[] {
+    const root = this.vpadEl ?? document.querySelector<HTMLElement>(".vpad");
+    if (!root || getComputedStyle(root).display === "none") return [];
+    const zones: Box[] = [];
+    for (const z of root.querySelectorAll<HTMLElement>(".vpad-zone")) {
+      const r = z.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) continue;
+      if (r.right <= 0 || r.bottom <= 0 || r.left >= window.innerWidth || r.top >= window.innerHeight) continue;
+      zones.push({ x: r.left, y: r.top, width: r.width, height: r.height });
+    }
+    return zones;
+  }
+
   private onResize = (): void => {
     this.refresh();
   };
 
   private onMouseEvent = (event: MouseEvent): void => {
     if (this.disposed || this.fadingOut) return;
+    // 虚拟按键区域：引导完全不拦截、不当作遮罩关闭（配合 .vpad 层级抬升，按键原生收到事件）
+    if (event.target instanceof Element && event.target.closest(".vpad")) return;
     const pe = event as PointerEvent;
     if (pe.pointerType !== undefined && event.type === "pointerdown" && pe.button !== 0) return;
     if (this.opts.getShape) {
@@ -465,10 +500,16 @@ export class GuideOverlay {
 
   private onKeyDown = (event: KeyboardEvent): void => {
     if (this.disposed || this.fadingOut) return;
+    // 虚拟按键派发的合成 keydown（isTrusted=false）只驱动引导状态变化，绝不吞键拦截底层输入
+    const swallow = () => {
+      if (event.isTrusted) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+    };
     const key = event.key.toLowerCase();
     if (this.opts.advanceKeys?.includes(key)) {
-      event.preventDefault();
-      event.stopImmediatePropagation();
+      swallow();
       if (!event.repeat) {
         if (this.opts.onAdvance) this.opts.onAdvance();
         else this.dismiss("advance");
@@ -476,8 +517,7 @@ export class GuideOverlay {
       return;
     }
     if (this.opts.skipKeys?.includes(key)) {
-      event.preventDefault();
-      event.stopImmediatePropagation();
+      swallow();
       if (!event.repeat) this.dismiss("key");
       return;
     }
@@ -486,8 +526,7 @@ export class GuideOverlay {
       if (!event.repeat) this.dismiss("pass");
       return;
     }
-    event.preventDefault();
-    event.stopImmediatePropagation();
+    swallow();
     if (!event.repeat && this.opts.dismissOnAnyKey !== false) this.dismiss("key");
   };
 
@@ -560,6 +599,10 @@ export class GuideOverlay {
     }
     this.detachListeners();
     this.opts.onDispose?.();
+    if (this.vpadEl) {
+      this.vpadEl.style.zIndex = this.vpadPrevZIndex;
+      this.vpadEl = null;
+    }
     if (this.rafId !== null) window.cancelAnimationFrame(this.rafId);
     this.rafId = null;
     this.root.remove();
