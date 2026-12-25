@@ -449,6 +449,8 @@ export class WorldRenderer {
   private readonly diveZooms = new Map<string, { cx: number; cy: number; hw: number; hh: number }>();
   /** 进行中的切割动画（碎块分离 + 粒子烟雾，见 playCut） */
   private readonly cutAnims: CutAnim[] = [];
+  /** 位移补间最大速度（格/秒，null = 不限速；转场走位限速用） */
+  private entitySpeedLimit: number | null = null;
   private readonly clock = new THREE.Clock();
   private readonly frameListeners = new Set<() => void>();
   private readonly container: HTMLElement;
@@ -1699,6 +1701,11 @@ export class WorldRenderer {
     return group;
   }
 
+  /** 设置实体位移补间的最大速度（格/秒；传 null 恢复默认不限速指数趋近）。 */
+  setEntitySpeedLimit(cellsPerSecond: number | null): void {
+    this.entitySpeedLimit = cellsPerSecond;
+  }
+
   /** 镜头追踪目标（矩形提供者），见 camera.ts。 */
   setCameraTarget(target: () => Rect, immediate = false): void {
     this.rig.primary.setTarget(target, immediate, this.aspect());
@@ -2678,14 +2685,24 @@ export class WorldRenderer {
           pos.y = target.y;
           entry.target = undefined;
         } else {
-          // 帧率无关的指数趋近补间
+          // 帧率无关的指数趋近补间；设限速时单帧位移不超过 limit·dt（消除大步初速爆发）
           const t = 1 - Math.exp(-TWEEN_SPEED * dt);
           const nx = pos.x + (target.x - pos.x) * t;
           const ny = pos.y + (target.y - pos.y) * t;
-          vx = (nx - pos.x) / Math.max(dt, 1e-4);
-          vy = (ny - pos.y) / Math.max(dt, 1e-4);
-          pos.x = nx;
-          pos.y = ny;
+          let stepX = nx - pos.x;
+          let stepY = ny - pos.y;
+          if (this.entitySpeedLimit !== null) {
+            const len = Math.hypot(stepX, stepY);
+            const maxLen = this.entitySpeedLimit * dt;
+            if (len > maxLen && len > 1e-9) {
+              stepX = (stepX / len) * maxLen;
+              stepY = (stepY / len) * maxLen;
+            }
+          }
+          pos.x += stepX;
+          pos.y += stepY;
+          vx = stepX / Math.max(dt, 1e-4);
+          vy = stepY / Math.max(dt, 1e-4);
           this.markMapActive(this.entityMap.get(id));
         }
       }
