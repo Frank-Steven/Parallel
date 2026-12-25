@@ -20,6 +20,7 @@ import { isFullscreen, onFullscreenChange, setFullscreen } from "../fullscreen";
 import { ButtonBlock, SwitchBlock } from "../blocks/button";
 import { ButtonGroup, SliderGroup } from "../blocks/group";
 import { TextBlock } from "../blocks/text";
+import { resetAllGuides } from "../guide";
 import { audio } from "../../audio";
 import type { MusicKey } from "../../audio/music";
 
@@ -113,7 +114,7 @@ export class SettingsPage extends Page {
   private devSummaryEl: HTMLDivElement | null = null;
   private devChalLabelEl: HTMLDivElement | null = null;
   private devFocusItems: { button: HTMLButtonElement; x: number; y: number; click: () => void }[] = [];
-  private devPoolRefs!: { chAllBtn: HTMLButtonElement; chNoneBtn: HTMLButtonElement; allBtn: HTMLButtonElement; noneBtn: HTMLButtonElement };
+  private devPoolRefs!: { chAllBtn: HTMLButtonElement; chNoneBtn: HTMLButtonElement; allBtn: HTMLButtonElement; noneBtn: HTMLButtonElement; guideResetBtn: HTMLButtonElement };
   private capturing: KeyAction | null = null;
   /** 结束捕获的那次按键在松开前一律抑制：按住不放产生的连发不能触发页面行为 */
   private suppressKey: string | null = null;
@@ -379,17 +380,19 @@ export class SettingsPage extends Page {
       this.devChalBtns.push(btn);
       this.devChalUrls.push(null);
     }
-    // 底部全局两按钮（y=8，避开 y9 角色走廊）
-    const allBtn = makeBtn("dev-global", { x: 9.3, y: 8.0 }, 2.6, () => this.devSetAll(true));
+    // 底部三个全局按钮（y=8 等距排开，避开 y9 角色走廊）：全部通关 / 清空进度 / 清空教程
+    const allBtn = makeBtn("dev-global", { x: 8.1, y: 8.0 }, 2.1, () => this.devSetAll(true));
     allBtn.textContent = "全部通关";
-    const noneBtn = makeBtn("dev-global", { x: 12.3, y: 8.0 }, 2.6, () => this.devSetAll(false));
+    const noneBtn = makeBtn("dev-global", { x: 10.5, y: 8.0 }, 2.1, () => this.devSetAll(false));
     noneBtn.textContent = "清空进度";
+    const guideResetBtn = makeBtn("dev-global", { x: 12.9, y: 8.0 }, 2.1, () => this.devResetGuides());
+    guideResetBtn.textContent = "清空教程";
 
     this.subTextCells.dev.push(
       ...cellsOfRectSnapped({ minX: 7, minY: 1.6, maxX: 14, maxY: 8.3 }),
     );
     // 供 syncDevChapterView 同步键盘项引用
-    this.devPoolRefs = { chAllBtn, chNoneBtn, allBtn, noneBtn };
+    this.devPoolRefs = { chAllBtn, chNoneBtn, allBtn, noneBtn, guideResetBtn };
     this.building = null;
     this.subRoots = { volume: volumeRoot, display: displayRoot, keys: keysRoot, dev: devRoot };
     this.syncDevChapterView(false);
@@ -796,7 +799,7 @@ export class SettingsPage extends Page {
       this.devFocusItems.push({ button: btn, x, y, click });
     };
     this.devChipBtns.forEach((btn, i) => pushItem(btn, 7.46 + i * 0.68, 2, () => this.selectDevChapter(i)));
-    const { chAllBtn, chNoneBtn, allBtn, noneBtn } = this.devPoolRefs;
+    const { chAllBtn, chNoneBtn, allBtn, noneBtn, guideResetBtn } = this.devPoolRefs;
     pushItem(chAllBtn, 11.85, 2.9, () => this.devSetChapter(true));
     pushItem(chNoneBtn, 13.2, 2.9, () => this.devSetChapter(false));
     this.devMainBtns.forEach((btn, i) => {
@@ -813,8 +816,9 @@ export class SettingsPage extends Page {
         if (u) this.toggleLevelCleared(u);
       });
     });
-    pushItem(allBtn, 9.3, 8.0, () => this.devSetAll(true));
-    pushItem(noneBtn, 12.3, 8.0, () => this.devSetAll(false));
+    pushItem(allBtn, 8.1, 8.0, () => this.devSetAll(true));
+    pushItem(noneBtn, 10.5, 8.0, () => this.devSetAll(false));
+    pushItem(guideResetBtn, 12.9, 8.0, () => this.devResetGuides());
 
     if (this.subRoots && this.subPage === "dev") this.refreshKb(preserveFocus);
   }
@@ -890,6 +894,14 @@ export class SettingsPage extends Page {
     this.manager.toast(
       cleared ? `已将${chapter.title}全部标记通关（含挑战）` : `已清空${chapter.title}通关记录`,
     );
+  }
+
+  /** 清空教程：重置全部新手引导的全局「只显示一次」记录。 */
+  private devResetGuides(): void {
+    if (!this.active() || this.pageBusy) return;
+    resetAllGuides();
+    audio.play("keyRebindBound", { cooldown: 0.05 });
+    this.manager.toast("已清空新手引导记录，下次进入对应页面会再次弹出");
   }
 
   /** 全局整体：全部主线 + 全部挑战标记通关，或全部清空。 */

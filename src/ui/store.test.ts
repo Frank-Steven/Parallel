@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  deleteSaveSlot,
   keyNameForPlatform,
   loadSaves,
   markChapterCollectibleSeen,
@@ -108,6 +109,34 @@ describe("存档迁移", () => {
     markCollectiblesRead(["main:1"]);
     recordLevelCleared("/1-1.json", "/1-2.json");
     expect(loadSaves()[0]?.readCollectibles).toEqual(["main:1", "special:1-1.json"]);
+  });
+
+  it("删除存档置空目标槽；删活动槽切到最近剩余槽，全删光则 active 置 null", () => {
+    seed({
+      v: 3,
+      active: 0,
+      slots: [
+        { current: "/1-2.json", unlocked: ["/1-1.json"], cleared: ["/1-1.json"], updatedAt: 10 },
+        { current: "/3-1.json", unlocked: ["/3-1.json"], cleared: [], updatedAt: 30 },
+        { current: "/2-1.json", unlocked: ["/2-1.json"], cleared: [], updatedAt: 20 },
+      ],
+    });
+    deleteSaveSlot(2);
+    expect(loadSaves()[2]).toBeNull();
+    expect(loadSaves()[0]?.current).toBe("/1-2.json");
+    expect(loadSaves()[1]?.current).toBe("/3-1.json");
+    expect(JSON.parse(storage.get("parallel:saves")!).active).toBe(0);
+
+    // 删当前活动槽 0：切到最近更新的槽 1
+    deleteSaveSlot(0);
+    expect(loadSaves()[0]).toBeNull();
+    expect(JSON.parse(storage.get("parallel:saves")!).active).toBe(1);
+
+    // 删除空槽幂等无副作用；删光后 active 为 null
+    deleteSaveSlot(2);
+    deleteSaveSlot(1);
+    expect(loadSaves()).toEqual([null, null, null]);
+    expect(JSON.parse(storage.get("parallel:saves")!).active).toBeNull();
   });
 });
 

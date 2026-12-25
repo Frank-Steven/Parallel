@@ -323,6 +323,26 @@ export function loadSaves(): (SaveSlot | null)[] {
   return loadData().slots;
 }
 
+/** 删除指定槽位的存档（置空槽）；若删的是活动槽则切到最近更新的剩余槽（无剩余则置 null）。 */
+export function deleteSaveSlot(index: number): void {
+  if (index < 0 || index >= SAVE_SLOT_COUNT) return;
+  const data = loadData();
+  if (!data.slots[index]) return;
+  data.slots[index] = null;
+  if (data.active === index) {
+    let bestIndex = -1;
+    let bestTime = -1;
+    data.slots.forEach((slot, i) => {
+      if (slot && slot.updatedAt > bestTime) {
+        bestTime = slot.updatedAt;
+        bestIndex = i;
+      }
+    });
+    data.active = bestIndex >= 0 ? bestIndex : null;
+  }
+  saveData(data);
+}
+
 export function setActiveSlot(index: number): void {
   const data = loadData();
   data.active = index;
