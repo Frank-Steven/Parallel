@@ -1,8 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { isPointInHole, layoutGuideCard, normalizeHole } from "./guide-overlay";
+import type { GuideDismissReason } from "./guide-overlay";
 import {
   GUIDE_COPY,
   GUIDE_IDS,
+  isGuideConfirmReason,
   hasSeenGuide,
   loadSeenGuides,
   markGuideSeen,
@@ -71,8 +73,21 @@ describe("引导叠层几何", () => {
   });
 });
 
-describe("新手引导全局只显示一次记录", () => {
-  it("五个引导 id 独立记录、跨读取持久，且只用同一个全局 localStorage 键", () => {
+describe("新手引导全局只被确认一次记录", () => {
+  it("确认原因判定：前进动作算确认，Esc 跳过与程序清场不算确认", () => {
+    expect(isGuideConfirmReason("target")).toBe(true);
+    expect(isGuideConfirmReason("mask")).toBe(true);
+    expect(isGuideConfirmReason("advance")).toBe(true);
+    expect(isGuideConfirmReason("pass")).toBe(true);
+    expect(isGuideConfirmReason("key")).toBe(false);
+    expect(isGuideConfirmReason("programmatic")).toBe(false);
+    // level-clear 等自定义确认键（其 skipKeys 即文案指定收起键）可显式纳入确认
+    const custom: GuideDismissReason[] = ["target", "key"];
+    expect(isGuideConfirmReason("key", custom)).toBe(true);
+    expect(isGuideConfirmReason("pass", custom)).toBe(false);
+  });
+
+  it("九个引导 id 独立记录、跨读取持久，且只用同一个全局 localStorage 键", () => {
     expect(GUIDE_IDS).toHaveLength(9);
     for (const id of GUIDE_IDS) expect(hasSeenGuide(id)).toBe(false);
     markGuideSeen("new-game-save");

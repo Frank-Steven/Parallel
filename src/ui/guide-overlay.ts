@@ -45,7 +45,13 @@ export interface NormalizedHole {
 }
 
 export type GuideCardPlacement = "auto" | "center" | "top" | "bottom" | "left" | "right";
-export type GuideDismissReason = "target" | "mask" | "key" | "programmatic";
+export type GuideDismissReason =
+  | "target"
+  | "mask"
+  | "key"
+  | "advance"
+  | "pass"
+  | "programmatic";
 /** 提示卡正文/脚标内容：支持纯文本或混排内联节点（如 `kbd()` 按键小框） */
 export type GuideContent = string | readonly (string | Node)[];
 
@@ -168,14 +174,18 @@ export interface GuideOverlayOptions {
   skipKeys?: readonly string[];
   /** 默认 false（不轻易跳过）：未指定的其余按键吞掉但不关闭叠层 */
   dismissOnAnyKey?: boolean;
-  /** dispose 时必定触发一次（无论 dismiss 还是直接 dispose，用于释放 pin 等资源） */
+  /** dispose 或 updateOptions 被替换时必定触发一次（用于释放 pin 等资源） */
   onDispose?: () => void;
+  /** 交互关闭前的接续拦截：返回 true 表示调用方已在同一实例上 updateOptions 接续下一项（不淡出、不重新淡入） */
+  onTryDismiss?: (reason: GuideDismissReason) => boolean;
   /** 动态形状提供器（如跟随角色/区域刷新） */
   getShape?: () => GuideHoleSpec;
   onDismiss?: (reason: GuideDismissReason) => void;
 }
 
 const SVG_NS = "http://www.w3.org/2000/svg";
+/** 引导遮罩淡出时长（与 CSS .guide-fadeout 过渡时长匹配） */
+const GUIDE_FADE_OUT_MS = 190;
 const DEFAULT_HOLE_CLICK: GuideZoneClick = { block: false, dismiss: true };
 const DEFAULT_MASK_CLICK: GuideZoneClick = { block: true, dismiss: true };
 let guideSeq = 1;
@@ -189,13 +199,17 @@ export class GuideOverlay {
   private readonly cardText: HTMLDivElement;
   private readonly cardFoot: HTMLDivElement;
   private readonly ring: HTMLDivElement;
-  private readonly holeCfg: GuideZoneClick;
-  private readonly maskCfg: GuideZoneClick;
+  private holeCfg: GuideZoneClick;
+  private maskCfg: GuideZoneClick;
   private shape: GuideHoleSpec;
   private hole: NormalizedHole;
   private disposed = false;
+  private fadingOut = false;
+  private fadeOutTimer: number | null = null;
+  private openRafId: number | null = null;
+  private listenersAttached = false;
   private rafId: number | null = null;
-  private readonly opts: GuideOverlayOptions;
+  private opts: GuideOverlayOptions;
 
   constructor(opts: GuideOverlayOptions) {
     this.opts = opts;
@@ -252,17 +266,31 @@ export class GuideOverlay {
     root.append(svg, ring, card);
     document.body.appendChild(root);
 
-    for (const type of ["pointerdown", "mousedown", "mouseup", "click"] as const) {
-      window.addEventListener(type, this.onMouseEvent, true);
-    }
-    window.addEventListener("keydown", this.onKeyDown, true);
-    window.addEventListener("resize", this.onResize);
-
+    this.attachListeners();
     this.refresh();
+    // 遮罩与提示卡整体从 opacity 0 淡入
+    void this.root.offsetWidth;
+    this.openRafId = window.requestAnimationFrame(() => {
+      this.openRafId = null;
+      if (!this.disposed && !this.fadingOut) this.root.classList.add("guide-visible");
+    });
     this.rafId = window.requestAnimationFrame(() => {
       this.rafId = null;
       if (!this.disposed) this.refresh();
     });
+  }
+
+  /** 原地替换引导配置（链式连播）：释放上一项资源、换镂空/文案/交互策略，保持遮罩常亮不淡出不重淡入。 */
+  updateOptions(opts: GuideOverlayOptions): void {
+    if (this.disposed || this.fadingOut) return;
+    this.opts.onDispose?.();
+    this.opts = opts;
+    this.holeCfg = opts.holeClick ?? DEFAULT_HOLE_CLICK;
+    this.maskCfg = opts.maskClick ?? DEFAULT_MASK_CLICK;
+    this.shape = opts.shape;
+    renderGuideContent(this.cardText, opts.text);
+    this.cardFoot.style.display = renderGuideContent(this.cardFoot, opts.footnote) ? "" : "none";
+    this.refresh();
   }
 
   setText(text: GuideContent, footnote?: GuideContent): void {
@@ -356,7 +384,7 @@ export class GuideOverlay {
   };
 
   private onMouseEvent = (event: MouseEvent): void => {
-    if (this.disposed) return;
+    if (this.disposed || this.fadingOut) return;
     const pe = event as PointerEvent;
     if (pe.pointerType !== undefined && event.type === "pointerdown" && pe.button !== 0) return;
     if (this.opts.getShape) {
@@ -399,12 +427,15 @@ export class GuideOverlay {
   };
 
   private onKeyDown = (event: KeyboardEvent): void => {
-    if (this.disposed) return;
+    if (this.disposed || this.fadingOut) return;
     const key = event.key.toLowerCase();
     if (this.opts.advanceKeys?.includes(key)) {
       event.preventDefault();
       event.stopImmediatePropagation();
-      if (!event.repeat) this.opts.onAdvance?.();
+      if (!event.repeat) {
+        if (this.opts.onAdvance) this.opts.onAdvance();
+        else this.dismiss("advance");
+      }
       return;
     }
     if (this.opts.skipKeys?.includes(key)) {
@@ -415,7 +446,7 @@ export class GuideOverlay {
     }
     const passThrough = this.opts.passThroughKeys?.includes(key) ?? false;
     if (passThrough) {
-      if (!event.repeat) this.dismiss("key");
+      if (!event.repeat) this.dismiss("pass");
       return;
     }
     event.preventDefault();
@@ -423,24 +454,69 @@ export class GuideOverlay {
     if (!event.repeat && this.opts.dismissOnAnyKey !== false) this.dismiss("key");
   };
 
-  dismiss(reason: GuideDismissReason = "programmatic"): void {
-    if (this.disposed) return;
-    const cb = this.opts.onDismiss;
-    this.dispose();
-    cb?.(reason);
+  private attachListeners(): void {
+    if (this.listenersAttached) return;
+    this.listenersAttached = true;
+    for (const type of ["pointerdown", "mousedown", "mouseup", "click"] as const) {
+      window.addEventListener(type, this.onMouseEvent, true);
+    }
+    window.addEventListener("keydown", this.onKeyDown, true);
+    window.addEventListener("resize", this.onResize);
   }
 
-  dispose(): void {
-    if (this.disposed) return;
-    this.disposed = true;
-    this.opts.onDispose?.();
-    if (this.rafId !== null) window.cancelAnimationFrame(this.rafId);
-    this.rafId = null;
+  private detachListeners(): void {
+    if (!this.listenersAttached) return;
+    this.listenersAttached = false;
     for (const type of ["pointerdown", "mousedown", "mouseup", "click"] as const) {
       window.removeEventListener(type, this.onMouseEvent, true);
     }
     window.removeEventListener("keydown", this.onKeyDown, true);
     window.removeEventListener("resize", this.onResize);
+  }
+
+  dismiss(reason: GuideDismissReason = "programmatic"): void {
+    if (this.disposed || this.fadingOut) return;
+    if (reason === "programmatic") {
+      const cb = this.opts.onDismiss;
+      this.dispose();
+      cb?.(reason);
+      return;
+    }
+    if (this.opts.onTryDismiss?.(reason)) return;
+    // 淡出期间先摘掉事件监听：不挡穿透点击的后续 mousedown/click，也不拦截后续按键
+    this.fadingOut = true;
+    this.detachListeners();
+    if (this.openRafId !== null) {
+      window.cancelAnimationFrame(this.openRafId);
+      this.openRafId = null;
+    }
+    this.root.classList.remove("guide-visible");
+    this.root.classList.add("guide-fadeout");
+    this.fadeOutTimer = window.setTimeout(() => {
+      this.fadeOutTimer = null;
+      if (this.disposed) return;
+      const cb = this.opts.onDismiss;
+      this.dispose();
+      cb?.(reason);
+    }, GUIDE_FADE_OUT_MS);
+  }
+
+  /** 立即移除（静默清场、场景切换用）：不等淡出动画、不触发 onDismiss。 */
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    if (this.fadeOutTimer !== null) {
+      window.clearTimeout(this.fadeOutTimer);
+      this.fadeOutTimer = null;
+    }
+    if (this.openRafId !== null) {
+      window.cancelAnimationFrame(this.openRafId);
+      this.openRafId = null;
+    }
+    this.detachListeners();
+    this.opts.onDispose?.();
+    if (this.rafId !== null) window.cancelAnimationFrame(this.rafId);
+    this.rafId = null;
     this.root.remove();
   }
 }

@@ -1,5 +1,7 @@
 import { loadSettings } from "./store";
 
+const CLOSE_ANIM_MS = 210;
+
 export interface ConfirmStep {
   title: string;
   text: string;
@@ -30,6 +32,9 @@ export class ConfirmChainModal {
   private stepIndex = 0;
   private focusIndex = 0;
   private closed = false;
+  private closing = false;
+  private closeTimer: number | null = null;
+  private openRafId: number | null = null;
 
   constructor(private readonly opts: ConfirmChainOptions) {
     this.root = document.createElement("div");
@@ -71,6 +76,7 @@ export class ConfirmChainModal {
     this.cancelBtn.addEventListener("mouseenter", () => this.setFocus(0));
     this.confirmBtn.addEventListener("mouseenter", () => this.setFocus(1));
     this.root.addEventListener("pointerdown", (event) => {
+      if (this.closing || this.closed) return;
       if (event.target === this.root) {
         event.preventDefault();
         event.stopPropagation();
@@ -79,6 +85,11 @@ export class ConfirmChainModal {
     });
 
     this.renderStep();
+    void this.root.offsetWidth;
+    this.openRafId = window.requestAnimationFrame(() => {
+      this.openRafId = null;
+      if (!this.closed && !this.closing) this.root.classList.add("visible");
+    });
   }
 
   private renderStep(): void {
@@ -109,7 +120,7 @@ export class ConfirmChainModal {
   }
 
   private confirm(): void {
-    if (this.closed) return;
+    if (this.closed || this.closing) return;
     if (this.stepIndex >= this.opts.steps.length - 1) {
       this.finish(true);
       return;
@@ -123,26 +134,51 @@ export class ConfirmChainModal {
   }
 
   private finish(completed: boolean): void {
-    if (this.closed) return;
-    this.closed = true;
-    this.root.remove();
-    if (completed) this.opts.onComplete();
-    else this.opts.onCancel();
+    if (this.closed || this.closing) return;
+    this.closing = true;
+    if (this.openRafId !== null) {
+      window.cancelAnimationFrame(this.openRafId);
+      this.openRafId = null;
+    }
+    this.root.classList.remove("visible");
+    this.root.classList.add("closing");
+    this.closeTimer = window.setTimeout(() => {
+      this.closeTimer = null;
+      if (this.closed) return;
+      this.closed = true;
+      this.root.remove();
+      if (completed) this.opts.onComplete();
+      else this.opts.onCancel();
+    }, CLOSE_ANIM_MS);
   }
 
-  /** 宿主页面离开时的静默清理（不触发 onCancel 回调/toast）。 */
+  /** 宿主页面离开时的静默清理（不触发 onCancel 回调/toast、不等动画）。 */
   disposeSilent(): void {
     if (this.closed) return;
     this.closed = true;
+    this.closing = false;
+    if (this.closeTimer !== null) {
+      window.clearTimeout(this.closeTimer);
+      this.closeTimer = null;
+    }
+    if (this.openRafId !== null) {
+      window.cancelAnimationFrame(this.openRafId);
+      this.openRafId = null;
+    }
     this.root.remove();
   }
 
   get isClosed(): boolean {
-    return this.closed;
+    return this.closed || this.closing;
   }
 
   handleKey(event: KeyboardEvent): boolean {
     if (this.closed) return false;
+    if (this.closing) {
+      event.preventDefault();
+      event.stopPropagation();
+      return true;
+    }
     event.preventDefault();
     event.stopPropagation();
     const key = event.key.toLowerCase();

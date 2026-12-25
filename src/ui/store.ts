@@ -1,6 +1,9 @@
 /** 设置与进度的 localStorage 持久化。 */
 
 import { chapterAllFiles, levelIndex, levelName, levelUrl } from "./levels";
+import type { ChapterInfo } from "./levels";
+import { computeUnlockedUrls, isChapterMainlineCleared, isChapterUnlocked } from "./progression";
+import { listCollectibles } from "./collectible-data";
 
 /** 可重绑定的动作。方向键永远是移动的备选键，不占用绑定槽。 */
 export type KeyAction =
@@ -136,6 +139,12 @@ export interface SaveSlot {
   stampedChapters?: string[];
   /** 已读过的收藏品卡片 id（未在列表中的卡片显示白色小灯未读标记） */
   readCollectibles?: string[];
+  /** 已盖下印章的收藏品卡片 id（特殊卡在未读变已读时入列；主线卡在本章清通且卡已读时入列） */
+  stampedCollectibles?: string[];
+  /** 收藏品获得先后顺序（首次解锁入册时追加的卡片 id 列表；最近获得的取末尾仍在列表中的项） */
+  acquiredCollectibles?: string[];
+  /** 上次关闭收藏品弹窗时展示的卡片 id（被动弹窗无新获得记录时的回退定位） */
+  lastCollectibleId?: string | null;
 }
 
 export const SAVE_SLOT_COUNT = 3;
@@ -276,6 +285,13 @@ function normalizeSlots(raw: unknown, fromVersion: number): (SaveSlot | null)[] 
       readCollectibles: Array.isArray(slot.readCollectibles)
         ? slot.readCollectibles.filter((id): id is string => typeof id === "string")
         : seen.map((id) => `main:${id}`),
+      acquiredCollectibles: Array.isArray(slot.acquiredCollectibles)
+        ? slot.acquiredCollectibles.filter((id): id is string => typeof id === "string")
+        : [],
+      stampedCollectibles: Array.isArray(slot.stampedCollectibles)
+        ? slot.stampedCollectibles.filter((id): id is string => typeof id === "string")
+        : [],
+      lastCollectibleId: typeof slot.lastCollectibleId === "string" ? slot.lastCollectibleId : null,
     };
   });
 }
@@ -404,11 +420,31 @@ export function recordLevelCleared(url: string, next: string | null): void {
   if (next) unlocked.add(next);
   const cleared = new Set(slot?.cleared ?? []);
   cleared.add(url);
+  // 记录本次通关新入册的收藏品（新解锁章节主线卡 + 新通关关卡挂的特殊事件卡）到获得顺序表；
+  // 清单未就绪等异常不影响主进度写入
+  let acquired = slot?.acquiredCollectibles ?? [];
+  try {
+    const chapters = levelIndex().chapters;
+    const names = levelIndex().names;
+    const visibleIds = (doneSet: Set<string>) =>
+      listCollectibles({
+        chapters,
+        isChapterUnlocked: (i) => isChapterUnlocked(chapters, i, doneSet),
+        cleared: doneSet,
+        names,
+      }).map((it) => it.id);
+    const beforeIds = new Set(visibleIds(new Set(slot?.cleared ?? [])));
+    const newItems = visibleIds(cleared).filter((id) => !beforeIds.has(id));
+    acquired = [...acquired.filter((id) => !newItems.includes(id)), ...newItems];
+  } catch {
+    /* 保留已有获得顺序记录 */
+  }
   data.slots[index] = {
     ...slot,
     current: next ?? url,
     unlocked: [...unlocked],
     cleared: [...cleared],
+    acquiredCollectibles: acquired,
     updatedAt: Date.now(),
   };
   data.active = index;
@@ -448,6 +484,36 @@ export function markCollectiblesRead(ids: readonly string[]): void {
   saveData(data);
 }
 
+/** 批量记录已盖印章的收藏品卡片 id（不改 updatedAt）。 */
+export function markCollectiblesStamped(ids: readonly string[]): void {
+  if (ids.length === 0) return;
+  const data = loadData();
+  const index = data.active ?? pickWriteIndex(data);
+  const slot = data.slots[index];
+  if (!slot) return;
+  const set = new Set(slot.stampedCollectibles ?? []);
+  let changed = false;
+  for (const id of ids) {
+    if (!set.has(id)) {
+      set.add(id);
+      changed = true;
+    }
+  }
+  if (!changed) return;
+  data.slots[index] = { ...slot, stampedCollectibles: [...set] };
+  saveData(data);
+}
+
+/** 记录上次关闭收藏品弹窗时展示的卡片 id（不改 updatedAt）。 */
+export function markLastCollectible(id: string): void {
+  const data = loadData();
+  const index = data.active ?? pickWriteIndex(data);
+  const slot = data.slots[index];
+  if (!slot || slot.lastCollectibleId === id) return;
+  data.slots[index] = { ...slot, lastCollectibleId: id };
+  saveData(data);
+}
+
 /** 记录某章节已做过主线通关印章盖下仪式（不改 updatedAt）。 */
 export function markChapterStamped(chapterId: string): void {
   const data = loadData();
@@ -478,47 +544,101 @@ export function activeSaveLabel(): string | null {
 /** 在指定槽位开始全新游戏：覆盖该槽为初始进度（只解锁起始关）并设为活动槽。 */
 export function startNewGame(index: number, firstUrl: string): void {
   const data = loadData();
+  const firstChapter = levelIndex().chapters.find((ch) =>
+    chapterAllFiles(ch).some((f) => levelUrl(f) === firstUrl),
+  );
   data.slots[index] = {
     current: firstUrl,
     unlocked: [firstUrl],
     cleared: [],
     updatedAt: Date.now(),
+    collectibleSeen: [],
+    stampedChapters: [],
+    readCollectibles: [],
+    stampedCollectibles: [],
+    acquiredCollectibles: firstChapter ? [`main:${firstChapter.id}`] : [],
+    lastCollectibleId: null,
   };
   data.active = index;
   saveData(data);
 }
 
+export interface ReconciledProgress {
+  current: string;
+  unlocked: string[];
+  cleared: string[];
+  collectibleSeen: string[];
+  stampedChapters: string[];
+}
+
 /**
- * 开发用（设置页「开发」子页，仅开发模式可见）：把活动存档的通关集合整体
- * 替换为给定集合，再按章节解锁规则重算——第一章始终解锁，其余章节要求上一章
- * 全部通关；当前关取流程中第一个未通关的关卡（全部通关则停在最后一关）。
- * 没有活动槽时写入兜底槽位（与 recordLevelStarted 同一规则）。
+ * 纯函数：按给定通关集合调和出彼此一致的进度/收藏字段——
+ * - cleared 只保留当前清单内关卡并按清单顺序去重排列（剔除已失效 URL）；
+ * - unlocked 严格走 isMainlineUnlocked/isChallengeUnlocked 同一规则；
+ * - current 取流程中第一个未通关主线（即首个未通关且已解锁主线），全通则停最后一主线；
+ * - stampedChapters 按本章主线全通集合调和（仅作历史仪式元数据保留；卡片红印已改由已读状态决定）；
+ * - collectibleSeen 同步为当前已解锁（列表可见）的章节 id 集合。
+ */
+export function reconcileDevClearedProgress(
+  chapters: readonly ChapterInfo[],
+  cleared: Iterable<string>,
+): ReconciledProgress {
+  const allUrls: string[] = [];
+  for (const ch of chapters) {
+    for (const file of chapterAllFiles(ch)) allUrls.push(levelUrl(file));
+  }
+  const valid = new Set(allUrls);
+  const done = new Set([...cleared].filter((u) => valid.has(u)));
+  const orderedCleared = allUrls.filter((u) => done.has(u));
+  const unlocked = computeUnlockedUrls(chapters, done);
+  const mainUrls = chapters.flatMap((ch) => ch.levels.map(levelUrl));
+  const firstUnfinished = mainUrls.find((u) => !done.has(u));
+  const current = firstUnfinished ?? mainUrls[mainUrls.length - 1] ?? "";
+  const stampedChapters = chapters
+    .filter((ch) => isChapterMainlineCleared(ch, done))
+    .map((ch) => ch.id);
+  const collectibleSeen = chapters
+    .filter((_, i) => isChapterUnlocked(chapters, i, done))
+    .map((ch) => ch.id);
+  return { current, unlocked, cleared: orderedCleared, collectibleSeen, stampedChapters };
+}
+
+/**
+ * 开发用（设置页「开发」子页，仅开发模式可见）：把通关集合整体替换为给定集合。
+ * 结果同步覆盖到所有非空存档槽（平时各槽位独立游玩进度不受影响，只有 dev 调整做全槽同步）；
+ * 没有任何非空槽时新建一个兜底槽并设为活动槽。各槽原有 updatedAt 与已读记录保留，
+ * 避免一次 dev 调整重排「最近存档」顺序或丢失已读灯状态。
  */
 export function devSetCleared(cleared: Iterable<string>): void {
   const data = loadData();
-  const index = data.active ?? pickWriteIndex(data);
-  const slot = data.slots[index];
-  const clearedSet = new Set(cleared);
-  const chapters = levelIndex().chapters;
-  const unlocked: string[] = [];
-  let current: string | null = null;
-  chapters.forEach((chapter, i) => {
-    const chapterUnlocked =
-      i === 0 || chapters[i - 1].levels.every((file) => clearedSet.has(levelUrl(file)));
-    if (chapterUnlocked) unlocked.push(...chapterAllFiles(chapter).map(levelUrl));
-    for (const file of chapter.levels) {
-      const url = levelUrl(file);
-      if (current === null && !clearedSet.has(url)) current = url;
-    }
+  const patch = reconcileDevClearedProgress(levelIndex().chapters, cleared);
+  const applyTo = (slot?: SaveSlot): SaveSlot => ({
+    ...(slot ?? {}),
+    current: patch.current,
+    unlocked: [...patch.unlocked],
+    cleared: [...patch.cleared],
+    collectibleSeen: [...patch.collectibleSeen],
+    stampedChapters: [...patch.stampedChapters],
+    readCollectibles: slot?.readCollectibles ?? [],
+    // dev 同步后主线印章与主线全通状态保持一致；特殊卡印章一旦盖过不因取消特殊关进度而回退
+    stampedCollectibles: (slot?.stampedCollectibles ?? []).filter((id) => {
+      if (!id.startsWith("main:")) return true;
+      return patch.stampedChapters.includes(id.slice(5));
+    }),
+    updatedAt: slot ? slot.updatedAt : Date.now(),
   });
-  const all = chapters.flatMap((chapter) => chapter.levels.map(levelUrl));
-  data.slots[index] = {
-    ...slot,
-    current: current ?? all[all.length - 1],
-    unlocked,
-    cleared: [...clearedSet],
-    updatedAt: Date.now(),
-  };
-  data.active = index;
+
+  const indices = data.slots.map((s, i) => (s !== null ? i : -1)).filter((i) => i >= 0);
+  if (indices.length === 0) {
+    const targetIdx =
+      data.active !== null && data.active >= 0 && data.active < SAVE_SLOT_COUNT ? data.active : 0;
+    data.slots[targetIdx] = applyTo(undefined);
+    data.active = targetIdx;
+  } else {
+    for (const i of indices) data.slots[i] = applyTo(data.slots[i] ?? undefined);
+    if (data.active === null || data.slots[data.active] === null) {
+      data.active = indices[0];
+    }
+  }
   saveData(data);
 }

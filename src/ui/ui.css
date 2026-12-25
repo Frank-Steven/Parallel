@@ -576,7 +576,7 @@ body {
 }
 
 /* ---- 入场弹窗（进入关卡时展示通关条件，按任意键/点击屏幕关闭） ----
-   无遮罩：只有居中面板（不透明底），背景不压暗不模糊；
+   带轻暗遮罩（0.45 独立 ::before 淡入淡出）与面板弹出缩放；
    遮罩层本身不可见但拦截指针（弹窗打开期间点击不穿到游戏）；
    淡入淡出（挂载时透明，强制重排后加 visible；关闭时摘 visible）；
    尺寸全部随全局 UI 比例尺缩放（窗口 resize 即时适配）；
@@ -589,12 +589,19 @@ body {
   align-items: center;
   justify-content: center;
   pointer-events: auto;
-  opacity: 0;
-  transition: opacity 0.25s;
 }
-
-.level-intro.visible {
+.level-intro::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: rgba(11, 14, 26, 0.45);
+  opacity: 0;
+  transition: opacity 0.2s ease-in;
+  pointer-events: none;
+}
+.level-intro.visible::before {
   opacity: 1;
+  transition: opacity 0.24s ease-out;
 }
 
 /* 入场弹窗面板：与 HUD 同一渲染方案——设计空间固定尺寸排版（max-content，
@@ -609,8 +616,17 @@ body {
   padding: 58px 76px;
   width: max-content;
   box-sizing: border-box;
+  position: relative;
   background: rgba(22, 26, 46, 0.92);
   transform-origin: 50% 50%;
+  transform: scale(var(--intro-fit, 1)) scale(var(--intro-pop, 2.4));
+  opacity: 0;
+  transition: transform 0.2s ease-in, opacity 0.18s ease-in;
+}
+.level-intro.visible .level-intro-panel {
+  --intro-pop: 1;
+  opacity: 1;
+  transition: transform 0.26s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.22s ease-out;
 }
 
 .level-intro-title {
@@ -1289,12 +1305,29 @@ body {
   position: absolute;
   inset: 0;
   z-index: 40;
-  background: rgba(11, 14, 26, 0.8);
+  background: none;
   pointer-events: auto;
   font-family: system-ui, sans-serif;
   color: #e8ecff;
   user-select: none;
   -webkit-user-select: none;
+}
+/* 暗色背板独立淡入淡出，避免与面板的 opacity 叠乘 */
+.collectible-modal::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: rgba(11, 14, 26, 0.8);
+  opacity: 0;
+  transition: opacity 0.24s ease-out;
+  pointer-events: none;
+}
+.collectible-modal.visible::before {
+  opacity: 1;
+}
+.collectible-modal.closing::before {
+  opacity: 0;
+  transition: opacity 0.2s ease-in;
 }
 .collectible-panel {
   position: absolute;
@@ -1312,6 +1345,18 @@ body {
   border: none;
   border-radius: 0;
   box-shadow: none;
+  transform: translate(-50%, -50%) scale(var(--fit-scale, 1)) scale(var(--pop-scale, 2.8));
+  opacity: 0;
+  transition: transform 0.28s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.24s ease-out;
+}
+.collectible-modal.visible .collectible-panel {
+  --pop-scale: 1;
+  opacity: 1;
+}
+.collectible-modal.closing .collectible-panel {
+  --pop-scale: 2.8;
+  opacity: 0;
+  transition: transform 0.22s cubic-bezier(0.55, 0, 1, 0.45), opacity 0.18s ease-in;
 }
 .collectible-header {
   height: 68px;
@@ -1629,6 +1674,19 @@ body {
   pointer-events: none;
   font-family: system-ui, -apple-system, sans-serif;
   user-select: none;
+  opacity: 0;
+  transition: opacity 0.22s ease-out;
+}
+.guide-overlay.guide-visible {
+  opacity: 1;
+}
+.guide-overlay.guide-fadeout {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.18s ease-in;
+}
+.guide-overlay.guide-fadeout .guide-card {
+  pointer-events: none;
 }
 .guide-svg {
   position: fixed;
@@ -1683,14 +1741,31 @@ body {
   position: fixed;
   inset: 0;
   z-index: 90000;
-  background: rgba(7, 10, 20, 0.72);
+  background: none;
   display: flex;
   align-items: center;
   justify-content: center;
   font-family: system-ui, -apple-system, sans-serif;
   user-select: none;
 }
+.confirm-modal::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: rgba(7, 10, 20, 0.68);
+  opacity: 0;
+  transition: opacity 0.24s ease-out;
+  pointer-events: none;
+}
+.confirm-modal.visible::before {
+  opacity: 1;
+}
+.confirm-modal.closing::before {
+  opacity: 0;
+  transition: opacity 0.2s ease-in;
+}
 .confirm-panel {
+  position: relative;
   width: 500px;
   max-width: calc(100vw - 32px);
   background: #12172a;
@@ -1699,6 +1774,19 @@ body {
   flex-direction: column;
   gap: 12px;
   box-sizing: border-box;
+  transform-origin: center center;
+  transform: scale(var(--pop-scale, 2.8));
+  opacity: 0;
+  transition: transform 0.28s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.24s ease-out;
+}
+.confirm-modal.visible .confirm-panel {
+  --pop-scale: 1;
+  opacity: 1;
+}
+.confirm-modal.closing .confirm-panel {
+  --pop-scale: 2.8;
+  opacity: 0;
+  transition: transform 0.2s ease-in, opacity 0.18s ease-in;
 }
 .confirm-head {
   background: #1d2540;

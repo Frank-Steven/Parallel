@@ -251,6 +251,10 @@ export interface CollectibleListInput {
   chapters: readonly ChapterInfo[];
   isChapterUnlocked: (chapterIndex: number) => boolean;
   cleared: Iterable<string>;
+  /** 已读卡片 id 集合（未读白灯依据；已读本身不再等于已盖印） */
+  readIds?: Iterable<string>;
+  /** 已盖印章的卡片 id 集合（stampEarned 直接取该集合；盖章时机由 canStampCollectible 决定） */
+  stampedIds?: Iterable<string>;
   /** 文件名 → 关卡名（缺省时退回文件名编号） */
   names?: Record<string, string>;
 }
@@ -268,6 +272,7 @@ function mCode(file: string): string {
 export function listCollectibles(input: CollectibleListInput): CollectibleItem[] {
   const { chapters, isChapterUnlocked, cleared, names = {} } = input;
   const done = new Set(cleared);
+  const stampedSet = new Set(input.stampedIds ?? []);
   const specialsByChapter = new Map<string, SpecialEventLore[]>();
   for (const spDef of SPECIAL_EVENTS) {
     // 通过文件名匹配所属章节：按前缀 `章-` 归属（10-c2 等两位章号也按首个连字符切分）
@@ -291,10 +296,12 @@ export function listCollectibles(input: CollectibleListInput): CollectibleItem[]
       archiveCode: loreDef?.archiveCode ?? `档案 ${chapter.id}`,
       segments: loreDef?.segments ?? [lore(`第 ${chapter.id} 章「${short}」主线档案。`)],
       stampText: short.slice(0, 2),
-      stampCaption: isChapterMainlineCleared(chapter, done)
+      stampCaption: stampedSet.has(`main:${chapter.id}`)
         ? `同行印章 · ${short}已画押`
-        : `通关本章全部主线后盖下「${short}」印`,
-      stampEarned: isChapterMainlineCleared(chapter, done),
+        : isChapterMainlineCleared(chapter, done)
+          ? `细读本卡后盖下「${short.slice(0, 2)}」印`
+          : `通关本章主线并细读本卡后盖印`,
+      stampEarned: stampedSet.has(`main:${chapter.id}`),
     });
 
     const specials = specialsByChapter.get(chapter.id) ?? [];
@@ -311,12 +318,55 @@ export function listCollectibles(input: CollectibleListInput): CollectibleItem[]
         archiveCode: `事件记录 · 关卡 ${rawName}（${spDef.file.replace(".json", "")}）`,
         segments: spDef.segments,
         stampText: "特别",
-        stampCaption: `特别印章 · 已通过「${rawName}」`,
-        stampEarned: true,
+        stampCaption: stampedSet.has(`special:${spDef.file}`)
+          ? `特别印章 · 已画押（${rawName}）`
+          : `细读本卡后盖下「特别」印`,
+        stampEarned: stampedSet.has(`special:${spDef.file}`),
       });
     }
   });
   return items;
+}
+
+/**
+ * 卡片何时具备盖章资格：
+ * - 特殊卡：未读变已读即可盖章（不要求清章）；
+ * - 主线卡：必须本章主线全通且本卡已读——已读但章未清通不盖，清章后才盖。
+ */
+export function canStampCollectible(
+  kind: "main" | "special",
+  chapterMainlineCleared: boolean,
+  isRead: boolean,
+): boolean {
+  if (!isRead) return false;
+  return kind === "main" ? chapterMainlineCleared : true;
+}
+
+/**
+ * 被动弹窗初始选中项下标：
+ * 优先「最近一个获得的收藏品」（按首次获得顺序 acquiredIds 从后往前找当前列表里仍可见的）；
+ * 没有则退回「上次退出时的收藏品」lastExitId；再找不到退回 fallbackChapterIndex 的主线卡或首项。
+ */
+export function resolvePassiveItemIndex(
+  items: readonly { id: string; kind?: "main" | "special"; chapterIndex?: number }[],
+  acquiredIds: readonly string[],
+  lastExitId: string | null | undefined,
+  fallbackChapterIndex = 0,
+): number {
+  if (items.length === 0) return 0;
+  const indexById = new Map(items.map((it, i) => [it.id, i]));
+  for (let i = acquiredIds.length - 1; i >= 0; i--) {
+    const idx = indexById.get(acquiredIds[i]);
+    if (idx !== undefined) return idx;
+  }
+  if (lastExitId) {
+    const idx = indexById.get(lastExitId);
+    if (idx !== undefined) return idx;
+  }
+  const chapterIdx = items.findIndex(
+    (it) => (it.kind ?? "main") === "main" && it.chapterIndex === fallbackChapterIndex,
+  );
+  return chapterIdx >= 0 ? chapterIdx : 0;
 }
 
 function fileChapterId(file: string): string {

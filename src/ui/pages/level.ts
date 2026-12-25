@@ -9,7 +9,7 @@ import type { MovementResult } from "../../core/state";
 import { gameStateJson } from "../../core/state-json";
 import { audio } from "../../audio";
 import { listCollectibles } from "../collectible-data";
-import { isChapterMainlineCleared, isChapterUnlocked } from "../progression";
+import { isChapterUnlocked } from "../progression";
 import { showCollectibleToast } from "../collectible-toast";
 import { guide } from "../guide";
 import type { LevelSelectPage } from "./level-select";
@@ -324,6 +324,7 @@ export class LevelPage extends Page {
   private introEl: HTMLElement | null = null;
   /** 弹窗面板（transform 缩放目标）与设计空间自然尺寸（测量缓存，关闭即失效） */
   private introPanel: HTMLElement | null = null;
+  private introRemoveTimer: number | null = null;
   private introDesign: { w: number; h: number } | null = null;
   /** 终末之诗（通关最后一关后进入；进行中拦截一切按键/点击，见 ui/end-poem.ts） */
   private poem: EndPoem | null = null;
@@ -525,7 +526,7 @@ export class LevelPage extends Page {
       const introBase = uiScale();
       const fitW = (this.introEl.clientWidth - 32) / Math.max(this.introDesign.w * introBase, 1e-4);
       const fitH = (this.introEl.clientHeight - 32) / Math.max(this.introDesign.h * introBase, 1e-4);
-      this.introPanel.style.transform = `scale(${introBase * Math.min(1, fitW, fitH)})`;
+      this.introPanel.style.setProperty("--intro-fit", String(introBase * Math.min(1, fitW, fitH)));
     }
     // 通关浮层：与 HUD/入场弹窗同一渲染方案——文字行不折行（CSS nowrap），
     // 逐帧测量自然排版宽（scrollWidth 不受 transform 影响）写 transform 收缩，
@@ -1764,6 +1765,10 @@ export class LevelPage extends Page {
    */
   private openIntro(): void {
     if (this.level.conditions.length === 0 || this.introEl) return;
+    if (this.introRemoveTimer !== null) {
+      window.clearTimeout(this.introRemoveTimer);
+      this.introRemoveTimer = null;
+    }
     const overlay = document.createElement("div");
     overlay.className = "level-intro";
     const panel = document.createElement("div");
@@ -1823,7 +1828,11 @@ export class LevelPage extends Page {
     this.setThumbnailsHidden(false);
     el.classList.remove("visible");
     el.style.pointerEvents = "none";
-    this.later(() => el.remove(), 300);
+    if (this.introRemoveTimer !== null) window.clearTimeout(this.introRemoveTimer);
+    this.introRemoveTimer = window.setTimeout(() => {
+      this.introRemoveTimer = null;
+      el.remove();
+    }, 300);
     this.notifyMoveGuide();
   }
 
@@ -2507,7 +2516,7 @@ export class LevelPage extends Page {
     this.leaving = true;
     this.stopLoopPresentation();
     if (this.clearedNext) void this.manager.startLevel(this.clearedNext);
-    else this.exit("complete");
+    else this.exit();
   }
 
   /**
@@ -2549,7 +2558,7 @@ export class LevelPage extends Page {
         // 地图（角色保持可见），否则黑场淡入期间会闪回原关卡场景
         this.stage.world.hideAllMaps(this.stage.charIds());
         // 终末之诗后的回选关属于末章通关的被动退出：末章盖印或新收藏入册应自动打开收藏品页
-        this.exit("complete");
+        this.exit();
       },
       () => {
         // 原关卡完全滚出屏幕顶缘（或快进）后停掉后台循环与传送带底噪
@@ -2562,40 +2571,23 @@ export class LevelPage extends Page {
   }
 
   /** 退出关卡回选关：仅主动退出（manual）或主线通关被动退出（complete，含终末之诗结束后）预约自动打开收藏品。 */
-  private exit(reason: "manual" | "complete" = "manual"): void {
+  /** 退出关卡回选关（主动或被动含终末之诗结束）：到达后被动自动弹收藏品页，定位最近获得或上次退出卡片。 */
+  private exit(): void {
     this.leaving = true;
     this.stopLoopPresentation();
     const levelsScene = this.manager.sceneNamed<LevelSelectPage>("levels");
     const chapters = levelIndex().chapters;
-    const currentUrl = activeSlot()?.slot.current ?? this.url;
-    const targetIdx = (url: string) =>
-      Math.max(
-        0,
-        chapters.findIndex((ch) =>
-          [...ch.levels, ...(ch.challenges ?? [])].some((f) => levelUrl(f) === url),
-        ),
-      );
-    if (reason === "complete") {
-      const cleared = activeSlot()?.slot.cleared ?? [];
-      const stamped = activeSlot()?.slot.stampedChapters ?? [];
-      // 包含最后一章：前几章盖印并揭示下一章卡；末章只盖本章印章（无下一章可入册）
-      for (let i = 0; i < chapters.length; i++) {
-        if (!isChapterMainlineCleared(chapters[i], cleared) || stamped.includes(chapters[i].id)) {
-          continue;
-        }
-        if (i + 1 < chapters.length) {
-          if (!isChapterUnlocked(chapters, i + 1, cleared)) continue;
-          levelsScene?.requestChapterStampCeremony(i, i + 1);
-        } else {
-          levelsScene?.requestChapterStampCeremony(i);
-        }
-        this.manager.goTo("levels");
-        return;
-      }
-      levelsScene?.requestExitBrowse(targetIdx(currentUrl));
-    } else {
-      levelsScene?.requestExitBrowse(targetIdx(this.url));
-    }
+    const homeIdx = Math.max(
+      0,
+      chapters.findIndex((ch) =>
+        [...ch.levels, ...(ch.challenges ?? [])].some((f) => levelUrl(f) === this.url),
+      ),
+    );
+    const cleared = activeSlot()?.slot.cleared ?? [];
+    const nextIdx = homeIdx + 1 < chapters.length && isChapterUnlocked(chapters, homeIdx + 1, cleared)
+      ? homeIdx + 1
+      : undefined;
+    levelsScene?.requestPassiveExit(homeIdx, nextIdx);
     this.manager.goTo("levels");
   }
 }

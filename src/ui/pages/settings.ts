@@ -896,12 +896,12 @@ export class SettingsPage extends Page {
     );
   }
 
-  /** 清空教程：重置全部新手引导的全局「只显示一次」记录。 */
+  /** 清空教程：重置全部新手引导的全局「只被确认一次」记录。 */
   private devResetGuides(): void {
     if (!this.active() || this.pageBusy) return;
     resetAllGuides();
     audio.play("keyRebindBound", { cooldown: 0.05 });
-    this.manager.toast("已清空新手引导记录，下次进入对应页面会再次弹出");
+    this.manager.toast("已清空新手引导确认记录，下次进入对应页面会再次弹出");
   }
 
   /** 全局整体：全部主线 + 全部挑战标记通关，或全部清空。 */

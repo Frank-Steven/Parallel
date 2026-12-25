@@ -148,11 +148,13 @@ export class CollectibleDemo {
     this.world = new WorldRenderer(host, {
       recorderMaxTexel: 384,
       pixelRatioProvider: () => {
-        const layoutW = host.clientWidth;
-        const screenW = host.getBoundingClientRect().width;
-        const modalScale = layoutW > 0 && screenW > 0 ? screenW / layoutW : 1;
+        // 只取弹窗的固定适配倍率 --fit-scale（忽略弹入/关闭的缩放动画倍率，避免动画中每帧重建画布缓冲）
+        const panel = host.closest(".collectible-panel") as HTMLElement | null;
+        const fitScale = panel
+          ? parseFloat(getComputedStyle(panel).getPropertyValue("--fit-scale")) || 1
+          : 1;
         const dpr = window.devicePixelRatio || 1;
-        return Math.min(3, Math.max(1.5, dpr * modalScale * 1.5));
+        return Math.min(3, Math.max(1.5, dpr * fitScale * 1.5));
       },
     });
     this.world.setBackground("starfield");

@@ -10,6 +10,8 @@ import {
   SPECIAL_EVENTS,
   chapterShortTitle,
   listCollectibles,
+  resolvePassiveItemIndex,
+  canStampCollectible,
 } from "./collectible-data";
 import { levelUrl, type ChapterInfo } from "./levels";
 import { isChapterUnlocked } from "./progression";
@@ -38,7 +40,7 @@ describe("章节收藏品与特殊事件列表规则", () => {
     expect(items.some((it) => it.id === "special:1-4.json")).toBe(false);
     expect(items.find((it) => it.id === "main:1")!.stampEarned).toBe(false);
 
-    // 主线全通后印章获得；未解锁章节（未主线全通第1章之前）第 2 章主线卡不出现
+    // 主线全通后第 2 章解锁（第 2 章主线卡出现）；未解锁章节主线卡不出现
     const full1 = ["1-1.json", "1-2.json", "1-3.json", "1-4.json"].map(levelUrl);
     const before2 = listCollectibles({
       chapters: manifest.chapters,
@@ -52,8 +54,18 @@ describe("章节收藏品与特殊事件列表规则", () => {
       chapters: manifest.chapters,
       isChapterUnlocked: (i) => isChapterUnlocked(manifest.chapters, i, full1),
       cleared: full1,
+      stampedIds: ["main:1"],
       names: manifest.names,
     });
+    // stampEarned 直接反映已盖印章集合；主线全通本身不等于已盖印
+    const after2NoStamp = listCollectibles({
+      chapters: manifest.chapters,
+      isChapterUnlocked: (i) => isChapterUnlocked(manifest.chapters, i, full1),
+      cleared: full1,
+      readIds: ["main:1"],
+      names: manifest.names,
+    });
+    expect(after2NoStamp.find((it) => it.id === "main:1")!.stampEarned).toBe(false);
     expect(after2.find((it) => it.id === "main:1")!.stampEarned).toBe(true);
     expect(after2.find((it) => it.id === "main:2")!.stampEarned).toBe(false);
     expect(after2.some((it) => it.kind === "special" && it.chapterId === "2")).toBe(false);
@@ -227,5 +239,47 @@ describe("收藏品游戏内动画演示数据（真实 GameState 验证）", ()
     expect(`${last9.entities.get("A")!.position.x},${last9.entities.get("A")!.position.y}`).toBe("3,2");
     // ch10 移动可执行且生成新帧
     expect(runMoves("10", 2).entities.get("A")).toBeDefined();
+  });
+});
+
+
+describe("被动弹窗初始定位：最近获得 → 上次退出 → 章节主线卡", () => {
+  const items = [
+    { id: "main:1", kind: "main" as const, chapterIndex: 0 },
+    { id: "special:1-1.json", kind: "special" as const, chapterIndex: 0 },
+    { id: "main:2", kind: "main" as const, chapterIndex: 1 },
+    { id: "special:2-1.json", kind: "special" as const, chapterIndex: 1 },
+  ];
+
+  it("优先取获得顺序中最后一个仍在列表里的收藏品（最近获得）", () => {
+    expect(resolvePassiveItemIndex(items, ["main:1", "special:1-1.json"], "main:2", 1)).toBe(1);
+    // 后来获得的排在 acquiredIds 末尾
+    expect(resolvePassiveItemIndex(items, ["special:2-1.json", "main:2"], "special:1-1.json", 0)).toBe(2);
+  });
+
+  it("最近获得记录为空或对应卡片已不在当前可见列表（如 dev 撤销进度）时退回上次退出卡", () => {
+    expect(resolvePassiveItemIndex(items, [], "special:1-1.json", 0)).toBe(1);
+    expect(resolvePassiveItemIndex(items, ["main:2-nonexist", "ghost"], "special:2-1.json", 0)).toBe(3);
+  });
+
+  it("两者都没有时退回指定章主线卡，找不到时退回首项", () => {
+    expect(resolvePassiveItemIndex(items, [], null, 1)).toBe(2);
+    expect(resolvePassiveItemIndex(items, [], "missing", 9)).toBe(0);
+  });
+});
+
+describe("盖章资格：主线须清章后才盖，特殊卡已读即盖", () => {
+  it("主线卡必须本章主线全通且已读；未读或章未清通都不盖", () => {
+    expect(canStampCollectible("main", false, false)).toBe(false);
+    expect(canStampCollectible("main", false, true)).toBe(false); // 已读但未清章：不盖
+    expect(canStampCollectible("main", true, false)).toBe(false); // 已清章但未读：不盖
+    expect(canStampCollectible("main", true, true)).toBe(true); // 清章且已读：盖
+  });
+
+  it("特殊卡只看已读，不要求清章", () => {
+    expect(canStampCollectible("special", false, false)).toBe(false);
+    expect(canStampCollectible("special", false, true)).toBe(true);
+    expect(canStampCollectible("special", true, false)).toBe(false);
+    expect(canStampCollectible("special", true, true)).toBe(true);
   });
 });

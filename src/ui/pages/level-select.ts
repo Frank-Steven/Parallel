@@ -14,8 +14,9 @@ import {
   keyName,
   loadSettings,
   markChapterCollectibleSeen,
-  markChapterStamped,
   markCollectiblesRead,
+  markCollectiblesStamped,
+  markLastCollectible,
 } from "../store";
 import {
   chapterProgress,
@@ -29,7 +30,6 @@ import { ButtonGroup } from "../blocks/group";
 import { TextBlock } from "../blocks/text";
 import { CollectibleModal } from "../collectible";
 import { guide } from "../guide";
-import type { CollectibleModalMode } from "../collectible";
 import { audio } from "../../audio";
 import type { MusicKey } from "../../audio/music";
 
@@ -114,14 +114,10 @@ export class LevelSelectPage extends Page {
   private collectible: CollectibleModal | null = null;
   /** 被动/仪式自动弹窗关闭后要落脚的选关章节（仅 consumePendingAutoOpen 写入一次，手动打开不设置） */
   private postModalChapter: number | null = null;
-  /** 本次盖章仪式新揭示的章节下标：关窗后触发「点新解锁章节切换」引导 */
-  private stampRevealChapterIndex: number | null = null;
-  /** 到达选关页时要执行的自动弹窗指令（只由显式来源写入一次；其余进入路径一律为 null） */
-  private pendingAutoOpen:
-    | { kind: "chapter-reveal"; chapterIndex: number }
-    | { kind: "browse"; chapterIndex: number }
-    | { kind: "stamp"; stampedIndex: number; revealIndex?: number }
-    | null = null;
+  /** 被动自动弹窗关窗后用于「点新解锁章节切换」引导的下一章下标 */
+  private nextGuideIndex: number | null = null;
+  /** 到达选关页时要执行的被动自动弹窗指令（只由显式来源写入一次；手动点「收藏品」不入队） */
+  private pendingAutoOpen: { chapterIndex: number; nextGuideIndex?: number } | null = null;
 
   constructor(stage: Stage, manager: SceneManager) {
     super(stage, manager, "levels");
@@ -313,71 +309,47 @@ export class LevelSelectPage extends Page {
     });
   }
 
-  /** 只消费到达前显式登记的自动打开指令；无指令（如主菜单进选关、手动切章）不自动打开。 */
+  /** 只消费到达前显式登记的被动自动打开指令；无指令（如手动点「收藏品」）按本章主线卡浏览。 */
   private consumePendingAutoOpen(): void {
     const req = this.pendingAutoOpen;
     this.pendingAutoOpen = null;
     if (!req || this.collectible) return;
     const chapters = levelIndex().chapters;
     this.postModalChapter = null;
-    this.stampRevealChapterIndex = null;
-    if (req.kind === "chapter-reveal") {
-      if (!chapters[req.chapterIndex]) return;
-      markChapterCollectibleSeen(chapters[req.chapterIndex].id);
-      this.chapter = req.chapterIndex;
-      this.postModalChapter = req.chapterIndex;
-      this.refreshContent();
-      this.openCollectible(req.chapterIndex, "chapter-reveal");
-      return;
-    }
-    if (req.kind === "stamp") {
-      if (!chapters[req.stampedIndex]) return;
-      if (req.revealIndex !== undefined && !chapters[req.revealIndex]) return;
-      markChapterStamped(chapters[req.stampedIndex].id);
-      if (req.revealIndex !== undefined) {
-        markChapterCollectibleSeen(chapters[req.revealIndex].id);
-      }
-      // 关窗后选关页停留在刚通关的当前章；新解锁的下一章通过引导让玩家自己点切
-      this.chapter = req.stampedIndex;
-      this.postModalChapter = req.stampedIndex;
-      this.stampRevealChapterIndex = req.revealIndex ?? null;
-      this.refreshContent();
-      this.openCollectible(this.chapter, "ceremony-stamp", req.stampedIndex, req.revealIndex);
-      return;
-    }
+    this.nextGuideIndex = null;
     if (!chapters[req.chapterIndex]) return;
+    markChapterCollectibleSeen(chapters[req.chapterIndex].id);
     this.chapter = req.chapterIndex;
     this.postModalChapter = req.chapterIndex;
+    this.nextGuideIndex = req.nextGuideIndex ?? null;
     this.refreshContent();
-    this.openCollectible(req.chapterIndex, "browse");
+    this.openCollectible(req.chapterIndex, true);
   }
 
-  private openCollectible(
-    chapterIndex: number,
-    mode: CollectibleModalMode = "browse",
-    stampedChapterIndex?: number,
-    revealChapterIndex?: number,
-  ): void {
+  private openCollectible(chapterIndex: number, passive = false): void {
     if (this.collectible) return;
     const chapters = levelIndex().chapters;
     const closeTarget = this.postModalChapter;
     this.postModalChapter = null;
-    const revealGuideIndex = mode === "ceremony-stamp" ? this.stampRevealChapterIndex : null;
-    this.stampRevealChapterIndex = null;
+    const nextGuideIdx = passive ? this.nextGuideIndex : null;
+    this.nextGuideIndex = null;
+    const slot = activeSlot()?.slot;
     this.collectible = new CollectibleModal(this.layer, {
       chapters,
       names: levelIndex().names,
       cleared: this.clearedList(),
       isChapterUnlocked: (i) => isChapterUnlocked(chapters, i, this.clearedList()),
       initialChapterIndex: chapterIndex,
-      mode,
-      stampedChapterIndex,
-      revealChapterIndex,
-      readIds: activeSlot()?.slot.readCollectibles ?? [],
+      passive,
+      acquiredIds: slot?.acquiredCollectibles ?? [],
+      lastExitId: slot?.lastCollectibleId ?? null,
+      readIds: slot?.readCollectibles ?? [],
+      stampedIds: slot?.stampedCollectibles ?? [],
       onReadItems: (ids) => markCollectiblesRead(ids),
-      onClosed: () => {
+      onStampItems: (ids) => markCollectiblesStamped(ids),
+      onClosed: (lastItemId) => {
         this.collectible = null;
-        // 被动弹窗关窗后选关页落在刚通关的当前章，键盘焦点也重置到该章
+        if (lastItemId) markLastCollectible(lastItemId);
         const target = closeTarget;
         if (target !== null && chapters[target]) {
           this.chapter = target;
@@ -387,13 +359,13 @@ export class LevelSelectPage extends Page {
         }
         this.refreshContent();
         guide.notifyLevelSelectReady(() => this.active() && !this.collectible);
-        if (revealGuideIndex !== null && chapters[revealGuideIndex]) {
-          const ch = chapters[revealGuideIndex];
+        if (nextGuideIdx !== null && chapters[nextGuideIdx]) {
+          const ch = chapters[nextGuideIdx];
           guide.notifyNextChapterGuide(ch.id, ch.title, () =>
             Boolean(
               this.active() &&
                 !this.collectible &&
-                isChapterUnlocked(chapters, revealGuideIndex, this.clearedList()),
+                isChapterUnlocked(chapters, nextGuideIdx, this.clearedList()),
             ),
           );
         }
@@ -402,7 +374,6 @@ export class LevelSelectPage extends Page {
     guide.notifyCollectiblePanelOpen(() => this.collectible !== null);
   }
 
-  /** 切章跳转接口（如主菜单/通关后指定选哪一章；未指定时取当前进度所在章）。 */
   selectChapter(index: number): void {
     if (index >= 0 && index < levelIndex().chapters.length) {
       this.chapter = index;
@@ -410,19 +381,14 @@ export class LevelSelectPage extends Page {
     }
   }
 
-  /** 新游戏建档首次进入游戏：到达选关后自动弹出第一章主线收藏卡入册仪式 */
+  /** 新游戏建档首次进入游戏：到达选关后被动弹出收藏品页（定位到首章卡并阅读盖章） */
   requestNewGameReveal(): void {
-    this.pendingAutoOpen = { kind: "chapter-reveal", chapterIndex: 0 };
+    this.pendingAutoOpen = { chapterIndex: 0 };
   }
 
-  /** 主动退出关卡回选关（或无需盖章仪式的被动退出）：到达后自动以普通翻阅打开 */
-  requestExitBrowse(chapterIndex: number): void {
-    this.pendingAutoOpen = { kind: "browse", chapterIndex };
-  }
-
-  /** 主线通关被动退出回选关：前几章盖印 → 新章入册；末章（无 revealIndex）只盖末章印章后关窗继续选关 */
-  requestChapterStampCeremony(stampedIndex: number, revealIndex?: number): void {
-    this.pendingAutoOpen = { kind: "stamp", stampedIndex, revealIndex };
+  /** 退出关卡回选关的被动自动弹窗：定位最近获得的收藏品（无则上次退出时的卡） */
+  requestPassiveExit(chapterIndex: number, nextGuideIndex?: number): void {
+    this.pendingAutoOpen = { chapterIndex, nextGuideIndex };
   }
 
   layout(): void {
@@ -490,9 +456,8 @@ export class LevelSelectPage extends Page {
   onDepart(): void {
     this.pendingAutoOpen = null;
     this.postModalChapter = null;
-    this.stampRevealChapterIndex = null;
-    this.postModalChapter = null;
-    this.collectible?.close();
+    this.nextGuideIndex = null;
+    this.collectible?.dispose();
     this.collectible = null;
     this.buttonGroup.clearPending();
     for (const button of [
