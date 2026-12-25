@@ -133,7 +133,7 @@
         "x": 4,
         "y": 4
       },
-      "entrance": "north",
+      "entrance": "south",
       "exit": "east",
       "map": "s2"
     },
@@ -144,7 +144,7 @@
         "x": 6,
         "y": 4
       },
-      "entrance": "east",
+      "entrance": "west",
       "exit": "south",
       "map": "s2"
     },
@@ -155,7 +155,7 @@
         "x": 6,
         "y": 5
       },
-      "entrance": "south",
+      "entrance": "north",
       "exit": "west",
       "map": "s2"
     },
@@ -166,7 +166,7 @@
         "x": 4,
         "y": 5
       },
-      "entrance": "west",
+      "entrance": "east",
       "exit": "north",
       "map": "s2"
     },
