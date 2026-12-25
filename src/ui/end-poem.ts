@@ -3,9 +3,11 @@ import { IDENTITY_ORIENTATION } from "../core/direction";
 import { insetRect } from "../renderer/geometry";
 import type { Rect } from "../renderer/geometry";
 import { PLAYER_COLORS } from "../renderer/theme";
+import { CollectibleDemo } from "./collectible-demo";
+import { EndPoemAtmosphere } from "./end-poem-atmosphere";
+import type { AtmosphereMode } from "./end-poem-atmosphere";
 import { EndPoemChoreography } from "./end-poem-choreography";
 import type { PoemChoreoSection } from "./end-poem-choreography";
-import { VignetteRunner } from "./end-poem-vignette-runner";
 import { END_POEM_VIGNETTES } from "./end-poem-vignettes";
 import type { VignetteSpec } from "./end-poem-vignettes";
 import type { Stage } from "./stage";
@@ -46,14 +48,10 @@ const ENTER_MARGIN = 2;
 const TEXT_MARGIN_X = 0.21;
 /** 全篇上下双端渐进淡入淡出的过渡带宽度（格） */
 const DUAL_FADE_CELLS = 2.6;
-/** 相邻两座演出岛之间的最小额外赶场缓冲（格），保证单屏单场景 */
-export const HANDOFF_BUFFER_CELLS = 2.5;
-/** 演出岛即将进入屏幕底缘前，角色提前向下赶场离屏的提前量（格） */
-const APPROACH_LEAD_CELLS = 2.6;
 /** 居中停驻与恢复滚动时的速度缓变速率（1/秒） */
-const SCROLL_EASE_RATE = 3.2;
+const SCROLL_EASE_RATE = 3.5;
 
-/** 第 6 幕宇宙/呼吸段边距轻演出的锚定诗句 */
+/** 第 6 幕宇宙/呼吸段边距轻演出与氛围层的锚定诗句 */
 const CHOREO_ANCHORS = {
   breath: "Albert：现在，把手放回键盘。",
   stars: "Kai：再往回走。",
@@ -77,25 +75,35 @@ export function computeLineOpacity(
   return Math.min(Math.max(Math.min(bottomAlpha, topAlpha) * stageDim, 0), 1);
 }
 
-/** 计算相邻两座演出岛之间上下对称补足的单侧留白（px），确保两岛边界间距 ≥ 视口高 + 赶场缓冲。 */
-export function computeInterIslandPaddingPx(
-  stanzaHeightPx: number,
-  viewportHeightPx: number,
-  cellPx: number,
-): number {
-  const minSpan = viewportHeightPx + HANDOFF_BUFFER_CELLS * cellPx;
-  const extra = minSpan - stanzaHeightPx;
-  return extra > 0 ? Math.ceil(extra / 2) : 0;
+/**
+ * 中文防孤字拆分：把句末最后 2 个汉字连同紧跟标点绑定为不可拆行片段，
+ * 避免长句换行时出现“单字 + 句号”孤悬在下一行的排版缺陷。
+ */
+export function splitKeepTail(line: string): { head: string; tail: string } {
+  const chars = Array.from(line);
+  const colonIdx = chars.indexOf("：");
+  if (chars.length <= 6 || (colonIdx >= 0 && chars.length - colonIdx - 1 <= 4)) {
+    return { head: "", tail: line };
+  }
+  const punctMatch = line.match(/[。！？，、；：…—」』）]+$/);
+  const punctLen = punctMatch ? Array.from(punctMatch[0]).length : 0;
+  let cut = Math.max(0, chars.length - (punctLen + 2));
+  while (cut > 0 && /[。！？，、；：…—]/.test(chars[cut])) {
+    cut -= 1;
+  }
+  return {
+    head: chars.slice(0, cut).join(""),
+    tail: chars.slice(cut).join(""),
+  };
 }
 
-/** 赶场/追赶时的 Stage 步速倍率（Stage 中 speedScale 越小越快，乘在步进间隔上）。 */
-export function sprintSpeedScale(speed: number): number {
-  return Math.max(0.2, 0.5 / Math.max(speed, 1));
-}
-
-/** 判定全部角色是否已完全越过屏幕底缘（避免在视野内瞬移进岛）。 */
-export function charsClearedBottom(positions: readonly Vec2[], bottomY: number): boolean {
-  return positions.every((p) => p.y > bottomY + 0.5);
+function appendFormattedPoemLine(el: HTMLElement, line: string): void {
+  const { head, tail } = splitKeepTail(line);
+  if (head) el.appendChild(document.createTextNode(head));
+  const keep = document.createElement("span");
+  keep.className = "end-poem-keep";
+  keep.textContent = tail;
+  el.appendChild(keep);
 }
 
 /** 诗行种类：标题/副标题/阿尔伯特/凯/（一起）/醒来/献词 */
@@ -340,18 +348,17 @@ function toCss(color: number): string {
 interface VignetteSlot {
   readonly spec: VignetteSpec;
   readonly gapEl: HTMLElement;
-  /** 本岛与上一座岛之间的上下对称留白垫片（保证两岛边界间距 ≥ 一屏高 + 缓冲） */
-  padBeforeEl: HTMLElement | null;
-  padAfterEl: HTMLElement | null;
-  readonly islandHeightCells: number;
+  readonly frameEl: HTMLElement;
 }
 
-type IslandPhase = "idle" | "approaching" | "mounted" | "playing" | "exiting";
+type IslandPhase = "idle" | "mounted" | "playing" | "exiting";
 
 export class EndPoem {
   private readonly abort = new AbortController();
   /** 压暗底层（地图尚未离场时托住字幕的可读性；DOM 压暗，不碰渲染黑场） */
   private readonly backdrop = document.createElement("div");
+  /** 第 6 幕宇宙与呼吸 Canvas 2D 氛围层 */
+  private readonly atmosphere: EndPoemAtmosphere;
   /** 诗文本列（世界锚定：顶缘固定在世界坐标，逐帧反投影写 top） */
   private readonly el = document.createElement("div");
   /** 收尾时留在中心的副本容器（「（一起）/醒来。」；屏幕锚定，不随世界滚动） */
@@ -366,13 +373,13 @@ export class EndPoem {
   private dedicationEl: HTMLElement | null = null;
   /** 第 6 幕宇宙/呼吸段边距轻演出锚点元素 */
   private readonly choreoAnchors: Partial<Record<keyof typeof CHOREO_ANCHORS, HTMLElement>> = {};
-  /** 内嵌演出岛槽位（按在诗中出现顺序排列） */
+  /** 内嵌演出场景槽位（复用 CollectibleDemo 独立画框，按诗中出现顺序排列） */
   private readonly vignettes: VignetteSlot[] = [];
   /** 定向取景（逐帧驱动：cy 匀速增长 = 世界内容匀速上移） */
   private view: { cx: number; cy: number; h: number } | null = null;
   /** 诗文本顶缘的世界 Y */
   private textTopY = 0;
-  /** 地图带底缘的世界 Y（完全移出屏幕后角色才从两侧入场并允许预装演出岛） */
+  /** 地图带底缘的世界 Y（完全移出屏幕后角色才从两侧入场） */
   private mapBottom = 0;
   /** 台上的两个角色（Albert/Kai：取编制前两个，台词着色用其配色） */
   private readonly chars: string[];
@@ -382,10 +389,12 @@ export class EndPoem {
   private phase: "scroll" | "outro" | "hold" | "done" = "scroll";
   private islandIndex = 0;
   private islandPhase: IslandPhase = "idle";
-  private activeRunner: VignetteRunner | null = null;
-  /** 滚动速度平滑系数（1 = 正常滚动，0 = 小岛居中驻留演戏） */
+  private activeDemo: CollectibleDemo | null = null;
+  private activeDemoId: string | null = null;
+  private playingElapsedMs = 0;
+  private playingMaxMs = 0;
+  /** 滚动速度平滑系数（1 = 正常滚动，0 = 嵌入式场景居中驻留播放） */
   private scrollFactor = 1;
-  private lastLayoutKey = "";
   private holdAt = 0;
   private startedAt = 0;
   private last = 0;
@@ -399,6 +408,11 @@ export class EndPoem {
   ) {
     this.chars = stage.charIds().slice(0, 2);
     this.choreo = new EndPoemChoreography(stage, this.chars);
+    const colorA =
+      this.chars[0] !== undefined ? stage.charColor(this.chars[0]) : PLAYER_COLORS[0];
+    const colorB =
+      this.chars[1] !== undefined ? stage.charColor(this.chars[1]) : PLAYER_COLORS[1];
+    this.atmosphere = new EndPoemAtmosphere(colorA, colorB);
     this.backdrop.className = "end-poem-backdrop";
     this.el.className = "end-poem";
     this.pin.className = "end-poem end-poem-pin";
@@ -417,8 +431,6 @@ export class EndPoem {
       cf = world.collapseTiling();
       this.stage.reanchorToScreenPositions(anchor, cf);
     }
-    // 镜头切到定向取景：起点 = 收拢等效取景框就位后的视野（无平铺时为
-    // 当前视野）——切换瞬间画面严格连续，此后取景由这里逐帧驱动
     const camera = world.rig.primary;
     camera.padding = 0;
     const rect = cf ? world.previewViewRect(insetRect(cf.frame, 0.5)) : world.currentViewRect();
@@ -428,40 +440,31 @@ export class EndPoem {
       h: Math.max((rect.maxY - rect.minY) / 2, 1),
     };
     camera.direct(this.view, true);
-    // 诗的舞台：无墙、角色恢复自主走位、边界豁免（与转场走位同规则）
     this.stage.clearWalls();
     this.stage.setCharsActive(true);
     this.stage.setTraveling(true);
     this.stage.setSpeedScale(1);
     this.mapBottom = world.stripBounds(this.mapIds)?.maxY ?? 0;
-    // 文本列顶缘锚在有效区底缘之下一格：开场即字幕式滚入
     const area = world.effectiveArea();
     this.textTopY = world.screenToWorld({ x: 0, y: area.y + area.h }).y + 1;
     this.buildText();
-    this.layer.append(this.backdrop, this.el, this.pin, this.hint);
-    // 压暗淡入：先以透明态挂载，强制重排后放开（transition 从 0 补间）
+    this.layer.append(this.backdrop, this.atmosphere.canvas, this.el, this.pin, this.hint);
     void this.backdrop.offsetWidth;
     this.backdrop.classList.add("visible");
     this.updateHint();
     this.startedAt = this.last = performance.now();
-    // 立即定位一帧：文本列挂载即有正确的位置、字号与动态岛间距，不等下一个 layout
     this.tick(this.last);
   }
 
-  /** 逐帧驱动（宿主页面 layout 调用）：推进取景滚动、演出岛状态机、文本投影与边距编排。 */
+  /** 逐帧驱动（宿主页面 layout 调用）：推进取景滚动、嵌入式演示状态机、文本投影、氛围层与角色编排。 */
   tick(now: number): void {
     if (!this.view || this.phase === "done") return;
     const world = this.stage.world;
     const dt = Math.min(Math.max((now - this.last) / 1000, 0), 0.1);
     this.last = now;
 
-    this.updateGapSizing();
-
     if (this.phase === "scroll") {
-      // 平滑切换滚动系数：居中演戏或等待赶场角色完全离开底缘时停驻（0），其余时间恢复滚动（1）
-      const waitingApproach =
-        this.islandPhase === "approaching" && this.approachingNeedsHold();
-      const targetFactor = this.islandPhase === "playing" || waitingApproach ? 0 : 1;
+      const targetFactor = this.islandPhase === "playing" ? 0 : 1;
       const easeStep = SCROLL_EASE_RATE * Math.max(this.speed, 1) * dt;
       if (this.scrollFactor < targetFactor) {
         this.scrollFactor = Math.min(targetFactor, this.scrollFactor + easeStep);
@@ -473,54 +476,45 @@ export class EndPoem {
       this.view.cy += SCROLL_SPEED * this.speed * ramp * this.scrollFactor * dt;
       world.rig.primary.direct(this.view, true);
 
-      // 地图完全移出屏幕后角色才从两侧入场（瞬移的两端都在画面外）
       if (!this.entered && world.currentViewRect().minY > this.mapBottom + 1) {
         this.enterChars(false);
       }
+
+      this.positionText();
 
       if (this.entered) {
         this.tickVignettes(dt);
       }
 
-      // 诗尾：「（一起）/醒来。」到达屏幕中心 → 进入收尾（它们留在中心 + 终幕谢幕）
       if (this.islandPhase === "idle" && this.wakeReachedCenter()) {
         this.startOutro();
       }
     } else if (this.phase === "outro") {
-      // 收尾：其余文字原速上滚退出（不受加速影响），直到全部出了屏幕顶缘
       this.view.cy += SCROLL_SPEED * dt;
       world.rig.primary.direct(this.view, true);
+      this.positionText();
       if (this.textGone()) {
         this.phase = "hold";
         this.holdAt = now + HOLD_MS;
       }
+    } else {
+      this.positionText();
     }
 
     const section = this.activeChoreoSection();
-    this.backdrop.classList.toggle(
-      "timeline-glow",
-      this.phase === "scroll" &&
-        this.islandPhase === "idle" &&
-        (section === "breath" || section === "stars" || section === "embrace"),
-    );
-
-    this.positionText();
     this.updateCharacters(now, section);
+    this.tickAtmosphere(dt, section);
 
     if (this.phase === "hold" && now >= this.holdAt) {
       this.finish();
     }
   }
 
-  /** 任意键/点击：常速 ↔ 加速。 */
+  /** 任意键/点击：常速 ↔ 加速（实时同步加速滚动与当前播放中的嵌入式演示）。 */
   toggleSpeed(): void {
     if (this.phase !== "scroll") return;
     this.speed = this.speed === 1 ? FAST_FORWARD : 1;
-    if (this.islandPhase === "approaching") {
-      this.stage.setSpeedScale(sprintSpeedScale(this.speed));
-    } else if (this.islandPhase === "idle") {
-      this.stage.setSpeedScale(1 / this.speed);
-    }
+    this.stage.setSpeedScale(1 / this.speed);
     this.updateHint();
   }
 
@@ -528,13 +522,12 @@ export class EndPoem {
    *  收尾中跳到其余文字全部退出屏幕，短暂停留后收场。 */
   skip(): void {
     if (!this.view) return;
-    this.teardownActiveVignette();
+    this.disposeActiveDemo();
     this.choreo.reset();
-    this.backdrop.classList.remove("stage-focus", "timeline-glow");
+    this.backdrop.classList.remove("stage-focus");
     this.scrollFactor = 1;
     this.stage.setCharsActive(true);
     this.stage.setSpeedScale(1);
-    this.stage.world.hideAllMaps(this.chars);
 
     const world = this.stage.world;
     const cell = this.cellPx();
@@ -572,7 +565,8 @@ export class EndPoem {
       window.clearTimeout(this.timer);
       this.timer = null;
     }
-    this.teardownActiveVignette();
+    this.disposeActiveDemo();
+    this.atmosphere.dispose();
     this.choreo.reset();
     this.stage.setCharsActive(true);
     this.stage.setSpeedScale(1);
@@ -583,7 +577,7 @@ export class EndPoem {
     this.hint.remove();
   }
 
-  /** 建文本列：Albert/Kai 的台词着色为各自的角色配色，并在各幕锚定句后插入演出岛留白槽。 */
+  /** 建文本列：Albert/Kai 的台词着色为各自的角色配色，中文防孤字排版，并在锚定句后嵌入固定高度舞台框。 */
   private buildText(): void {
     const colorOf = (index: number): number =>
       this.chars[index] !== undefined
@@ -603,7 +597,7 @@ export class EndPoem {
       } else {
         const kind = kindOf(line);
         div.className = `end-poem-line end-poem-${kind}`;
-        div.textContent = line;
+        appendFormattedPoemLine(div, line);
         div.style.opacity = "0";
         if (kind === "together") this.togetherEl = div;
         if (kind === "wake") this.wakeEl = div;
@@ -617,129 +611,71 @@ export class EndPoem {
 
       const spec = vignetteByAnchor.get(line);
       if (spec) {
-        let padBeforeEl: HTMLElement | null = null;
-        if (this.vignettes.length > 0) {
-          // 紧邻上一座岛之后的诗段，在上一岛之后与本岛之前各插一片对称留白垫片
-          const prev = this.vignettes[this.vignettes.length - 1];
-          const prevAfter = document.createElement("div");
-          prevAfter.className = "end-poem-stanza-pad";
-          prev.gapEl.insertAdjacentElement("afterend", prevAfter);
-          prev.padAfterEl = prevAfter;
-
-          padBeforeEl = document.createElement("div");
-          padBeforeEl.className = "end-poem-stanza-pad";
-          this.el.appendChild(padBeforeEl);
-        }
-
         const gapEl = document.createElement("div");
         gapEl.className = "end-poem-stage-gap";
         gapEl.dataset.vignette = spec.id;
+        const frameEl = document.createElement("div");
+        frameEl.className = "end-poem-stage-frame";
+        gapEl.appendChild(frameEl);
         this.el.appendChild(gapEl);
-
-        const maxH = spec.primaryMapIds.reduce((max, id) => {
-          const map = spec.level.maps.find((m) => m.id === id);
-          return Math.max(max, map?.height ?? 5);
-        }, 5);
-        this.vignettes.push({
-          spec,
-          gapEl,
-          padBeforeEl,
-          padAfterEl: null,
-          islandHeightCells: maxH,
-        });
+        this.vignettes.push({ spec, gapEl, frameEl });
       }
     }
   }
 
-  /** 根据当前视口高度与格宽动态调整演出岛留白及相邻岛间的对称垫片，保证单屏单场景。 */
-  private updateGapSizing(): void {
-    const area = this.stage.world.effectiveArea();
-    const cell = this.cellPx();
-    const key = `${Math.round(area.w)}:${Math.round(area.h)}:${Math.round(cell * 10)}`;
-    if (key === this.lastLayoutKey) return;
-    this.lastLayoutKey = key;
-
-    // 先设字号与各演出岛自身留白（岛高 + 上下各 2 格呼吸余白）
-    this.el.style.fontSize = `${cell * 0.38}px`;
-    for (const slot of this.vignettes) {
-      slot.gapEl.style.height = `${Math.round((slot.islandHeightCells + 4) * cell)}px`;
-      if (slot.padBeforeEl) slot.padBeforeEl.style.height = "0px";
-      if (slot.padAfterEl) slot.padAfterEl.style.height = "0px";
-    }
-
-    // 再测量相邻两座演出岛之间夹着的诗段高度，动态补足对称垫片
-    for (let i = 1; i < this.vignettes.length; i++) {
-      const prev = this.vignettes[i - 1];
-      const curr = this.vignettes[i];
-      const stanzaSpan = curr.gapEl.offsetTop - (prev.gapEl.offsetTop + prev.gapEl.offsetHeight);
-      const padPx = computeInterIslandPaddingPx(stanzaSpan, area.h, cell);
-      if (prev.padAfterEl) prev.padAfterEl.style.height = `${padPx}px`;
-      if (curr.padBeforeEl) curr.padBeforeEl.style.height = `${padPx}px`;
-    }
-
-    // 若当前已有挂载中的演出岛，同步对齐其世界坐标中心
-    if (this.activeRunner && this.view && this.islandIndex < this.vignettes.length) {
-      const center = this.effectiveCenter();
-      const centerY = this.islandWorldCenterY(this.vignettes[this.islandIndex]);
-      this.activeRunner.reposition({ x: center.x, y: centerY });
-    }
-  }
-
-  /** 推进当前演出岛的一镜到底状态机（赶场离屏 → 屏外装岛 → 居中驻留开演 → 上缘出屏追赶）。 */
+  /** 推进嵌入式演示状态机（复用 CollectibleDemo：临底挂载 → 居中停驻开播 → 播完恢复 → 出顶释放）。 */
   private tickVignettes(dt: number): void {
-    if (!this.view || this.islandIndex >= this.vignettes.length) return;
+    if (this.islandIndex >= this.vignettes.length) return;
     const slot = this.vignettes[this.islandIndex];
-    const world = this.stage.world;
-    const viewRect = world.currentViewRect();
-    const center = this.effectiveCenter();
-    const centerY = this.islandWorldCenterY(slot);
-    const halfH = slot.islandHeightCells / 2;
-    const islandTopY = centerY - halfH;
-    const lead = APPROACH_LEAD_CELLS * Math.max(1, this.speed);
+    const area = this.stage.world.effectiveArea();
+    const topScreen = this.stage.world.worldToScreen({ x: 0, y: this.textTopY }).y;
+    const frameTop = topScreen + slot.gapEl.offsetTop;
+    const frameHeight = slot.gapEl.offsetHeight;
+    const frameBottom = frameTop + frameHeight;
+    const frameCenter = frameTop + frameHeight / 2;
 
     if (this.islandPhase === "idle") {
-      // 小岛即将进入屏幕底缘前：双角色加速从下方跑出屏幕底缘（赶场去下一幕）
-      if (islandTopY <= viewRect.maxY + lead) {
-        this.islandPhase = "approaching";
-        this.stage.setSpeedScale(sprintSpeedScale(this.speed));
-        this.chars.forEach((id, i) => {
-          const st = this.stationOf(i, "default");
-          this.stage.walkToStation(id, { x: st.x, y: viewRect.maxY + ENTER_MARGIN + 1 });
-        });
-      }
-      return;
-    }
-
-    if (this.islandPhase === "approaching") {
-      // 确认小岛顶缘临近屏幕底缘且双角色均已离开屏幕底缘后，再屏外装配并交接给 core 起点
-      if (islandTopY <= viewRect.maxY + 0.6 && this.allCharsClearedBottom(viewRect.maxY)) {
-        this.stage.setCharsActive(false);
-        this.stage.setSpeedScale(1);
-        const pair: [string, string] = [this.chars[0] ?? "A", this.chars[1] ?? "B"];
-        const runner = new VignetteRunner(slot.spec, this.stage, pair);
-        runner.mount({ x: center.x, y: centerY });
-        this.activeRunner = runner;
+      // 舞台框即将进入有效区底缘：挂载唯一活跃的 CollectibleDemo（首帧静止就位，避免突然闪烁）
+      if (frameTop <= area.y + area.h + 120) {
+        this.disposeActiveDemo();
+        const spec = slot.spec;
+        const demoId = spec.id;
+        this.activeDemoId = demoId;
+        this.activeDemo = CollectibleDemo.fromSpec(
+          slot.frameEl,
+          { data: spec.rawLevel, moves: spec.inputs },
+          {
+            loop: false,
+            startPaused: true,
+            speed: () => this.speed,
+            stepGapMs: spec.stepMs,
+            holdMs: spec.holdAfterMs,
+            onComplete: () => this.onDemoComplete(demoId),
+          },
+        );
+        slot.frameEl.classList.add("ready");
         this.islandPhase = "mounted";
       }
       return;
     }
 
     if (this.islandPhase === "mounted") {
-      // 小岛滚到有效区中心：平滑停驻并开演
-      if (centerY <= center.y + 0.15) {
+      // 舞台框中心滚入有效区中央：平滑停驻并开播
+      if (frameCenter <= area.y + area.h * 0.52) {
         this.islandPhase = "playing";
+        this.playingElapsedMs = 0;
+        const spec = slot.spec;
+        // 充裕的硬超时兜底，保证任何异常情况下都不会永久停住
+        this.playingMaxMs = spec.inputs.length * (spec.stepMs + 700) + spec.holdAfterMs + 6000;
         this.backdrop.classList.add("stage-focus");
+        this.activeDemo?.start();
       }
       return;
     }
 
     if (this.islandPhase === "playing") {
-      if (!this.activeRunner) {
-        this.islandPhase = "exiting";
-        return;
-      }
-      const finished = this.activeRunner.tick(dt, this.speed);
-      if (finished) {
+      this.playingElapsedMs += dt * 1000 * Math.max(this.speed, 1);
+      if (!this.activeDemo || this.playingElapsedMs >= this.playingMaxMs) {
         this.backdrop.classList.remove("stage-focus");
         this.islandPhase = "exiting";
       }
@@ -747,65 +683,33 @@ export class EndPoem {
     }
 
     if (this.islandPhase === "exiting") {
-      const bounds = this.activeRunner?.bounds();
-      const clearedTop = bounds ? bounds.maxY < viewRect.minY - 1 : centerY + halfH < viewRect.minY - 1;
-      if (clearedTop) {
-        this.teardownActiveVignette();
+      if (frameBottom < area.y - 60) {
+        this.disposeActiveDemo();
+        slot.frameEl.classList.remove("ready");
         this.islandIndex += 1;
         this.islandPhase = "idle";
-        // 屏外清理后，双角色从屏幕上缘快步追回左右边距继续陪读
-        this.stage.setCharsActive(true);
-        this.stage.setSpeedScale(sprintSpeedScale(this.speed));
-        const section = this.activeChoreoSection();
-        this.chars.forEach((id, i) => {
-          const st = this.stationOf(i, section);
-          this.stage.enterChar(id, {
-            x: Math.round(st.x),
-            y: Math.round(viewRect.minY - ENTER_MARGIN),
-          });
-          this.stage.walkToStation(id, st);
-        });
       }
     }
   }
 
-  private effectiveCenter(): Vec2 {
-    const world = this.stage.world;
-    const area = world.effectiveArea();
-    return world.screenToWorld({ x: area.x + area.w / 2, y: area.y + area.h / 2 });
+  private onDemoComplete(demoId: string): void {
+    if (this.islandPhase !== "playing" || this.activeDemoId !== demoId) return;
+    this.backdrop.classList.remove("stage-focus");
+    this.islandPhase = "exiting";
   }
 
-  private allCharsClearedBottom(bottomY: number): boolean {
-    const positions: Vec2[] = [];
-    for (const id of this.chars) {
-      const pos = this.stage.world.entityPosition(id);
-      if (pos) positions.push(pos);
+  private disposeActiveDemo(): void {
+    if (this.activeDemo) {
+      this.activeDemo.dispose();
+      this.activeDemo = null;
     }
-    return charsClearedBottom(positions, bottomY);
-  }
-
-  private approachingNeedsHold(): boolean {
-    if (this.islandIndex >= this.vignettes.length) return false;
-    const slot = this.vignettes[this.islandIndex];
-    const viewRect = this.stage.world.currentViewRect();
-    const islandTopY = this.islandWorldCenterY(slot) - slot.islandHeightCells / 2;
-    return islandTopY <= viewRect.maxY + 0.6 && !this.allCharsClearedBottom(viewRect.maxY);
-  }
-
-  private teardownActiveVignette(): void {
-    if (!this.activeRunner) return;
-    this.activeRunner.unmount();
-    this.activeRunner = null;
-  }
-
-  private islandWorldCenterY(slot: VignetteSlot): number {
-    const cell = this.cellPx();
-    return this.textTopY + (slot.gapEl.offsetTop + slot.gapEl.offsetHeight / 2) / cell;
+    this.activeDemoId = null;
   }
 
   /** 判断当前屏幕中心对应的边距轻演出段落。 */
   private activeChoreoSection(): PoemChoreoSection {
     if (this.phase === "outro" || this.phase === "hold") return "curtain";
+    if (this.islandPhase === "playing") return "watching";
     const world = this.stage.world;
     const area = world.effectiveArea();
     const centerScreenY = area.y + area.h * 0.55;
@@ -820,8 +724,24 @@ export class EndPoem {
     return "default";
   }
 
+  private tickAtmosphere(dt: number, section: PoemChoreoSection): void {
+    const mode: AtmosphereMode =
+      this.phase === "scroll" &&
+      this.islandPhase === "idle" &&
+      (section === "breath" || section === "stars" || section === "embrace")
+        ? section
+        : "none";
+    const world = this.stage.world;
+    const area = world.effectiveArea();
+    const posA = this.chars[0] ? world.entityPosition(this.chars[0]) : undefined;
+    const posB = this.chars[1] ? world.entityPosition(this.chars[1]) : undefined;
+    const screenA = posA ? world.worldToScreen(posA) : null;
+    const screenB = posB ? world.worldToScreen(posB) : null;
+    this.atmosphere.tick(dt, mode, area, screenA, screenB);
+  }
+
   /** 文本列/提示逐帧投影：左右留边距（有效区内），顶缘随镜头滚动上移；
-   *  全篇上下双端渐进淡入淡出，小岛居中演戏时邻近边缘文字柔和让位。 */
+   *  全篇上下双端渐进淡入淡出，嵌入式场景居中播放时邻近文字柔和让位。 */
   private positionText(): void {
     const world = this.stage.world;
     const area = world.effectiveArea();
@@ -832,7 +752,7 @@ export class EndPoem {
     const cell = this.cellPx();
     this.el.style.fontSize = `${cell * 0.38}px`;
 
-    const stageDim = this.islandPhase === "playing" ? 0.35 : 1;
+    const stageDim = this.islandPhase === "playing" ? 0.38 : 1;
     for (const line of this.lines) {
       const lineTop = topScreen + line.offsetTop;
       const alpha = computeLineOpacity(
@@ -930,7 +850,7 @@ export class EndPoem {
     });
   }
 
-  /** 站位（世界坐标）：随段落切换常规边距 / 靠拢边距 / 终幕对称谢幕位。 */
+  /** 站位（世界坐标）：随段落切换常规边距 / 观演边距 / 靠拢边距 / 终幕对称谢幕位。 */
   private stationOf(index: number, section: PoemChoreoSection): Vec2 {
     const world = this.stage.world;
     const area = world.effectiveArea();
@@ -939,13 +859,12 @@ export class EndPoem {
     return world.screenToWorld({ x: area.x + area.w * st.fx, y: area.y + area.h * st.fy });
   }
 
-  /** 角色走位与轻量编排：非演出岛期间按段落追踪站位并推进眼神/眨眼/微光。 */
+  /** 角色走位与轻量编排：全程不阻塞滚动，按段落平滑跟随或停步观演/谢幕。 */
   private updateCharacters(now: number, section: PoemChoreoSection): void {
     if (!this.entered) return;
-    if (this.islandPhase !== "idle") return;
-    if (section === "curtain") {
-      this.chars.forEach((id, i) => this.stage.walkToStation(id, this.stationOf(i, "curtain")));
-      this.choreo.tick(now, "curtain", 1);
+    if (section === "curtain" || section === "watching") {
+      this.chars.forEach((id, i) => this.stage.walkToStation(id, this.stationOf(i, section)));
+      this.choreo.tick(now, section, section === "curtain" ? 1 : this.speed);
       return;
     }
     this.chars.forEach((id, i) => this.stage.trackStation(id, this.stationOf(i, section)));
@@ -962,7 +881,7 @@ export class EndPoem {
   private finish(): void {
     if (this.phase === "done") return;
     this.phase = "done";
-    this.teardownActiveVignette();
+    this.disposeActiveDemo();
     this.choreo.reset();
     this.stage.setSpeedScale(1);
     const world = this.stage.world;
@@ -974,6 +893,7 @@ export class EndPoem {
     world.setCameraTarget(() => this.stage.charactersRect());
     world.rig.primary.direct(null);
     this.backdrop.classList.add("fade");
+    this.atmosphere.canvas.classList.add("fade");
     this.el.classList.add("fade");
     this.pin.classList.add("fade");
     this.hint.classList.add("fade");

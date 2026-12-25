@@ -51,6 +51,26 @@ interface DiveSpec {
   exit?: Vec2;
 }
 
+export interface DemoSpec {
+  readonly data: unknown;
+  readonly moves: readonly Direction[];
+}
+
+export interface DemoOptions {
+  /** 是否播完自动重置循环（藏品页默认 true；终末之诗单次播放传 false） */
+  loop?: boolean;
+  /** 初始是否暂停等待外部调用 start()（终末之诗滚入居中后再开播） */
+  startPaused?: boolean;
+  /** 动态速度倍率（1 = 常速，4 = 快进） */
+  speed?: () => number;
+  /** loop = false 时，全部剧本与尾帧停留播完后的回调 */
+  onComplete?: () => void;
+  /** 步间停顿覆盖（毫秒） */
+  stepGapMs?: number;
+  /** 末帧停留覆盖（毫秒） */
+  holdMs?: number;
+}
+
 /**
  * 收藏品动画展示区：复用关卡同款 WorldRenderer 完整管线——
  * 投影平铺（setViewportRequests 槽位 + 录制投影合成 + 悖论盒实时观测窗）、
@@ -80,6 +100,14 @@ export class CollectibleDemo {
   private disposed = false;
   private busyUntil = 0;
 
+  private readonly loop: boolean;
+  private readonly speedFn: () => number;
+  private readonly onComplete?: () => void;
+  private readonly stepGapMs: number;
+  private readonly holdMs: number;
+  private paused: boolean;
+  private completed = false;
+
   private scriptIndex = 0;
   private scriptEndedAt = 0;
   private nextStepAt = 0;
@@ -88,12 +116,23 @@ export class CollectibleDemo {
   private loopCyclesLeft = 0;
   private readonly frameQueue: { state: GameState; repeat: boolean }[] = [];
 
-  constructor(host: HTMLElement, chapterId: string) {
-    const demo = chapterDemo(chapterId);
+  static fromSpec(host: HTMLElement, spec: DemoSpec, options?: DemoOptions): CollectibleDemo {
+    return new CollectibleDemo(host, spec, options);
+  }
+
+  constructor(host: HTMLElement, chapterIdOrSpec: string | DemoSpec, options?: DemoOptions) {
+    const demo =
+      typeof chapterIdOrSpec === "string" ? chapterDemo(chapterIdOrSpec) : chapterIdOrSpec;
     this.moves = demo.moves;
     this.level = parseLevel(demo.data);
     this.state = GameState.fromLevel(this.level);
     this.focusMap = this.level.maps[0].id;
+    this.loop = options?.loop ?? true;
+    this.paused = options?.startPaused ?? false;
+    this.speedFn = options?.speed ?? (() => 1);
+    this.onComplete = options?.onComplete;
+    this.stepGapMs = options?.stepGapMs ?? STEP_GAP_MS;
+    this.holdMs = options?.holdMs ?? HOLD_BEFORE_RESET_MS;
 
     let mapIndex = 0;
     for (const mapId of this.state.rules.maps.keys()) {
@@ -125,8 +164,15 @@ export class CollectibleDemo {
 
     this.setupLevelObjects();
     this.snapToState(this.state);
-    this.nextStepAt = performance.now() + 800;
+    this.nextStepAt = performance.now() + (this.paused ? 0 : 800);
     this.timer = window.setInterval(() => this.tick(), STAGE_TICK_MS);
+  }
+
+  /** 解除初始暂停并立即开始按剧本播放。 */
+  start(): void {
+    if (!this.paused || this.disposed) return;
+    this.paused = false;
+    this.nextStepAt = performance.now() + 180;
   }
 
   private later(fn: () => void, ms: number): void {
@@ -677,11 +723,15 @@ export class CollectibleDemo {
   }
 
   private tick(): void {
-    if (this.disposed) return;
+    if (this.disposed || this.paused || this.completed) return;
     const now = performance.now();
+    const speed = Math.max(this.speedFn(), 1);
+    const frameInterval = FRAME_INTERVAL_MS / speed;
+    const stepGap = this.stepGapMs / speed;
+    const holdDuration = this.holdMs / speed;
 
     if (this.frameQueue.length === 0 && this.loopCycle && this.loopCyclesLeft > 0) {
-      // 不重置 nextFrameAt：让上一圈末帧完整展示满 FRAME_INTERVAL_MS 后再切回环首帧
+      // 不重置 nextFrameAt：让上一圈末帧完整展示满 frameInterval 后再切回环首帧
       if (now < this.busyUntil || now < this.nextFrameAt) return;
       for (const s of this.loopCycle) this.frameQueue.push({ state: s, repeat: true });
       this.loopCyclesLeft--;
@@ -692,9 +742,9 @@ export class CollectibleDemo {
         const previous = this.state;
         const item = this.frameQueue.shift()!;
         this.applyFrame(item.state, previous, item.repeat);
-        this.nextFrameAt = now + FRAME_INTERVAL_MS;
+        this.nextFrameAt = now + frameInterval;
         if (this.frameQueue.length === 0) {
-          this.nextStepAt = now + FRAME_INTERVAL_MS + STEP_GAP_MS;
+          this.nextStepAt = now + frameInterval + stepGap;
         }
       }
       return;
@@ -710,7 +760,7 @@ export class CollectibleDemo {
         this.scriptIndex++;
         if (result.states.length === 0) {
           this.nudgeUnmoved(before, before, direction);
-          this.nextStepAt = now + STEP_GAP_MS;
+          this.nextStepAt = now + stepGap;
           return;
         }
         this.nudgeUnmoved(before, result.states[0], direction);
@@ -718,7 +768,7 @@ export class CollectibleDemo {
         this.nextFrameAt = now;
         if (result.loopFrom !== undefined && result.loopFrom < result.states.length - 1) {
           this.loopCycle = result.states.slice(result.loopFrom);
-          this.loopCyclesLeft = 4;
+          this.loopCyclesLeft = this.loop ? 4 : 2;
         }
       }
       return;
@@ -726,7 +776,14 @@ export class CollectibleDemo {
 
     if (now < this.busyUntil) return;
     if (this.scriptEndedAt === 0) this.scriptEndedAt = now;
-    if (now - this.scriptEndedAt >= HOLD_BEFORE_RESET_MS) this.reset();
+    if (now - this.scriptEndedAt >= holdDuration) {
+      if (this.loop) {
+        this.reset();
+      } else {
+        this.completed = true;
+        this.onComplete?.();
+      }
+    }
   }
 
   dispose(): void {

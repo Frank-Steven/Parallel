@@ -685,7 +685,7 @@ body {
   z-index: 14;
   background: rgba(6, 8, 16, 0.45);
   opacity: 0;
-  transition: opacity 0.9s ease, background 1.2s ease;
+  transition: opacity 0.9s ease;
   pointer-events: none;
 }
 
@@ -693,21 +693,30 @@ body {
   opacity: 1;
 }
 
-/* 演出岛居中驻留期间柔和淡化压暗层，让机关与 parabox 观测窗清晰通透 */
+/* 嵌入式场景居中驻留期间柔和淡化压暗层 */
 .end-poem-backdrop.visible.stage-focus {
-  opacity: 0.36;
-}
-
-/* 第 6 幕宇宙/呼吸段：极克制的半透明回忆微光与时间线氛围 */
-.end-poem-backdrop.visible.timeline-glow {
-  background:
-    radial-gradient(ellipse 68% 54% at 50% 50%, rgba(110, 150, 235, 0.12), rgba(6, 8, 16, 0.46) 72%),
-    rgba(6, 8, 16, 0.42);
+  opacity: 0.34;
 }
 
 .end-poem-backdrop.fade {
   opacity: 0;
   transition: opacity 0.6s;
+}
+
+/* 第 6 幕宇宙与呼吸 Canvas 2D 氛围层（双色呼吸晕光、星尘微粒与同频弧线） */
+.end-poem-atmosphere {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 14;
+  pointer-events: none;
+  mix-blend-mode: screen;
+  transition: opacity 0.6s ease;
+}
+
+.end-poem-atmosphere.fade {
+  opacity: 0;
 }
 
 .end-poem {
@@ -726,17 +735,56 @@ body {
 .end-poem-line {
   line-height: 2.05;
   letter-spacing: 0.1em;
+  text-wrap: pretty;
+  line-break: strict;
   /* 全篇上下双端渐进淡入淡出（end-poem.ts positionText 逐帧写目标值，这里平滑补间） */
   transition: opacity 0.42s ease;
+}
+
+/* 中文尾字+标点不可拆行片段，彻底杜绝单字+句号孤悬下一行 */
+.end-poem-keep {
+  white-space: nowrap;
 }
 
 .end-poem-gap {
   height: 1.1em;
 }
 
-.end-poem-stage-gap,
-.end-poem-stanza-pad {
+/* 嵌入式演出场景占位框（固定 em 比例，杜绝滚动中动态改高引发文字跳动） */
+.end-poem-stage-gap {
+  height: 12em;
+  margin: 2.2em auto;
+  width: 100%;
+  max-width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   pointer-events: none;
+}
+
+.end-poem-stage-frame {
+  position: relative;
+  width: min(100%, 24em);
+  height: 100%;
+  border-radius: 12px;
+  overflow: hidden;
+  background: rgba(10, 14, 26, 0.72);
+  border: 1px solid rgba(185, 205, 245, 0.16);
+  box-shadow:
+    0 12px 36px rgba(3, 6, 16, 0.48),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.04);
+  opacity: 0;
+  transition: opacity 0.65s ease;
+}
+
+.end-poem-stage-frame.ready {
+  opacity: 1;
+}
+
+.end-poem-stage-frame canvas {
+  position: absolute;
+  inset: 0;
+  display: block;
 }
 
 .end-poem-title {
