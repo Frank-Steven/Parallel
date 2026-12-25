@@ -335,7 +335,7 @@ export class CollectibleModal {
       document.createTextNode("·"),
       group([km.left, km.right], "换章"),
       document.createTextNode("·"),
-      group(["q", "e"], "翻页"),
+      group([km.undo, km.reset], "翻页"),
       document.createTextNode("·"),
       group([km.back], "关闭"),
     );
@@ -359,27 +359,27 @@ export class CollectibleModal {
       this.close();
       return true;
     }
-    if (is("up") || key === "arrowup") {
+    if (is("up")) {
       this.moveSelection(-1);
       return true;
     }
-    if (is("down") || key === "arrowdown") {
+    if (is("down")) {
       this.moveSelection(1);
       return true;
     }
-    if (is("left") || key === "arrowleft") {
+    if (is("left")) {
       this.moveChapter(-1);
       return true;
     }
-    if (is("right") || key === "arrowright") {
+    if (is("right")) {
       this.moveChapter(1);
       return true;
     }
-    if (key === "q" || key === "pageup") {
+    if (is("undo")) {
       this.scrollText(-1);
       return true;
     }
-    if (key === "e" || key === "pagedown") {
+    if (is("reset")) {
       this.scrollText(1);
       return true;
     }
