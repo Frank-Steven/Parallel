@@ -47,10 +47,44 @@ namespace parallel {
     EdgeStep stepEdge(const RuleSet &rules, const World &world,
                       const Cell &from, Direction direction);
 
+    /** 跨打开容器的统一单步空间转移结果 */
+    struct UnifiedStep {
+        Cell cell;
+        Direction direction = Direction::North;
+        bool viaParabox = false;
+        bool viaPortal = false;
+        bool passedPortal = false;
+        ConveyorEntry conveyor = ConveyorEntry::None;
+        uint8_t orientation = 0;
+        bool hasOrientation = false;
+        bool blocked = false;
+        /** 若在地图边界或嵌套越界中受阻于尚未打开的父箱（非静态封死/非自落） */
+        int16_t blockedByParent = -1;
+        /** 若离开落点在父图空边界格且外层父箱尚未打开（非静态封死/非自落） */
+        int16_t touchedBoundaryParent = -1;
+    };
+
+    /** 检查从 `moveDir` 进入容器 `boxSlot` 是否静态可行（非墙、非传送带出口、非原地自落） */
+    bool canStaticEnter(const RuleSet &rules, const World &world, int boxSlot,
+                        Direction moveDir, const Cell &origin);
+
+    /** 检查 `entity` 经父箱 `parentSlot` 沿 `outwardDir` 离开是否静态可行 */
+    bool canStaticExit(const RuleSet &rules, const World &world, int entity,
+                       int parentSlot, Direction outwardDir, const Cell &origin,
+                       int fromMap);
+
+    /** 在已知 `openContainers` 位掩码下的统一单步空间转移原语 */
+    UnifiedStep stepUnified(const RuleSet &rules, const World &world,
+                            int entity, const Cell &from, Direction direction,
+                            Orientation orientation, uint64_t openContainers,
+                            uint64_t doors);
+
     struct ChainMember {
         int16_t entity = -1;
         uint8_t direction = 0;
         uint8_t type = 0;
+        bool viaParabox = false;
+        bool stepViaParabox = false;
     };
 
     struct Chain {
@@ -70,6 +104,7 @@ namespace parallel {
             uint16_t memberOffset;
             uint8_t direction;
             uint8_t type;
+            bool viaParabox;
             int16_t next;
         };
         Token tokens[kMaxChainMembers];
@@ -85,6 +120,7 @@ namespace parallel {
 
         uint16_t nextIndex[kMaxChains] = {};
         bool disabled[kMaxChainMembers] = {};
+        bool extraDisabled[kMaxChainMembers] = {};
         Momentum on[kMaxEntities];
     };
 
@@ -99,11 +135,21 @@ namespace parallel {
     bool hasMomentum(const RuleSet &rules, const Momentum *momentums);
 
     /**
-     * 用动量链重算本轮的动量分布
-     * @description 与 core 同步：按跳数同步推进波前 + 非对向抵消单调禁用出边；
-     * 会重写每个实体的 `on`，保留 `given`。
+     * 铺出本趟全部动量链（复用 `scratch.chains` 与 `scratch.members`，清零 `extraDisabled`）
      */
+    void buildMomentumChains(const RuleSet &rules, const World &world,
+                             const Momentum *momentums, uint64_t openContainers,
+                             uint64_t doors, ChainScratch &scratch);
+
+    /**
+     * 基于已铺好的链与 `scratch.extraDisabled`，运行同步波前并重算每个实体的 `on` 与 `viaMask`
+     */
+    void solveMomentumWavefront(const RuleSet &rules, Momentum *momentums,
+                                ChainScratch &scratch);
+
+    /** 便捷入口：无打开容器时一步铺链并求解 */
     void resolveMomentumChains(const RuleSet &rules, const World &world,
-                               Momentum *momentums, ChainScratch &scratch);
+                               Momentum *momentums, ChainScratch &scratch,
+                               uint64_t openContainers = 0, uint64_t doors = 0);
 
 } // namespace parallel

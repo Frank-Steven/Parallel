@@ -645,12 +645,24 @@ body {
   z-index: 14;
   background: rgba(6, 8, 16, 0.45);
   opacity: 0;
-  transition: opacity 1.2s;
+  transition: opacity 0.9s ease, background 1.2s ease;
   pointer-events: none;
 }
 
 .end-poem-backdrop.visible {
   opacity: 1;
+}
+
+/* 演出岛居中驻留期间柔和淡化压暗层，让机关与 parabox 观测窗清晰通透 */
+.end-poem-backdrop.visible.stage-focus {
+  opacity: 0.36;
+}
+
+/* 第 6 幕宇宙/呼吸段：极克制的半透明回忆微光与时间线氛围 */
+.end-poem-backdrop.visible.timeline-glow {
+  background:
+    radial-gradient(ellipse 68% 54% at 50% 50%, rgba(110, 150, 235, 0.12), rgba(6, 8, 16, 0.46) 72%),
+    rgba(6, 8, 16, 0.42);
 }
 
 .end-poem-backdrop.fade {
@@ -674,12 +686,17 @@ body {
 .end-poem-line {
   line-height: 2.05;
   letter-spacing: 0.1em;
-  /* 逐行入场淡入（end-poem.ts positionText 逐帧写目标值，这里平滑补间） */
-  transition: opacity 0.35s;
+  /* 全篇上下双端渐进淡入淡出（end-poem.ts positionText 逐帧写目标值，这里平滑补间） */
+  transition: opacity 0.42s ease;
 }
 
 .end-poem-gap {
   height: 1.1em;
+}
+
+.end-poem-stage-gap,
+.end-poem-stanza-pad {
+  pointer-events: none;
 }
 
 .end-poem-title {
@@ -1178,3 +1195,307 @@ body {
 
 /* 小布局的 HUD 适配由 .level-center 的 transform 缩放平滑覆盖（见上方
    HUD 注释），不再用媒体查询断点 */
+
+/* ---- 收藏品弹窗（尖角无边框矩形、固定设计比例整体缩放、纯色块分割） ---- */
+.collectible-modal {
+  position: absolute;
+  inset: 0;
+  z-index: 40;
+  background: rgba(11, 14, 26, 0.8);
+  pointer-events: auto;
+  font-family: system-ui, sans-serif;
+  color: #e8ecff;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.collectible-panel {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 1100px;
+  height: 680px;
+  background: #12172a;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  box-sizing: border-box;
+  transform-origin: center center;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+}
+.collectible-header {
+  height: 62px;
+  flex-shrink: 0;
+  background: #1d2540;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 22px;
+  box-sizing: border-box;
+}
+.collectible-header-left {
+  display: flex;
+  align-items: baseline;
+  gap: 14px;
+}
+.collectible-header-right {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.collectible-title {
+  font-size: 21px;
+  font-weight: 600;
+  letter-spacing: 0.2em;
+  color: #e8ecff;
+}
+.collectible-header-sub {
+  font-size: 14px;
+  color: #9aa5c8;
+  letter-spacing: 0.08em;
+}
+.collectible-hint {
+  font-size: 13px;
+  white-space: nowrap;
+  color: #9aa5c8;
+  letter-spacing: 0.06em;
+}
+.collectible-close-btn {
+  background: #2e3a63;
+  color: #e8ecff;
+  border: none;
+  border-radius: 0;
+  padding: 11px 24px;
+  font-size: 14px;
+  font-family: inherit;
+  letter-spacing: 0.1em;
+  cursor: pointer;
+}
+.collectible-close-btn:hover {
+  background: #3c4b7d;
+}
+.collectible-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  gap: 12px;
+}
+.collectible-list {
+  width: 252px;
+  flex-shrink: 0;
+  background: #1a2138;
+  padding: 14px;
+  overflow-y: auto;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  box-sizing: border-box;
+}
+.collectible-list-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 11px 12px;
+  background: #232c48;
+  border: none;
+  border-radius: 0;
+  color: #c8d0ea;
+  font-size: 14px;
+  text-align: left;
+  cursor: pointer;
+  line-height: 1.35;
+}
+.collectible-list-item.selected {
+  background: #32406e;
+  color: #ffffff;
+}
+.collectible-item-mark {
+  width: 9px;
+  height: 9px;
+  flex-shrink: 0;
+  background: #d8b45c;
+}
+.collectible-list-item.special .collectible-item-mark {
+  background: #a68cff;
+}
+.collectible-item-name {
+  flex: 1;
+  min-width: 0;
+}
+.collectible-item-stamp {
+  width: 10px;
+  height: 10px;
+  flex-shrink: 0;
+  background: #384160;
+}
+.collectible-item-stamp.earned {
+  background: #d45a4f;
+}
+.collectible-right {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.collectible-stage {
+  height: 292px;
+  flex-shrink: 0;
+  position: relative;
+  background: #0f1526;
+  overflow: hidden;
+}
+.collectible-stage canvas {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: block;
+}
+.collectible-bottom-row {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  gap: 12px;
+}
+.collectible-text-box {
+  flex: 1;
+  min-width: 0;
+  background: #1a2138;
+  padding: 18px 22px;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+}
+.collectible-item-title {
+  font-size: 18px;
+  color: #e8ecff;
+  margin-bottom: 12px;
+  flex-shrink: 0;
+  letter-spacing: 0.05em;
+}
+.collectible-item-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.collectible-list::-webkit-scrollbar,
+.collectible-item-body::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+.lore-seg {
+  font-family: "Songti SC", "STSong", "Noto Serif CJK SC", "Source Han Serif SC", Georgia, serif;
+  font-size: 16px;
+  line-height: 1.8;
+  letter-spacing: 0.02em;
+  color: #ece5d5;
+  margin-bottom: 10px;
+  white-space: pre-line;
+}
+.note-seg {
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 13px;
+  line-height: 1.6;
+  color: #a7d8e4;
+  background: #232d49;
+  padding: 9px 12px;
+  margin: 8px 0 10px;
+  border-radius: 0;
+}
+.collectible-stamp-box {
+  width: 112px;
+  flex-shrink: 0;
+  background: #1a2138;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+}
+.collectible-stamp-seal {
+  width: 64px;
+  height: 64px;
+  background: #2a3354;
+  color: #727d9f;
+  font-size: 16px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.collectible-stamp-seal.earned {
+  background: #c85248;
+  color: #171b2e;
+}
+.collectible-stamp-seal.stamping {
+  animation: stamp-drop-flat 0.2s ease-in forwards;
+}
+@keyframes stamp-drop-flat {
+  from {
+    transform: scale(2.4);
+    opacity: 0.35;
+  }
+  to {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+.collectible-stamp-caption {
+  font-size: 12px;
+  color: #9aa5c8;
+  letter-spacing: 0.08em;
+}
+
+/* 极简解锁 toast（尖角色块） */
+.collectible-toast-stack {
+  position: fixed;
+  top: 22px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 99999;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  pointer-events: none;
+  font-family: system-ui, sans-serif;
+}
+.collectible-toast {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: min(92vw, 680px);
+  padding: 11px 16px;
+  background: #161c30;
+  color: #e8ecff;
+  font-size: 14px;
+  border-radius: 0;
+  box-shadow: none;
+  opacity: 0;
+  transform: translateY(-8px);
+  transition: opacity 0.22s ease, transform 0.22s ease;
+}
+.collectible-toast.show {
+  opacity: 1;
+  transform: translateY(0);
+}
+.collectible-toast.hide {
+  opacity: 0;
+  transform: translateY(-8px);
+}
+.collectible-toast-mark {
+  width: 10px;
+  height: 10px;
+  flex-shrink: 0;
+  background: #d8b45c;
+}
+.collectible-toast.stamp .collectible-toast-mark {
+  background: #d45a4f;
+}

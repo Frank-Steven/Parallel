@@ -1,0 +1,740 @@
+import { applyOrientation, sameCell } from "../core/direction";
+import type { Direction, Vec2 } from "../core/direction";
+import { isConveyor } from "../core/entity";
+import type { Entity } from "../core/entity";
+import { parseLevel } from "../core/level";
+import type { LevelData } from "../core/level";
+import { GameState } from "../core/state";
+import { activeSignalSources, litLamps, openDoors } from "../core/signals";
+import { sealedEdges } from "../core/queries";
+import type { ViewportRequest } from "../renderer/viewport-layout";
+import { TRANSFER_DURATION, WorldRenderer } from "../renderer/world";
+import {
+  MAP_TINTS,
+  SIGNAL_COLORS,
+  assignIdentityColors,
+  makeTerrain,
+} from "../renderer/theme";
+import { chapterDemo } from "./collectible-data";
+import {
+  doorRotationFor,
+  echoBoxesFor,
+  keyStylesFor,
+  portalSpecFor,
+  transferBoxFor,
+  visibleTilingMaps,
+  windowPointFor,
+} from "./level-views";
+
+/** 连锁中间状态帧间隔（与关卡逐帧播放同序，演示略放慢便于看清） */
+const FRAME_INTERVAL_MS = 260;
+/** 一步剧本动作播完后的停顿 */
+const STEP_GAP_MS = 850;
+/** 剧本播完后的停留与重置间隔 */
+const HOLD_BEFORE_RESET_MS = 2200;
+const STAGE_TICK_MS = 50;
+
+const DIVE_MS = 400;
+const ORACLE_DIVE_MS = 650;
+
+type DiveKind = "normal" | "magnify" | "shrink";
+
+interface DiveSpec {
+  key: string;
+  source: string;
+  target: string;
+  boxMap: string;
+  box: Vec2;
+  direction: "in" | "out";
+  kind: DiveKind;
+  hold: boolean;
+  exit?: Vec2;
+}
+
+/**
+ * 收藏品动画展示区：复用关卡同款 WorldRenderer 完整管线——
+ * 投影平铺（setViewportRequests 槽位 + 录制投影合成 + 悖论盒实时观测窗）、
+ * 完整实体/钥匙/机关/门方向/信号配色（与 LevelPage.onSwapIn 同源）、
+ * 逐帧状态播放 + 切割碎块 + 跨图/传送门 playTransfer + 钻箱变焦 playDive +
+ * 被挡挤压 nudge，只去掉 HUD 与顶部缩略条（contentInset=0、thumbnailPlans=null）。
+ * 可见地图：未切（未损坏）的普通地图全部在主区平铺可见；无穷（神谕）地图
+ * 只在里面有角色（player）时可见；角色进入无穷小等神谕空间后，原地图在变焦结束后退出平铺。不播放演示音效。
+ */
+export class CollectibleDemo {
+  private readonly world: WorldRenderer;
+  private readonly level: LevelData;
+  private readonly moves: readonly Direction[];
+  private readonly tints = new Map<string, number>();
+  private readonly mapOrder = new Map<string, number>();
+  private readonly boxColors = new Map<string, number>();
+  private readonly signalColors = new Map<string, number>();
+  private readonly slotOf = new Map<string, string>();
+  /** 角色经神谕（ε/∞）离开后退出主区平铺的来源图（回到图内或 reset 时恢复） */
+  private readonly exitedSourceMaps = new Set<string>();
+  private state: GameState;
+  private focusMap: string;
+  private dive: DiveSpec | null = null;
+  private readonly timers = new Set<number>();
+
+  private timer: number | null = null;
+  private disposed = false;
+  private busyUntil = 0;
+
+  private scriptIndex = 0;
+  private scriptEndedAt = 0;
+  private nextStepAt = 0;
+  private nextFrameAt = 0;
+  private loopCycle: GameState[] | null = null;
+  private loopCyclesLeft = 0;
+  private readonly frameQueue: { state: GameState; repeat: boolean }[] = [];
+
+  constructor(host: HTMLElement, chapterId: string) {
+    const demo = chapterDemo(chapterId);
+    this.moves = demo.moves;
+    this.level = parseLevel(demo.data);
+    this.state = GameState.fromLevel(this.level);
+    this.focusMap = this.level.maps[0].id;
+
+    let mapIndex = 0;
+    for (const mapId of this.state.rules.maps.keys()) {
+      this.mapOrder.set(mapId, mapIndex++);
+      this.tints.set(mapId, MAP_TINTS[this.tints.size % MAP_TINTS.length]);
+    }
+
+    this.world = new WorldRenderer(host);
+    this.world.setBackground("starfield");
+    this.world.setContentInset(0);
+    this.world.setThumbnailPlans(null);
+    this.world.setTerrains(
+      [...this.state.rules.maps.values()].map((map) => ({
+        mapId: map.id,
+        group: makeTerrain(map.tiles, "W", this.tintOf(map.id)),
+        tint: this.tintOf(map.id),
+      })),
+    );
+    this.world.setCameraTarget(
+      () =>
+        this.world.stripBounds(this.visibleMaps(this.state)) ?? {
+          minX: 0,
+          minY: 0,
+          maxX: 6,
+          maxY: 6,
+        },
+      true,
+    );
+
+    this.setupLevelObjects();
+    this.snapToState(this.state);
+    this.nextStepAt = performance.now() + 800;
+    this.timer = window.setInterval(() => this.tick(), STAGE_TICK_MS);
+  }
+
+  private later(fn: () => void, ms: number): void {
+    const id = window.setTimeout(() => {
+      this.timers.delete(id);
+      if (!this.disposed) fn();
+    }, ms);
+    this.timers.add(id);
+  }
+
+  private clearLater(): void {
+    for (const id of this.timers) window.clearTimeout(id);
+    this.timers.clear();
+  }
+
+  private tintOf(mapId: string): number {
+    let tint = this.tints.get(mapId);
+    if (tint === undefined) {
+      tint = MAP_TINTS[this.tints.size % MAP_TINTS.length];
+      this.tints.set(mapId, tint);
+    }
+    return tint;
+  }
+
+  private orderOf(mapId: string): number {
+    let order = this.mapOrder.get(mapId);
+    if (order === undefined) {
+      order = this.mapOrder.size;
+      this.mapOrder.set(mapId, order);
+    }
+    return order;
+  }
+
+  private mapCells(mapId: string): { w: number; h: number } {
+    const tiles = this.state.rules.maps.get(mapId)?.tiles ?? [""];
+    return { w: tiles[0]?.length ?? 1, h: tiles.length };
+  }
+
+  private visibleMaps(state: GameState): string[] {
+    return visibleTilingMaps(state.rules, state);
+  }
+
+  private playerColorOf(id: string): number {
+    return this.world.playerColor(id);
+  }
+
+  /** 与 LevelPage.onSwapIn 同源的实体/机关/配色铺设（去掉舞台走位与 HUD 刷新）。 */
+  private setupLevelObjects(): void {
+    const state = this.state;
+    const entities = [...state.entities.values()];
+    this.boxColors.clear();
+    this.signalColors.clear();
+    this.slotOf.clear();
+    this.exitedSourceMaps.clear();
+
+    const playerIds = new Set(entities.filter((e) => e.type === "player").map((e) => e.id));
+    for (const p of entities) {
+      if (p.type !== "player") continue;
+      this.world.addPlayer(p.id, this.world.mapToWorld(p.position, p.mapId));
+      this.world.teleportEntity(p.id, this.world.mapToWorld(p.position, p.mapId));
+    }
+    this.world.removePlayersExcept(playerIds);
+
+    const uniqueBoxes = new Set<string>();
+    for (const condition of this.level.conditions) {
+      if (
+        condition.type === "match" ||
+        condition.type === "entity-cut" ||
+        condition.type === "enter-oracle"
+      ) {
+        uniqueBoxes.add(condition.player);
+      }
+    }
+    for (const [id, color] of assignIdentityColors({
+      playerColors: entities.filter((e) => e.type === "player").map((e) => this.playerColorOf(e.id)),
+      boxIds: entities.filter((e) => e.type === "box").map((entity) => entity.id),
+      paraboxEntries: entities
+        .filter((e) => e.type === "parabox" || e.type === "clone")
+        .map((e) => ({ id: e.id, target: e.target, clone: e.type === "clone" })),
+      uniqueIds: uniqueBoxes,
+      mapTintOf: (mapId) => this.tintOf(mapId),
+    })) {
+      this.boxColors.set(id, color);
+    }
+
+    this.world.setBoxes(
+      entities
+        .filter((e) => e.type === "box")
+        .map((e) => ({ id: e.id, position: e.position, color: this.boxColors.get(e.id), mapId: e.mapId })),
+    );
+    this.world.setConveyors(
+      entities
+        .filter(isConveyor)
+        .map((e) => ({ position: e.position, entrance: e.entrance, exit: e.exit, mapId: e.mapId })),
+    );
+    this.world.setFlags(
+      entities
+        .filter((e) => e.type === "flag")
+        .map((flag) => ({
+          id: flag.id,
+          position: flag.position,
+          mapId: flag.mapId,
+          colors: this.level.conditions.flatMap((c) =>
+            c.type === "match" && c.flag === flag.id
+              ? [this.boxColors.get(c.player) ?? this.playerColorOf(c.player)]
+              : [],
+          ),
+        })),
+    );
+    const keyStyles = keyStylesFor(this.level);
+    this.world.setKeys(
+      entities
+        .filter((e) => e.type === "key")
+        .map((e) => ({
+          id: e.id,
+          position: e.position,
+          mapId: e.mapId,
+          shape: keyStyles.get(e.id)!.shape,
+          color: keyStyles.get(e.id)!.color,
+        })),
+    );
+    this.world.setParaboxes(
+      entities
+        .filter((e) => e.type === "parabox" || e.type === "clone")
+        .map((e) => ({
+          id: e.id,
+          position: e.position,
+          mapId: e.mapId,
+          target: e.target,
+          clone: e.type === "clone",
+          color: uniqueBoxes.has(e.id) ? this.boxColors.get(e.id) : undefined,
+        })),
+    );
+
+    const referencedSignals = new Set(
+      entities
+        .filter((e) => e.type === "door" || e.type === "lamp")
+        .flatMap((e) => e.signals),
+    );
+    for (const object of this.level.objects) {
+      if (referencedSignals.has(object.id)) {
+        this.signalColors.set(
+          object.id,
+          SIGNAL_COLORS[this.signalColors.size % SIGNAL_COLORS.length],
+        );
+      }
+    }
+    const signalSpec = (signals: string[]) =>
+      signals.map((id) => ({ id, color: this.signalColors.get(id) ?? SIGNAL_COLORS[0] }));
+
+    this.world.setDevices({
+      doors: entities
+        .filter((e) => e.type === "door")
+        .map((e) => ({
+          id: e.id,
+          position: e.position,
+          rotation: doorRotationFor(
+            this.level.maps.find((m) => m.id === e.mapId)?.tiles,
+            e.position,
+            e.orientation.rotation,
+          ),
+          mode: e.signalMode,
+          signals: signalSpec(e.signals),
+          mapId: e.mapId,
+        })),
+      plates: entities
+        .filter((e) => e.type === "plate")
+        .map((e) => ({
+          id: e.id,
+          position: e.position,
+          signalColor: this.signalColors.get(e.id),
+          mapId: e.mapId,
+        })),
+      switches: entities
+        .filter((e) => e.type === "switch")
+        .map((e) => ({
+          id: e.id,
+          position: e.position,
+          signalColor: this.signalColors.get(e.id),
+          mapId: e.mapId,
+        })),
+      lamps: entities
+        .filter((e) => e.type === "lamp")
+        .map((e) => ({
+          id: e.id,
+          position: e.position,
+          mode: e.signalMode,
+          signals: signalSpec(e.signals),
+          mapId: e.mapId,
+        })),
+      keyholes: entities
+        .filter((e) => e.type === "keyhole")
+        .map((e) => ({
+          id: e.id,
+          position: e.position,
+          mapId: e.mapId,
+          shape: keyStyles.get(e.key)!.shape,
+          color: keyStyles.get(e.key)!.color,
+          signalColor: this.signalColors.get(e.id),
+        })),
+    });
+    this.world.setPortals(portalSpecFor(this.level));
+
+    this.updateTiling(state, undefined, false);
+    this.world.sync(state);
+    this.applyDeviceState(state, true);
+  }
+
+  /** 与 LevelPage.applyDeviceState 完全同源的机关状态与实体可见性。 */
+  private applyDeviceState(state: GameState, snap = false): void {
+    const sources = activeSignalSources(state);
+    const statics = [...state.rules.staticEntities.values()];
+    const sealed = new Map<string, Set<Direction>>();
+    for (const map of this.level.maps) {
+      const sides = sealedEdges(state, map.id);
+      if (sides && sides.length > 0) sealed.set(map.id, new Set(sides));
+    }
+    this.world.updateDevices(
+      {
+        doorsOpen: openDoors(state),
+        platesActive: new Set(
+          statics.filter((e) => e.type === "plate" && sources.has(e.id)).map((e) => e.id),
+        ),
+        switchesActive: new Set(
+          statics.filter((e) => e.type === "switch" && state.switchActive(e.id)).map((e) => e.id),
+        ),
+        lampsLit: litLamps(state),
+        keyholesActive: new Set(
+          statics
+            .filter((e) => e.type === "keyhole" && state.keyholeActive(e.id))
+            .map((e) => e.id),
+        ),
+        sourcesActive: sources,
+        sealedEdges: sealed,
+      },
+      snap,
+    );
+    for (const object of this.level.objects) {
+      if (
+        object.type !== "player" &&
+        object.type !== "box" &&
+        object.type !== "key" &&
+        object.type !== "parabox" &&
+        object.type !== "clone"
+      )
+        continue;
+      const entity = state.entities.get(object.id);
+      this.world.setEntityVisible(
+        object.id,
+        entity !== undefined && !state.isKeyLatched(object.id),
+      );
+    }
+  }
+
+  /** 所有可见地图都进主区投影平铺槽（无缩略条交接）；槽/钻箱变焦逻辑同 LevelPage.updateTiling。 */
+  private updateTiling(state: GameState, previous?: GameState, animate = false): void {
+    let crossed = false;
+    if (previous) {
+      for (const entity of state.entities.values()) {
+        if (entity.type !== "player") continue;
+        const before = previous.entities.get(entity.id);
+        if (!before || before.mapId === entity.mapId) continue;
+        this.focusMap = entity.mapId;
+        crossed = true;
+        if (state.rules.maps.get(entity.mapId)?.oracle || entity.mapId.startsWith("oracle:")) {
+          this.exitedSourceMaps.add(before.mapId);
+        }
+        if (animate && !this.dive) {
+          const box = this.findTransferBox(before.mapId, entity.mapId, before.position, state);
+          const sourceCount = [...previous.entities.values()].filter(
+            (e) => e.type === "player" && e.mapId === before.mapId,
+          ).length;
+          const oracle = entity.mapId.startsWith("oracle:")
+            ? entity.mapId.split(":")[2]
+            : undefined;
+          const kind: DiveKind =
+            oracle === "epsilon" ? "magnify" : oracle === "infinity" ? "shrink" : "normal";
+          if (
+            box &&
+            (sourceCount === 1 || kind !== "normal") &&
+            !this.slotOf.has(entity.mapId)
+          ) {
+            const direction = box.mapId === before.mapId ? "in" : "out";
+            const hold = sourceCount === 1 && (direction === "in" || kind === "magnify");
+            const key = this.slotOf.get(box.mapId) ?? `slot:${box.mapId}`;
+            this.dive = {
+              key,
+              source: before.mapId,
+              target: entity.mapId,
+              boxMap: box.mapId,
+              box: { ...box.position },
+              direction,
+              kind,
+              hold,
+              exit: kind === "shrink" ? { ...before.position } : undefined,
+            };
+            if (hold) this.slotOf.set(entity.mapId, key);
+            this.busyUntil = Math.max(
+              this.busyUntil,
+              performance.now() + (kind === "normal" ? DIVE_MS : ORACLE_DIVE_MS),
+            );
+            this.later(
+              () => this.endDive(),
+              kind === "normal" ? DIVE_MS : ORACLE_DIVE_MS,
+            );
+          }
+        }
+      }
+    }
+
+    if (this.dive?.hold) {
+      this.ensureTerrain(this.dive.target, state);
+      this.world.setViewportRequests([
+        {
+          slotKey: this.dive.key,
+          mapId: this.dive.source,
+          cells: this.mapCells(this.dive.source),
+          order: this.orderOf(this.dive.source),
+        },
+      ]);
+      return;
+    }
+
+    const withPlayers = new Set<string>();
+    for (const entity of state.entities.values()) {
+      if (entity.type === "player") withPlayers.add(entity.mapId);
+    }
+    if (!crossed && !withPlayers.has(this.focusMap) && withPlayers.size > 0) {
+      this.focusMap = [...withPlayers][0];
+    }
+    for (const mapId of withPlayers) this.exitedSourceMaps.delete(mapId);
+
+    const membership = this.visibleMaps(state).filter(
+      (mapId) => !this.exitedSourceMaps.has(mapId) || withPlayers.has(mapId),
+    );
+    for (const mapId of membership) this.ensureTerrain(mapId, state);
+
+    const memberSet = new Set(membership);
+    const requests: ViewportRequest[] = [];
+    const taken = new Set<string>();
+    for (const mapId of membership) {
+      let slotKey = this.slotOf.get(mapId);
+      if (!slotKey || taken.has(slotKey)) {
+        slotKey = undefined;
+        if (previous) {
+          for (const entity of state.entities.values()) {
+            if (entity.type !== "player" || entity.mapId !== mapId) continue;
+            const before = previous.entities.get(entity.id);
+            if (!before || before.mapId === entity.mapId) continue;
+            const sourceSlot = this.slotOf.get(before.mapId);
+            if (sourceSlot && !memberSet.has(before.mapId) && !taken.has(sourceSlot)) {
+              slotKey = sourceSlot;
+              break;
+            }
+          }
+        }
+        slotKey ??= this.freeSlotKey(`slot:${mapId}`, taken);
+        this.slotOf.set(mapId, slotKey);
+      }
+      taken.add(slotKey);
+      requests.push({
+        slotKey,
+        mapId,
+        cells: this.mapCells(mapId),
+        order: this.orderOf(mapId),
+      });
+    }
+    for (const mapId of [...this.slotOf.keys()]) {
+      if (!memberSet.has(mapId)) this.slotOf.delete(mapId);
+    }
+    requests.sort((a, b) => a.order - b.order);
+    this.world.setViewportRequests(requests);
+  }
+
+  private findTransferBox(
+    fromMap: string,
+    toMap: string,
+    near?: Vec2,
+    state?: GameState,
+  ): Entity | undefined {
+    return transferBoxFor(state ?? this.state, fromMap, toMap, near);
+  }
+
+  private ensureTerrain(mapId: string, state: GameState): void {
+    if (this.world.mapView(mapId)) return;
+    const map = state.rules.maps.get(mapId);
+    if (map) {
+      this.world.addTerrain(
+        map.id,
+        makeTerrain(map.tiles, "W", this.tintOf(map.id)),
+        this.tintOf(map.id),
+      );
+    }
+  }
+
+  private freeSlotKey(base: string, taken: Set<string>): string {
+    let key = base;
+    for (let n = 2; taken.has(key); n++) key = `${base}#${n}`;
+    return key;
+  }
+
+  private endDive(): void {
+    if (!this.dive) return;
+    this.dive = null;
+    this.updateTiling(this.state, undefined, false);
+  }
+
+  /** 对比相邻两帧状态，消失的实体播放切割裂解（连锁切割错拍，与关卡一致）。 */
+  private playCuts(before: GameState, after: GameState): void {
+    let order = 0;
+    for (const id of before.entities.keys()) {
+      if (after.entities.has(id)) continue;
+      this.world.playCut(id, order++ * 0.06);
+    }
+  }
+
+  /** 与 LevelPage.playTransfers 同源：跨图/传送门 playTransfer、观测窗锚点、同族回声与钻箱变焦。 */
+  private playTransfers(before: GameState, after: GameState): void {
+    const now = performance.now();
+    for (const entity of after.entities.values()) {
+      const prev = before.entities.get(entity.id);
+      if (!prev) continue;
+      if (prev.mapId !== entity.mapId) {
+        const box = transferBoxFor(this.state, prev.mapId, entity.mapId, prev.position);
+        const entry = box !== undefined && box.mapId === prev.mapId;
+        const shrink =
+          entity.mapId.startsWith("oracle:") && entity.mapId.endsWith(":infinity");
+        this.world.playTransfer(
+          entity.id,
+          { position: prev.position, mapId: prev.mapId },
+          { position: entity.position, mapId: entity.mapId },
+          box && !shrink
+            ? entry
+              ? {
+                  mesh: {
+                    position: windowPointFor(
+                      this.mapCells(entity.mapId),
+                      box.position,
+                      entity.position,
+                    ),
+                    mapId: prev.mapId,
+                  },
+                }
+              : {
+                  ghost: {
+                    position: windowPointFor(
+                      this.mapCells(prev.mapId),
+                      box.position,
+                      prev.position,
+                    ),
+                    mapId: entity.mapId,
+                  },
+                }
+            : undefined,
+          box && !shrink && entity.type !== "player"
+            ? echoBoxesFor(this.state, box, entry ? prev.mapId : entity.mapId).map((echo) => ({
+                position: entry
+                  ? windowPointFor(this.mapCells(entity.mapId), echo.position, entity.position)
+                  : windowPointFor(this.mapCells(prev.mapId), echo.position, prev.position),
+                mapId: echo.mapId,
+              }))
+            : undefined,
+        );
+        this.busyUntil = Math.max(this.busyUntil, now + TRANSFER_DURATION * 1000);
+        if (this.dive && this.dive.source === prev.mapId && this.dive.target === entity.mapId) {
+          this.world.playDive({
+            key: this.dive.key,
+            boxMap: this.dive.boxMap,
+            box: this.dive.box,
+            overlayMap:
+              this.dive.kind === "normal" && this.dive.direction === "in"
+                ? this.dive.target
+                : this.dive.source,
+            direction: this.dive.direction,
+            kind: this.dive.kind,
+            zoom: this.dive.kind === "normal" || (this.dive.kind === "magnify" && this.dive.hold),
+            exit: this.dive.exit,
+            duration: (this.dive.kind === "normal" ? DIVE_MS : ORACLE_DIVE_MS) / 1000,
+          });
+          this.busyUntil = Math.max(
+            this.busyUntil,
+            now + (this.dive.kind === "normal" ? DIVE_MS : ORACLE_DIVE_MS),
+          );
+        }
+        continue;
+      }
+      const jump = Math.max(
+        Math.abs(entity.position.x - prev.position.x),
+        Math.abs(entity.position.y - prev.position.y),
+      );
+      if (jump >= 2) {
+        this.world.playTransfer(
+          entity.id,
+          { position: prev.position, mapId: prev.mapId },
+          { position: entity.position, mapId: entity.mapId },
+        );
+        this.busyUntil = Math.max(this.busyUntil, now + TRANSFER_DURATION * 1000);
+      }
+    }
+  }
+
+  private nudgeUnmoved(before: GameState, after: GameState, direction: Direction): void {
+    for (const entity of before.entities.values()) {
+      if (entity.type !== "player") continue;
+      const next = after.entities.get(entity.id);
+      if (!next) continue;
+      if (next.mapId === entity.mapId && sameCell(next.position, entity.position)) {
+        this.world.nudge(entity.id, applyOrientation(entity.orientation, direction));
+      }
+    }
+  }
+
+  private applyFrame(next: GameState, previous: GameState, repeat: boolean): void {
+    this.state = next;
+    if (!repeat) {
+      this.updateTiling(next, previous, true);
+      this.playCuts(previous, next);
+      this.playTransfers(previous, next);
+    }
+    // 循环回放与关卡 presentLoopFrame 一致：只同步位置与机关，不重排槽位
+    this.world.sync(next);
+    this.applyDeviceState(next);
+  }
+
+  private snapToState(state: GameState): void {
+    this.world.sync(state);
+    for (const entity of state.entities.values()) {
+      this.world.teleportEntity(entity.id, this.world.mapToWorld(entity.position, entity.mapId));
+      this.world.setOrientation(entity.id, entity.orientation);
+    }
+    this.applyDeviceState(state, true);
+  }
+
+  private reset(): void {
+    this.clearLater();
+    this.dive = null;
+    this.state = GameState.fromLevel(this.level);
+    this.focusMap = this.level.maps[0].id;
+    this.frameQueue.length = 0;
+    this.loopCycle = null;
+    this.loopCyclesLeft = 0;
+    this.scriptIndex = 0;
+    this.scriptEndedAt = 0;
+    this.busyUntil = 0;
+    this.setupLevelObjects();
+    this.snapToState(this.state);
+    this.nextStepAt = performance.now() + 700;
+  }
+
+  private tick(): void {
+    if (this.disposed) return;
+    const now = performance.now();
+
+    if (this.frameQueue.length === 0 && this.loopCycle && this.loopCyclesLeft > 0) {
+      // 不重置 nextFrameAt：让上一圈末帧完整展示满 FRAME_INTERVAL_MS 后再切回环首帧
+      if (now < this.busyUntil || now < this.nextFrameAt) return;
+      for (const s of this.loopCycle) this.frameQueue.push({ state: s, repeat: true });
+      this.loopCyclesLeft--;
+    }
+
+    if (this.frameQueue.length > 0) {
+      if (now >= this.nextFrameAt) {
+        const previous = this.state;
+        const item = this.frameQueue.shift()!;
+        this.applyFrame(item.state, previous, item.repeat);
+        this.nextFrameAt = now + FRAME_INTERVAL_MS;
+        if (this.frameQueue.length === 0) {
+          this.nextStepAt = now + FRAME_INTERVAL_MS + STEP_GAP_MS;
+        }
+      }
+      return;
+    }
+
+    this.loopCycle = null;
+
+    if (this.scriptIndex < this.moves.length) {
+      if (now >= this.nextStepAt && now >= this.busyUntil) {
+        const before = this.state;
+        const direction = this.moves[this.scriptIndex];
+        const result = this.state.applyMovement(direction);
+        this.scriptIndex++;
+        if (result.states.length === 0) {
+          this.nudgeUnmoved(before, before, direction);
+          this.nextStepAt = now + STEP_GAP_MS;
+          return;
+        }
+        this.nudgeUnmoved(before, result.states[0], direction);
+        for (const s of result.states) this.frameQueue.push({ state: s, repeat: false });
+        this.nextFrameAt = now;
+        if (result.loopFrom !== undefined && result.loopFrom < result.states.length - 1) {
+          this.loopCycle = result.states.slice(result.loopFrom);
+          this.loopCyclesLeft = 4;
+        }
+      }
+      return;
+    }
+
+    if (now < this.busyUntil) return;
+    if (this.scriptEndedAt === 0) this.scriptEndedAt = now;
+    if (now - this.scriptEndedAt >= HOLD_BEFORE_RESET_MS) this.reset();
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    if (this.timer !== null) window.clearInterval(this.timer);
+    this.timer = null;
+    this.clearLater();
+    this.world.dispose();
+  }
+}

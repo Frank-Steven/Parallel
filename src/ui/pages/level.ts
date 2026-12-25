@@ -1,4 +1,4 @@
-import { applyOrientation, DIRECTION_BY_NAME, sameCell } from "../../core/direction";
+import { applyOrientation, sameCell } from "../../core/direction";
 import { Direction } from "../../core/direction";
 import type { Vec2 } from "../../core/direction";
 import type { Cell } from "../../core/cell";
@@ -8,6 +8,10 @@ import { GameState } from "../../core/state";
 import type { MovementResult } from "../../core/state";
 import { gameStateJson } from "../../core/state-json";
 import { audio } from "../../audio";
+import { listCollectibles } from "../collectible-data";
+import { isChapterMainlineCleared, isChapterUnlocked } from "../progression";
+import { showCollectibleToast } from "../collectible-toast";
+import type { LevelSelectPage } from "./level-select";
 import { musicForLevel, type MusicKey } from "../../audio/music";
 import { isConveyor } from "../../core/entity";
 import type { Entity } from "../../core/entity";
@@ -16,12 +20,18 @@ import { TRANSFER_DURATION } from "../../renderer/world";
 import type { ThumbnailPlan } from "../../renderer/world";
 import {
   displayMaps,
+  doorRotationFor,
+  echoBoxesFor,
   emptyConflictCells,
   hudModeFor,
+  keyStylesFor,
   layoutThumbnailCards,
   layoutThumbnailOverlayRect,
   mainMaps,
+  portalSpecFor,
   thumbMaps,
+  transferBoxFor,
+  windowPointFor,
 } from "../level-views";
 import type { HudMode, PxRect, ThumbnailCard } from "../level-views";
 import type { ViewportRect } from "../../renderer/camera";
@@ -32,15 +42,15 @@ import { uiScale, uiSpace } from "../scale";
 import type { Rect } from "../../renderer/geometry";
 import { insetRect } from "../../renderer/geometry";
 import type { TerrainSpec } from "../../renderer/map-view";
-import { assignIdentityColors, CONFLICT_RED_CSS, KEY_COLORS, KEY_SHAPES, LAMP_MULTI_COLOR, MAP_TINTS, PARABOX_WINDOW, SIGNAL_COLORS, makeTerrain, PORTAL_COLORS } from "../../renderer/theme";
+import { assignIdentityColors, CONFLICT_RED_CSS, LAMP_MULTI_COLOR, MAP_TINTS, SIGNAL_COLORS, makeTerrain } from "../../renderer/theme";
 import type { KeyShape } from "../../renderer/theme";
 import type { CharacterSpec } from "../character";
 import { Page, kbd } from "../page";
 import { EndPoem } from "../end-poem";
 import type { SceneManager } from "../scene";
 import type { Stage } from "../stage";
-import { keyName, loadSettings, recordLevelCleared, activeSlot } from "../store";
-import { isFinalLevel, levelTitle, nextLevel, sameChapter } from "../levels";
+import { keyName, loadSettings, recordLevelCleared, activeSlot, markChapterStamped, markChapterCollectibleSeen } from "../store";
+import { isFinalLevel, levelIndex, levelTitle, levelUrl, nextLevel, sameChapter } from "../levels";
 import type { KeyAction } from "../store";
 
 /**
@@ -1030,46 +1040,21 @@ export class LevelPage extends Page {
    * 时（都不是墙/都是墙）退回关卡声明的朝向。
    */
   private doorRotation(mapId: string, position: Vec2, declared: number): number {
-    const tiles = this.level.maps.find((m) => m.id === mapId)?.tiles;
-    const fallback = ((declared % 2) + 2) % 2;
-    if (!tiles) return fallback;
-    const isWall = (x: number, y: number) => tiles[y]?.[x] === "W";
-    const horizontal = isWall(position.x - 1, position.y) && isWall(position.x + 1, position.y);
-    const vertical = isWall(position.x, position.y - 1) && isWall(position.x, position.y + 1);
-    if (horizontal !== vertical) return horizontal ? 0 : 1;
-    return fallback;
+    return doorRotationFor(
+      this.level.maps.find((m) => m.id === mapId)?.tiles,
+      position,
+      declared,
+    );
   }
 
   /** 各钥匙的配对形状与配色：按关卡中钥匙的声明顺序从形状表/配色表取。 */
   private keyStyles(): Map<string, { shape: KeyShape; color: number }> {
-    const styles = new Map<string, { shape: KeyShape; color: number }>();
-    for (const object of this.level.objects) {
-      if (object.type !== "key") continue;
-      const index = styles.size;
-      styles.set(object.id, {
-        shape: KEY_SHAPES[index % KEY_SHAPES.length],
-        color: KEY_COLORS[index % KEY_COLORS.length],
-      });
-    }
-    return styles;
+    return keyStylesFor(this.level);
   }
 
   /** 传送门视觉数据：一对一种颜色，两端各画一条面标记。 */
   private portalSpec() {
-    const ends: { id: string; position: Vec2; direction: Direction; color: number; mapId?: string }[] = [];
-    this.level.portalPairs.forEach((pair, index) => {
-      const color = PORTAL_COLORS[index % PORTAL_COLORS.length];
-      for (const end of [pair.a, pair.b]) {
-        ends.push({
-          id: pair.id,
-          position: end.position,
-          direction: DIRECTION_BY_NAME[end.direction],
-          color,
-          mapId: end.mapId,
-        });
-      }
-    });
-    return { ends };
+    return portalSpecFor(this.level);
   }
 
   /** 机关的开合/激活状态 + 实体可见性（被切/被吃掉的隐藏，状态恢复时重新可见）。 */
@@ -1238,56 +1223,20 @@ export class LevelPage extends Page {
    *  离开时容器恒为源图的父箱（真 parabox），优先返回；进入时本体与克隆同图
    *  都链接两图，优先取与实体原位置（near）相邻的那个（被推的正是相邻的箱）。 */
   private transferBox(fromMap: string, toMap: string, near?: Vec2): Entity | undefined {
-    const links = (box: Entity & { target: string }, a: string, b: string) =>
-      box.mapId === a && (box.target === b || (box.target === a && b.startsWith(`oracle:${a}:`)));
-    const containerId = this.state.rules.parentOfMap(fromMap);
-    let fallback: Entity | undefined;
-    for (const entity of this.state.entities.values()) {
-      if (entity.type !== "parabox" && entity.type !== "clone") continue;
-      if (!links(entity, fromMap, toMap) && !links(entity, toMap, fromMap)) continue;
-      fallback ??= entity;
-      // 离开：源图的父箱（在目标图里）
-      if (containerId !== undefined && entity.id === containerId && entity.mapId === toMap) {
-        return entity;
-      }
-      // 进入：与实体相邻的箱（在源图里）
-      if (
-        near &&
-        entity.mapId === fromMap &&
-        Math.max(Math.abs(entity.position.x - near.x), Math.abs(entity.position.y - near.y)) === 1
-      ) {
-        return entity;
-      }
-    }
-    return fallback;
+    return transferBoxFor(this.state, fromMap, toMap, near);
   }
 
   /** 与本体/克隆同族（同一父箱组）且同图的其余箱格：交互动画在这些箱格上
    *  同步复制呈现（本体/克隆是同一个箱子；纯视觉，动画结束后各按本体逻辑）。 */
   private echoBoxes(box: Entity, mapId: string): { position: Vec2; mapId: string }[] {
-    if (box.type !== "parabox" && box.type !== "clone") return [];
-    const parentId = box.type === "clone" ? this.state.rules.cloneParent(box.id) : box.id;
-    if (!parentId) return [];
-    const echoes: { position: Vec2; mapId: string }[] = [];
-    for (const entity of this.state.entities.values()) {
-      if (entity.id === box.id || entity.mapId !== mapId) continue;
-      const sameParent =
-        entity.id === parentId ||
-        (entity.type === "clone" && this.state.rules.cloneParent(entity.id) === parentId);
-      if (sameParent) echoes.push({ position: { ...entity.position }, mapId: entity.mapId });
-    }
-    return echoes;
+    return echoBoxesFor(this.state, box, mapId);
   }
 
   /** 内图坐标映射到观测窗内的点：观测窗把目标图录制纹理按轴向拉伸贴到
    *  边长 PARABOX_WINDOW 的正方形窗，因此内图格子 innerPos 落在箱图内的
    *  箱格 + ((innerPos+0.5)/图尺寸 − 0.5)·PARABOX_WINDOW（x/y 分别按图宽/高）。 */
   private windowPoint(boxPos: Vec2, innerMapId: string, innerPos: Vec2): Vec2 {
-    const cells = this.mapCells(innerMapId);
-    return {
-      x: boxPos.x + ((innerPos.x + 0.5) / cells.w - 0.5) * PARABOX_WINDOW,
-      y: boxPos.y + ((innerPos.y + 0.5) / cells.h - 0.5) * PARABOX_WINDOW,
-    };
+    return windowPointFor(this.mapCells(innerMapId), boxPos, innerPos);
   }
 
   /** 地图尺寸（格数；含运行时生成的 Oracle map）。 */
@@ -2184,7 +2133,40 @@ export class LevelPage extends Page {
     // 跨章（或已是最后一关）都返回选关页
     const firstClear = !(activeSlot()?.slot.cleared.includes(this.url) ?? false);
     const next = nextLevel(this.url);
+    // 结算前快照已有特殊事件收藏（主线关卡与特殊挑战均可挂特殊事件），结算后对新解锁者弹 toast
+    const specialBefore = new Set<string>();
+    try {
+      const chapters = levelIndex().chapters;
+      const clearedBefore = activeSlot()?.slot.cleared ?? [];
+      for (const it of listCollectibles({
+        chapters,
+        isChapterUnlocked: (i) => isChapterUnlocked(chapters, i, clearedBefore),
+        cleared: clearedBefore,
+        names: levelIndex().names,
+      })) {
+        if (it.kind === "special") specialBefore.add(it.id);
+      }
+    } catch {
+      /* 清单未就绪时跳过特殊收藏差集 */
+    }
     recordLevelCleared(this.url, next);
+    try {
+      const chapters = levelIndex().chapters;
+      const clearedAfter = activeSlot()?.slot.cleared ?? [];
+      const unlockedSpecials = listCollectibles({
+        chapters,
+        isChapterUnlocked: (i) => isChapterUnlocked(chapters, i, clearedAfter),
+        cleared: clearedAfter,
+        names: levelIndex().names,
+      }).filter((it) => it.kind === "special" && !specialBefore.has(it.id));
+      unlockedSpecials.forEach((item, idx) => {
+        window.setTimeout(() => {
+          showCollectibleToast(`解锁特殊事件收藏 · 《${item.title}》`, "collectible");
+        }, 220 + idx * 260);
+      });
+    } catch {
+      /* toast 展示失败不影响通关流程 */
+    }
     this.clearedNext = firstClear && next && sameChapter(this.url, next) ? next : null;
     const stats = document.getElementById("overlay-stats");
     if (stats) stats.textContent = `${this.steps} 步 · ${this.undos} 次撤销`;
@@ -2394,7 +2376,7 @@ export class LevelPage extends Page {
     this.stopLoopPresentation();
     if (this.clearedNext) void this.manager.startLevel(this.clearedNext);
     else if (isFinalLevel(this.url)) this.beginEndPoem();
-    else this.exit();
+    else this.exit("complete");
   }
 
   /**
@@ -2435,7 +2417,7 @@ export class LevelPage extends Page {
         // 角色已平移到选关岛旁，而关卡地形还留在诗的位置：对直渲隐藏全部
         // 地图（角色保持可见），否则黑场淡入期间会闪回原关卡场景
         this.stage.world.hideAllMaps(this.stage.charIds());
-        this.exit();
+        this.exit("none");
       },
     );
     this.poem = poem;
@@ -2443,9 +2425,39 @@ export class LevelPage extends Page {
   }
 
   /** 退出关卡回选关：与菜单切换完全同一套转场（黑场 → 换岛 → 走位 → 亮起）。 */
-  private exit(): void {
+  /** 退出关卡回选关：仅主动退出（manual）或主线通关被动退出（complete）时预约自动打开收藏品；终末之诗等其余出口不预约。 */
+  private exit(reason: "manual" | "complete" | "none" = "manual"): void {
     this.leaving = true;
     this.stopLoopPresentation();
+    if (reason !== "none") {
+      const levelsScene = this.manager.sceneNamed<LevelSelectPage>("levels");
+      const chapters = levelIndex().chapters;
+      const currentUrl = activeSlot()?.slot.current ?? this.url;
+      const targetIdx = (url: string) =>
+        Math.max(0, chapters.findIndex((ch) =>
+          [...ch.levels, ...(ch.challenges ?? [])].some((f) => levelUrl(f) === url),
+        ));
+      if (reason === "complete") {
+        const cleared = activeSlot()?.slot.cleared ?? [];
+        const stamped = activeSlot()?.slot.stampedChapters ?? [];
+        for (let i = 0; i < chapters.length - 1; i++) {
+          if (
+            isChapterMainlineCleared(chapters[i], cleared) &&
+            !stamped.includes(chapters[i].id) &&
+            isChapterUnlocked(chapters, i + 1, cleared)
+          ) {
+            markChapterStamped(chapters[i].id);
+            markChapterCollectibleSeen(chapters[i + 1].id);
+            levelsScene?.requestChapterStampCeremony(i, i + 1);
+            this.manager.goTo("levels");
+            return;
+          }
+        }
+        levelsScene?.requestExitBrowse(targetIdx(currentUrl));
+      } else {
+        levelsScene?.requestExitBrowse(targetIdx(this.url));
+      }
+    }
     this.manager.goTo("levels");
   }
 }

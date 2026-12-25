@@ -130,6 +130,10 @@ export interface SaveSlot {
   unlocked: string[];
   cleared: string[];
   updatedAt: number;
+  /** 已完成收藏品自动入册（首开或盖印揭示）记录的章节 id */
+  collectibleSeen?: string[];
+  /** 已做过「主线通关印章盖下仪式」的章节 id（解锁下一章时的盖章+新卡入册流程） */
+  stampedChapters?: string[];
 }
 
 export const SAVE_SLOT_COUNT = 3;
@@ -259,6 +263,12 @@ function normalizeSlots(raw: unknown, fromVersion: number): (SaveSlot | null)[] 
             ? slot.cleared.map((u) => migrateLevelUrl(u, fromVersion))
             : [],
           updatedAt: typeof slot.updatedAt === "number" ? slot.updatedAt : 0,
+          collectibleSeen: Array.isArray(slot.collectibleSeen)
+            ? slot.collectibleSeen.filter((id): id is string => typeof id === "string")
+            : [],
+          stampedChapters: Array.isArray(slot.stampedChapters)
+            ? slot.stampedChapters.filter((id): id is string => typeof id === "string")
+            : [],
         }
       : null;
   });
@@ -345,6 +355,7 @@ export function recordLevelStarted(url: string): void {
   const unlocked = new Set(slot?.unlocked ?? []);
   unlocked.add(url);
   data.slots[index] = {
+    ...slot,
     current: url,
     unlocked: [...unlocked],
     cleared: slot?.cleared ?? [],
@@ -368,12 +379,39 @@ export function recordLevelCleared(url: string, next: string | null): void {
   const cleared = new Set(slot?.cleared ?? []);
   cleared.add(url);
   data.slots[index] = {
+    ...slot,
     current: next ?? url,
     unlocked: [...unlocked],
     cleared: [...cleared],
     updatedAt: Date.now(),
   };
   data.active = index;
+  saveData(data);
+}
+
+/** 记录某章节的收藏品首次自动展示已看过（不改动进度时间戳，避免重排最近存档）。 */
+export function markChapterCollectibleSeen(chapterId: string): void {
+  const data = loadData();
+  const index = data.active ?? pickWriteIndex(data);
+  const slot = data.slots[index];
+  if (!slot) return;
+  const seen = new Set(slot.collectibleSeen ?? []);
+  if (seen.has(chapterId)) return;
+  seen.add(chapterId);
+  data.slots[index] = { ...slot, collectibleSeen: [...seen] };
+  saveData(data);
+}
+
+/** 记录某章节已做过主线通关印章盖下仪式（不改 updatedAt）。 */
+export function markChapterStamped(chapterId: string): void {
+  const data = loadData();
+  const index = data.active ?? pickWriteIndex(data);
+  const slot = data.slots[index];
+  if (!slot) return;
+  const stamped = new Set(slot.stampedChapters ?? []);
+  if (stamped.has(chapterId)) return;
+  stamped.add(chapterId);
+  data.slots[index] = { ...slot, stampedChapters: [...stamped] };
   saveData(data);
 }
 
@@ -413,6 +451,7 @@ export function startNewGame(index: number, firstUrl: string): void {
 export function devSetCleared(cleared: Iterable<string>): void {
   const data = loadData();
   const index = data.active ?? pickWriteIndex(data);
+  const slot = data.slots[index];
   const clearedSet = new Set(cleared);
   const chapters = levelIndex().chapters;
   const unlocked: string[] = [];
@@ -428,6 +467,7 @@ export function devSetCleared(cleared: Iterable<string>): void {
   });
   const all = chapters.flatMap((chapter) => chapter.levels.map(levelUrl));
   data.slots[index] = {
+    ...slot,
     current: current ?? all[all.length - 1],
     unlocked,
     cleared: [...clearedSet],

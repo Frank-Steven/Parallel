@@ -28,6 +28,8 @@ import { audio } from "../audio";
  *  同一个节拍网格——一拍一动，全员在同一拍上起步（慢角色 = 每数拍一动）。
  *  tick 以更高频率运行，但只在越过拍点的那一拍处理移动。 */
 const BEAT_MS = 90;
+/** 转场走位限速（格/秒）：逻辑步进间隔下限与渲染补间最大速度共用此上限 */
+const TRAVEL_MAX_CELLS_PER_SEC = 10;
 /** 挤压交互的生效拍数：到位后在拍点上挤一下，数拍后操作才生效 */
 const EFFECT_BEATS = 4;
 /** 脚步间隔（毫秒）换算为拍数（至少一拍） */
@@ -601,6 +603,7 @@ export class Stage {
   /** 转场走位模式：边界不构成阻挡（黑场中角色从旧岛位置连续走向新岛站位）。 */
   setTraveling(traveling: boolean): void {
     this.traveling = traveling;
+    this.world.setEntitySpeedLimit(traveling ? TRAVEL_MAX_CELLS_PER_SEC : null);
   }
 
   /**
@@ -699,6 +702,31 @@ export class Stage {
     }
     for (let y = y0 + 1; y <= ty; y++) steps.push({ x: tx, y });
     if (steps.length > 0) char.path.push(...steps);
+  }
+
+  /**
+   * 终末之诗的双向站位走位（先横后纵，支持上下任意方向）：用于赶场离屏、
+   * 追赶归位与终幕对称谢幕站位。目标格未变化时保留现有路径（不破坏绕行）。
+   */
+  walkToStation(id: string, station: Vec2): void {
+    const char = this.characters.find((c) => c.id === id);
+    if (!char) return;
+    const tx = Math.round(station.x);
+    const ty = Math.round(station.y);
+    const currentGoal = char.path.length > 0 ? char.path[char.path.length - 1] : char.pos;
+    if (Math.round(currentGoal.x) === tx && Math.round(currentGoal.y) === ty) return;
+    let x = Math.round(char.pos.x);
+    let y = Math.round(char.pos.y);
+    const steps: Vec2[] = [];
+    while (x !== tx) {
+      x += Math.sign(tx - x);
+      steps.push({ x, y });
+    }
+    while (y !== ty) {
+      y += Math.sign(ty - y);
+      steps.push({ x, y });
+    }
+    char.path = steps;
   }
 
   // ---------- 交互 ----------
@@ -898,9 +926,9 @@ export class Stage {
     const beat = Math.floor(now / BEAT_MS);
     const onBeat = beat > this.lastBeat;
     if (onBeat) this.lastBeat = beat;
-    // 移动与交互只在拍点上处理（一拍一动，全员在同一拍起步）；
-    // 完成检测/任务队列不驱动移动，保持 tick 频率即时响应
-    if (this.charsActive && onBeat) {
+    // 常规移动与交互只在拍点上处理（一拍一动，全员同一拍起步）；转场走位
+    // （traveling）按毫秒间隔+实际步长限速走步，避免拍点取整把间隔压成一拍飞奔
+    if (this.charsActive && (onBeat || this.traveling)) {
       for (const char of this.characters) {
         if (char.held) continue; // 待进场角色放行时才走位（见 releaseEntrances）
         // 避障对象包括正在退场的角色：走位不能穿过它（转场中旧角色尚未移除）
@@ -909,12 +937,17 @@ export class Stage {
           ...this.exiting,
         ];
         // 进场提速（与退场同理）：黑场不宜被画面外的长距离入场拖长
-        const every = beatsOf(
+        const intervalMs =
           (char.offstage ? Math.min(char.stepInterval, 120) : char.stepInterval) *
-            this.speedScale,
-        );
+          this.speedScale;
+        const every = beatsOf(intervalMs);
         if (char.path.length > 0) {
-          if (beat - Math.floor(char.lastStep / BEAT_MS) < every) continue;
+          if (this.traveling) {
+            const nextStep = char.path[0];
+            const dist = Math.hypot(nextStep.x - char.pos.x, nextStep.y - char.pos.y);
+            const reqMs = Math.max(intervalMs, (dist * 1000) / TRAVEL_MAX_CELLS_PER_SEC);
+            if (now - char.lastStep < reqMs) continue;
+          } else if (beat - Math.floor(char.lastStep / BEAT_MS) < every) continue;
           // 不与其他角色重叠：对方正站在下一格就等它走开；
           // 等太久（对向相遇/对方停在路上）就绕开对方当前位置重新寻路
           const blocker = others.find((c) => occupying(c.pos, char.path[0]));
@@ -954,6 +987,7 @@ export class Stage {
           // 进场到站（扣留最后一步时到位于收束点，仍视为未进站）
           if (char.path.length === 0 && !char.finalStep) char.offstage = false;
         } else if (char.pushSteps.length > 0) {
+          if (!onBeat && this.traveling) continue;
           if (beat - Math.floor(char.lastStep / BEAT_MS) < every) continue;
           const step = char.pushSteps.shift()!;
           char.pos = step.char;
@@ -982,7 +1016,7 @@ export class Stage {
     // 见 whenExitsDone，不在这里接力）。
     // 退场径直走向画面外，但不能穿过其他角色（留任/进场/其他退场）：
     // 去路被占就等它走开，等太久垂直换一行继续直出
-    if (this.charsActive && onBeat) {
+    if (this.charsActive && (onBeat || this.traveling)) {
       const occupiedByOther = (exit: (typeof this.exiting)[number], cell: Vec2) =>
         [...this.characters, ...this.exiting].some(
           (c) => c !== exit && occupying(c.pos, cell),
@@ -990,7 +1024,15 @@ export class Stage {
       for (let i = this.exiting.length - 1; i >= 0; i--) {
         const exit = this.exiting[i];
         if (exit.path.length > 0) {
-          if (beat - Math.floor(exit.lastStep / BEAT_MS) < beatsOf(exit.stepInterval * this.speedScale))
+          const exitIntervalMs = exit.stepInterval * this.speedScale;
+          if (this.traveling) {
+            const nextExit = exit.path[0];
+            const dist = Math.hypot(nextExit.x - exit.pos.x, nextExit.y - exit.pos.y);
+            const reqMs = Math.max(exitIntervalMs, (dist * 1000) / TRAVEL_MAX_CELLS_PER_SEC);
+            if (now - exit.lastStep < reqMs) continue;
+          } else if (
+            beat - Math.floor(exit.lastStep / BEAT_MS) < beatsOf(exitIntervalMs)
+          )
             continue;
           if (occupiedByOther(exit, exit.path[0])) {
             exit.lastStep = now;

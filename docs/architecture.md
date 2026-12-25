@@ -65,11 +65,15 @@ parallel/
 │       ├── pages/         # 各场景，同一构造方式（一座岛 + 一层 DOM）
 │       │   ├── main-menu.ts   # 主菜单岛
 │       │   ├── saves.ts       # 存档岛（多槽位）
-│       │   ├── level-select.ts # 选关岛（侧栏章节 + 关卡网格，进度随活动存档）
+│       │   ├── level-select.ts # 新选关面板（17×14：左侧 10 章、右窄版主线/挑战 2×3 槽、底部主菜单/收藏品）
 │       │   ├── settings.ts    # 设置岛（侧栏 + 音量/画面/键位子页面机关）
 │       │   └── level.ts       # 关卡岛：HUD、历史栈、游戏规则驱动角色
 │       ├── level-views.ts # 关卡两层视图纯函数：显示集合、主区/顶部缩略条划分、空 Oracle 判定、缩略卡布局
-│       ├── store.ts       # 设置（含键位映射）与多槽位存档（当前关/已解锁/已通关）的 localStorage 持久化
+│       ├── progression.ts  # 主线顺序解锁 / 挑战不阻塞 / 章节主线通关解锁下一章的纯函数
+│       ├── collectible.ts  # 收藏品弹窗组件（列表/演示/文案/印章/关闭，键盘拦截）
+│       ├── collectible-data.ts # 十章主线（取自终末之诗）与特殊文案、演示关卡脚本、列表纯函数
+│       ├── collectible-demo.ts # 收藏品动画展示区的 Three.js 游戏内规则驱动循环演示渲染器
+│       ├── store.ts       # 设置（含键位映射）与多槽位存档（当前关/已解锁/已通关/已弹收藏品章节）的 localStorage 持久化
 │       └── ui.css         # 极简线框界面样式（菜单/设置/存档/关卡 HUD 共用）
 ├── src-tauri/             # Tauri 配置与壳代码
 ├── levels/                # 关卡 JSON，经 Vite publicDir 挂载到 / 并随构建拷贝
@@ -106,9 +110,7 @@ profile.md 中的动量处理循环在 `core/turn.ts` 的 `runTurn` 中实现，
 
 传送门在 `planMove` 中只做一次折叠：落点换成出口工作格、方向换成出口法线、类型记为 `passive`。折叠之后完全复用普通移动的代码——地形、占位、传送带、`blocked` 容器进入和落点仲裁；一次移动只折叠一次。传送门本身不受 `via: "parabox"` 的闸门限制，但如果落点是 parabox，接上的进入仍是 via parabox，仍要求它是 `blocked`。
 
-四个阶段在 `turn.ts` 中分别由这些函数实现：`resolveMomentumChains`（`core/momentum-chain.ts`）负责铺链、抵消、仲裁与断链；源的第一跳在被第一跳目标之外的链抵消时撤回（幻影链），传送门回到同一实体的环路动量也参与仲裁。`planMoves` / `arbitrateArrivals` 负责应用动量与落点仲裁，`commit` 提交新状态；`stateHash` 与 `seen` 表负责循环检测。传送带上的被动量由动量链的传送带起点产生。
-
-四步之后还有**转移阶段**：只对最终 `MoveType` 为 `blocked` 的 parabox/活跃克隆处理进入/离开；落点按普通移动继续推/进；转移移动带 `via: "parabox"`，落点仲裁时无 via 优先于有 via，同组内再按基色比较。传送门落点如果正好是 blocked 的容器，也会在同一轮接成进入；传送门本身不产生转移链。转移链重复到同一状态时，按重复键的 action 决定 epsilon 或 infinity。父箱自己与离开者在同一张 map 时，离开是自指包含；父箱自身不能这样离开自己的空间，其它实体按 infinity 结算。转移会腾出原格；容器自己本轮也转移时先结算容器，进入者原本的进入尝试降级为走进容器原格的普通移动。所有转移结束后统一重试被挡的 attempted 移动，颜色冲突交给第二次仲裁。未结算的转移实体仍按 blocked 原格占格，所以同一轮一进一出且落点互相占格时两边都不动。
+四个阶段在 `turn.ts` 中收束为**统一迭代动量与容器引擎**：不再将平地推箱与 parabox 转移拆成两套物理系统，而是以单调扩张的静止通道集合 `openContainers` 为外层不动点——每趟经 `queries.ts` 的统一空间原语 `stepUnified` 穿透已打开的容器与传送门，由 `resolveMomentumChains`（`core/momentum-chain.ts`）统一铺链、传播 `via: "parabox"`、抵消与仲裁，再经 `planMoves` / `arbitrateArrivals` 仲裁末位置（若跨容器推箱发送者在仲裁中落败而下游仍移动，则单调禁用该跨容器推箱边重跑，杜绝幽灵推箱）。每趟收敛后，`findNextApertureFrontier` 按纯集合依赖图同步打开确实无法移动的前沿（汇点或终端强连通分量）容器并重算，直到不再有新容器打开；原地自落（`viaParabox && landing === origin`）严格判 `blocked`，确保与 `sealedEdges` 警戒线统一且彻底消除对象声明顺序依赖。开关挤压仅在不动点收敛后经 `stepUnified` 统一统计一次，避免投机泄漏。`commit` 提交新状态，`stateHash` 与 `seen` 表负责循环检测。
 
 静态数据与位置固定的实体集中在 `GameRules`：`GameState.fromLevel` 构建一次，之后每个 `GameState` 只引用同一份 `rules`，`withEntities` 只替换可移动实体表；`state.entities` 是静态与动态实体的只读合并视图，前端仍按全实体遍历。`GameRules` 还保存 `parentBoxByMap`、parabox/克隆索引，并在 `fromLevel` 时为每张源地图生成 5×5 的 epsilon/infinity Oracle 地图（中心是墙，边界无墙）。克隆的 target 在加载时从父箱解析并保留；`GameState` 额外保存 `cutMaps`，合并视图会过滤被切地图上的实体。开关的挤压计数在动量链仲裁后、落点仲裁前完成，切换在状态提交后应用。钥匙孔的激活态由配对钥匙与钥匙孔的位置重合推导；锁存钥匙在规则层视为不存在。
 

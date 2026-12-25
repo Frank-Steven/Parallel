@@ -14,6 +14,7 @@ import { ButtonBlock } from "../blocks/button";
 import { audio } from "../../audio";
 import type { MusicKey } from "../../audio/music";
 import { ButtonGroup } from "../blocks/group";
+import type { LevelSelectPage } from "./level-select";
 import { TextBlock } from "../blocks/text";
 
 /**
@@ -23,7 +24,7 @@ import { TextBlock } from "../blocks/text";
  * 变化的只是活动槽（空槽在此初始化为新游戏：解锁第一关）；
  * 直到手动退出（返回块）走回主菜单岛。
  * 主菜单「新游戏」路由过来时进入选槽模式：选槽后覆盖该槽为全新进度，
- * 直接进第一关。
+ * 改走第一章选关面板并弹收藏品窗。
  */
 
 /** 槽块（居中占岛内侧 2–8 列：名称 + 右侧进度小字同行展示，宽度须容纳
@@ -64,7 +65,7 @@ export class SavesPage extends Page {
   private readonly slotButtons: ButtonBlock[];
   private readonly backButton: ButtonBlock;
   private readonly buttonGroup = new ButtonGroup(this);
-  /** 新游戏选槽模式（主菜单「新游戏」进入）：选槽后覆盖该槽并直接进第一关 */
+  /** 新游戏选槽模式（主菜单「新游戏」进入）：选槽后覆盖该槽并进入第一章选关（自动弹首开收藏品卡） */
   private pickingNewGame = false;
 
   constructor(stage: Stage, manager: SceneManager) {
@@ -172,15 +173,19 @@ export class SavesPage extends Page {
   }
 
   /**
-   * 点击槽位：新游戏选槽模式下覆盖该槽为全新进度并直接进第一关；
-   * 否则该槽成为活动存档并停留在本页（空槽在此初始化为新游戏）。
+   * 点击槽位：新游戏选槽模式下覆盖该槽为全新进度并进入第一章选关面板
+   * （进入第一章选关并自动弹出新卡入册窗）；否则该槽成为活动存档并停留在本页
+   * （空槽在此初始化为新游戏）。
    */
   private clickSlot(index: number): void {
     audio.play("saveConfirm", { cooldown: 0.1 });
     if (this.pickingNewGame) {
       this.pickingNewGame = false;
       startNewGame(index, firstLevelUrl());
-      this.later(() => void this.manager.startLevel(firstLevelUrl()), NAV_DELAY_MS);
+      this.later(() => {
+        this.manager.sceneNamed<LevelSelectPage>("levels")?.requestNewGameReveal();
+        this.manager.goTo("levels");
+      }, NAV_DELAY_MS);
       return;
     }
     const slot = loadSaves()[index];
