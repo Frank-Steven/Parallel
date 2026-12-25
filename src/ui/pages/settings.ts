@@ -11,7 +11,8 @@ import { Page, kbd, NAV_DELAY_MS } from "../page";
 import type { KbItem } from "../page";
 import type { SceneManager } from "../scene";
 import type { Stage } from "../stage";
-import { levelIndex, levelUrl } from "../levels";
+import { chapterAllFiles, levelDisplayLabel, levelIndex, levelUrl } from "../levels";
+import { chapterProgress, isLevelUrlUnlocked } from "../progression";
 import { DEFAULT_KEYMAP, KEY_ACTION_LABELS, activeSlot, devSetCleared, keyName, loadSettings, saveSettings } from "../store";
 import type { KeyAction, Settings } from "../store";
 import { setGameboySuspended, virtualButtonsActive } from "../gameboy";
@@ -101,10 +102,18 @@ export class SettingsPage extends Page {
   private subPage: SubPage = "volume";
   private pageBusy = false;
   private readonly keyRows: { action: KeyAction; button: HTMLButtonElement; reset: HTMLButtonElement }[] = [];
-  /** 开发页（仅开发模式）：逐关卡的通关状态网格 + 底部两个整体操作 */
-  private readonly devCells: { url: string; x: number; y: number; button: HTMLButtonElement }[] = [];
-  private devAll: HTMLButtonElement | null = null;
-  private devNone: HTMLButtonElement | null = null;
+  /** 开发页（仅开发模式）：选中章节与固定池按钮（复用 DOM 与 project 登记，不反复增删） */
+  private devChapterIndex = 0;
+  private devWrap!: HTMLDivElement;
+  private devChipBtns: HTMLButtonElement[] = [];
+  private devMainBtns: HTMLButtonElement[] = [];
+  private devChalBtns: HTMLButtonElement[] = [];
+  private devMainUrls: (string | null)[] = [];
+  private devChalUrls: (string | null)[] = [];
+  private devSummaryEl: HTMLDivElement | null = null;
+  private devChalLabelEl: HTMLDivElement | null = null;
+  private devFocusItems: { button: HTMLButtonElement; x: number; y: number; click: () => void }[] = [];
+  private devPoolRefs!: { chAllBtn: HTMLButtonElement; chNoneBtn: HTMLButtonElement; allBtn: HTMLButtonElement; noneBtn: HTMLButtonElement };
   private capturing: KeyAction | null = null;
   /** 结束捕获的那次按键在松开前一律抑制：按住不放产生的连发不能触发页面行为 */
   private suppressKey: string | null = null;
@@ -295,56 +304,95 @@ export class SettingsPage extends Page {
       },
       { signal: this.abort.signal },
     );
-    // 开发页（仅开发模式）：逐关卡的通关状态网格（行=章节、列=章内序号），
-    // 用于调试关卡解锁与终末之诗；生产构建没有侧栏入口，本页不可达
+    // 开发页（仅开发模式）：投影在设置岛右侧内容区（x7–14）的紧凑控件组，与键位页同一套呈现。
+    // 所有开发控件放进独立 devWrap：非开发子页立即 display:none，绝不影响其他页面鼠标交互。
     this.building = "dev";
     const devRoot = this.pageDiv();
-    new TextBlock(
-      this,
-      "dev-note",
-      { minX: 7, minY: 1, maxX: 14, maxY: 1 },
-      "通关进度调整 · 点击切换单关 · 写入当前存档",
-      "secondary",
+    const devWrap = document.createElement("div");
+    devWrap.style.position = "absolute";
+    devWrap.style.inset = "0";
+    devWrap.style.pointerEvents = "none";
+    devWrap.style.display = "none";
+    devRoot.appendChild(devWrap);
+    this.devWrap = devWrap;
+
+    const makeLabel = (text: string, cls: string, cell: Vec2, w: number, align: "left" | "center") => {
+      const el = document.createElement("div");
+      el.className = `dev-label ${cls}`;
+      el.textContent = text;
+      el.style.textAlign = align;
+      devWrap.appendChild(el);
+      this.project(el, cell, w, align);
+      return el;
+    };
+    makeLabel(
+      "数字切章 · 点击关卡格切换通关 · 写入当前存档并重算解锁",
+      "dev-note-label",
+      { x: 10.5, y: 1 },
+      7.0,
       "center",
-      devRoot,
     );
-    levelIndex().chapters.forEach((chapter, r) => {
-      const y = 2 + r * 0.85;
-      chapter.levels.forEach((file, c) => {
-        const url = levelUrl(file);
-        const x = 7.55 + c * 0.88;
-        const button = document.createElement("button");
-        button.className = "key-binding dev-cell";
-        button.textContent = file.replace(/\.json$/, "");
-        button.addEventListener("click", () => this.toggleLevelCleared(url), { signal });
-        devRoot.appendChild(button);
-        this.project(button, { x, y }, 0.8, "center");
-        this.devCells.push({ url, x, y, button });
-      });
+    this.devSummaryEl = makeLabel("", "", { x: 7, y: 2.9 }, 4.1, "left");
+    makeLabel("主线", "", { x: 7, y: 3.65 }, 4.1, "left");
+    this.devChalLabelEl = makeLabel("挑战 ★", "", { x: 7, y: 5.3 }, 4.1, "left");
+
+    const makeBtn = (cls: string, cell: Vec2, w: number, onClick: () => void) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `key-binding dev-btn ${cls}`;
+      btn.addEventListener("click", onClick, { signal });
+      devWrap.appendChild(btn);
+      this.project(btn, cell, w, "center");
+      return btn;
+    };
+
+    // 10 章数字标签行（y=2）
+    levelIndex().chapters.forEach((ch, i) => {
+      const cell = { x: 7.46 + i * 0.68, y: 2 };
+      const btn = makeBtn("dev-chip", cell, 0.62, () => this.selectDevChapter(i));
+      btn.textContent = String(ch.id);
+      this.devChipBtns.push(btn);
     });
+    // 本章操作小按钮（y=2.9 右侧）
+    makeBtn("dev-small", { x: 11.85, y: 2.9 }, 1.3, () => this.devSetChapter(true)).textContent = "本章全通";
+    makeBtn("dev-small", { x: 13.2, y: 2.9 }, 1.3, () => this.devSetChapter(false)).textContent = "本章清空";
+    const [chAllBtn, chNoneBtn] = [...devWrap.querySelectorAll<HTMLButtonElement>(".dev-small")];
+
+    // 主线 4 槽固定池（y=4.5）
+    for (let i = 0; i < 4; i++) {
+      const urlIdx = i;
+      const btn = makeBtn("", { x: 7.9 + i * 1.75, y: 4.5 }, 1.6, () => {
+        const u = this.devMainUrls[urlIdx];
+        if (u) this.toggleLevelCleared(u);
+      });
+      this.devMainBtns.push(btn);
+      this.devMainUrls.push(null);
+    }
+    // 挑战 6 槽固定池（3 列 × 2 行）
+    for (let i = 0; i < 6; i++) {
+      const urlIdx = i;
+      const cell = { x: 8.05 + (i % 3) * 2.2, y: 6.1 + Math.floor(i / 3) * 0.85 };
+      const btn = makeBtn("", cell, 2.0, () => {
+        const u = this.devChalUrls[urlIdx];
+        if (u) this.toggleLevelCleared(u);
+      });
+      this.devChalBtns.push(btn);
+      this.devChalUrls.push(null);
+    }
+    // 底部全局两按钮（y=8，避开 y9 角色走廊）
+    const allBtn = makeBtn("dev-global", { x: 9.3, y: 8.0 }, 2.6, () => this.devSetAll(true));
+    allBtn.textContent = "全部通关";
+    const noneBtn = makeBtn("dev-global", { x: 12.3, y: 8.0 }, 2.6, () => this.devSetAll(false));
+    noneBtn.textContent = "清空进度";
+
     this.subTextCells.dev.push(
-      ...cellsOfRectSnapped({ minX: 7.15, minY: 2, maxX: 14.11, maxY: 7.95 }),
+      ...cellsOfRectSnapped({ minX: 7, minY: 1.6, maxX: 14, maxY: 8.3 }),
     );
-    const devActionY = 9;
-    const devAll = document.createElement("button");
-    devAll.className = "key-binding";
-    devAll.textContent = "全部通关";
-    devAll.addEventListener("click", () => this.devSetAll(true), { signal });
-    devRoot.appendChild(devAll);
-    this.project(devAll, { x: 10.3, y: devActionY }, 1.9, "center");
-    this.devAll = devAll;
-    const devNone = document.createElement("button");
-    devNone.className = "key-binding";
-    devNone.textContent = "清空进度";
-    devNone.addEventListener("click", () => this.devSetAll(false), { signal });
-    devRoot.appendChild(devNone);
-    this.project(devNone, { x: 12.9, y: devActionY }, 1.9, "center");
-    this.devNone = devNone;
-    this.subTextCells.dev.push(
-      ...cellsOfRectSnapped({ minX: 9.35, minY: devActionY, maxX: 13.85, maxY: devActionY }),
-    );
+    // 供 syncDevChapterView 同步键盘项引用
+    this.devPoolRefs = { chAllBtn, chNoneBtn, allBtn, noneBtn };
     this.building = null;
     this.subRoots = { volume: volumeRoot, display: displayRoot, keys: keysRoot, dev: devRoot };
+    this.syncDevChapterView(false);
 
     // 系统级退出全屏（web 按 Esc、Tauri 原生全屏按钮）时回同步开关状态
     onFullscreenChange(
@@ -438,7 +486,14 @@ export class SettingsPage extends Page {
     stage.world.removeBoxesExcept(keep);
     for (const slider of Object.values(this.sliders)) slider.refresh();
     this.gbScaleSlider.refresh();
-    this.refreshDevCells();
+    const current = activeSlot()?.slot.current;
+    if (current) {
+      const idx = levelIndex().chapters.findIndex((ch) =>
+        chapterAllFiles(ch).some((f) => levelUrl(f) === current),
+      );
+      if (idx >= 0) this.devChapterIndex = idx;
+    }
+    this.syncDevChapterView(false);
     this.applyPage(this.subPage, true);
   }
 
@@ -466,7 +521,8 @@ export class SettingsPage extends Page {
   }
 
   onDepart(): void {
-    // 离开设置页：恢复 gameboy 模式（键位子页的暂停仅限本页）
+    // 离开设置页：恢复 gameboy 模式（键位子页的暂停仅限本页），开发面板彻底收起
+    if (this.devWrap) this.devWrap.style.display = "none";
     setGameboySuspended(false);
     this.clearPending();
     this.resetControlHovers();
@@ -539,6 +595,7 @@ export class SettingsPage extends Page {
     for (const p of ["volume", "display", "keys", "dev"] as const) {
       const visible = p === page;
       this.subRoots[p].classList.toggle("hidden", !visible);
+      if (p === "dev" && this.devWrap) this.devWrap.style.display = visible ? "block" : "none";
       if (instant) {
         this.stage.effects.setFadeNow(this.pageFadeTargets(p).objects, visible ? 1 : 0);
         for (const row of VOLUME_ROWS) {
@@ -563,6 +620,7 @@ export class SettingsPage extends Page {
     this.resetControlHovers();
     const oldPage = this.subPage;
     this.subPage = page;
+    if (this.devWrap) this.devWrap.style.display = "none";
     this.applyGameboySuspension(page);
     for (const entry of this.sidebar) entry.block.refresh();
     this.subRoots[oldPage].classList.add("hidden");
@@ -571,6 +629,10 @@ export class SettingsPage extends Page {
       this.applyPageObstacles(page);
       this.stage.setNoWander(this.noWanderCells());
       this.subRoots[page].classList.remove("hidden");
+      if (page === "dev" && this.devWrap) {
+        this.devWrap.style.display = "block";
+        this.syncDevChapterView(true);
+      }
       this.refreshKb();
       this.stage.effects.fade(this.pageFadeTargets(page), 1, () => {
         this.pageBusy = false;
@@ -582,7 +644,9 @@ export class SettingsPage extends Page {
     this.stage.whenIdle(ready);
   }
 
-  private refreshKb(): void {
+  private refreshKb(preserve = false): void {
+    const prevContext = this.kbContext;
+    const prevIndex = this.kbIndex;
     this.blurKb();
     this.kbIndex = null;
     this.kbContext = 0;
@@ -620,33 +684,27 @@ export class SettingsPage extends Page {
         });
       }
     } else if (this.subPage === "dev") {
-      for (const cell of this.devCells) {
+      for (const item of this.devFocusItems) {
         contentItems.push({
-          hover: () => {
-            cell.button.classList.add("kb-focus");
-            this.stage.walkAround(rectAround({ x: Math.round(cell.x), y: Math.round(cell.y) }, 0));
-          },
-          leave: () => cell.button.classList.remove("kb-focus"),
-          click: () => this.toggleLevelCleared(cell.url),
-          pos: { x: cell.x, y: cell.y },
-        });
-      }
-      for (const button of [this.devAll, this.devNone]) {
-        if (!button) continue;
-        const x = button === this.devAll ? 10.3 : 12.9;
-        contentItems.push({
-          hover: () => {
-            button.classList.add("kb-focus");
-            this.stage.walkAround(rectAround({ x: Math.round(x), y: 9 }, 0));
-          },
-          leave: () => button.classList.remove("kb-focus"),
-          click: () => button.click(),
-          pos: { x, y: 9 },
+          el: item.button,
+          hover: () => item.button.classList.add("kb-focus"),
+          leave: () => item.button.classList.remove("kb-focus"),
+          click: item.click,
+          pos: { x: item.x, y: item.y },
         });
       }
     }
-    // 两个键盘上下文：Tab 在侧栏与内容区之间切换（见 page.kbNavigate）
+    // 两个键盘上下文：Tab / R 在侧栏与内容区之间切换，方向键跨区空间跳转（见 page.kbNavigate）
     this.kbContexts = [sidebarItems, contentItems];
+    if (preserve && prevIndex !== null && prevContext >= 0 && prevContext < this.kbContexts.length) {
+      const items = this.kbContexts[prevContext];
+      if (prevIndex < items.length && !items[prevIndex].disabled?.()) {
+        this.kbContext = prevContext;
+        this.kbIndex = prevIndex;
+        items[prevIndex].el?.classList.add("kb-focus");
+        this.syncKbdMode();
+      }
+    }
   }
 
   /**
@@ -706,9 +764,104 @@ export class SettingsPage extends Page {
     saveSettings(this.settings);
   }
 
-  // ---------- 开发页：通关进度调整 ----------
+  // ---------- 开发页：通关进度调整（主线 + 挑战） ----------
 
-  /** 切换单个关卡的通关状态，写活动存档并按章节规则重算解锁。 */
+  private selectDevChapter(i: number): void {
+    if (i === this.devChapterIndex || !levelIndex().chapters[i] || this.pageBusy) return;
+    this.devChapterIndex = i;
+    audio.play("subpage", { cooldown: 0.06 });
+    this.kbContext = 1;
+    this.kbIndex = i;
+    this.syncDevChapterView(true);
+  }
+
+  /** 切章/换入时刷新固定池按钮绑定与文字，并同步键盘焦点项（只纳入当前可见按钮）。 */
+  private syncDevChapterView(preserveFocus: boolean): void {
+    const index = levelIndex();
+    this.devChapterIndex = Math.max(0, Math.min(this.devChapterIndex, index.chapters.length - 1));
+    const chapter = index.chapters[this.devChapterIndex];
+    if (!chapter) return;
+
+    this.devMainUrls = chapter.levels.map(levelUrl);
+    while (this.devMainUrls.length < this.devMainBtns.length) this.devMainUrls.push(null);
+    this.devChalUrls = (chapter.challenges ?? []).map(levelUrl);
+    while (this.devChalUrls.length < this.devChalBtns.length) this.devChalUrls.push(null);
+
+    if (this.devChalLabelEl) this.devChalLabelEl.textContent = this.devChalUrls[0] ? "挑战 ★（不阻塞主线）" : "挑战 ★（本章无挑战关）";
+    this.updateDevPoolTexts();
+
+    // 重建键盘项列表：只放可见（display 非 none）按钮
+    this.devFocusItems = [];
+    const pushItem = (btn: HTMLButtonElement, x: number, y: number, click: () => void) => {
+      this.devFocusItems.push({ button: btn, x, y, click });
+    };
+    this.devChipBtns.forEach((btn, i) => pushItem(btn, 7.46 + i * 0.68, 2, () => this.selectDevChapter(i)));
+    const { chAllBtn, chNoneBtn, allBtn, noneBtn } = this.devPoolRefs;
+    pushItem(chAllBtn, 11.85, 2.9, () => this.devSetChapter(true));
+    pushItem(chNoneBtn, 13.2, 2.9, () => this.devSetChapter(false));
+    this.devMainBtns.forEach((btn, i) => {
+      if (btn.style.display === "none") return;
+      pushItem(btn, 7.9 + i * 1.75, 4.5, () => {
+        const u = this.devMainUrls[i];
+        if (u) this.toggleLevelCleared(u);
+      });
+    });
+    this.devChalBtns.forEach((btn, i) => {
+      if (btn.style.display === "none") return;
+      pushItem(btn, 8.05 + (i % 3) * 2.2, 6.1 + Math.floor(i / 3) * 0.85, () => {
+        const u = this.devChalUrls[i];
+        if (u) this.toggleLevelCleared(u);
+      });
+    });
+    pushItem(allBtn, 9.3, 8.0, () => this.devSetAll(true));
+    pushItem(noneBtn, 12.3, 8.0, () => this.devSetAll(false));
+
+    if (this.subRoots && this.subPage === "dev") this.refreshKb(preserveFocus);
+  }
+
+  /** 就地刷新按钮文字/配色/显隐（不改 DOM 顺序与焦点）。 */
+  private updateDevPoolTexts(): void {
+    const index = levelIndex();
+    const clearedList = activeSlot()?.slot.cleared ?? [];
+    const cleared = new Set(clearedList);
+    index.chapters.forEach((ch, i) => {
+      const btn = this.devChipBtns[i];
+      if (!btn) return;
+      const prog = chapterProgress(ch, clearedList);
+      btn.classList.toggle("dev-selected", i === this.devChapterIndex);
+      btn.classList.toggle("dev-chip-done", prog.mainCleared === prog.mainTotal);
+      btn.title = `${ch.title} · 主线 ${prog.mainCleared}/${prog.mainTotal} · 挑战 ${prog.challengeCleared}/${prog.challengeTotal}`;
+    });
+
+    const chapter = index.chapters[this.devChapterIndex];
+    if (chapter) {
+      const prog = chapterProgress(chapter, clearedList);
+      if (this.devSummaryEl) this.devSummaryEl.textContent = `${chapter.title} · 主 ${prog.mainCleared}/${prog.mainTotal} 挑 ${prog.challengeCleared}/${prog.challengeTotal}`;
+    }
+
+    const fill = (btns: HTMLButtonElement[], urls: (string | null)[], kind: "main" | "challenge") => {
+      btns.forEach((btn, i) => {
+        const url = urls[i] ?? null;
+        btn.classList.remove("dev-cleared-main", "dev-cleared-chal", "dev-locked");
+        if (!url) {
+          btn.style.display = "none";
+          btn.textContent = "";
+          return;
+        }
+        btn.style.display = "";
+        const isCleared = cleared.has(url);
+        const unlocked = isLevelUrlUnlocked(index.chapters, url, cleared);
+        if (isCleared) btn.classList.add(kind === "main" ? "dev-cleared-main" : "dev-cleared-chal");
+        else if (!unlocked) btn.classList.add("dev-locked");
+        btn.textContent = `${isCleared ? "✓ " : ""}${levelDisplayLabel(url)}`;
+        btn.title = `${levelDisplayLabel(url)} · ${isCleared ? "已通关" : unlocked ? "已解锁" : "未解锁"}（点击切换）`;
+      });
+    };
+    fill(this.devMainBtns, this.devMainUrls, "main");
+    fill(this.devChalBtns, this.devChalUrls, "challenge");
+  }
+
+  /** 切换单个关卡（主线或挑战）的通关状态，写活动存档并按规则重算解锁。 */
   private toggleLevelCleared(url: string): void {
     if (!this.active() || this.pageBusy) return;
     const cleared = new Set(activeSlot()?.slot.cleared ?? []);
@@ -717,25 +870,38 @@ export class SettingsPage extends Page {
     else cleared.add(url);
     devSetCleared(cleared);
     audio.play("keyRebindBound", { cooldown: 0.05 });
-    this.refreshDevCells();
+    this.updateDevPoolTexts();
   }
 
-  /** 整体操作：全部通关 / 清空进度。 */
+  /** 本章整体：标记/撤销本章全部主线与挑战。 */
+  private devSetChapter(cleared: boolean): void {
+    if (!this.active() || this.pageBusy) return;
+    const chapter = levelIndex().chapters[this.devChapterIndex];
+    if (!chapter) return;
+    const next = new Set(activeSlot()?.slot.cleared ?? []);
+    for (const file of chapterAllFiles(chapter)) {
+      const url = levelUrl(file);
+      if (cleared) next.add(url);
+      else next.delete(url);
+    }
+    devSetCleared(next);
+    audio.play("keyRebindBound", { cooldown: 0.05 });
+    this.updateDevPoolTexts();
+    this.manager.toast(
+      cleared ? `已将${chapter.title}全部标记通关（含挑战）` : `已清空${chapter.title}通关记录`,
+    );
+  }
+
+  /** 全局整体：全部主线 + 全部挑战标记通关，或全部清空。 */
   private devSetAll(cleared: boolean): void {
     if (!this.active() || this.pageBusy) return;
-    const all = levelIndex().chapters.flatMap((chapter) => chapter.levels.map(levelUrl));
+    const all = levelIndex().chapters.flatMap((chapter) =>
+      chapterAllFiles(chapter).map(levelUrl),
+    );
     devSetCleared(cleared ? all : []);
     audio.play("keyRebindBound", { cooldown: 0.05 });
-    this.refreshDevCells();
-    this.manager.toast(cleared ? "已标记全部关卡通关" : "已清空通关进度");
-  }
-
-  /** 关卡格子的点亮状态随活动存档刷新（换入与每次调整后调用）。 */
-  private refreshDevCells(): void {
-    const cleared = new Set(activeSlot()?.slot.cleared ?? []);
-    for (const cell of this.devCells) {
-      cell.button.classList.toggle("dev-cleared", cleared.has(cell.url));
-    }
+    this.updateDevPoolTexts();
+    this.manager.toast(cleared ? "已标记全部关卡（含挑战）通关" : "已清空全部通关进度");
   }
 
   // ---------- 键位捕获 ----------

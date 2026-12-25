@@ -9,6 +9,7 @@ import { Page, kbd, NAV_DELAY_MS } from "../page";
 import type { SceneManager } from "../scene";
 import type { Stage } from "../stage";
 import { activeSaveLabel, activeSlot, keyName, latestSave, loadSettings, setActiveSlot } from "../store";
+import { allLevelUrls } from "../levels";
 import type { SavesPage } from "./saves";
 import { ButtonBlock } from "../blocks/button";
 import { audio } from "../../audio";
@@ -20,7 +21,7 @@ import { TextBlock } from "../blocks/text";
  * 主菜单岛（11×11 带框正方形）：标题文本块 + 六个文字按钮块，
  * 底行显示当前存档（槽位 · 进行到的关卡，每次换入刷新）。
  * 悬停（或键盘导航）时角色走到块的两侧但不挤；点击时角色到位后往中间
- * 挤一下 → 块闪一下 → 生效（转场/进关卡/提示）。「继续」进当前活动存档
+ * 挤一下 → 块闪一下 → 生效（转场/进关卡/提示）。「继续」进当前活动存档（主线全清则进选关页）
  * （底行展示的那个）；没有存档时「继续」「关卡进度」禁用（置灰、不可点击不可选中）。
  */
 
@@ -180,13 +181,15 @@ export class MainMenuPage extends Page {
         }, NAV_DELAY_MS);
         break;
       case "continue": {
-        // 继续当前活动存档（底行展示的那个），不串到别的槽位；
+        // 继续当前活动存档（底行展示的那个），不串到别的槽位；主线全清则直接去选关页；
         // 活动槽为空时退到最近更新的存档（无存档时按钮禁用，提示只是兜底）
         const target = activeSlot() ?? latestSave();
         if (target) {
           this.later(() => {
             setActiveSlot(target.index);
-            void this.manager.startLevel(target.slot.current);
+            const cleared = new Set(target.slot.cleared);
+            if (allLevelUrls().every((u) => cleared.has(u))) this.manager.goTo("levels");
+            else void this.manager.startLevel(target.slot.current);
           }, NAV_DELAY_MS);
         } else {
           this.manager.toast("暂无存档", "denied");
