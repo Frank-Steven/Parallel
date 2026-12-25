@@ -15,6 +15,7 @@ import {
   loadSettings,
   markChapterCollectibleSeen,
   markChapterStamped,
+  markCollectiblesRead,
 } from "../store";
 import {
   chapterProgress,
@@ -39,11 +40,12 @@ import type { MusicKey } from "../../audio/music";
  * - 右半顶部 y1 章节名、y2 主线/挑战通关进度（居中于 x7–15）；
  * - 底部 y11：「主菜单」（x8–10）与「收藏品」（x12–14）。
  * 未解锁章节按钮禁用不可点（鼠标与键盘均跳过）；章节按钮可切换浏览已解锁章节。
+ * 键盘方向键为单上下文空间网格（右侧 2×3+2×3+2×1 按行列走；跨区回章节列表落当前章按钮）。
  * 关卡按钮显示编号和名称，用颜色区分主线（暖金）与挑战（紫罗兰），用颜色
  * 亮暗区分已通关（明亮饱满）与未通关（偏暗）。主线按顺序解锁、挑战随章开放
  * 不阻塞主线；未解锁的关卡不可点击（disabled 且键盘跳过）。
  * 收藏品窗也可点「收藏品」手动打开；自动弹出仅限三种预约：新游戏进入第一章、
- * 主动退出关卡回选关、章节主线全通被动退出回选关（盖印章并揭示下一章卡）。
+ * 主动退出关卡回选关、主线通关被动退出回选关（含终末之诗结束后：盖印章并揭示下一章卡，末章盖末章印章）。
  */
 
 const ISLAND_COLS = 17;
@@ -109,11 +111,13 @@ export class LevelSelectPage extends Page {
   private readonly buttonGroup = new ButtonGroup(this);
   private chapter = 0;
   private collectible: CollectibleModal | null = null;
+  /** 被动/仪式自动弹窗关闭后要落脚的选关章节（仅 consumePendingAutoOpen 写入一次，手动打开不设置） */
+  private postModalChapter: number | null = null;
   /** 到达选关页时要执行的自动弹窗指令（只由显式来源写入一次；其余进入路径一律为 null） */
   private pendingAutoOpen:
     | { kind: "chapter-reveal"; chapterIndex: number }
     | { kind: "browse"; chapterIndex: number }
-    | { kind: "stamp"; stampedIndex: number; revealIndex: number }
+    | { kind: "stamp"; stampedIndex: number; revealIndex?: number }
     | null = null;
 
   constructor(stage: Stage, manager: SceneManager) {
@@ -192,8 +196,6 @@ export class LevelSelectPage extends Page {
     this.addHint(() => {
       const km = loadSettings().keymap;
       return [
-        kbd(keyName(km.reset)),
-        " 切换区域 · ",
         kbd(keyName(km.up)),
         kbd(keyName(km.left)),
         kbd(keyName(km.down)),
@@ -314,25 +316,32 @@ export class LevelSelectPage extends Page {
     this.pendingAutoOpen = null;
     if (!req || this.collectible) return;
     const chapters = levelIndex().chapters;
+    this.postModalChapter = null;
     if (req.kind === "chapter-reveal") {
       if (!chapters[req.chapterIndex]) return;
       markChapterCollectibleSeen(chapters[req.chapterIndex].id);
       this.chapter = req.chapterIndex;
+      this.postModalChapter = req.chapterIndex;
       this.refreshContent();
       this.openCollectible(req.chapterIndex, "chapter-reveal");
       return;
     }
     if (req.kind === "stamp") {
-      if (!chapters[req.stampedIndex] || !chapters[req.revealIndex]) return;
+      if (!chapters[req.stampedIndex]) return;
+      if (req.revealIndex !== undefined && !chapters[req.revealIndex]) return;
       markChapterStamped(chapters[req.stampedIndex].id);
-      markChapterCollectibleSeen(chapters[req.revealIndex].id);
-      this.chapter = req.revealIndex;
+      if (req.revealIndex !== undefined) {
+        markChapterCollectibleSeen(chapters[req.revealIndex].id);
+      }
+      this.chapter = req.revealIndex ?? req.stampedIndex;
+      this.postModalChapter = this.chapter;
       this.refreshContent();
-      this.openCollectible(req.revealIndex, "ceremony-stamp", req.stampedIndex, req.revealIndex);
+      this.openCollectible(this.chapter, "ceremony-stamp", req.stampedIndex, req.revealIndex);
       return;
     }
     if (!chapters[req.chapterIndex]) return;
     this.chapter = req.chapterIndex;
+    this.postModalChapter = req.chapterIndex;
     this.refreshContent();
     this.openCollectible(req.chapterIndex, "browse");
   }
@@ -345,6 +354,8 @@ export class LevelSelectPage extends Page {
   ): void {
     if (this.collectible) return;
     const chapters = levelIndex().chapters;
+    const closeTarget = this.postModalChapter;
+    this.postModalChapter = null;
     this.collectible = new CollectibleModal(this.layer, {
       chapters,
       names: levelIndex().names,
@@ -354,8 +365,18 @@ export class LevelSelectPage extends Page {
       mode,
       stampedChapterIndex,
       revealChapterIndex,
+      readIds: activeSlot()?.slot.readCollectibles ?? [],
+      onReadItems: (ids) => markCollectiblesRead(ids),
       onClosed: () => {
         this.collectible = null;
+        // 被动弹窗关窗后继续选关：落到新解锁/目标章节，键盘焦点重置到该章按钮
+        const target = closeTarget;
+        if (target !== null && chapters[target]) {
+          this.chapter = target;
+          this.kbIndex = null;
+          this.kbContext = 0;
+          this.syncKbdMode();
+        }
         this.refreshContent();
       },
     });
@@ -379,8 +400,8 @@ export class LevelSelectPage extends Page {
     this.pendingAutoOpen = { kind: "browse", chapterIndex };
   }
 
-  /** 章节主线通关被动退出回下一章选关：到达后执行盖章 → 按任意键 → 新章入册 → 继续流程 */
-  requestChapterStampCeremony(stampedIndex: number, revealIndex: number): void {
+  /** 主线通关被动退出回选关：前几章盖印 → 新章入册；末章（无 revealIndex）只盖末章印章后关窗继续选关 */
+  requestChapterStampCeremony(stampedIndex: number, revealIndex?: number): void {
     this.pendingAutoOpen = { kind: "stamp", stampedIndex, revealIndex };
   }
 
@@ -439,18 +460,15 @@ export class LevelSelectPage extends Page {
 
   onArrive(): void {
     this.kbIndex = null;
+    this.kbContext = 0;
     this.syncKbdMode();
-    this.kbContexts = [
-      this.chapterButtons.map((button) => button.kbItem()),
-      this.mainButtons.map((button) => button.kbItem()),
-      this.challengeButtons.map((button) => button.kbItem()),
-      [this.homeButton, this.collectibleButton].map((button) => button.kbItem()),
-    ];
+    this.kbContexts = [this.kbButtonList().map((button) => button.kbItem())];
     this.consumePendingAutoOpen();
   }
 
   onDepart(): void {
     this.pendingAutoOpen = null;
+    this.postModalChapter = null;
     this.collectible?.close();
     this.collectible = null;
     this.buttonGroup.clearPending();
@@ -465,9 +483,143 @@ export class LevelSelectPage extends Page {
     }
   }
 
-  /** 键盘导航起点：侧栏回到当前章节按钮。 */
-  protected kbStartIndex(context: number): number {
-    return context === 0 ? this.chapter : 0;
+  /** 键盘焦点列表（单上下文）：左列 10 章节按钮，右列 6 主线 + 6 挑战 + 主菜单/收藏品。 */
+  private kbButtonList(): ButtonBlock[] {
+    return [
+      ...this.chapterButtons,
+      ...this.mainButtons,
+      ...this.challengeButtons,
+      this.homeButton,
+      this.collectibleButton,
+    ];
+  }
+
+  /**
+   * 选关页方向导航：单上下文空间网格。
+   * - 右侧 2×3 主线 + 2×3 挑战 + 2×1 底部按钮按所在列（左列/右列）与行位置上下左右；
+   *   左右列同一行互换，列间跨区从右区左列向左回到章节列表。
+   * - 从右侧任何区域跨区返回章节列表时，焦点一律落在当前页面章节（this.chapter）
+   *   对应的章节按钮上，而不是几何位置碰巧同排的按钮。
+   */
+  protected kbNavigate(event: KeyboardEvent): boolean {
+    if (this.busy()) return false;
+    const km = loadSettings().keymap;
+    const key = event.key.toLowerCase();
+    const is = (action: "up" | "down" | "left" | "right" | "confirm") =>
+      key === km[action].toLowerCase();
+
+    const items = this.kbContexts[0] ?? [];
+    if (items.length === 0) return false;
+
+    if (is("confirm")) {
+      const item = this.kbIndex !== null ? items[this.kbIndex] : undefined;
+      if (item && !item.disabled?.()) {
+        event.preventDefault();
+        item.click();
+        return true;
+      }
+      return false;
+    }
+
+    const dir = is("up")
+      ? { x: 0, y: -1 }
+      : is("down")
+        ? { x: 0, y: 1 }
+        : is("left")
+          ? { x: -1, y: 0 }
+          : is("right")
+            ? { x: 1, y: 0 }
+            : null;
+    if (!dir) return false;
+    event.preventDefault();
+
+    const chapterCount = this.chapterButtons.length;
+    const enabled = (i: number) => i >= 0 && i < items.length && !items[i].disabled?.();
+    const posOf = (i: number) => items[i].pos ?? { x: 0, y: 0 };
+    // 右区列号：左列（x=9）为 0，右列（x=13）为 1；左区章节为 -1
+    const colOf = (i: number) => (i < chapterCount ? -1 : posOf(i).x < 11 ? 0 : 1);
+    const fallbackChapter = () =>
+      enabled(this.chapter) ? this.chapter : Math.max(0, items.findIndex((_, i) => i < chapterCount && enabled(i)));
+
+    let from = this.kbIndex;
+    if (from === null || !enabled(from)) {
+      from = fallbackChapter();
+      if (from >= 0 && enabled(from)) this.applyKbFocus(from);
+      return true;
+    }
+
+    const fromPos = posOf(from);
+    const fromChapter = from < chapterCount;
+    const fromCol = colOf(from);
+    let target: number | null = null;
+
+    if (dir.x < 0) {
+      if (!fromChapter) {
+        if (fromCol === 1) {
+          const leftPeer = items.findIndex(
+            (_, i) => i >= chapterCount && colOf(i) === 0 && posOf(i).y === fromPos.y && enabled(i),
+          );
+          target = leftPeer >= 0 ? leftPeer : from;
+        } else {
+          target = fallbackChapter();
+        }
+      }
+    } else if (dir.x > 0) {
+      if (fromChapter) {
+        // 进入右区左列中纵向离当前行最近的可点按钮
+        let best = -1;
+        let bestDy = Infinity;
+        items.forEach((_, i) => {
+          if (i < chapterCount || colOf(i) !== 0 || !enabled(i)) return;
+          const dy = Math.abs(posOf(i).y - fromPos.y);
+          if (dy < bestDy) {
+            bestDy = dy;
+            best = i;
+          }
+        });
+        target = best >= 0 ? best : from;
+      } else if (fromCol === 0) {
+        const rightPeer = items.findIndex(
+          (_, i) => i >= chapterCount && colOf(i) === 1 && posOf(i).y === fromPos.y && enabled(i),
+        );
+        target = rightPeer >= 0 ? rightPeer : from;
+      }
+    } else {
+      // 上下：同列内最近的下一个可用按钮（章节列只走章节列，右区列只走右区同列）
+      let best = -1;
+      let bestDy = Infinity;
+      items.forEach((_, i) => {
+        if (!enabled(i)) return;
+        const sameLane = fromChapter ? i < chapterCount : i >= chapterCount && colOf(i) === fromCol;
+        if (!sameLane) return;
+        const oy = posOf(i).y - fromPos.y;
+        if (dir.y * oy <= 0) return;
+        if (Math.abs(oy) < bestDy) {
+          bestDy = Math.abs(oy);
+          best = i;
+        }
+      });
+      target = best >= 0 ? best : from;
+    }
+
+    if (target !== null && target !== from && enabled(target)) this.applyKbFocus(target);
+    return true;
+  }
+
+  private applyKbFocus(index: number): void {
+    const items = this.kbContexts[0] ?? [];
+    this.blurKb();
+    for (const item of items) item.leave?.();
+    this.kbContext = 0;
+    this.kbIndex = index;
+    const item = items[index];
+    if (!item || item.disabled?.()) {
+      this.syncKbdMode();
+      return;
+    }
+    item.el?.classList.add("kb-focus");
+    item.hover();
+    this.syncKbdMode();
   }
 
   onKey(event: KeyboardEvent): void {

@@ -1,5 +1,6 @@
 import type { ChapterInfo } from "./levels";
 import { keyName, loadSettings } from "./store";
+import { kbd } from "./page";
 import { gameboySuspended, setGameboySuspended } from "./gameboy";
 import { listCollectibles, chapterShortTitle } from "./collectible-data";
 import type { CollectibleItem } from "./collectible-data";
@@ -18,13 +19,15 @@ export interface CollectibleModalOptions {
   mode?: CollectibleModalMode;
   stampedChapterIndex?: number;
   revealChapterIndex?: number;
+  /** 已读收藏品卡片 id（未在集合内的卡显示白色未读小灯） */
+  readIds?: Iterable<string>;
+  onReadItems?: (ids: string[]) => void;
   onClosed: () => void;
 }
 
 /** 固定设计尺寸（与关卡内入场弹窗同理：设计空间排版、整体 transform 缩放，版面比例恒定） */
 const PANEL_W = 1100;
 const PANEL_H = 680;
-const STAGE_GUARD_MS = 480;
 
 /**
  * 极简收藏品弹窗：尖角无边框矩形 + 纯色块分割 + 固定设计比例整体缩放。
@@ -49,8 +52,8 @@ export class CollectibleModal {
   private demoChapterId: string | null = null;
   private closed = false;
   private mode: CollectibleModalMode;
-  private stage: "stamp" | "reveal" | "browse" = "browse";
-  private stageReadyAt = 0;
+  private stage: "stamp" | "browse" = "browse";
+  private readonly readSet: Set<string>;
   private stampTimer: number | null = null;
   private impactTimer: number | null = null;
   private readonly prevGameboySuspended: boolean;
@@ -59,6 +62,7 @@ export class CollectibleModal {
     this.prevGameboySuspended = gameboySuspended();
     setGameboySuspended(true);
     this.mode = opts.mode ?? "browse";
+    this.readSet = new Set(opts.readIds ?? []);
 
     const revealItemId =
       this.mode === "ceremony-stamp" ? `main:${this.opts.chapters[this.opts.revealChapterIndex ?? -1]?.id}` : null;
@@ -96,7 +100,10 @@ export class CollectibleModal {
     this.closeBtn = document.createElement("button");
     this.closeBtn.type = "button";
     this.closeBtn.className = "collectible-close-btn";
-    this.closeBtn.addEventListener("click", () => this.advanceOrClose());
+    this.closeBtn.textContent = "✕";
+    this.closeBtn.title = "关闭";
+    this.closeBtn.setAttribute("aria-label", "关闭");
+    this.closeBtn.addEventListener("click", () => this.close());
     rightHeader.append(this.hintEl, this.closeBtn);
     header.append(leftTitle, rightHeader);
 
@@ -161,13 +168,10 @@ export class CollectibleModal {
       this.root.classList.add("visible");
     } else if (this.mode === "chapter-reveal") {
       this.root.classList.add("visible");
-      this.stage = "reveal";
-      this.applySelection(true, false);
+      this.stage = "browse";
       this.selectedIndex = Math.max(0, this.selectedIndex);
+      this.applySelection(true, false);
       this.renderList();
-      this.stageReadyAt = performance.now() + STAGE_GUARD_MS;
-      const item = this.items[this.selectedIndex];
-      if (item) showCollectibleToast(`解锁新章节收藏卡：《${item.title}》`, "collectible");
       this.updateFooter();
     } else {
       this.startStampCeremony();
@@ -206,21 +210,19 @@ export class CollectibleModal {
       name.textContent = item.title;
 
       // 印章状态：极简小方块印色指示（已盖章显示实心红方块，未盖显示暗方块）
+      const unread = document.createElement("span");
+      unread.className = `collectible-item-unread${this.readSet.has(item.id) ? "" : " on"}`;
+      unread.title = "未读";
       const state = document.createElement("span");
-      state.className = `collectible-item-stamp${item.stampEarned ? " earned" : ""}`;
+      state.className = `collectible-item-stamp ${item.kind}${item.stampEarned ? " earned" : ""}`;
 
-      btn.append(mark, name, state);
+      btn.append(mark, name, unread, state);
 
       // 仅在点击后切换内容（不监听 mouseenter 切换）
-      if (this.stage === "browse") {
-        btn.addEventListener("click", () => {
-          if (this.selectedIndex === index) return;
-          this.selectedIndex = index;
-          audio.play("select", { cooldown: 0.04 });
-          this.renderList();
-          this.applySelection(false, false);
-        });
-      }
+      btn.addEventListener("click", () => {
+        audio.play("select", { cooldown: 0.04 });
+        this.selectIndex(index);
+      });
       this.listEl.appendChild(btn);
     });
   }
@@ -248,6 +250,7 @@ export class CollectibleModal {
     const showEarned = item.stampEarned && !stampPendingOverride;
     this.stampSealEl.classList.remove("stamping", "armed");
     this.stampSealEl.classList.toggle("earned", showEarned);
+    this.stampSealEl.classList.toggle("special", item.kind === "special");
     this.stampSealEl.textContent = showEarned ? item.stampText : "未印";
     this.stampCaptionEl.textContent = stampPendingOverride
       ? "待盖印"
@@ -263,7 +266,7 @@ export class CollectibleModal {
     }
   }
 
-  // ---------- 仪式流程（纯色块极简过渡） ----------
+  // ---------- 盖章仪式与关闭（纯色块极简过渡，按钮统一为关闭图标） ----------
 
   private startStampCeremony(): void {
     this.stage = "stamp";
@@ -272,7 +275,6 @@ export class CollectibleModal {
     this.stampSealEl.textContent = "印";
     this.stampCaptionEl.textContent = "盖印中";
     this.root.classList.add("visible");
-    this.stageReadyAt = performance.now() + 1250;
     this.updateFooter();
 
     this.stampTimer = window.setTimeout(() => {
@@ -283,61 +285,59 @@ export class CollectibleModal {
       audio.play("squeeze", { cooldown: 0 });
       audio.play("saveConfirm", { cooldown: 0 });
 
-      this.impactTimer = window.setTimeout(() => {
-        if (this.closed) return;
-        this.stageReadyAt = performance.now() + 220;
-        const stampTitle = chapterStampShort(this.opts.chapters[this.opts.stampedChapterIndex ?? -1]);
-        showCollectibleToast(`《${stampTitle}》同行印章已盖下`, "stamp");
-      }, 140);
+      this.impactTimer = window.setTimeout(() => this.finishStampToLibrary(), 140);
     }, 460);
   }
 
-  private startRevealStage(): void {
-    this.stage = "reveal";
-    this.stageReadyAt = performance.now() + STAGE_GUARD_MS;
+  /** 盖章完成后直接入库：新章节未盖章主线卡插入列表（带未读白灯），右侧仍停留在刚盖章的卡页。 */
+  private finishStampToLibrary(): void {
+    if (this.closed) return;
+    const currentItemId = this.items[this.selectedIndex]?.id;
+    const revealIndex = this.opts.revealChapterIndex;
+    if (revealIndex !== undefined) {
+      const all = this.computeItems();
+      const newItem = all.find((it) => it.id === `main:${this.opts.chapters[revealIndex]?.id}`);
+      if (newItem && !this.items.some((it) => it.id === newItem.id)) {
+        const orderIdx = all.findIndex((it) => it.id === newItem.id);
+        let insertAt = 0;
+        this.items.forEach((it, idx) => {
+          if (all.findIndex((a) => a.id === it.id) < orderIdx) insertAt = idx + 1;
+        });
+        this.items.splice(insertAt, 0, newItem);
+      }
+      if (newItem) showCollectibleToast(`解锁新章节收藏卡：《${newItem.title}》`, "collectible");
+    }
+    if (currentItemId !== undefined) {
+      const idx = this.items.findIndex((it) => it.id === currentItemId);
+      if (idx >= 0) this.selectedIndex = idx;
+    }
+    const stampTitle = chapterStampShort(this.opts.chapters[this.opts.stampedChapterIndex ?? -1]);
+    showCollectibleToast(`《${stampTitle}》同行印章已盖下`, "stamp");
+    this.stage = "browse";
     this.applySelection(false, false);
     this.renderList();
-    const item = this.items[this.selectedIndex];
-    if (item) showCollectibleToast(`解锁新章节收藏卡：《${item.title}》`, "collectible");
     this.updateFooter();
   }
 
-  private advanceToRevealStage(): void {
-    this.clearStageTimers();
-    const revealIndex = this.opts.revealChapterIndex;
-    if (revealIndex === undefined) {
-      this.close();
-      return;
-    }
-    const all = this.computeItems();
-    const newItem = all.find((it) => it.id === `main:${this.opts.chapters[revealIndex]?.id}`);
-    if (newItem && !this.items.some((it) => it.id === newItem.id)) {
-      const orderIdx = all.findIndex((it) => it.id === newItem.id);
-      let insertAt = 0;
-      this.items.forEach((it, idx) => {
-        if (all.findIndex((a) => a.id === it.id) < orderIdx) insertAt = idx + 1;
-      });
-      this.items.splice(insertAt, 0, newItem);
-      this.selectedIndex = insertAt;
-    } else {
-      const found = this.items.findIndex((it) => it.id === newItem?.id);
-      if (found >= 0) this.selectedIndex = found;
-    }
-    this.startRevealStage();
-  }
-
   private updateFooter(): void {
-    if (this.stage === "stamp") {
-      this.hintEl.textContent = "按任意键继续";
-      this.closeBtn.textContent = "继续";
-    } else if (this.stage === "reveal") {
-      this.hintEl.textContent = "按任意键继续";
-      this.closeBtn.textContent = this.mode === "chapter-reveal" ? "开始选关" : "继续选关";
-    } else {
-      const km = loadSettings().keymap;
-      this.hintEl.textContent = `${keyName(km.up)}/${keyName(km.down)} 选卡 · ${keyName(km.left)}/${keyName(km.right)} 换章 · Q/E 翻文案`;
-      this.closeBtn.textContent = "关闭";
-    }
+    this.hintEl.textContent = "";
+    const km = loadSettings().keymap;
+    const group = (keys: string[], label: string) => {
+      const span = document.createElement("span");
+      span.className = "collectible-hint-group";
+      for (const k of keys) span.appendChild(kbd(keyName(k)));
+      span.appendChild(document.createTextNode(label));
+      return span;
+    };
+    this.hintEl.append(
+      group([km.up, km.down], "选择"),
+      document.createTextNode("·"),
+      group([km.left, km.right], "换章"),
+      document.createTextNode("·"),
+      group(["q", "e"], "翻页"),
+      document.createTextNode("·"),
+      group([km.back], "关闭"),
+    );
   }
 
   private clearStageTimers(): void {
@@ -346,23 +346,10 @@ export class CollectibleModal {
     this.stampTimer = this.impactTimer = null;
   }
 
-  private advanceOrClose(): void {
-    if (this.closed) return;
-    if (this.stage === "stamp") {
-      this.advanceToRevealStage();
-      return;
-    }
-    this.close();
-  }
-
   handleKey(event: KeyboardEvent): boolean {
     if (this.closed) return false;
     event.preventDefault();
-    if (this.stage !== "browse") {
-      if (event.repeat || performance.now() < this.stageReadyAt) return true;
-      this.advanceOrClose();
-      return true;
-    }
+    if (event.repeat) return true;
 
     const key = event.key.toLowerCase();
     const km = loadSettings().keymap;
@@ -431,15 +418,30 @@ export class CollectibleModal {
   }
 
   private selectIndex(index: number): void {
+    if (this.stage !== "browse") {
+      this.stage = "browse";
+      this.clearStageTimers();
+    }
     this.selectedIndex = index;
+    const item = this.items[index];
+    if (item) this.markItemRead(item.id);
     audio.play("hover", { cooldown: 0.04 });
     this.renderList();
     this.applySelection(false, false);
     this.listEl.children[this.selectedIndex]?.scrollIntoView({ block: "nearest" });
+    this.updateFooter();
+  }
+
+  private markItemRead(id: string): void {
+    if (this.readSet.has(id)) return;
+    this.readSet.add(id);
+    this.opts.onReadItems?.([id]);
   }
 
   close(): void {
     if (this.closed) return;
+    const current = this.items[this.selectedIndex];
+    if (current) this.markItemRead(current.id);
     this.closed = true;
     this.clearStageTimers();
     this.demo?.dispose();

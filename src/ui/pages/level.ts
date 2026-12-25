@@ -49,7 +49,7 @@ import { Page, kbd } from "../page";
 import { EndPoem } from "../end-poem";
 import type { SceneManager } from "../scene";
 import type { Stage } from "../stage";
-import { keyName, loadSettings, recordLevelCleared, activeSlot, markChapterStamped, markChapterCollectibleSeen } from "../store";
+import { keyName, loadSettings, recordLevelCleared, activeSlot } from "../store";
 import { isFinalLevel, levelIndex, levelTitle, levelUrl, nextLevel, sameChapter } from "../levels";
 import type { KeyAction } from "../store";
 
@@ -2417,46 +2417,48 @@ export class LevelPage extends Page {
         // 角色已平移到选关岛旁，而关卡地形还留在诗的位置：对直渲隐藏全部
         // 地图（角色保持可见），否则黑场淡入期间会闪回原关卡场景
         this.stage.world.hideAllMaps(this.stage.charIds());
-        this.exit("none");
+        // 终末之诗后的回选关属于末章通关的被动退出：末章盖印或新收藏入册应自动打开收藏品页
+        this.exit("complete");
       },
     );
     this.poem = poem;
     poem.begin();
   }
 
-  /** 退出关卡回选关：与菜单切换完全同一套转场（黑场 → 换岛 → 走位 → 亮起）。 */
-  /** 退出关卡回选关：仅主动退出（manual）或主线通关被动退出（complete）时预约自动打开收藏品；终末之诗等其余出口不预约。 */
-  private exit(reason: "manual" | "complete" | "none" = "manual"): void {
+  /** 退出关卡回选关：仅主动退出（manual）或主线通关被动退出（complete，含终末之诗结束后）预约自动打开收藏品。 */
+  private exit(reason: "manual" | "complete" = "manual"): void {
     this.leaving = true;
     this.stopLoopPresentation();
-    if (reason !== "none") {
-      const levelsScene = this.manager.sceneNamed<LevelSelectPage>("levels");
-      const chapters = levelIndex().chapters;
-      const currentUrl = activeSlot()?.slot.current ?? this.url;
-      const targetIdx = (url: string) =>
-        Math.max(0, chapters.findIndex((ch) =>
+    const levelsScene = this.manager.sceneNamed<LevelSelectPage>("levels");
+    const chapters = levelIndex().chapters;
+    const currentUrl = activeSlot()?.slot.current ?? this.url;
+    const targetIdx = (url: string) =>
+      Math.max(
+        0,
+        chapters.findIndex((ch) =>
           [...ch.levels, ...(ch.challenges ?? [])].some((f) => levelUrl(f) === url),
-        ));
-      if (reason === "complete") {
-        const cleared = activeSlot()?.slot.cleared ?? [];
-        const stamped = activeSlot()?.slot.stampedChapters ?? [];
-        for (let i = 0; i < chapters.length - 1; i++) {
-          if (
-            isChapterMainlineCleared(chapters[i], cleared) &&
-            !stamped.includes(chapters[i].id) &&
-            isChapterUnlocked(chapters, i + 1, cleared)
-          ) {
-            markChapterStamped(chapters[i].id);
-            markChapterCollectibleSeen(chapters[i + 1].id);
-            levelsScene?.requestChapterStampCeremony(i, i + 1);
-            this.manager.goTo("levels");
-            return;
-          }
+        ),
+      );
+    if (reason === "complete") {
+      const cleared = activeSlot()?.slot.cleared ?? [];
+      const stamped = activeSlot()?.slot.stampedChapters ?? [];
+      // 包含最后一章：前几章盖印并揭示下一章卡；末章只盖本章印章（无下一章可入册）
+      for (let i = 0; i < chapters.length; i++) {
+        if (!isChapterMainlineCleared(chapters[i], cleared) || stamped.includes(chapters[i].id)) {
+          continue;
         }
-        levelsScene?.requestExitBrowse(targetIdx(currentUrl));
-      } else {
-        levelsScene?.requestExitBrowse(targetIdx(this.url));
+        if (i + 1 < chapters.length) {
+          if (!isChapterUnlocked(chapters, i + 1, cleared)) continue;
+          levelsScene?.requestChapterStampCeremony(i, i + 1);
+        } else {
+          levelsScene?.requestChapterStampCeremony(i);
+        }
+        this.manager.goTo("levels");
+        return;
       }
+      levelsScene?.requestExitBrowse(targetIdx(currentUrl));
+    } else {
+      levelsScene?.requestExitBrowse(targetIdx(this.url));
     }
     this.manager.goTo("levels");
   }
