@@ -7,10 +7,18 @@ import {
   BOX_COLOR,
   colorDistance,
   IDENTITY_MIN_COLOR_DIST,
+  makeParabox,
   MAP_TINTS,
   PLAYER_COLORS,
   paraboxSeriesColor,
 } from "./theme";
+import {
+  applyOrientation,
+  DIRECTION_DELTAS,
+  DIRECTIONS,
+  inverseOrientation,
+} from "../core/direction";
+import type { Orientation } from "../core/direction";
 
 const LEVELS_DIR = join(import.meta.dirname, "../../levels");
 const IDENTITY_CONDITIONS = new Set(["match", "entity-cut", "enter-oracle"]);
@@ -228,6 +236,39 @@ describe("全部关卡的身份配色契约", () => {
             `${file}: ${holders[i].label} 与中性灰杂箱颜色过近`,
           ).toBeGreaterThanOrEqual(IDENTITY_MIN_COLOR_DIST - 1e-6);
         }
+      }
+    }
+  });
+});
+
+describe("旋转/镜像 parabox 观测窗朝向变换", () => {
+  it("makeParabox 使用 DoubleSide 材质并把观测窗挂在 tilt/facing 层次下，全 8 种朝向与 exitSide 严格对齐", () => {
+    const rig = makeParabox(true, 0x64dfdf);
+    expect(rig.windowMat.side).toBe(THREE.DoubleSide);
+    expect(rig.windowMesh.parent).toBe(rig.facing);
+
+    const orientations: Orientation[] = [];
+    for (const mirrored of [false, true]) {
+      for (const rotation of [0, 1, 2, 3] as const) {
+        orientations.push({ rotation, mirrored });
+      }
+    }
+
+    for (const orientation of orientations) {
+      const inv = inverseOrientation(orientation);
+      rig.facing.rotation.z = (inv.mirrored ? 1 : -1) * inv.rotation * (Math.PI / 2);
+      rig.facing.scale.x = inv.mirrored ? -1 : 1;
+      rig.group.updateMatrixWorld(true);
+
+      for (const innerDir of DIRECTIONS) {
+        // 平面局部坐标：+x 东，+y 北（-z 世界）
+        const innerDelta = DIRECTION_DELTAS[innerDir];
+        const localPoint = new THREE.Vector3(innerDelta.x, -innerDelta.y, 0);
+        const worldPoint = localPoint.applyMatrix4(rig.windowMesh.matrixWorld);
+        const expectedOuter = applyOrientation(inv, innerDir);
+        const expectedDelta = DIRECTION_DELTAS[expectedOuter];
+        expect(worldPoint.x).toBeCloseTo(expectedDelta.x, 5);
+        expect(worldPoint.z).toBeCloseTo(expectedDelta.y, 5);
       }
     }
   });

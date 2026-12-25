@@ -1,6 +1,6 @@
 import { applyOrientation, sameCell } from "../../core/direction";
 import { Direction } from "../../core/direction";
-import type { Vec2 } from "../../core/direction";
+import type { Orientation, Vec2 } from "../../core/direction";
 import type { Cell } from "../../core/cell";
 import { normalizeOrientation } from "../../core/level";
 import type { LevelData, WinCondition } from "../../core/level";
@@ -248,6 +248,8 @@ export class LevelPage extends Page {
     hold: boolean;
     /** shrink 专用：收缩终点（源图内坐标，角色出界前所在格） */
     exit?: Vec2;
+    /** normal 专用：容器自身朝向 */
+    orientation?: Orientation;
   } | null = null;
   /** 传送动画闸门：钻箱变焦在播（crossingDive）、估算计数（crossingTransfer）
    *  或渲染层传送动画实际未播完（world.hasActiveTransfers()）时都算阻断期，
@@ -306,6 +308,10 @@ export class LevelPage extends Page {
   private loopTimer: number | null = null;
   /** 循环回放上一帧（用于给玩家的移动补脚步；不回放箱子音） */
   private loopPrev: GameState | null = null;
+  /** 本轮通关时的真循环帧段（玩家提前点进终末之诗时用于无缝续播循环） */
+  private solvedLoop: { states: GameState[]; loopFrom: number } | null = null;
+  /** 终末之诗开场阶段：原关卡随镜头上移离场前继续播送循环（只同步非角色实体） */
+  private keepLoopInPoem = false;
   /** 真循环未通关：锁定移动，只允许撤销/重置/返回 */
   private loopLocked = false;
   /** 已弹出通关浮层（真循环在播放前就可能立即结算；防止重复） */
@@ -969,6 +975,7 @@ export class LevelPage extends Page {
           target: e.target,
           clone: e.type === "clone",
           color: uniqueBoxes.has(e.id) ? boxColors.get(e.id) : undefined,
+          orientation: e.orientation,
         })),
     );
     // 信号源配色：被门/灯引用的信号源按关卡声明顺序各取一个唯一颜色（身份标识，
@@ -1163,16 +1170,26 @@ export class LevelPage extends Page {
           { position: entity.position, mapId: entity.mapId },
           box && !shrink
             ? entry
-              ? { mesh: { position: this.windowPoint(box.position, entity.mapId, entity.position), mapId: prev.mapId } }
-              : { ghost: { position: this.windowPoint(box.position, prev.mapId, prev.position), mapId: entity.mapId } }
+              ? {
+                  mesh: {
+                    position: this.windowPoint(box.position, entity.mapId, entity.position, box.orientation),
+                    mapId: prev.mapId,
+                  },
+                }
+              : {
+                  ghost: {
+                    position: this.windowPoint(box.position, prev.mapId, prev.position, box.orientation),
+                    mapId: entity.mapId,
+                  },
+                }
             : undefined,
           // 角色不从同族克隆箱复制出现：只有实际进入/退出的那个箱格播动画。
           // 箱子仍在同族箱格上回声（同一箱子共享目标空间）。
           box && !shrink && entity.type !== "player"
             ? this.echoBoxes(box, entry ? prev.mapId : entity.mapId).map((echo) => ({
                 position: entry
-                  ? this.windowPoint(echo.position, entity.mapId, entity.position)
-                  : this.windowPoint(echo.position, prev.mapId, prev.position),
+                  ? this.windowPoint(echo.position, entity.mapId, entity.position, echo.orientation)
+                  : this.windowPoint(echo.position, prev.mapId, prev.position, echo.orientation),
                 mapId: echo.mapId,
               }))
             : undefined,
@@ -1194,6 +1211,7 @@ export class LevelPage extends Page {
             // 进无穷小不占用整图镜头——改用叠加层爆散（shrink 本就无需镜头）
             zoom: this.dive.kind === "normal" || (this.dive.kind === "magnify" && this.dive.hold),
             exit: this.dive.exit,
+            orientation: this.dive.orientation,
             duration: (this.dive.kind === "normal" ? DIVE_MS : ORACLE_DIVE_MS) / 1000,
           });
         }
@@ -1238,15 +1256,22 @@ export class LevelPage extends Page {
 
   /** 与本体/克隆同族（同一父箱组）且同图的其余箱格：交互动画在这些箱格上
    *  同步复制呈现（本体/克隆是同一个箱子；纯视觉，动画结束后各按本体逻辑）。 */
-  private echoBoxes(box: Entity, mapId: string): { position: Vec2; mapId: string }[] {
+  private echoBoxes(
+    box: Entity,
+    mapId: string,
+  ): { position: Vec2; mapId: string; orientation: Orientation }[] {
     return echoBoxesFor(this.state, box, mapId);
   }
 
   /** 内图坐标映射到观测窗内的点：观测窗把目标图录制纹理按轴向拉伸贴到
-   *  边长 PARABOX_WINDOW 的正方形窗，因此内图格子 innerPos 落在箱图内的
-   *  箱格 + ((innerPos+0.5)/图尺寸 − 0.5)·PARABOX_WINDOW（x/y 分别按图宽/高）。 */
-  private windowPoint(boxPos: Vec2, innerMapId: string, innerPos: Vec2): Vec2 {
-    return windowPointFor(this.mapCells(innerMapId), boxPos, innerPos);
+   *  边长 PARABOX_WINDOW 的正方形窗，旋转/镜像容器再按容器逆朝向映射。 */
+  private windowPoint(
+    boxPos: Vec2,
+    innerMapId: string,
+    innerPos: Vec2,
+    orientation?: Orientation,
+  ): Vec2 {
+    return windowPointFor(this.mapCells(innerMapId), boxPos, innerPos, orientation);
   }
 
   /** 地图尺寸（格数；含运行时生成的 Oracle map）。 */
@@ -1349,6 +1374,7 @@ export class LevelPage extends Page {
               kind,
               hold,
               exit: kind === "shrink" ? { ...before.position } : undefined,
+              orientation: box.orientation,
             };
             if (hold) {
               // 变焦期间槽留在来源图；结束时目标图承接同一槽（同一槽换图）
@@ -1843,6 +1869,7 @@ export class LevelPage extends Page {
     this.leaving = true;
     this.poem?.dispose();
     this.poem = null;
+    this.solvedLoop = null;
     this.stopLoopPresentation();
     this.loopLocked = false;
     this.clearShown = false;
@@ -2047,6 +2074,7 @@ export class LevelPage extends Page {
     // 真循环未通关时锁定移动（与 TUI 一致）
     if (this.playing || this.crossing || this.loopLocked) return;
     this.stopLoopPresentation();
+    this.solvedLoop = null;
     const previous = this.state;
     const result = previous.applyMovement(direction);
     const { states, loopFrom, conflicts } = result;
@@ -2063,8 +2091,12 @@ export class LevelPage extends Page {
     const realLoop = loopFrom !== undefined && loopFrom < states.length - 1;
     if (realLoop && loopFrom !== undefined) {
       // 在动画播放前先判断胜负：TUI 同款，循环内所有帧都满足条件才算胜
-      if (this.loopSolved(states, loopFrom, result)) this.showClear();
-      else this.announceLoop();
+      if (this.loopSolved(states, loopFrom, result)) {
+        this.solvedLoop = { states, loopFrom };
+        this.showClear();
+      } else {
+        this.announceLoop();
+      }
     }
     // 挤压/被挡反馈在帧播放前先起，让「角色挤一下」发生在开关点亮/循环开始之前
     this.nudgeUnmoved(previous, states[0], direction);
@@ -2345,7 +2377,9 @@ export class LevelPage extends Page {
    * 只改渲染，不改 this.state——状态仍停在回合终态，撤销/下一输入的语义不变。
    */
   private startLoopPresentation(states: GameState[], loopFrom: number): void {
+    const keepInPoem = this.keepLoopInPoem;
     this.stopLoopPresentation();
+    this.keepLoopInPoem = keepInPoem;
     const frames = states.slice(loopFrom);
     if (frames.length === 0) return;
     this.loopFrames = frames;
@@ -2353,7 +2387,7 @@ export class LevelPage extends Page {
     this.loopPrev = this.state;
     const tick = () => {
       const frames = this.loopFrames;
-      if (!frames || this.leaving) return;
+      if (!frames || (this.leaving && !this.keepLoopInPoem)) return;
       const frame = frames[this.loopIndex];
       this.loopIndex = (this.loopIndex + 1) % frames.length;
       this.presentLoopFrame(frame);
@@ -2363,6 +2397,7 @@ export class LevelPage extends Page {
   }
 
   private stopLoopPresentation(): void {
+    this.keepLoopInPoem = false;
     this.loopFrames = null;
     this.loopIndex = 0;
     this.loopPrev = null;
@@ -2375,6 +2410,12 @@ export class LevelPage extends Page {
   private presentLoopFrame(state: GameState): void {
     const previous = this.loopPrev;
     this.loopPrev = state;
+    if (this.keepLoopInPoem) {
+      // 终末之诗期间角色由 EndPoem 接管编排，只续播非角色实体与机关的循环
+      this.stage.world.sync(state, { skipPlayers: true });
+      this.applyDeviceState(state);
+      return;
+    }
     // 循环回放里玩家仍然有声（含站在传送带上被带走）；箱子保持静音
     if (previous && this.movedPlayersOffConveyor(previous, state) > 0) audio.step();
     this.stage.world.sync(state);
@@ -2401,6 +2442,7 @@ export class LevelPage extends Page {
     this.playToken++;
     this.queue = [];
     this.stopLoopPresentation();
+    this.solvedLoop = null;
     this.loopLocked = false;
     this.clearShown = false;
     const previous = this.history.pop();
@@ -2425,6 +2467,7 @@ export class LevelPage extends Page {
     this.playToken++;
     this.queue = [];
     this.stopLoopPresentation();
+    this.solvedLoop = null;
     this.loopLocked = false;
     this.clearShown = false;
     audio.play("reset", { cooldown: 0.1 });
@@ -2448,10 +2491,22 @@ export class LevelPage extends Page {
    *  最后一关则进入终末之诗；其余返回选关。 */
   private proceedAfterClear(): void {
     if (this.poem) return;
+    if (!this.clearedNext && isFinalLevel(this.url)) {
+      this.leaving = true;
+      // 末关带真循环（如 10-3 阁楼）：进入终末之诗时保持循环继续运转，
+      // 直到原关卡随镜头完全滚出屏幕顶缘再静默收尾
+      if (this.loopTimer !== null || this.solvedLoop) {
+        this.keepLoopInPoem = true;
+        if (this.loopTimer === null && this.solvedLoop) {
+          this.startLoopPresentation(this.solvedLoop.states, this.solvedLoop.loopFrom);
+        }
+      }
+      this.beginEndPoem();
+      return;
+    }
     this.leaving = true;
     this.stopLoopPresentation();
     if (this.clearedNext) void this.manager.startLevel(this.clearedNext);
-    else if (isFinalLevel(this.url)) this.beginEndPoem();
     else this.exit("complete");
   }
 
@@ -2495,6 +2550,11 @@ export class LevelPage extends Page {
         this.stage.world.hideAllMaps(this.stage.charIds());
         // 终末之诗后的回选关属于末章通关的被动退出：末章盖印或新收藏入册应自动打开收藏品页
         this.exit("complete");
+      },
+      () => {
+        // 原关卡完全滚出屏幕顶缘（或快进）后停掉后台循环与传送带底噪
+        this.stopLoopPresentation();
+        audio.setConveyor(false, true);
       },
     );
     this.poem = poem;

@@ -405,6 +405,7 @@ export class EndPoem {
     private readonly layer: HTMLElement,
     private readonly mapIds: string[],
     private readonly onDone: () => void,
+    private readonly onMapDeparted?: () => void,
   ) {
     this.chars = stage.charIds().slice(0, 2);
     this.choreo = new EndPoemChoreography(stage, this.chars);
@@ -834,7 +835,10 @@ export class EndPoem {
 
   /** 角色入场：从两侧屏外走进来（direct = 快进时直接落到目标站位）。 */
   private enterChars(direct: boolean, section: PoemChoreoSection = "default"): void {
-    this.entered = true;
+    if (!this.entered) {
+      this.entered = true;
+      this.onMapDeparted?.();
+    }
     const view = this.stage.world.currentViewRect();
     this.chars.forEach((id, i) => {
       const station = this.stationOf(i, section);

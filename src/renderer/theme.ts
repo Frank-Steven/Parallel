@@ -1255,6 +1255,8 @@ export function makeOracleMark(glyph: string, color: THREE.Color, cells: { w: nu
  */
 export interface ParaboxRig {
   group: THREE.Group;
+  /** 朝向变换组（处于 tilt 系内，+x 东 / +y 北；应用容器朝向的逆变换使观测窗与进出方向一致） */
+  facing: THREE.Group;
   /** 观测窗材质（贴目标地图的录制纹理；无录制器时窗口隐藏、露出深色背板） */
   windowMat: THREE.MeshBasicMaterial;
   /** 观测窗网格（隐藏/显示用） */
@@ -1268,11 +1270,16 @@ export function makeParabox(clone = false, color?: number): ParaboxRig {
     clone ? backingColor.lerp(new THREE.Color(0xffffff), 0.35) : backingColor,
     LAYER.movable,
   );
-  const windowMat = new THREE.MeshBasicMaterial();
+  // DoubleSide：镜像容器对 facing 置 scale.x = -1 时不触发背面剔除
+  const windowMat = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
   const windowMesh = new THREE.Mesh(new THREE.PlaneGeometry(PARABOX_WINDOW, PARABOX_WINDOW), windowMat);
-  windowMesh.rotation.x = -Math.PI / 2;
-  windowMesh.position.y = LAYER.movable + 0.001;
   windowMesh.visible = false; // 贴上录制纹理后才显示
+  const facing = new THREE.Group();
+  facing.add(windowMesh);
+  const tilt = new THREE.Group();
+  tilt.rotation.x = -Math.PI / 2;
+  tilt.position.y = LAYER.movable + 0.001;
+  tilt.add(facing);
   const group = new THREE.Group();
   if (color !== undefined) {
     // 唯一 parabox/clone 的身份色：窗面盖住大部分箱体，用外圈底板露出颜色
@@ -1283,7 +1290,7 @@ export function makeParabox(clone = false, color?: number): ParaboxRig {
     );
     group.add(rim);
   }
-  group.add(backing, windowMesh);
+  group.add(backing, tilt);
   if (clone) {
     // 整体发白：窗面盖一层低透明白色（录制纹理之上），背板已提亮
     const veil = flatMesh(
@@ -1294,6 +1301,6 @@ export function makeParabox(clone = false, color?: number): ParaboxRig {
     );
     group.add(veil);
   }
-  return { group, windowMat, windowMesh };
+  return { group, facing, windowMat, windowMesh };
 }
 

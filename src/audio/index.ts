@@ -346,8 +346,8 @@ export class AudioSystem {
     window.setTimeout(() => this.play("unlock", { gain: 0.8, cooldown: 0.2 }), 250);
   }
 
-  /** 传送带：有物体时起循环，离开时淡出并给一个释放音。 */
-  setConveyor(occupied: boolean): void {
+  /** 传送带：有物体时起循环，离开时淡出并给一个释放音；silent = true 时平滑静默淡出（终末之诗离场）。 */
+  setConveyor(occupied: boolean, silent = false): void {
     const ctx = this.ctx;
     const buses = this.buses;
     if (!ctx || !buses || ctx.state !== "running") return;
@@ -371,11 +371,12 @@ export class AudioSystem {
     const { source, gain } = this.conveyor;
     this.conveyor = null;
     this.conveyorDucked = false;
+    const fade = silent ? 0.5 : 0.12;
     gain.gain.cancelScheduledValues(now);
     gain.gain.setValueAtTime(Math.max(gain.gain.value, 0.0001), now);
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.12);
-    source.stop(now + 0.16);
-    this.play("conveyorRelease", { gain: 0.45, cooldown: 0.2 });
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + fade);
+    source.stop(now + fade + 0.04);
+    if (!silent) this.play("conveyorRelease", { gain: 0.45, cooldown: 0.2 });
   }
 
   /** 通关后把传送带循环压低一点；撤销/重置/离开时恢复。 */

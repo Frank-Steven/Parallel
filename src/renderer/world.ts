@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { DIRECTION_DELTAS, opposite } from "../core/direction";
+import { DIRECTION_DELTAS, IDENTITY_ORIENTATION, inverseOrientation, opposite } from "../core/direction";
 import type { Direction, Orientation, Vec2 } from "../core/direction";
 import type { GameState } from "../core/state";
 import { Background } from "./background";
@@ -458,6 +458,8 @@ export class WorldRenderer {
     zoom: boolean;
     /** shrink 专用：收缩终点（源图内坐标） */
     exit?: Vec2;
+    /** normal 专用：容器自身朝向（叠加层从旋转后的观测窗顺滑旋正到整槽） */
+    orientation?: Orientation;
     /** 时长（秒，由 LevelPage 按种类给） */
     duration: number;
     t: number;
@@ -1955,12 +1957,15 @@ export class WorldRenderer {
     return this.orientations.get(id);
   }
 
-  /** 应用朝向/镜像：facing 组变换 + 镜像特征（眼睛反色、扫过身体的反光条）。 */
+  /** 应用朝向/镜像：facing 组变换 + 镜像特征（眼睛反色、扫过身体的反光条）。
+   *  parabox/clone 的观测窗呈现内图在外的朝向，按容器朝向的逆变换旋正/镜像。 */
   setOrientation(id: string, orientation: Orientation): void {
     this.invalidateRecordings();
     this.orientations.set(id, orientation);
     const facing = this.facingGroups.get(id);
     if (facing) setFacing(facing, orientation);
+    const parabox = this.paraboxRigs.get(id);
+    if (parabox) setFacing(parabox.rig.facing, inverseOrientation(orientation));
     const rig = this.playerRigs.get(id);
     if (!rig) return;
     rig.shine.visible = orientation.mirrored;
@@ -2355,6 +2360,7 @@ export class WorldRenderer {
       clone?: boolean;
       color?: number;
       mapId?: string;
+      orientation?: Orientation;
     }[],
   ): void {
     this.invalidateRecordings();
@@ -2365,6 +2371,7 @@ export class WorldRenderer {
       rig.group.position.set(position.x, 0, position.y);
       this.entities.set(box.id, { object: rig.group, pos: { x: position.x, y: position.y } });
       this.paraboxRigs.set(box.id, { rig, target: box.target });
+      this.setOrientation(box.id, box.orientation ?? IDENTITY_ORIENTATION);
       this.setEntityLayer(box.id, this.mapViewFor(box.mapId)?.mapId ?? this.defaultMapId);
       this.scene.add(rig.group);
     }
@@ -2605,9 +2612,11 @@ export class WorldRenderer {
   /** 状态变化后调用，网格位置会平滑过渡到新状态，朝向/镜像同步更新。
    *  实体位置为图内坐标（Cell），按其 mapId 的视框变换落到世界；
    *  实体的 layer 随所属地图分派（录制只录本图内容）。 */
-  sync(state: GameState): void {
+  sync(state: GameState, options?: { skipPlayers?: boolean }): void {
     this.invalidateRecordings();
+    const skipPlayers = options?.skipPlayers ?? false;
     for (const entity of state.entities.values()) {
+      if (skipPlayers && entity.type === "player") continue;
       const entry = this.entities.get(entity.id);
       const previous = entry?.target ?? entry?.pos;
       const world = this.worldPos(entity.position, entity.mapId);
@@ -3361,6 +3370,7 @@ export class WorldRenderer {
     kind: "normal" | "magnify" | "shrink";
     zoom: boolean;
     exit?: Vec2;
+    orientation?: Orientation;
     duration: number;
   }): void {
     this.invalidateRecordings();
@@ -3510,7 +3520,7 @@ export class WorldRenderer {
       }
       anim.quad ??= new THREE.Mesh(
         new THREE.PlaneGeometry(1, 1),
-        new THREE.MeshBasicMaterial({ transparent: true }),
+        new THREE.MeshBasicMaterial({ transparent: true, side: THREE.DoubleSide }),
       );
       if (!anim.quad.parent) this.compositeScene.add(anim.quad);
       const quad = anim.quad;
@@ -3520,7 +3530,23 @@ export class WorldRenderer {
       }
       quad.material.opacity = opacity;
       quad.position.set((rect.x + rect.w / 2) * w, (rect.y + rect.h / 2) * h, 0.2);
-      quad.scale.set(rect.w * w, rect.h * h, 1);
+      // 旋转/镜像容器的 normal 钻箱：在观测窗端与旋转窗面对齐，在满槽端回归正向
+      let rotZ = 0;
+      let flipX = 1;
+      if (anim.kind === "normal" && anim.orientation) {
+        const inv = inverseOrientation(anim.orientation);
+        if (inv.rotation !== 0 || inv.mirrored) {
+          const ease = k * k * (3 - 2 * k);
+          const windowWeight = anim.direction === "in" ? 1 - ease : ease;
+          let targetAngle = (inv.mirrored ? 1 : -1) * inv.rotation * (Math.PI / 2);
+          while (targetAngle > Math.PI) targetAngle -= Math.PI * 2;
+          while (targetAngle <= -Math.PI) targetAngle += Math.PI * 2;
+          rotZ = targetAngle * windowWeight;
+          if (inv.mirrored) flipX = 1 - 2 * windowWeight;
+        }
+      }
+      quad.rotation.z = rotZ;
+      quad.scale.set(rect.w * w * flipX, rect.h * h, 1);
     }
   }
 

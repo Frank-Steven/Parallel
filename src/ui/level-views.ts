@@ -3,7 +3,8 @@ import type { Cell } from "../core/cell";
 import { isDoor } from "../core/entity";
 import type { Entity } from "../core/entity";
 import { DIRECTION_BY_NAME } from "../core/direction";
-import type { Vec2 } from "../core/direction";
+import { IDENTITY_ORIENTATION, inverseOrientation } from "../core/direction";
+import type { Orientation, Vec2 } from "../core/direction";
 import type { LevelData, MapData } from "../core/level";
 import type { GameRules } from "../core/rules";
 import type { GameState } from "../core/state";
@@ -290,29 +291,43 @@ export function echoBoxesFor(
   state: GameState,
   box: Entity,
   mapId: string,
-): { position: Vec2; mapId: string }[] {
+): { position: Vec2; mapId: string; orientation: Orientation }[] {
   if (box.type !== "parabox" && box.type !== "clone") return [];
   const parentId = box.type === "clone" ? state.rules.cloneParent(box.id) : box.id;
   if (!parentId) return [];
-  const echoes: { position: Vec2; mapId: string }[] = [];
+  const echoes: { position: Vec2; mapId: string; orientation: Orientation }[] = [];
   for (const entity of state.entities.values()) {
     if (entity.id === box.id || entity.mapId !== mapId) continue;
     const sameParent =
       entity.id === parentId ||
       (entity.type === "clone" && state.rules.cloneParent(entity.id) === parentId);
-    if (sameParent) echoes.push({ position: { ...entity.position }, mapId: entity.mapId });
+    if (sameParent) {
+      echoes.push({
+        position: { ...entity.position },
+        mapId: entity.mapId,
+        orientation: entity.orientation,
+      });
+    }
   }
   return echoes;
 }
 
-/** 内图坐标映射到观测窗内的点（与 LevelPage.windowPoint 同一实现）。 */
+/** 内图坐标映射到观测窗内的点（含旋转/镜像容器的逆朝向变换）。 */
 export function windowPointFor(
   cells: { w: number; h: number },
   boxPos: Vec2,
   innerPos: Vec2,
+  orientation: Orientation = IDENTITY_ORIENTATION,
 ): Vec2 {
-  return {
-    x: boxPos.x + ((innerPos.x + 0.5) / cells.w - 0.5) * PARABOX_WINDOW,
-    y: boxPos.y + ((innerPos.y + 0.5) / cells.h - 0.5) * PARABOX_WINDOW,
-  };
+  let dx = ((innerPos.x + 0.5) / cells.w - 0.5) * PARABOX_WINDOW;
+  let dy = ((innerPos.y + 0.5) / cells.h - 0.5) * PARABOX_WINDOW;
+  const inv = inverseOrientation(orientation);
+  // 屏幕坐标（+x 东 / +y 南）中顺时针 90°：(x, y) → (-y, x)
+  for (let i = 0; i < inv.rotation; i++) {
+    const nextX = -dy;
+    dy = dx;
+    dx = nextX;
+  }
+  if (inv.mirrored) dx = -dx;
+  return { x: boxPos.x + dx, y: boxPos.y + dy };
 }

@@ -1,8 +1,16 @@
 import { describe, expect, it } from "vitest";
+import {
+  applyOrientation,
+  DIRECTION_DELTAS,
+  DIRECTIONS,
+  inverseOrientation,
+} from "../core/direction";
+import type { Orientation } from "../core/direction";
 import { parseLevel } from "../core/level";
 import { GameState } from "../core/state";
 import {
   displayMaps,
+  echoBoxesFor,
   emptyConflictCells,
   hudModeFor,
   isEmptyOracle,
@@ -11,6 +19,7 @@ import {
   mainMaps,
   thumbMaps,
   visibleTilingMaps,
+  windowPointFor,
 } from "./level-views";
 
 const TILES = ["WWWWW", "W...W", "W...W", "W...W", "WWWWW"];
@@ -231,5 +240,61 @@ describe("缩略卡放大预览布局", () => {
     expect(rect.y).toBeGreaterThanOrEqual(area.y);
     expect(rect.x + rect.w).toBeLessThanOrEqual(area.x + area.w);
     expect(rect.y + rect.h).toBeLessThanOrEqual(area.y + area.h);
+  });
+});
+
+describe("旋转/镜像 parabox 观测窗映射与同族回声", () => {
+  it("windowPointFor 对 8 种朝向将内图四边中心映射到对应的外箱边", () => {
+    const cells = { w: 3, h: 3 };
+    const boxPos = { x: 4, y: 3 };
+    const sideCell = {
+      NORTH: { x: 1, y: 0 },
+      SOUTH: { x: 1, y: 2 },
+      WEST: { x: 0, y: 1 },
+      EAST: { x: 2, y: 1 },
+    };
+
+    for (const mirrored of [false, true]) {
+      for (const rotation of [0, 1, 2, 3] as const) {
+        const orientation: Orientation = { rotation, mirrored };
+        const inv = inverseOrientation(orientation);
+        for (const innerDir of DIRECTIONS) {
+          const pt = windowPointFor(cells, boxPos, sideCell[innerDir], orientation);
+          const expectedDir = applyOrientation(inv, innerDir);
+          const delta = DIRECTION_DELTAS[expectedDir];
+          const dx = pt.x - boxPos.x;
+          const dy = pt.y - boxPos.y;
+          expect(Math.sign(dx)).toBe(delta.x);
+          expect(Math.sign(dy)).toBe(delta.y);
+        }
+      }
+    }
+  });
+
+  it("echoBoxesFor 携带每个同族箱各自的朝向", () => {
+    const state = GameState.fromLevel(
+      parseLevel({
+        maps: [
+          { id: "m", tiles: TILES },
+          { id: "t", tiles: ["W.W", "W.W", "WWW"] },
+        ],
+        objects: [
+          { type: "parabox", id: "p", map: "m", position: { x: 1, y: 1 }, target: "t" },
+          {
+            type: "clone",
+            id: "c",
+            map: "m",
+            position: { x: 2, y: 1 },
+            of: "p",
+            orientation: { rotation: 1 },
+          },
+        ],
+        conditions: [],
+      }),
+    );
+    const echoes = echoBoxesFor(state, state.entities.get("p")!, "m");
+    expect(echoes).toEqual([
+      { position: { x: 2, y: 1 }, mapId: "m", orientation: { rotation: 1, mirrored: false } },
+    ]);
   });
 });

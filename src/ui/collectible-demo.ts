@@ -1,5 +1,5 @@
 import { applyOrientation, sameCell } from "../core/direction";
-import type { Direction, Vec2 } from "../core/direction";
+import type { Direction, Orientation, Vec2 } from "../core/direction";
 import { isConveyor } from "../core/entity";
 import type { Entity } from "../core/entity";
 import { parseLevel } from "../core/level";
@@ -49,6 +49,7 @@ interface DiveSpec {
   kind: DiveKind;
   hold: boolean;
   exit?: Vec2;
+  orientation?: Orientation;
 }
 
 export interface DemoSpec {
@@ -317,6 +318,7 @@ export class CollectibleDemo {
           target: e.target,
           clone: e.type === "clone",
           color: uniqueBoxes.has(e.id) ? this.boxColors.get(e.id) : undefined,
+          orientation: e.orientation,
         })),
     );
 
@@ -481,6 +483,7 @@ export class CollectibleDemo {
               kind,
               hold,
               exit: kind === "shrink" ? { ...before.position } : undefined,
+              orientation: box.orientation,
             };
             if (hold) this.slotOf.set(entity.mapId, key);
             this.busyUntil = Math.max(
@@ -625,6 +628,7 @@ export class CollectibleDemo {
                       this.mapCells(entity.mapId),
                       box.position,
                       entity.position,
+                      box.orientation,
                     ),
                     mapId: prev.mapId,
                   },
@@ -635,6 +639,7 @@ export class CollectibleDemo {
                       this.mapCells(prev.mapId),
                       box.position,
                       prev.position,
+                      box.orientation,
                     ),
                     mapId: entity.mapId,
                   },
@@ -643,8 +648,18 @@ export class CollectibleDemo {
           box && !shrink && entity.type !== "player"
             ? echoBoxesFor(this.state, box, entry ? prev.mapId : entity.mapId).map((echo) => ({
                 position: entry
-                  ? windowPointFor(this.mapCells(entity.mapId), echo.position, entity.position)
-                  : windowPointFor(this.mapCells(prev.mapId), echo.position, prev.position),
+                  ? windowPointFor(
+                      this.mapCells(entity.mapId),
+                      echo.position,
+                      entity.position,
+                      echo.orientation,
+                    )
+                  : windowPointFor(
+                      this.mapCells(prev.mapId),
+                      echo.position,
+                      prev.position,
+                      echo.orientation,
+                    ),
                 mapId: echo.mapId,
               }))
             : undefined,
@@ -663,6 +678,7 @@ export class CollectibleDemo {
             kind: this.dive.kind,
             zoom: this.dive.kind === "normal" || (this.dive.kind === "magnify" && this.dive.hold),
             exit: this.dive.exit,
+            orientation: this.dive.orientation,
             duration: (this.dive.kind === "normal" ? DIVE_MS : ORACLE_DIVE_MS) / 1000,
           });
           this.busyUntil = Math.max(
