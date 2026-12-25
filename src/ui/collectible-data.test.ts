@@ -117,10 +117,10 @@ describe("章节收藏品与特殊事件列表规则", () => {
     }
   });
 
-  it("49 条特殊事件独立成篇、标题简短且无旧前缀与调试术语", () => {
+  it("51 条特殊事件独立成篇、标题简短且无旧前缀与调试术语", () => {
     const legacy = /盐港|手台|阿澜|H-07|潮汐钟|四十万次|挑战特殊档案：/;
     const fourthWall = /屏幕|键盘|玩家/;
-    expect(SPECIAL_EVENTS.length).toBe(49);
+    expect(SPECIAL_EVENTS.length).toBe(51);
     for (const sp of SPECIAL_EVENTS) {
       expect(sp.title.length, `${sp.file} 标题过短`).toBeGreaterThanOrEqual(2);
       expect(sp.title.length, `${sp.file} 标题过长`).toBeLessThanOrEqual(6);

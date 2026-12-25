@@ -3,29 +3,27 @@
     {
       "id": "1",
       "tiles": [
-        "WWWWWWWWWWW",
-        "W....WW...W",
-        "W....WW...W",
-        "W.........W",
-        "W....WW...W",
-        "W....WW...W",
-        "W....WW...W",
-        "W....WW...W",
-        "WWWWWWWWWWW"
+        "WWWWWWW",
+        "WWW.WWW",
+        "WW..W.W",
+        "W.....W",
+        "WW..W.W",
+        "WWW...W",
+        "WWWWWWW"
       ]
     }
   ],
   "objects": [
-    {"type": "player", "id": "A", "position": {"x": 1, "y": 1}},
-    {"type": "player", "id": "B", "position": {"x": 3, "y": 1}, "orientation": {"mirrored": true}},
-    {"type": "box", "id": "O1", "position": {"x": 2, "y": 3}},
-    {"type": "box", "id": "O2", "position": {"x": 6, "y": 3}},
-    {"type": "box", "id": "O3", "position": {"x": 7, "y": 3}},
-    {"type": "flag", "id": "a", "position": {"x": 9, "y": 7}},
-    {"type": "flag", "id": "b", "position": {"x": 7, "y": 7}}
+    {"type": "player", "id": "A", "position": {"x": 1, "y": 3}},
+    {"type": "player", "id": "B", "position": {"x": 3, "y": 1}, "orientation": {"rotation": 1}},
+    {"type": "box", "id": "O1", "position": {"x": 3, "y": 3}},
+    {"type": "flag", "id": "a", "position": {"x": 5, "y": 3}},
+    {"type": "flag", "id": "b", "position": {"x": 3, "y": 5}},
+    {"type": "flag", "id": "c", "position": {"x": 5, "y": 5}}
   ],
   "conditions": [
     {"type": "match", "player": "A", "flag": "a"},
-    {"type": "match", "player": "B", "flag": "b"}
+    {"type": "match", "player": "B", "flag": "b"},
+    {"type": "match", "player": "O1", "flag": "c"}
   ]
 }
