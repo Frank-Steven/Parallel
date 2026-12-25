@@ -51,8 +51,7 @@ namespace parallel {
 
         MovePlan planMove(const RuleSet &rules, const World &world, int slot,
                           const Momentum &momentum, uint64_t openContainers,
-                          uint64_t doors, UnifiedStep &outStep,
-                          bool &hasStep) {
+                          UnifiedStep &outStep, bool &hasStep) {
             const Cell from = world.cell[slot];
             MovePlan plan = blockedPlan(from);
             hasStep = false;
@@ -68,7 +67,7 @@ namespace parallel {
             const MoveType baseType = momentum.at(direction);
             outStep = stepUnified(rules, world, slot, from, direction,
                                   Orientation{world.orient[slot]},
-                                  openContainers, doors);
+                                  openContainers);
             hasStep = true;
             if (outStep.blocked)
                 return plan;
@@ -101,8 +100,7 @@ namespace parallel {
         }
 
         void planMoves(const RuleSet &rules, const World &world,
-                       TurnScratch &scratch, uint64_t openContainers,
-                       uint64_t doors) {
+                       TurnScratch &scratch, uint64_t openContainers) {
             scratch.planned = 0;
             scratch.moved = 0;
             scratch.movedCount = 0;
@@ -119,7 +117,7 @@ namespace parallel {
                     bool stepped = false;
                     scratch.final[slot] = planMove(
                         rules, world, slot, scratch.momentums[slot],
-                        openContainers, doors, scratch.steps[slot], stepped);
+                        openContainers, scratch.steps[slot], stepped);
                     if (stepped)
                         scratch.hasStep |= bit;
                     if (scratch.final[slot].direction >= 0) {
@@ -207,7 +205,7 @@ namespace parallel {
 
             while (true) {
                 solveMomentumWavefront(rules, scratch.momentums, scratch.chain);
-                planMoves(rules, world, scratch, openContainers, doors);
+                planMoves(rules, world, scratch, openContainers);
                 arbitrateArrivals(rules, world, scratch, doors);
 
                 bool added = false;
@@ -360,17 +358,7 @@ namespace parallel {
                     continue;
                 }
 
-                // 触发 2：离开落点落在父图空边界格，且外层父箱仍保持 blocked
-                if (!step.blocked && step.touchedBoundaryParent >= 0) {
-                    const int parent = step.touchedBoundaryParent;
-                    if (isUnopenedBlockedContainer(parent)) {
-                        triggered |= uint64_t{1}
-                                     << static_cast<uint64_t>(parent);
-                        addRawDep(entity, parent);
-                    }
-                }
-
-                // 触发 3：未移动实体尝试步入某格（容器触发或中间阻挡边传递）
+                // 触发 2：未移动实体尝试步入某格（容器触发或中间阻挡边传递）
                 if (!entityMoved && !step.blocked) {
                     int occupants[kMaxEntities];
                     const int count = entitiesAt(rules, world, step.cell,
@@ -443,7 +431,7 @@ namespace parallel {
         /** 统计本轮收敛后挤压开关的动量（经 stepUnified 统一支持平地、传送门与跨容器顶开关） */
         void collectSwitchPresses(const RuleSet &rules, const World &world,
                                   const TurnScratch &scratch,
-                                  uint64_t openContainers, uint64_t doors,
+                                  uint64_t openContainers,
                                   uint8_t *presses) {
             for (int slot : rules.dynamicSlots) {
                 if (((openContainers >> slot) & 1) != 0)
@@ -455,7 +443,7 @@ namespace parallel {
                 const UnifiedStep stepped = stepUnified(
                     rules, world, slot, world.cell[slot],
                     static_cast<Direction>(single),
-                    Orientation{world.orient[slot]}, openContainers, doors);
+                    Orientation{world.orient[slot]}, openContainers);
                 if (stepped.blocked)
                     continue;
                 int occupants[kMaxEntities];
@@ -596,7 +584,7 @@ namespace parallel {
             uint8_t switchPresses[kMaxEntities] = {};
             if (rules.hasSwitches) {
                 collectSwitchPresses(rules, world, scratch, openContainers,
-                                     doors, switchPresses);
+                                     switchPresses);
             }
 
             commit(rules, world, scratch);

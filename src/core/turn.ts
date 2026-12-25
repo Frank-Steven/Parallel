@@ -102,7 +102,6 @@ function collectSwitchPresses(
   state: GameState,
   momentums: Momentums,
   openContainers: ReadonlySet<Entity>,
-  doors: ReadonlySet<string>,
 ): Map<string, number> {
   const presses = new Map<string, number>();
 
@@ -119,7 +118,6 @@ function collectSwitchPresses(
       direction,
       entity.orientation,
       openContainers,
-      doors,
     );
     if (stepped.blocked) continue;
     for (const occupant of getEntityAt(state, stepped.cell)) {
@@ -162,7 +160,6 @@ function planMove(
   entity: Entity,
   momentum: Momentum,
   openContainers: ReadonlySet<Entity>,
-  doors: ReadonlySet<string>,
 ): { plan: MovePlan; step?: UnifiedStep } {
   const from = entityCell(entity);
   if (openContainers.has(entity)) {
@@ -181,7 +178,6 @@ function planMove(
     direction,
     entity.orientation,
     openContainers,
-    doors,
   );
   if (step.blocked) {
     return { plan: { cell: from, type: "blocked" }, step };
@@ -226,7 +222,6 @@ function planMoves(
   state: GameState,
   momentums: Momentums,
   openContainers: ReadonlySet<Entity>,
-  doors: ReadonlySet<string>,
 ): PlannedTurn {
   const final = new Map<Entity, MovePlan>();
   const moved = new Set<Entity>();
@@ -240,7 +235,6 @@ function planMoves(
         entity,
         momentum,
         openContainers,
-        doors,
       );
       final.set(entity, plan);
       if (step) steps.set(entity, step);
@@ -353,14 +347,12 @@ function runUnifiedPass(
       state,
       momentums,
       openContainers,
-      doors,
       disabledPushEdges,
     );
     const { final, moved, steps } = planMoves(
       state,
       momentums,
       openContainers,
-      doors,
     );
     const conflicts: ConflictSink = new Map();
     arbitrateArrivals(state, final, moved, doors, conflicts);
@@ -501,16 +493,7 @@ function findNextApertureFrontier(
       continue;
     }
 
-    // 触发 2：离开落点落在父图空边界格，且外层父箱仍保持 blocked
-    if (!step.blocked && step.touchedBoundaryParent) {
-      const parent = step.touchedBoundaryParent;
-      if (isUnopenedBlockedContainer(parent)) {
-        triggered.add(parent);
-        addRawDep(entity, parent);
-      }
-    }
-
-    // 触发 3：未移动实体尝试步入某格
+    // 触发 2：未移动实体尝试步入某格
     // - 格内是未开静止容器且该侧入口静态可用 -> 触发该容器并记录依赖；
     // - 格内是其他未移动且正在尝试移动的实体（如中间箱子 X）-> 记录传递阻挡边，
     //   确保 `A -> p1 -> X -> p2 -> #` 先开下游 `p2` 而非误开 `p1`
@@ -700,7 +683,6 @@ export function runTurn(start: GameState, direction: Direction): MovementResult 
       state,
       momentums,
       openContainers,
-      doors,
     );
 
     let next = commit(state, pass.final, pass.moved);

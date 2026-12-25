@@ -95,10 +95,9 @@ export function resolveMomentumChains(
   state: GameState,
   momentums: Momentums,
   openContainers: ReadonlySet<Entity> = new Set(),
-  doors: ReadonlySet<string> = state.openDoors(),
   extraDisabled: ReadonlySet<string> = new Set(),
 ): WavefrontResult {
-  const chains = buildChains(state, momentums, openContainers, doors);
+  const chains = buildChains(state, momentums, openContainers);
   const disabled = new Set<string>(extraDisabled);
   let result: WavefrontResult = {
     chains,
@@ -267,7 +266,6 @@ function buildChains(
   state: GameState,
   momentums: Momentums,
   openContainers: ReadonlySet<Entity>,
-  doors: ReadonlySet<string>,
 ): Chain[] {
   const chains: Chain[] = [];
 
@@ -283,7 +281,6 @@ function buildChains(
         "operated",
         "pushed",
         openContainers,
-        doors,
       ),
     );
   }
@@ -300,7 +297,6 @@ function buildChains(
           "passive",
           "passive",
           openContainers,
-          doors,
         ),
       );
     }
@@ -321,7 +317,6 @@ function walkChain(
   type: MoveType,
   nextType: MoveType,
   openContainers: ReadonlySet<Entity>,
-  doors: ReadonlySet<string>,
 ): Chain {
   const members: ChainMember[] = [];
   const visited = new Set<string>();
@@ -343,7 +338,6 @@ function walkChain(
       heading,
       entity.orientation,
       openContainers,
-      doors,
     );
 
     members.push({

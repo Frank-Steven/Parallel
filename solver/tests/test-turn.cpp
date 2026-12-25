@@ -929,3 +929,31 @@ TEST(turn_经中间箱子传递的前沿依赖) {
     EXPECT_EQ(world.cell[slotOf(rules, "A")].map, int16_t{0});
     EXPECT_EQ(world.cell[slotOf(rules, "A")].x, int16_t{2});
 }
+
+TEST(turn_离开落点在父图边界空地时停下不跳过) {
+    const RuleSet rules = parseRules(R"({
+        "maps": [
+            {"id": "P", "tiles": [".........",".........",".........",".........",".........",".........",".........",".........","........."]},
+            {"id": "Q", "tiles": [".......",".......",".......",".......",".......",".......","......."]}
+        ],
+        "objects": [
+            {"type": "player", "id": "A", "map": "P", "position": {"x": 2, "y": 0}},
+            {"type": "parabox", "id": "p", "map": "Q", "position": {"x": 2, "y": 1}, "target": "P"},
+            {"type": "parabox", "id": "q", "map": "P", "position": {"x": 2, "y": 2}, "target": "Q"}
+        ],
+        "conditions": []
+    })");
+    World world = World::initial(rules);
+    TurnScratch scratch;
+    runTurn(rules, world, Direction::North, scratch);
+
+    const int a = slotOf(rules, "A");
+    EXPECT_EQ(world.cell[a].map, int16_t{1});
+    EXPECT_EQ(world.cell[a].x, int16_t{2});
+    EXPECT_EQ(world.cell[a].y, int16_t{0});
+
+    runTurn(rules, world, Direction::North, scratch);
+    EXPECT_EQ(world.cell[a].map, int16_t{0});
+    EXPECT_EQ(world.cell[a].x, int16_t{2});
+    EXPECT_EQ(world.cell[a].y, int16_t{1});
+}

@@ -93,8 +93,6 @@ export interface UnifiedStep {
   blocked: boolean;
   /** 若在地图边界或嵌套越界中受阻于尚未打开的父箱（且该父箱出口非静态封死/非自落） */
   blockedByParent?: Entity;
-  /** 若离开落点落在父图空边界格且外层父箱尚未打开（非静态封死/非自落） */
-  touchedBoundaryParent?: Entity;
 }
 
 function sameFullCell(a: Cell, b: Cell): boolean {
@@ -214,7 +212,6 @@ export function stepUnified(
   direction: Direction,
   orientation: Orientation,
   openContainers: ReadonlySet<Entity>,
-  doors: ReadonlySet<string>,
 ): UnifiedStep {
   const isPlayer = entity.type === "player";
   const blockedResult = (
@@ -242,7 +239,6 @@ export function stepUnified(
   let curOrientation = orientation;
   let curViaPortal = false;
   let passedPortal = false;
-  let allowBoundaryContinue = false;
   let targetId = "";
   const oobVisited = new Set<string>();
   let pendingExitOobMap: string | undefined;
@@ -282,7 +278,6 @@ export function stepUnified(
     if (isPlayer) curOrientation = enterOrientation(curOrientation, box);
     curViaPortal = false;
     passedPortal = true;
-    allowBoundaryContinue = false;
     targetId = box.id;
   } else {
     const map = state.rules.maps.get(from.mapId);
@@ -327,7 +322,6 @@ export function stepUnified(
         landingDirection = exit.landingDirection;
         curViaPortal = exit.viaPortal;
         if (exit.viaPortal) passedPortal = true;
-        allowBoundaryContinue = !exit.viaPortal && parent.mapId !== from.mapId;
         targetId = parent.id;
       }
     } else {
@@ -364,7 +358,6 @@ export function stepUnified(
       landingDirection = innerDir;
       if (isPlayer) curOrientation = enterOrientation(curOrientation, box);
       curViaPortal = false;
-      allowBoundaryContinue = false;
       targetId = box.id;
     }
   }
@@ -420,7 +413,6 @@ export function stepUnified(
       curDirection = exit.viaPortal ? exit.landingDirection : outward;
       landing = exit.landing;
       landingDirection = exit.landingDirection;
-      allowBoundaryContinue = !exit.viaPortal && parent.mapId !== mapId;
       targetId = parent.id;
       return { kind: "landing" };
     }
@@ -447,7 +439,6 @@ export function stepUnified(
   }
 
   const visited = new Set<string>();
-  let touchedBoundaryParent: Entity | undefined;
 
   while (landing && action) {
     const moveDir = action === "enter" ? curDirection : landingDirection;
@@ -465,58 +456,6 @@ export function stepUnified(
       );
     }
     visited.add(visitKey);
-
-    if (action === "exit" && allowBoundaryContinue) {
-      const landingMap = state.rules.maps.get(landing.mapId);
-      if (
-        landingMap &&
-        isBoundaryCell(landingMap, landing.position, landingDirection) &&
-        blockingAt(state, doors, landing).every((e) => e === entity)
-      ) {
-        const outerParentId = state.rules.parentOfMap(landing.mapId);
-        const outerParent =
-          outerParentId !== undefined
-            ? state.entities.get(outerParentId)
-            : undefined;
-        if (outerParent && isParaboxLike(state, outerParent)) {
-          if (outerParent.id === entity.id) {
-            return blockedResult();
-          }
-          if (openContainers.has(outerParent)) {
-            const stepped = advanceOutOfMap(landing.mapId, landingDirection);
-            if (stepped.kind === "blocked") return blockedResult();
-            if (stepped.kind === "need-parent") {
-              return blockedResult({ blockedByParent: stepped.parent });
-            }
-            if (stepped.kind === "infinity") {
-              return resolveOracleLanding(
-                state,
-                from,
-                stepped.sourceMap,
-                "infinity",
-                stepped.direction,
-                isPlayer,
-                curOrientation,
-                passedPortal,
-              );
-            }
-            continue;
-          }
-          if (
-            canStaticExit(
-              state,
-              entity,
-              outerParent,
-              landingDirection,
-              from,
-              landing.mapId,
-            )
-          ) {
-            touchedBoundaryParent = outerParent;
-          }
-        }
-      }
-    }
 
     const nextBox = openContainerAt(landing);
     if (nextBox) {
@@ -538,10 +477,8 @@ export function stepUnified(
       landingDirection = innerDir;
       landing = nextLanding;
       action = "enter";
-      allowBoundaryContinue = false;
       curViaPortal = false;
       targetId = nextBox.id;
-      touchedBoundaryParent = undefined;
       continue;
     }
 
@@ -561,7 +498,6 @@ export function stepUnified(
       conveyor: conv,
       orientation: isPlayer ? curOrientation : undefined,
       blocked: false,
-      touchedBoundaryParent,
     };
   }
 
@@ -796,7 +732,6 @@ function canExitMap(
   direction: Direction,
 ): boolean {
   const visited = new Set<string>();
-  const doors = state.openDoors();
   let currentMap = mapId;
   let outward = direction;
 
@@ -823,26 +758,6 @@ function canExitMap(
       conveyorEntry(state, exit.landing, exit.landingDirection) === "blocked"
     ) {
       return false;
-    }
-
-    if (!exit.viaPortal && parent.mapId !== currentMap) {
-      const landingMap = state.rules.maps.get(exit.landing.mapId);
-      if (
-        landingMap &&
-        isBoundaryCell(landingMap, exit.landing.position, exit.landingDirection) &&
-        blockingAt(state, doors, exit.landing).length === 0
-      ) {
-        const outerParentId = state.rules.parentOfMap(exit.landing.mapId);
-        const outerParent =
-          outerParentId !== undefined
-            ? state.entities.get(outerParentId)
-            : undefined;
-        if (outerParent && isParaboxLike(state, outerParent)) {
-          currentMap = exit.landing.mapId;
-          outward = exit.landingDirection;
-          continue;
-        }
-      }
     }
 
     return landingOpen(state, exit.landing, exit.landingDirection);

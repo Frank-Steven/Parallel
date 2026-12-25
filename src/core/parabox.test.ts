@@ -1087,8 +1087,28 @@ describe("sealedEdges 边缘警戒线", () => {
     expect(sealedEdges(state, "t")).toEqual([Direction.East]);
   });
 
-  it("嵌套父箱外侧空落点位于外层边界且外层父箱被墙封死：该边封闭", () => {
-    const state = GameState.fromLevel(
+  it("嵌套父箱位于外层边界且外层父箱外侧被墙封死：该边封闭；离边界一格有空地时不封闭", () => {
+    // inner 位于 s:(0,2)（外层边界），向西离开直接越界走 outer 撞 m:(0,2) 的墙 -> 封闭
+    const onEdge = GameState.fromLevel(
+      parseLevel(
+        rawLevel(
+          [
+            { type: "parabox", id: "outer", map: "m", position: { x: 1, y: 2 }, target: "s" },
+            { type: "parabox", id: "inner", map: "s", position: { x: 0, y: 2 }, target: "t" },
+            { type: "player", id: "A", map: "t", position: { x: 2, y: 2 } },
+          ],
+          [
+            { id: "m", tiles: [".....", ".....", "W....", ".....", "....."] },
+            { id: "s", tiles: OPEN },
+            { id: "t", tiles: OPEN },
+          ],
+        ),
+      ),
+    );
+    expect(sealedEdges(onEdge, "t")).toEqual([Direction.West]);
+
+    // inner 位于 s:(1,2) 时，s:(0,2) 是 s 内真实空地，向西离开应落到 s:(0,2)，不封闭
+    const oneStepInside = GameState.fromLevel(
       parseLevel(
         rawLevel(
           [
@@ -1104,7 +1124,7 @@ describe("sealedEdges 边缘警戒线", () => {
         ),
       ),
     );
-    expect(sealedEdges(state, "t")).toEqual([Direction.West]);
+    expect(sealedEdges(oneStepInside, "t")).toEqual([]);
   });
 
   it("落点是不可推且入口被墙封死的容器：该边封闭", () => {

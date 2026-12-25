@@ -20,29 +20,6 @@ namespace parallel {
                    cell.y < map.height;
         }
 
-        bool occupiesSlot(const RuleSet &rules, const World &world,
-                          uint64_t doors, int slot) {
-            const EntityDef &def = rules.entities[static_cast<size_t>(slot)];
-            if (def.isDoor)
-                return ((doors >> slot) & 1) == 0;
-            return blocksCell(rules, world, slot);
-        }
-
-        bool hasOtherBlockingAt(const RuleSet &rules, const World &world,
-                                uint64_t doors, const Cell &cell, int self) {
-            int occupants[kMaxEntities];
-            const int count =
-                entitiesAt(rules, world, cell, occupants, kMaxEntities);
-            for (int i = 0; i < count; ++i) {
-                const int slot = occupants[i];
-                if (slot == self)
-                    continue;
-                if (occupiesSlot(rules, world, doors, slot))
-                    return true;
-            }
-            return false;
-        }
-
         int openContainerAt(const RuleSet &rules, const World &world,
                             const Cell &cell, uint64_t openContainers) {
             if (openContainers == 0)
@@ -170,7 +147,7 @@ namespace parallel {
         Chain walkChain(const RuleSet &rules, const World &world,
                         ChainScratch &scratch, int start, Direction direction,
                         MoveType type, MoveType nextType,
-                        uint64_t openContainers, uint64_t doors) {
+                        uint64_t openContainers) {
             const int begin = scratch.memberCount;
             bool visited[kMaxEntities * kDirectionCount] = {};
 
@@ -195,7 +172,7 @@ namespace parallel {
 
                 const UnifiedStep step = stepUnified(
                     rules, world, entity, world.cell[entity], heading,
-                    Orientation{world.orient[entity]}, openContainers, doors);
+                    Orientation{world.orient[entity]}, openContainers);
 
                 scratch.members[scratch.memberCount++] =
                     ChainMember{static_cast<int16_t>(entity),
@@ -462,8 +439,7 @@ namespace parallel {
 
     UnifiedStep stepUnified(const RuleSet &rules, const World &world,
                             int entity, const Cell &from, Direction direction,
-                            Orientation orientation, uint64_t openContainers,
-                            uint64_t doors) {
+                            Orientation orientation, uint64_t openContainers) {
         const bool isPlayer =
             rules.entities[static_cast<size_t>(entity)].isPlayer;
 
@@ -487,7 +463,6 @@ namespace parallel {
         Orientation curOrientation = orientation;
         bool curViaPortal = false;
         bool passedPortal = false;
-        bool allowBoundaryContinue = false;
         int targetSlot = -1;
         uint8_t oobVisited[kMaxMaps] = {};
         int pendingExitOobMap = -1;
@@ -532,7 +507,6 @@ namespace parallel {
                 curOrientation = enterOrientation(curOrientation, rules, box);
             curViaPortal = false;
             passedPortal = true;
-            allowBoundaryContinue = false;
             targetSlot = box;
         } else if (rules.boundaryCell(from, direction)) {
             const int parent = containerParent(rules, world, entity);
@@ -580,8 +554,6 @@ namespace parallel {
                 curViaPortal = exit.viaPortal;
                 if (exit.viaPortal)
                     passedPortal = true;
-                allowBoundaryContinue =
-                    !exit.viaPortal && world.cell[parent].map != from.map;
                 targetSlot = parent;
             }
         } else {
@@ -621,7 +593,6 @@ namespace parallel {
             if (isPlayer)
                 curOrientation = enterOrientation(curOrientation, rules, box);
             curViaPortal = false;
-            allowBoundaryContinue = false;
             targetSlot = box;
         }
 
@@ -693,8 +664,6 @@ namespace parallel {
                 hasLanding = true;
                 landing = exit.landing;
                 landingDirection = exit.landingDirection;
-                allowBoundaryContinue =
-                    !exit.viaPortal && world.cell[parent].map != mapId;
                 targetSlot = parent;
                 return AdvanceResult{AdvanceKind::Landing, -1, -1, outward};
             }
@@ -733,7 +702,6 @@ namespace parallel {
         constexpr int kMaxVisits = 512;
         VisitKey visited[kMaxVisits];
         int visitedCount = 0;
-        int16_t touchedBoundaryParent = -1;
 
         while (hasLanding && action != Action::None) {
             const Direction moveDir =
@@ -762,41 +730,6 @@ namespace parallel {
                 return blockedResult();
             visited[visitedCount++] = key;
 
-            if (action == Action::Exit && allowBoundaryContinue) {
-                if (rules.boundaryCell(landing, landingDirection) &&
-                    !hasOtherBlockingAt(rules, world, doors, landing, entity)) {
-                    const int outerParent = rules.parentOfMap(landing.map);
-                    if (outerParent >= 0 &&
-                        isParaboxLike(rules, world, outerParent)) {
-                        if (outerParent == entity)
-                            return blockedResult();
-                        if (((openContainers >> outerParent) & 1) != 0) {
-                            const AdvanceResult stepped = advanceOutOfMap(
-                                landing.map, landingDirection);
-                            if (stepped.kind == AdvanceKind::Blocked)
-                                return blockedResult();
-                            if (stepped.kind == AdvanceKind::NeedParent) {
-                                return blockedResult(
-                                    static_cast<int16_t>(stepped.parent));
-                            }
-                            if (stepped.kind == AdvanceKind::Infinity) {
-                                return resolveOracleLanding(
-                                    rules, world, from, stepped.sourceMap,
-                                    false, stepped.direction, isPlayer,
-                                    curOrientation, passedPortal);
-                            }
-                            continue;
-                        }
-                        if (canStaticExit(rules, world, entity, outerParent,
-                                          landingDirection, from,
-                                          landing.map)) {
-                            touchedBoundaryParent =
-                                static_cast<int16_t>(outerParent);
-                        }
-                    }
-                }
-            }
-
             const int nextBox =
                 openContainerAt(rules, world, landing, openContainers);
             if (nextBox >= 0) {
@@ -817,10 +750,8 @@ namespace parallel {
                 landingDirection = innerDir;
                 landing = nextLanding;
                 action = Action::Enter;
-                allowBoundaryContinue = false;
                 curViaPortal = false;
                 targetSlot = nextBox;
-                touchedBoundaryParent = -1;
                 continue;
             }
 
@@ -843,7 +774,6 @@ namespace parallel {
             res.hasOrientation = isPlayer;
             res.orientation = curOrientation.index;
             res.blocked = false;
-            res.touchedBoundaryParent = touchedBoundaryParent;
             return res;
         }
 
@@ -882,6 +812,7 @@ namespace parallel {
     void buildMomentumChains(const RuleSet &rules, const World &world,
                              const Momentum *momentums, uint64_t openContainers,
                              uint64_t doors, ChainScratch &scratch) {
+        (void)doors;
         scratch.chainCount = 0;
         scratch.memberCount = 0;
 
@@ -899,7 +830,7 @@ namespace parallel {
             scratch.chains[scratch.chainCount++] = walkChain(
                 rules, world, scratch, slot,
                 static_cast<Direction>(momentums[slot].given),
-                MoveType::Operated, MoveType::Pushed, openContainers, doors);
+                MoveType::Operated, MoveType::Pushed, openContainers);
         }
 
         for (int conveyorSlot : rules.conveyorSlots) {
@@ -920,7 +851,7 @@ namespace parallel {
                 scratch.chains[scratch.chainCount++] =
                     walkChain(rules, world, scratch, entity, conveyor.exit,
                               MoveType::Passive, MoveType::Passive,
-                              openContainers, doors);
+                              openContainers);
             }
         }
 

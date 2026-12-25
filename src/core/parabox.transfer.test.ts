@@ -516,7 +516,7 @@ describe("同轮进出与离开链", () => {
     }
   });
 
-  it("纯离开环回到起点：进入 infinity (1,2)", () => {
+  it("纯离开环回到起点：父箱均在边界越界连出，进入 infinity (1,2)", () => {
     const state = load(
       [
         { id: "m", tiles: OPEN5 },
@@ -527,32 +527,71 @@ describe("同轮进出与离开链", () => {
           type: "parabox",
           id: "p",
           map: "m",
-          position: { x: 1, y: 2 },
+          position: { x: 0, y: 2 },
           target: "t",
         },
         {
           type: "parabox",
           id: "q",
           map: "t",
-          position: { x: 1, y: 2 },
+          position: { x: 0, y: 2 },
           target: "m",
         },
-        { type: "player", id: "A", map: "t", position: { x: 0, y: 2 } },
+        { type: "player", id: "A", map: "t", position: { x: 0, y: 1 } },
       ],
     );
 
     const next = step(state, Direction.West);
 
     expect(next.entities.get("A")?.mapId).toBe(
-      next.rules.oracleOf("m", "infinity"),
+      next.rules.oracleOf("t", "infinity"),
     );
     expect(positionOf(next, "A")).toEqual({ x: 1, y: 2 });
-    expect(positionOf(next, "p")).toEqual({ x: 1, y: 2 });
-    expect(positionOf(next, "q")).toEqual({ x: 1, y: 2 });
+    expect(positionOf(next, "p")).toEqual({ x: 0, y: 2 });
+    expect(positionOf(next, "q")).toEqual({ x: 0, y: 2 });
   });
 
-  it("两级嵌套离开：连续穿到最外层", () => {
-    const state = load(
+  it("两级嵌套离开：父箱均在边界越界时连续穿到最外层，父箱离边界一格时停在空边界格", () => {
+    // 父箱均紧贴边界：u -> t 越界 -> s 越界 -> m:(1,2)
+    const nestedOob = load(
+      [
+        { id: "m", tiles: OPEN5 },
+        { id: "s", tiles: OPEN5 },
+        { id: "t", tiles: OPEN5 },
+        { id: "u", tiles: OPEN5 },
+      ],
+      [
+        {
+          type: "parabox",
+          id: "r",
+          map: "m",
+          position: { x: 2, y: 2 },
+          target: "s",
+        },
+        {
+          type: "parabox",
+          id: "q",
+          map: "s",
+          position: { x: 0, y: 2 },
+          target: "t",
+        },
+        {
+          type: "parabox",
+          id: "p",
+          map: "t",
+          position: { x: 0, y: 2 },
+          target: "u",
+        },
+        { type: "player", id: "A", map: "u", position: { x: 0, y: 2 } },
+      ],
+    );
+
+    const out = step(nestedOob, Direction.West);
+    expect(out.entities.get("A")?.mapId).toBe("m");
+    expect(positionOf(out, "A")).toEqual({ x: 1, y: 2 });
+
+    // 父箱离边界一格（p 在 t:(1,2)）：t:(0,2) 是真实空地，离开 u 应停在 t:(0,2)，不跳过空地直穿到外层
+    const stopAtBoundary = load(
       [
         { id: "m", tiles: OPEN5 },
         { id: "s", tiles: OPEN5 },
@@ -585,10 +624,9 @@ describe("同轮进出与离开链", () => {
       ],
     );
 
-    const next = step(state, Direction.West);
-
-    expect(next.entities.get("A")?.mapId).toBe("m");
-    expect(positionOf(next, "A")).toEqual({ x: 1, y: 2 });
+    const landed = step(stopAtBoundary, Direction.West);
+    expect(landed.entities.get("A")?.mapId).toBe("t");
+    expect(positionOf(landed, "A")).toEqual({ x: 0, y: 2 });
   });
 
   it("离开落点被本轮移动的实体腾出：可以落", () => {
@@ -2275,14 +2313,14 @@ describe("转移原子性、自指朝向与边界收口", () => {
   });
 
   it("互含容器多层越界：父箱不能自穿，普通实体回环进入起始图 infinity", () => {
-    // 1) 父箱 q 位于 t:(0,2) 且 p 位于 m:(1,2)：A 推 q 向西出 t 落 m:(0,2)，q 不能经自己离开 m
+    // 1) 父箱 q 位于 t:(0,2) 且 p 位于 m:(0,2)：A 推 q 向西出 t 时 p 外侧直接越界出 m，q 不能经自己离开 m
     const selfBlock = load(
       [
         { id: "m", tiles: OPEN5 },
         { id: "t", tiles: OPEN5 },
       ],
       [
-        { type: "parabox", id: "p", map: "m", position: { x: 1, y: 2 }, target: "t" },
+        { type: "parabox", id: "p", map: "m", position: { x: 0, y: 2 }, target: "t" },
         { type: "parabox", id: "q", map: "t", position: { x: 0, y: 2 }, target: "m" },
         {
           type: "player",
@@ -2663,5 +2701,28 @@ describe("声明顺序无关与统一引擎不变量", () => {
     expect(positionOf(next, "B")).toEqual({ x: 3, y: 2 });
     expect(next.entities.get("X")?.mapId).toBe("t2");
     expect(positionOf(next, "X")).toEqual({ x: 0, y: 2 });
+  });
+
+  it("10-1 互含边界回归：p 在 Q:(2,1) 时 A 从 P:(2,0) 向上离开应落到空地 Q:(2,0)，不跳过 Q:(2,0) 穿回 P:(2,1)", () => {
+    const state = load(
+      [
+        { id: "P", tiles: OPEN9 },
+        { id: "Q", tiles: OPEN7 },
+      ],
+      [
+        { type: "player", id: "A", map: "P", position: { x: 2, y: 0 } },
+        { type: "parabox", id: "p", map: "Q", position: { x: 2, y: 1 }, target: "P" },
+        { type: "parabox", id: "q", map: "P", position: { x: 2, y: 2 }, target: "Q" },
+      ],
+    );
+
+    const next = step(state, Direction.North);
+    expect(next.entities.get("A")?.mapId).toBe("Q");
+    expect(positionOf(next, "A")).toEqual({ x: 2, y: 0 });
+
+    // 再按一次上，才从 Q:(2,0) 经 q 离开回到 P:(2,1)
+    const next2 = step(next, Direction.North);
+    expect(next2.entities.get("A")?.mapId).toBe("P");
+    expect(positionOf(next2, "A")).toEqual({ x: 2, y: 1 });
   });
 });

@@ -60,8 +60,6 @@ namespace parallel {
         bool blocked = false;
         /** 若在地图边界或嵌套越界中受阻于尚未打开的父箱（非静态封死/非自落） */
         int16_t blockedByParent = -1;
-        /** 若离开落点在父图空边界格且外层父箱尚未打开（非静态封死/非自落） */
-        int16_t touchedBoundaryParent = -1;
     };
 
     /** 检查从 `moveDir` 进入容器 `boxSlot` 是否静态可行（非墙、非传送带出口、非原地自落） */
@@ -76,8 +74,7 @@ namespace parallel {
     /** 在已知 `openContainers` 位掩码下的统一单步空间转移原语 */
     UnifiedStep stepUnified(const RuleSet &rules, const World &world,
                             int entity, const Cell &from, Direction direction,
-                            Orientation orientation, uint64_t openContainers,
-                            uint64_t doors);
+                            Orientation orientation, uint64_t openContainers);
 
     struct ChainMember {
         int16_t entity = -1;
