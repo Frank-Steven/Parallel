@@ -1,6 +1,16 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { isPointInHole, layoutGuideCard, normalizeHole } from "./guide-overlay";
-import { GUIDE_IDS, hasSeenGuide, loadSeenGuides, markGuideSeen, resetAllGuides } from "./guide";
+import {
+  GUIDE_COPY,
+  GUIDE_IDS,
+  hasSeenGuide,
+  loadSeenGuides,
+  markGuideSeen,
+  resetAllGuides,
+  resolveGuideTokens,
+} from "./guide";
+import { DEFAULT_KEYMAP, keyName } from "./store";
+import type { Keymap } from "./store";
 
 const storage = new Map<string, string>();
 
@@ -81,5 +91,57 @@ describe("新手引导全局只显示一次记录", () => {
     resetAllGuides();
     expect(hasSeenGuide("new-game-save")).toBe(false);
     expect(hasSeenGuide("move")).toBe(false);
+  });
+
+  it("教程文案无旧版世界观残留、无开发术语且所有按键提示均动态读取当前键位", () => {
+    const forbidden = /潮汐钟|盐港|手台|档案|toast|渲染|衬线|等宽|不仅是/i;
+    const hardcodedKeys = /W\s*\/\s*A|Q\s*\/\s*E|W\s*\/\s*S|\bEsc\b|空格|自定义方向键/i;
+    const allTokenLists = [
+      ...GUIDE_COPY.collectibleTour,
+      GUIDE_COPY.collectibleTourFootnote(1, 4),
+      GUIDE_COPY.newGameMenu.text,
+      GUIDE_COPY.newGameMenu.footnote,
+      GUIDE_COPY.newGameSave.text,
+      GUIDE_COPY.newGameSave.footnote,
+      GUIDE_COPY.collectibleClose.text,
+      GUIDE_COPY.collectibleClose.footnote,
+      GUIDE_COPY.unreadCollectible.text,
+      GUIDE_COPY.unreadCollectible.footnote,
+      GUIDE_COPY.collectibleToast.text,
+      GUIDE_COPY.collectibleToast.footnote,
+      GUIDE_COPY.nextChapterSelect("镜面"),
+      GUIDE_COPY.nextChapterFootnote,
+      GUIDE_COPY.levelSelect.text,
+      GUIDE_COPY.levelSelect.footnote,
+      GUIDE_COPY.move.text,
+      GUIDE_COPY.move.footnote,
+      GUIDE_COPY.levelClear.text,
+      GUIDE_COPY.levelClear.footnote,
+    ];
+    for (const tokens of allTokenLists) {
+      const plain = tokens.filter((t): t is string => typeof t === "string").join("");
+      expect(plain.length).toBeGreaterThan(4);
+      expect(plain, `教程文案含禁用词：${plain}`).not.toMatch(forbidden);
+      expect(plain, `教程文案含硬编码按键名：${plain}`).not.toMatch(hardcodedKeys);
+      expect(plain, `教程文案含多余破折号：${plain}`).not.toContain("——");
+    }
+
+    // 重绑键位后，解析出的按键小框标签实时跟随设置
+    const customKm: Keymap = {
+      ...DEFAULT_KEYMAP,
+      up: "i",
+      left: "j",
+      down: "k",
+      right: "l",
+      confirm: "Enter",
+      back: "Backspace",
+    };
+    const moveResolved = resolveGuideTokens(GUIDE_COPY.move.text, customKm);
+    const moveKeys = moveResolved.filter((p) => p.kind === "kbd").map((p) => p.label);
+    expect(moveKeys).toEqual(["I", "J", "K", "L"]);
+
+    const closeResolved = resolveGuideTokens(GUIDE_COPY.collectibleClose.footnote, customKm);
+    const closeKeys = closeResolved.filter((p) => p.kind === "kbd").map((p) => p.label);
+    expect(closeKeys).toEqual([keyName("Backspace"), keyName("Enter")]);
   });
 });

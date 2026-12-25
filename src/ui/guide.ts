@@ -1,6 +1,8 @@
 import { GuideOverlay } from "./guide-overlay";
-import type { Box, GuideHoleSpec } from "./guide-overlay";
-import { loadSettings } from "./store";
+import type { Box, GuideContent, GuideHoleSpec } from "./guide-overlay";
+import { kbd } from "./page";
+import { keyName, loadSettings } from "./store";
+import type { KeyAction, Keymap } from "./store";
 
 /**
  * 新手引导调度与全局「只显示一次」记录：
@@ -121,24 +123,111 @@ function findUnreadRow(): HTMLElement | null {
   return row ?? null;
 }
 
+/** 教程文案片段：纯文本或引用 `KeyAction`（仅允许设置中已定义的键位动作） */
+export type GuideToken = string | { readonly key: KeyAction };
+
+export type ResolvedGuidePart =
+  | { readonly kind: "text"; readonly value: string }
+  | { readonly kind: "kbd"; readonly action: KeyAction; readonly label: string };
+
+const k = (key: KeyAction): GuideToken => ({ key });
+
+/** 按当前设置键位解析文案片段（纯函数，便于单测验证自定义键位同步）。 */
+export function resolveGuideTokens(
+  tokens: readonly GuideToken[],
+  keymap: Keymap = loadSettings().keymap,
+): ResolvedGuidePart[] {
+  return tokens.map((token) =>
+    typeof token === "string"
+      ? { kind: "text", value: token }
+      : { kind: "kbd", action: token.key, label: keyName(keymap[token.key]) },
+  );
+}
+
+/** 将文案片段渲染为复用的 `.kbd` 按键小框与文本节点。 */
+function renderGuideTokens(
+  tokens: readonly GuideToken[],
+  keymap: Keymap = loadSettings().keymap,
+): GuideContent {
+  return resolveGuideTokens(tokens, keymap).map((part) =>
+    part.kind === "text" ? part.value : kbd(part.label),
+  );
+}
+
+function backKeys(km: Keymap): string[] {
+  return [...new Set([km.back.toLowerCase(), "escape"])];
+}
+
+function confirmKeys(km: Keymap): string[] {
+  return [...new Set([km.confirm.toLowerCase(), " ", "enter"])];
+}
+
+/** 新手引导文案表（所有按键提示统一引用 KeyAction，实时跟随设置键位并用 `.kbd` 小框呈现） */
+export const GUIDE_COPY = {
+  collectibleTour: [
+    ["左侧是已解锁的收藏列表。暖金格为主线，紫格为特殊事件；亮着小白灯的是未读卡片，右侧小格标示印章是否已盖。点击任意一张即可切换。"],
+    ["上方是本章的实时演示，循环展示这一章的新机关如何运转，看一眼便能摸清门道。"],
+    ["下方记录着这一章的同行札记与玩法注解。内容较长时，用鼠标滚轮上下翻阅。"],
+    ["右侧是同行印章。通关本章全部主线，便会落下一枚朱红章印；特殊事件则对应紫罗兰「特别」印。"],
+  ] as readonly (readonly GuideToken[])[],
+  collectibleTourFootnote: (step: number, total: number): readonly GuideToken[] => [
+    "点击高亮区域或按",
+    k("confirm"),
+    `继续（${step}/${total}）· 按`,
+    k("back"),
+    "跳过",
+  ],
+  newGameMenu: {
+    text: ["从这里出发。点击「新游戏」建立第一份进度，按下一个方向，让两道微光同行。"] as readonly GuideToken[],
+    footnote: ["点击高亮的「新游戏」继续 · 按", k("back"), "跳过"] as readonly GuideToken[],
+  },
+  newGameSave: {
+    text: ["选一个槽位安放这份新旅程。三个槽位的进度与收藏互不干扰，每一步都会自动保存。"] as readonly GuideToken[],
+    footnote: ["点击高亮槽位建档 · 按", k("back"), "跳过"] as readonly GuideToken[],
+  },
+  collectibleClose: {
+    text: ["读完之后，点击右上角的 ✕，或按", k("back"), "/", k("confirm"), "，就能合上收藏回到选关。"] as readonly GuideToken[],
+    footnote: ["点击高亮的 ✕，或按", k("back"), "/", k("confirm"), "关闭"] as readonly GuideToken[],
+  },
+  unreadCollectible: {
+    text: ["亮着小白灯的是新解锁的未读卡片。点击它，或按", k("up"), k("down"), "选中读上一眼，小灯便会安静熄灭。"] as readonly GuideToken[],
+    footnote: ["点击高亮的未读卡片，或按", k("up"), k("down"), "选中 · 按", k("back"), "跳过"] as readonly GuideToken[],
+  },
+  collectibleToast: {
+    text: ["解锁新收藏或盖下印章时，上方会浮出一条轻提示，片刻后自动隐去。随时可以在选关页点「收藏品」细看。"] as readonly GuideToken[],
+    footnote: ["提示已为你暂留片刻 · 点击或按", k("confirm"), "继续（按", k("back"), "也可收起）"] as readonly GuideToken[],
+  },
+  nextChapterSelect: (chapterTitle: string): readonly GuideToken[] => [
+    `新章节「${chapterTitle}」已经开启。选关页仍停在上一章，点击左侧亮起的章节格即可切过去。`,
+  ],
+  nextChapterFootnote: ["点击高亮的新章节继续 · 按", k("back"), "跳过"] as readonly GuideToken[],
+  levelSelect: {
+    text: ["挑一关出发吧。暖金格是主线，紫色 ★ 是挑战，左侧可切换章节，亮起的格子都能直接进入。"] as readonly GuideToken[],
+    footnote: ["点击高亮关卡进入 · 按", k("back"), "跳过"] as readonly GuideToken[],
+  },
+  move: {
+    text: [
+      "按",
+      k("up"),
+      k("left"),
+      k("down"),
+      k("right"),
+      "迈出第一步。一次输入会让场上所有角色同时移动，被墙或同伴挡住便留在原地，试着让彼此借力抵达目标。",
+    ] as readonly GuideToken[],
+    footnote: ["按", k("up"), k("left"), k("down"), k("right"), "走出第一步 · 按", k("back"), "跳过"] as readonly GuideToken[],
+  },
+  levelClear: {
+    text: ["漂亮，这一步走成了。同章主线会直接续往下一关，跨章或终关会回到选关页；想补挑战 ★ 或回看收藏，随时可以折返。"] as readonly GuideToken[],
+    footnote: ["点击或按", k("confirm"), "/", k("back"), "收起提示，再按一次继续"] as readonly GuideToken[],
+  },
+} as const;
+
 /** 收藏品页分区域导览的四个镂空步骤（左侧列表 + 右侧演示/文案/印章） */
-const COLLECTIBLE_TOUR_STEPS: { selector: string; text: string }[] = [
-  {
-    selector: ".collectible-list",
-    text: "先看左侧档案列表：只列已解锁的卡。暖金方块是主线、紫方块是特殊事件；白灯是没读过的卡，右侧小方块代表印章是否已盖。点一张卡就会切到它。",
-  },
-  {
-    selector: ".collectible-stage",
-    text: "右上是实时机制演示：直接跑与关卡同一套规则与渲染，循环演示这一章的新机制，看一遍就知道这类机关怎么运转。",
-  },
-  {
-    selector: ".collectible-text-box",
-    text: "右下是档案正文与玩法注解：衬线字体写世界观记录，等宽深色块直白讲机制规则。文字较长时用鼠标滚轮或 Q / E 上下翻页。",
-  },
-  {
-    selector: ".collectible-stamp-box",
-    text: "最右是同行印章：主线卡盖朱红印章，特殊事件卡盖紫罗兰「特别」印章。每章主线全通就会盖下该章的章，没盖时显示暗色「未印」。",
-  },
+const COLLECTIBLE_TOUR_STEPS: { selector: string; tokens: readonly GuideToken[] }[] = [
+  { selector: ".collectible-list", tokens: GUIDE_COPY.collectibleTour[0] },
+  { selector: ".collectible-stage", tokens: GUIDE_COPY.collectibleTour[1] },
+  { selector: ".collectible-text-box", tokens: GUIDE_COPY.collectibleTour[2] },
+  { selector: ".collectible-stamp-box", tokens: GUIDE_COPY.collectibleTour[3] },
 ];
 
 export class GuideManager {
@@ -158,6 +247,7 @@ export class GuideManager {
       canShow: () => canShow() && !this.awaitingNewGameSlot,
       checkSeen: true,
       build: () => {
+        const km = loadSettings().keymap;
         const btn = findByDataBtnId("menu:new");
         const shape: GuideHoleSpec = btn
           ? { kind: "rect", rect: rectOf(btn), padding: 6 }
@@ -165,12 +255,12 @@ export class GuideManager {
         let overlay: GuideOverlay;
         overlay = new GuideOverlay({
           shape,
-          text: "先从这里开始：点「新游戏」建立你的第一份进度。两个角色共用一条口令，一路走到潮汐钟的尽头。",
-          footnote: "请点击高亮的「新游戏」继续；确需跳过可按 Esc",
+          text: renderGuideTokens(GUIDE_COPY.newGameMenu.text, km),
+          footnote: renderGuideTokens(GUIDE_COPY.newGameMenu.footnote, km),
           holeClick: { block: false, dismiss: true },
           maskClick: { block: true, dismiss: false },
           dismissOnAnyKey: false,
-          skipKeys: ["escape"],
+          skipKeys: backKeys(km),
           placement: "auto",
           onDismiss: (reason) => {
             if (this.current === overlay) {
@@ -198,6 +288,7 @@ export class GuideManager {
       checkSeen: !chained,
       build: () => {
         this.awaitingNewGameSlot = false;
+        const km = loadSettings().keymap;
         const slots = [...document.querySelectorAll<HTMLButtonElement>('[data-btn-id^="slot:"]')].filter(
           (el) => isShownInDom(el) && !el.disabled,
         );
@@ -210,12 +301,12 @@ export class GuideManager {
         let overlay: GuideOverlay;
         overlay = new GuideOverlay({
           shape,
-          text: "选一个槽位存放这份新游戏。三个槽位的进度与收藏品各自独立，存档随时自动写入。",
-          footnote: "请点击高亮的槽位建档；确需跳过可按 Esc",
+          text: renderGuideTokens(GUIDE_COPY.newGameSave.text, km),
+          footnote: renderGuideTokens(GUIDE_COPY.newGameSave.footnote, km),
           holeClick: { block: false, dismiss: true },
           maskClick: { block: true, dismiss: false },
           dismissOnAnyKey: false,
-          skipKeys: ["escape"],
+          skipKeys: backKeys(km),
           placement: "auto",
           onDismiss: () => {
             if (this.current === overlay) {
@@ -274,6 +365,7 @@ export class GuideManager {
           runStep(index + 1);
         }, 0);
       };
+      const km = loadSettings().keymap;
       const targetEl = findInModal(step.selector);
       const overlay: GuideOverlay = new GuideOverlay({
         shape: {
@@ -287,15 +379,18 @@ export class GuideManager {
           const el = findInModal(step.selector);
           return el ? { kind: "rect", rect: rectOf(el), padding: 6 } : { kind: "none" };
         },
-        text: step.text,
-        footnote: `请点击高亮框内区域，或按空格继续（${index + 1}/${COLLECTIBLE_TOUR_STEPS.length}）`,
-        // 导览段：只有点镂空区域才推进；点遮罩无效（不跳过不推进）；空格/回车推进；Esc 刻意跳过整段
+        text: renderGuideTokens(step.tokens, km),
+        footnote: renderGuideTokens(
+          GUIDE_COPY.collectibleTourFootnote(index + 1, COLLECTIBLE_TOUR_STEPS.length),
+          km,
+        ),
+        // 导览段：只有点镂空区域才推进；点遮罩无效（不跳过不推进）；确认键推进；返回键跳过整段
         holeClick: { block: true, dismiss: false, onClick: next },
         maskClick: { block: true, dismiss: false },
-        advanceKeys: [" ", "enter"],
+        advanceKeys: confirmKeys(km),
         onAdvance: next,
         dismissOnAnyKey: false,
-        skipKeys: ["escape"],
+        skipKeys: backKeys(km),
         placement: "auto",
         onDismiss: () => {
           if (this.current !== overlay) return;
@@ -332,8 +427,8 @@ export class GuideManager {
         const el = findInModal(".collectible-close-btn");
         return el ? { kind: "rect", rect: rectOf(el), padding: 8 } : { kind: "none" };
       },
-      text: "看完想收起档案？点右上角这枚 ✕ 图标，或直接按 Esc / 空格，就能关闭收藏室回到选关页。",
-      footnote: "请点高亮的 ✕，或按 Esc / 空格完成关闭",
+      text: renderGuideTokens(GUIDE_COPY.collectibleClose.text, km),
+      footnote: renderGuideTokens(GUIDE_COPY.collectibleClose.footnote, km),
       holeClick: { block: false, dismiss: true },
       maskClick: { block: true, dismiss: false },
       passThroughKeys: passKeys,
@@ -382,14 +477,14 @@ export class GuideManager {
             const row = findUnreadRow();
             return row ? { kind: "rect", rect: rectOf(row), padding: 6 } : { kind: "none" };
           },
-          text: "列表里亮着白色小灯的是还没读过的收藏品卡。点一下这张带白灯的卡（或按 W / S 选中它）阅读后，白灯就会熄灭并记为已读。",
-          footnote: "请点一下高亮的未读卡（或按 W / S 选中），或按 Esc 跳过这条提示",
+          text: renderGuideTokens(GUIDE_COPY.unreadCollectible.text, km),
+          footnote: renderGuideTokens(GUIDE_COPY.unreadCollectible.footnote, km),
           // 点镂空内卡片：穿透真点列表行让白灯熄灭并记已读，同时收起引导；遮罩不乱跳过
           holeClick: { block: false, dismiss: true },
           maskClick: { block: true, dismiss: false },
           passThroughKeys: selKeys,
           dismissOnAnyKey: false,
-          skipKeys: ["escape"],
+          skipKeys: backKeys(km),
           placement: "right",
           onDismiss: () => {
             if (this.current === overlay) {
@@ -440,6 +535,7 @@ export class GuideManager {
       checkSeen: true,
       onDrop: releaseOnce,
       build: () => {
+        const km = loadSettings().keymap;
         let overlay: GuideOverlay;
         overlay = new GuideOverlay({
           shape: {
@@ -451,15 +547,15 @@ export class GuideManager {
             const r = toastUnionRect();
             return r ? { kind: "rect", rect: r, padding: 10 } : { kind: "none" };
           },
-          text: "屏幕上方弹出的是收藏提醒（toast）：解锁新收藏卡或盖下印章时会在这里出现，平时几秒后自动消失。想细看收藏内容，随时去选关页点「收藏品」。",
-          footnote: "toast 已为你多留一会儿 · 点提示或按空格继续（Esc 也可收起）",
+          text: renderGuideTokens(GUIDE_COPY.collectibleToast.text, km),
+          footnote: renderGuideTokens(GUIDE_COPY.collectibleToast.footnote, km),
           holeClick: { block: true, dismiss: true },
           maskClick: { block: true, dismiss: true },
-          advanceKeys: [" ", "enter"],
+          advanceKeys: confirmKeys(km),
           onAdvance: () => {
             overlay.dismiss("key");
           },
-          skipKeys: ["escape"],
+          skipKeys: backKeys(km),
           dismissOnAnyKey: false,
           onDispose: releaseOnce,
           placement: "bottom",
@@ -484,6 +580,7 @@ export class GuideManager {
       canShow: () => canShow() && !hasSeenGuide("next-chapter-select") && findByDataBtnId(`chapter:${chapterId}`) !== null,
       checkSeen: true,
       build: () => {
+        const km = loadSettings().keymap;
         const btn = findByDataBtnId(`chapter:${chapterId}`);
         const shape: GuideHoleSpec = btn
           ? { kind: "rect", rect: rectOf(btn), padding: 6 }
@@ -495,13 +592,13 @@ export class GuideManager {
             const b = findByDataBtnId(`chapter:${chapterId}`);
             return b ? { kind: "rect", rect: rectOf(b), padding: 6 } : { kind: "none" };
           },
-          text: `新章节「${chapterTitle}」已经解锁！刚才的通关卡留在了当前章，想往前走就点左侧这枚新亮的章节按钮切过去。`,
-          footnote: "请点击高亮的新章节按钮切换过去（确需跳过可按 Esc）",
+          text: renderGuideTokens(GUIDE_COPY.nextChapterSelect(chapterTitle), km),
+          footnote: renderGuideTokens(GUIDE_COPY.nextChapterFootnote, km),
           // 点镂空内按钮：穿透真点章节按钮切换章节并收起引导；点遮罩不跳过
           holeClick: { block: false, dismiss: true },
           maskClick: { block: true, dismiss: false },
           dismissOnAnyKey: false,
-          skipKeys: ["escape"],
+          skipKeys: backKeys(km),
           placement: "right",
           onDismiss: () => {
             if (this.current === overlay) {
@@ -524,6 +621,7 @@ export class GuideManager {
       canShow: () => canShow() && !hasSeenGuide("level-select"),
       checkSeen: true,
       build: () => {
+        const km = loadSettings().keymap;
         const candidates = [
           ...document.querySelectorAll<HTMLButtonElement>('[data-btn-id^="main:"]'),
         ].filter((b) => isShownInDom(b) && !b.disabled);
@@ -535,12 +633,12 @@ export class GuideManager {
         let overlay: GuideOverlay;
         overlay = new GuideOverlay({
           shape,
-          text: "从这里挑一关出发：右侧暖金格是主线，紫色 ★ 格是挑战；左侧数字列切换章节。点亮的关卡都可以直接点进去。",
-          footnote: "请点击高亮关卡进入；确需跳过可按 Esc",
+          text: renderGuideTokens(GUIDE_COPY.levelSelect.text, km),
+          footnote: renderGuideTokens(GUIDE_COPY.levelSelect.footnote, km),
           holeClick: { block: false, dismiss: true },
           maskClick: { block: true, dismiss: false },
           dismissOnAnyKey: false,
-          skipKeys: ["escape"],
+          skipKeys: backKeys(km),
           placement: "auto",
           onDismiss: () => {
             if (this.current === overlay) {
@@ -567,6 +665,7 @@ export class GuideManager {
       canShow: () => canShow() && !hasSeenGuide("move"),
       checkSeen: true,
       build: () => {
+        const km = loadSettings().keymap;
         let overlay: GuideOverlay;
         overlay = new GuideOverlay({
           shape: { kind: "rect", rect: targetRect() ?? { x: 100, y: 100, width: 60, height: 60 }, padding: 14 },
@@ -574,13 +673,13 @@ export class GuideManager {
             const r = targetRect();
             return r ? { kind: "rect", rect: r, padding: 14 } : { kind: "none" };
           },
-          text: "轮到你动手了：按 W / A / S / D（或设置里绑定的方向键）移动。每按一次，场上所有角色都会同时朝该方向走一格——撞墙或被顶住就停在原地，配合机关走到目标。",
-          footnote: "现在按一个方向键走出第一步（提示随之收起）；按 Esc 可略过提示",
+          text: renderGuideTokens(GUIDE_COPY.move.text, km),
+          footnote: renderGuideTokens(GUIDE_COPY.move.footnote, km),
           holeClick: { block: true, dismiss: false },
           maskClick: { block: true, dismiss: false },
           passThroughKeys: moveKeys,
           dismissOnAnyKey: false,
-          skipKeys: ["escape"],
+          skipKeys: backKeys(km),
           placement: "auto",
           onDismiss: () => {
             if (this.current === overlay) {
@@ -611,11 +710,11 @@ export class GuideManager {
             rect: targetRect() ?? { x: 200, y: 200, width: 400, height: 160 },
             padding: 18,
           },
-          text: "干得漂亮，这一关通了！这不仅是通关，也是你们之间又多了一次同频的默契。按提示继续：同章会直接连跳下一关，跨章或最后一关会回选关；想补挑战 ★ 或找特殊收藏，随时回选关补玩。",
-          footnote: "点击提示或按空格 / Esc 收起这条鼓励（收起后再按一次继续结算）",
+          text: renderGuideTokens(GUIDE_COPY.levelClear.text, km),
+          footnote: renderGuideTokens(GUIDE_COPY.levelClear.footnote, km),
           holeClick: { block: true, dismiss: true },
           maskClick: { block: true, dismiss: true },
-          skipKeys: [km.confirm.toLowerCase(), km.back.toLowerCase(), " ", "enter"],
+          skipKeys: [...new Set([...confirmKeys(km), ...backKeys(km)])],
           dismissOnAnyKey: false,
           placement: "auto",
           onDismiss: () => {

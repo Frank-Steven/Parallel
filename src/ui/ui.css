@@ -1622,6 +1622,13 @@ body {
   color: #9aa5c8;
   letter-spacing: 0.03em;
 }
+.guide-card .kbd {
+  margin: 0 3px;
+  padding: 0.05em 0.35em;
+  border-width: 1px;
+  border-radius: 5px;
+  vertical-align: 0.04em;
+}
 
 /* 连续确认弹窗（删除存档等不可撤销操作：尖角纯色块） */
 .confirm-modal {

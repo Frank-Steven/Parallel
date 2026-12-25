@@ -46,6 +46,20 @@ export interface NormalizedHole {
 
 export type GuideCardPlacement = "auto" | "center" | "top" | "bottom" | "left" | "right";
 export type GuideDismissReason = "target" | "mask" | "key" | "programmatic";
+/** 提示卡正文/脚标内容：支持纯文本或混排内联节点（如 `kbd()` 按键小框） */
+export type GuideContent = string | readonly (string | Node)[];
+
+function renderGuideContent(el: HTMLElement, content: GuideContent | undefined): boolean {
+  el.textContent = "";
+  if (!content) return false;
+  if (typeof content === "string") {
+    el.textContent = content;
+    return content.length > 0;
+  }
+  if (content.length === 0) return false;
+  el.append(...content);
+  return true;
+}
 
 export function normalizeHole(spec: GuideHoleSpec, vpW: number, vpH: number): NormalizedHole {
   if (spec.kind === "none") {
@@ -137,9 +151,9 @@ export function layoutGuideCard(
 
 export interface GuideOverlayOptions {
   shape: GuideHoleSpec;
-  text: string;
+  text: GuideContent;
   /** 卡片底部一行小字提示 */
-  footnote?: string;
+  footnote?: GuideContent;
   placement?: GuideCardPlacement;
   /** 镂空区域点击策略（默认：穿透点击并关闭叠层） */
   holeClick?: GuideZoneClick;
@@ -226,11 +240,10 @@ export class GuideOverlay {
     card.setAttribute("aria-label", "新手引导");
     const cardText = document.createElement("div");
     cardText.className = "guide-card-text";
-    cardText.textContent = opts.text;
+    renderGuideContent(cardText, opts.text);
     const cardFoot = document.createElement("div");
     cardFoot.className = "guide-card-foot";
-    cardFoot.textContent = opts.footnote ?? "";
-    if (!cardFoot.textContent) cardFoot.style.display = "none";
+    if (!renderGuideContent(cardFoot, opts.footnote)) cardFoot.style.display = "none";
     card.append(cardText, cardFoot);
     this.card = card;
     this.cardText = cardText;
@@ -252,12 +265,11 @@ export class GuideOverlay {
     });
   }
 
-  setText(text: string, footnote?: string): void {
+  setText(text: GuideContent, footnote?: GuideContent): void {
     if (this.disposed) return;
-    this.cardText.textContent = text;
+    renderGuideContent(this.cardText, text);
     if (footnote !== undefined) {
-      this.cardFoot.textContent = footnote;
-      this.cardFoot.style.display = footnote ? "" : "none";
+      this.cardFoot.style.display = renderGuideContent(this.cardFoot, footnote) ? "" : "none";
     }
     this.refresh();
   }
