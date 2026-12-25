@@ -72,7 +72,7 @@ parallel/
 │       ├── progression.ts  # 主线顺序解锁 / 挑战不阻塞 / 章节主线通关解锁下一章的纯函数
 │       ├── collectible.ts  # 收藏品弹窗组件（列表/演示/文案/印章/✕关闭图标，键盘拦截）
 │       ├── guide-overlay.ts # 引导点击叠层组件（SVG 镂空矩形/圆/无；holeClick/maskClick 分设屏蔽/穿透/onClick/dismiss；skipKeys/advanceKeys）
-│       ├── guide.ts        # 新手引导调度与全局一次持久化（parallel:guides-seen，跨存档槽），8 个引导 id（含未读白灯与 toast pin 驻留）
+│       ├── guide.ts        # 新手引导调度与全局一次持久化（parallel:guides-seen，跨存档槽），9 个引导 id（含未读白灯、新章切换、toast pin）
 │       ├── collectible-data.ts # 十章主线（取自终末之诗）与特殊文案、演示关卡脚本、列表纯函数
 │       ├── collectible-demo.ts # 收藏品演示区（复用 WorldRenderer 投影平铺/机关/特效完整管线的循环演示）
 │       ├── store.ts       # 设置（含键位映射）与多槽位存档（当前关/已解锁/已通关/已弹收藏品章节）的 localStorage 持久化

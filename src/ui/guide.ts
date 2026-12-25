@@ -21,6 +21,7 @@ export const GUIDE_IDS = [
   "collectible-close",
   "collectible-toast",
   "unread-collectible",
+  "next-chapter-select",
 ] as const;
 export type GuideId = (typeof GUIDE_IDS)[number];
 
@@ -462,6 +463,46 @@ export class GuideManager {
           dismissOnAnyKey: false,
           onDispose: releaseOnce,
           placement: "bottom",
+          onDismiss: () => {
+            if (this.current === overlay) {
+              this.current = null;
+              this.currentId = null;
+            }
+            this.scheduleDrain(320);
+          },
+        });
+        return overlay;
+      },
+    });
+  }
+
+  /** 点新解锁章节切换引导：盖章入册仪式关窗后，镂空左侧刚解锁的新章按钮，引导玩家自己点切 */
+  notifyNextChapterGuide(chapterId: string, chapterTitle: string, canShow: () => boolean): void {
+    if (hasSeenGuide("next-chapter-select")) return;
+    this.enqueue({
+      id: "next-chapter-select",
+      canShow: () => canShow() && !hasSeenGuide("next-chapter-select") && findByDataBtnId(`chapter:${chapterId}`) !== null,
+      checkSeen: true,
+      build: () => {
+        const btn = findByDataBtnId(`chapter:${chapterId}`);
+        const shape: GuideHoleSpec = btn
+          ? { kind: "rect", rect: rectOf(btn), padding: 6 }
+          : { kind: "none" };
+        let overlay: GuideOverlay;
+        overlay = new GuideOverlay({
+          shape,
+          getShape: () => {
+            const b = findByDataBtnId(`chapter:${chapterId}`);
+            return b ? { kind: "rect", rect: rectOf(b), padding: 6 } : { kind: "none" };
+          },
+          text: `新章节「${chapterTitle}」已经解锁！刚才的通关卡留在了当前章，想往前走就点左侧这枚新亮的章节按钮切过去。`,
+          footnote: "请点击高亮的新章节按钮切换过去（确需跳过可按 Esc）",
+          // 点镂空内按钮：穿透真点章节按钮切换章节并收起引导；点遮罩不跳过
+          holeClick: { block: false, dismiss: true },
+          maskClick: { block: true, dismiss: false },
+          dismissOnAnyKey: false,
+          skipKeys: ["escape"],
+          placement: "right",
           onDismiss: () => {
             if (this.current === overlay) {
               this.current = null;

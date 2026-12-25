@@ -63,7 +63,7 @@ describe("引导叠层几何", () => {
 
 describe("新手引导全局只显示一次记录", () => {
   it("五个引导 id 独立记录、跨读取持久，且只用同一个全局 localStorage 键", () => {
-    expect(GUIDE_IDS).toHaveLength(8);
+    expect(GUIDE_IDS).toHaveLength(9);
     for (const id of GUIDE_IDS) expect(hasSeenGuide(id)).toBe(false);
     markGuideSeen("new-game-save");
     markGuideSeen("move");
