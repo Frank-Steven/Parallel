@@ -103,7 +103,7 @@ yarn tauri dev     # 桌面应用开发（Tauri）
 | iOS                     | `yarn build:ios`（需要 Xcode）                           |
 | 纯 Web 产物             | `yarn build web`（输出 `dist/`）                         |
 
-构建成功后，构建工具 htb（hound-tauri-build）会把产物收集到 `release/<platform>/`。移动端构建需要对应的 Android SDK / Xcode 环境；仓库本身不包含构建产物。
+构建成功后，构建工具 htb（hound-tauri-build）会把产物收集到 `release/<platform>/`。移动端构建需要对应的 Android SDK / Xcode 环境；仓库本身不包含构建产物。Android 图标源用的是预构建 `icons/android-res`（只有 mipmap 目录），htb 默认的 `icon:android` 不会生成 `tauri.conf.json` 的 `bundle.icon` 引用的桌面 PNG/ICO/ICNS，导致 `generate_context!` 宏报缺图标；仓库 `htb.config.json` 已将 `icon:android` 覆盖为先跑 desktop 再跑 android 图标生成，`yarn build:android` / `yarn dev:android` / `yarn icon:android` 会自动补齐 `src-tauri/icons/`。
 
 ### 发布
 
