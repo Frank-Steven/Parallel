@@ -3,7 +3,7 @@ import { Direction } from "./direction";
 import type { Vec2 } from "./direction";
 import { parseLevel } from "./level";
 import { oracleSpawn } from "./parabox";
-import { isParaboxLike } from "./queries";
+import { isParaboxLike, sealedEdges } from "./queries";
 import { GameState } from "./state";
 
 const OPEN5 = [".....", ".....", ".....", ".....", "....."];
@@ -993,10 +993,11 @@ describe("Oracle spawn", () => {
 
 describe("混合链", () => {
   it("exit 前缀 + enter 环：按重复键判 epsilon", () => {
+    // t 东侧入口 (4,2) 封死，确保 p 无法被推进 P，A 才会在 c/p 之间形成纯进入环落入 epsilon
     const state = load(
       [
         { id: "m", tiles: [".....", ".....", ".W...", ".....", "....."] },
-        { id: "t", tiles: OPEN5 },
+        { id: "t", tiles: [".....", ".....", "....W", ".....", "....."] },
       ],
       [
         { type: "player", id: "A", map: "t", position: { x: 0, y: 2 } },
@@ -2126,15 +2127,15 @@ describe("转移原子性、自指朝向与边界收口", () => {
     }
   });
 
-  it("planMoves 撞传送带出口的静止实体不隐身：转移落点仍可正常推动它", () => {
+  it("planMoves 撞传送带出口的静止实体不隐身：主动量抵消垂直推动，不重叠且遵守同一动量规则", () => {
     const state = load(
       [
         { id: "m", tiles: HALL7 },
         { id: "t", tiles: ["WWW", "W.W", "W.W"] },
       ],
       [
-        // B 是玩家位于 (3,2)，向东撞传送带出口 (4,2,exit=west) -> 首轮 blocked 不动；
-        // C 从 Q(3,1) 向南离开落 (3,2) 应把静止的 B 向南推到 (3,3)
+        // B 是玩家位于 (3,2)，主动量向东撞传送带出口 (4,2,exit=west) 停在原地；
+        // 按统一动量规则「主动量在场时舍去垂直方向」，B 抵抗 C 从 Q(3,1) 向南的垂直推动，双方均不重叠
         { type: "player", id: "B", map: "m", position: { x: 3, y: 2 } },
         {
           type: "conveyor",
@@ -2156,9 +2157,9 @@ describe("转移原子性、自指朝向与边界收口", () => {
     );
 
     const next = step(state, Direction.East);
-    expect(next.entities.get("C")?.mapId).toBe("m");
-    expect(positionOf(next, "C")).toEqual({ x: 3, y: 2 });
-    expect(positionOf(next, "B")).toEqual({ x: 3, y: 3 });
+    expect(next.entities.get("C")?.mapId).toBe("t");
+    expect(positionOf(next, "C")).toEqual({ x: 1, y: 2 });
+    expect(positionOf(next, "B")).toEqual({ x: 3, y: 2 });
   });
 
   it("首次进入容器落点撞传送带出口侧被拒；转移推箱链不能把传送带上卡死的箱子侧推下来", () => {
@@ -2315,5 +2316,352 @@ describe("转移原子性、自指朝向与边界收口", () => {
       afterOob.rules.oracleOf("t", "infinity"),
     );
     expect(positionOf(afterOob, "A")).toEqual({ x: 1, y: 2 });
+  });
+});
+
+describe("声明顺序无关与统一引擎不变量", () => {
+  const OPEN9 = Array.from({ length: 9 }, () => ".........");
+  const OPEN7 = Array.from({ length: 7 }, () => ".......");
+
+  /** 生成数组的全部排列（用于验证结果与对象声明顺序严格无关） */
+  function permutations<T>(items: readonly T[]): T[][] {
+    if (items.length <= 1) return [[...items]];
+    const out: T[][] = [];
+    for (let i = 0; i < items.length; i++) {
+      const rest = [...items.slice(0, i), ...items.slice(i + 1)];
+      for (const tail of permutations(rest)) {
+        out.push([items[i], ...tail]);
+      }
+    }
+    return out;
+  }
+
+  it("10-1 局面：A 原地自落不腾空，B 经 q 连锁进 p 落 P:(4,8)（全部 24 种声明顺序一致）", () => {
+    const maps = [
+      { id: "P", tiles: OPEN9 },
+      { id: "Q", tiles: OPEN7 },
+    ];
+    const baseObjects = [
+      { type: "player", id: "A", map: "P", position: { x: 2, y: 0 } },
+      { type: "parabox", id: "p", map: "P", position: { x: 2, y: 1 }, target: "P" },
+      { type: "parabox", id: "q", map: "P", position: { x: 2, y: 2 }, target: "Q" },
+      { type: "player", id: "B", map: "Q", position: { x: 2, y: 0 } },
+    ];
+
+    for (const ordered of permutations(baseObjects)) {
+      const result = load(maps, ordered).applyMovement(Direction.North);
+      const next = result.states.at(-1)!;
+      expect(next.entities.get("A")?.mapId).toBe("P");
+      expect(positionOf(next, "A")).toEqual({ x: 2, y: 0 });
+      expect(next.entities.get("B")?.mapId).toBe("P");
+      expect(positionOf(next, "B")).toEqual({ x: 4, y: 8 });
+      expect(positionOf(next, "p")).toEqual({ x: 2, y: 1 });
+      expect(positionOf(next, "q")).toEqual({ x: 2, y: 2 });
+      expect(result.conflicts).toEqual([[]]);
+    }
+  });
+
+  it("10-1 三对照：墙进 P:(4,8)、空气推 p 落 P:(2,1)、旋转自含箱原地自落不改朝向", () => {
+    const wallP = ["..W......", ...OPEN9.slice(1)];
+    const withWall = step(
+      load(
+        [
+          { id: "P", tiles: wallP },
+          { id: "Q", tiles: OPEN7 },
+        ],
+        [
+          { type: "parabox", id: "p", map: "P", position: { x: 2, y: 1 }, target: "P" },
+          { type: "parabox", id: "q", map: "P", position: { x: 2, y: 2 }, target: "Q" },
+          { type: "player", id: "B", map: "Q", position: { x: 2, y: 0 } },
+        ],
+      ),
+      Direction.North,
+    );
+    expect(withWall.entities.get("B")?.mapId).toBe("P");
+    expect(positionOf(withWall, "B")).toEqual({ x: 4, y: 8 });
+
+    const withAir = step(
+      load(
+        [
+          { id: "P", tiles: OPEN9 },
+          { id: "Q", tiles: OPEN7 },
+        ],
+        [
+          { type: "parabox", id: "p", map: "P", position: { x: 2, y: 1 }, target: "P" },
+          { type: "parabox", id: "q", map: "P", position: { x: 2, y: 2 }, target: "Q" },
+          { type: "player", id: "B", map: "Q", position: { x: 2, y: 0 } },
+        ],
+      ),
+      Direction.North,
+    );
+    expect(withAir.entities.get("B")?.mapId).toBe("P");
+    expect(positionOf(withAir, "B")).toEqual({ x: 2, y: 1 });
+    expect(positionOf(withAir, "p")).toEqual({ x: 2, y: 0 });
+
+    // 旋转自含箱：A 在 (2,0) 试图通过旋转 180° 位于 (2,1) 的 p 向下穿出落回 (2,0) 仍是自落，应受阻且朝向不变
+    const rotatedSelf = step(
+      load(
+        [{ id: "P", tiles: OPEN5 }],
+        [
+          {
+            type: "parabox",
+            id: "p",
+            map: "P",
+            position: { x: 2, y: 1 },
+            target: "P",
+            orientation: { mirrored: true },
+          },
+          { type: "player", id: "A", map: "P", position: { x: 2, y: 0 } },
+        ],
+      ),
+      Direction.North,
+    );
+    expect(positionOf(rotatedSelf, "A")).toEqual({ x: 2, y: 0 });
+    expect(rotatedSelf.entities.get("A")?.orientation).toEqual({
+      rotation: 0,
+      mirrored: false,
+    });
+  });
+
+  it("推箱链末端腾空顺序无关：A 真正离开 P:(2,0) 到 m，B 出 q 推箱 r 进 P:(2,0)", () => {
+    const maps = [
+      { id: "m", tiles: OPEN5 },
+      { id: "P", tiles: OPEN5 },
+      { id: "Q", tiles: OPEN5 },
+      { id: "R", tiles: OPEN5 },
+    ];
+    const baseObjects = [
+      { type: "parabox", id: "p", map: "m", position: { x: 2, y: 2 }, target: "P" },
+      { type: "player", id: "A", map: "P", position: { x: 2, y: 0 } },
+      { type: "parabox", id: "r", map: "P", position: { x: 2, y: 1 }, target: "R" },
+      { type: "parabox", id: "q", map: "P", position: { x: 2, y: 2 }, target: "Q" },
+      { type: "player", id: "B", map: "Q", position: { x: 2, y: 0 } },
+    ];
+
+    const baseline = step(load(maps, baseObjects), Direction.North);
+    expect(baseline.entities.get("A")?.mapId).toBe("m");
+    expect(positionOf(baseline, "A")).toEqual({ x: 2, y: 1 });
+    expect(baseline.entities.get("r")?.mapId).toBe("P");
+    expect(positionOf(baseline, "r")).toEqual({ x: 2, y: 0 });
+    expect(baseline.entities.get("B")?.mapId).toBe("P");
+    expect(positionOf(baseline, "B")).toEqual({ x: 2, y: 1 });
+
+    // 逆序与多种打乱结果必须完全一致
+    for (const ordered of [
+      [...baseObjects].reverse(),
+      [baseObjects[4], baseObjects[2], baseObjects[3], baseObjects[1], baseObjects[0]],
+      [baseObjects[3], baseObjects[4], baseObjects[1], baseObjects[2], baseObjects[0]],
+    ]) {
+      const next = step(load(maps, ordered), Direction.North);
+      expect(next.entities.get("A")?.mapId).toBe("m");
+      expect(positionOf(next, "A")).toEqual({ x: 2, y: 1 });
+      expect(next.entities.get("r")?.mapId).toBe("P");
+      expect(positionOf(next, "r")).toEqual({ x: 2, y: 0 });
+      expect(next.entities.get("B")?.mapId).toBe("P");
+      expect(positionOf(next, "B")).toEqual({ x: 2, y: 1 });
+    }
+  });
+
+  it("2-环容器互进互出：正反声明顺序完全一致", () => {
+    // X 在 m:(1,2) 向东推 Y（parabox, target=t）且 Y 在 (2,2) 被墙挡住；
+    // 实际上 Y 是从 s:(0,2) 向西离开父箱 q 落到 m:(1,2)（X 的格），同时 X 在 m:(1,2) 试图进入 Y（位于 m:(2,2)）？
+    // 构造精确 2-环：X 在 m:(1,2) 想进 Y(target=t) 位于 m:(2,2)，Y 想离开 m（m 的父箱 p 位于 s:(2,2)）落到 X 所在格不可能同图；
+    // 用传送门/嵌套：X 在 t:(0,2) 向西出 Y(m:(2,2)) 落 m:(1,2)；而 Y 位于 m:(2,2) 被墙挡，换成：
+    // q(m:(2,2), target=t) 内有 X(t:(0,2)) 向西出 q 落 m:(1,2)，同时 m:(1,2) 是 parabox r(target=s) 被墙挡且被另一玩家推、r 想进 q 落 t:(0,2)！
+    const maps = [
+      { id: "m", tiles: ["WWWWW", "WWWWW", "W..WW", "WWWWW", "WWWWW"] },
+      { id: "t", tiles: OPEN5 },
+      { id: "s", tiles: OPEN5 },
+    ];
+    const X = {
+      type: "player",
+      id: "X",
+      map: "t",
+      position: { x: 0, y: 2 },
+      orientation: { rotation: 2 },
+    };
+    const r = {
+      type: "parabox",
+      id: "r",
+      map: "m",
+      position: { x: 1, y: 2 },
+      target: "s",
+    };
+    const cv = {
+      type: "conveyor",
+      id: "cv",
+      map: "m",
+      position: { x: 1, y: 2 },
+      entrance: "west",
+      exit: "east",
+    };
+    const q = {
+      type: "parabox",
+      id: "q",
+      map: "m",
+      position: { x: 2, y: 2 },
+      target: "t",
+    };
+
+    const forward = step(load(maps, [X, r, cv, q]), Direction.East);
+    const backward = step(load(maps, [q, cv, r, X]), Direction.East);
+
+    expect(forward.entities.get("X")?.mapId).toBe(backward.entities.get("X")?.mapId);
+    expect(positionOf(forward, "X")).toEqual(positionOf(backward, "X"));
+    expect(forward.entities.get("r")?.mapId).toBe(backward.entities.get("r")?.mapId);
+    expect(positionOf(forward, "r")).toEqual(positionOf(backward, "r"));
+  });
+
+  it("via: parabox 沿推箱链传播且不洗白：平地无 via 玩家稳赢跨容器被推箱子，并让出箱者退回进入该容器", () => {
+    // P:(2,0) 为空；A 在 P:(1,0)（rot=1 向东）进 P:(2,0)（无 via）；
+    // B 在 Q:(2,0) 向北出 q(P:(2,2)) 碰到 p(P:(2,1))：
+    // p 若被 B 推入 P:(2,0) 应携带 via，输给无 via 的 A；于是 A 顺利占 P:(2,0)，p 保持 blocked，B 连锁进 p 落 P:(4,8)！
+    const maps = [
+      { id: "P", tiles: OPEN9 },
+      { id: "Q", tiles: OPEN7 },
+    ];
+    const baseObjects = [
+      {
+        type: "player",
+        id: "A",
+        map: "P",
+        position: { x: 1, y: 0 },
+        orientation: { rotation: 1 },
+      },
+      { type: "parabox", id: "p", map: "P", position: { x: 2, y: 1 }, target: "P" },
+      { type: "parabox", id: "q", map: "P", position: { x: 2, y: 2 }, target: "Q" },
+      { type: "player", id: "B", map: "Q", position: { x: 2, y: 0 } },
+    ];
+
+    for (const ordered of permutations(baseObjects)) {
+      const next = step(load(maps, ordered), Direction.North);
+      expect(next.entities.get("A")?.mapId).toBe("P");
+      expect(positionOf(next, "A")).toEqual({ x: 2, y: 0 });
+      expect(positionOf(next, "p")).toEqual({ x: 2, y: 1 });
+      expect(next.entities.get("B")?.mapId).toBe("P");
+      expect(positionOf(next, "B")).toEqual({ x: 4, y: 8 });
+    }
+  });
+
+  it("失败的跨容器推箱不会在箱子背后产生幽灵开关触发", () => {
+    // C 进入 P 落 t:(0,2) 想推 B 到 t:(1,2) 顶开关 sw(t:(2,2))？
+    // 简化为 B 在 t:(0,2) 紧贴开关 sw(t:(1,2))；同时 A 在 t:(0,1) 无 via 向下进入 t:(0,2) 与 C 竞争。
+    // 这里 B 本身不动且 C 输给 A（进而 B 挡回 A），但若改为两方 C1/C2 同时从 Q1/Q2 落到箱子 B(3,2) 平局失败，
+    // B 背后的开关 sw(4,2) 绝不能被幽灵触发！
+    const state = load(
+      [
+        { id: "m", tiles: HALL7 },
+        { id: "t1", tiles: ["WWW", "W..", "WWW"] },
+        { id: "t2", tiles: ["WWW", "..W", "WWW"] },
+      ],
+      [
+        { type: "parabox", id: "Q1", map: "m", position: { x: 2, y: 2 }, target: "t1" },
+        { type: "parabox", id: "Q2", map: "m", position: { x: 4, y: 2 }, target: "t2" },
+        { type: "player", id: "A1", map: "t1", position: { x: 2, y: 1 } },
+        {
+          type: "player",
+          id: "A2",
+          map: "t2",
+          position: { x: 0, y: 1 },
+          orientation: { rotation: 2 },
+        },
+        { type: "box", id: "B", map: "m", position: { x: 3, y: 2 } },
+        { type: "switch", id: "sw", map: "m", position: { x: 3, y: 1 } },
+      ],
+    );
+
+    const next = step(state, Direction.East);
+    expect(next.entities.get("A1")?.mapId).toBe("t1");
+    expect(next.entities.get("A2")?.mapId).toBe("t2");
+    expect(positionOf(next, "B")).toEqual({ x: 3, y: 2 });
+    expect(next.switchActive("sw")).toBe(false);
+  });
+
+  it("动态堵死容器链：p2 入口有顶墙箱子时，p1 进不去，A 改为进入 p1", () => {
+    const state = load(
+      [
+        { id: "m", tiles: ["WWWWWWW", "WWWWW.W", "W...WWW", "WWWWW.W", "WWWWWWW"] },
+        { id: "t1", tiles: OPEN5 },
+        { id: "t2", tiles: [".....", ".....", ".W...", ".....", "....."] },
+      ],
+      [
+        { type: "player", id: "A", map: "m", position: { x: 1, y: 2 } },
+        { type: "parabox", id: "p1", map: "m", position: { x: 2, y: 2 }, target: "t1" },
+        { type: "parabox", id: "p2", map: "m", position: { x: 3, y: 2 }, target: "t2" },
+        { type: "box", id: "blk", map: "t2", position: { x: 0, y: 2 } },
+      ],
+    );
+
+    const next = step(state, Direction.East);
+    expect(next.entities.get("A")?.mapId).toBe("t1");
+    expect(positionOf(next, "A")).toEqual({ x: 0, y: 2 });
+    expect(positionOf(next, "p1")).toEqual({ x: 2, y: 2 });
+    expect(positionOf(next, "p2")).toEqual({ x: 3, y: 2 });
+  });
+
+  it("经中间箱子传递的前沿依赖：A p1 X p2 # 应先开下游 p2（X 进 p2、p1 与 A 推进）", () => {
+    const maps = [
+      { id: "m", tiles: ["WWWWWWWWW", "WWWWWWW.W", "W....WWWW", "WWWWWWW.W", "WWWWWWWWW"] },
+      { id: "t1", tiles: OPEN5 },
+      { id: "t2", tiles: OPEN5 },
+    ];
+    const baseObjects = [
+      { type: "player", id: "A", map: "m", position: { x: 1, y: 2 } },
+      { type: "parabox", id: "p1", map: "m", position: { x: 2, y: 2 }, target: "t1" },
+      { type: "box", id: "X", map: "m", position: { x: 3, y: 2 } },
+      { type: "parabox", id: "p2", map: "m", position: { x: 4, y: 2 }, target: "t2" },
+    ];
+
+    for (const ordered of permutations(baseObjects)) {
+      const next = step(load(maps, ordered), Direction.East);
+      expect(next.entities.get("X")?.mapId).toBe("t2");
+      expect(positionOf(next, "X")).toEqual({ x: 0, y: 2 });
+      expect(next.entities.get("p1")?.mapId).toBe("m");
+      expect(positionOf(next, "p1")).toEqual({ x: 3, y: 2 });
+      expect(next.entities.get("A")?.mapId).toBe("m");
+      expect(positionOf(next, "A")).toEqual({ x: 2, y: 2 });
+      expect(positionOf(next, "p2")).toEqual({ x: 4, y: 2 });
+    }
+
+    // 若 p2 内部也被箱子顶墙封死，则退回打开 p1，A 进 p1
+    const blockedTail = load(
+      [
+        { id: "m", tiles: ["WWWWWWWWW", "WWWWWWW.W", "W....WWWW", "WWWWWWW.W", "WWWWWWWWW"] },
+        { id: "t1", tiles: OPEN5 },
+        { id: "t2", tiles: [".....", ".....", ".W...", ".....", "....."] },
+      ],
+      [
+        ...baseObjects,
+        { type: "box", id: "blk", map: "t2", position: { x: 0, y: 2 } },
+      ],
+    );
+    const nextBlocked = step(blockedTail, Direction.East);
+    expect(nextBlocked.entities.get("A")?.mapId).toBe("t1");
+    expect(positionOf(nextBlocked, "A")).toEqual({ x: 0, y: 2 });
+    expect(positionOf(nextBlocked, "p1")).toEqual({ x: 2, y: 2 });
+    expect(positionOf(nextBlocked, "X")).toEqual({ x: 3, y: 2 });
+  });
+
+  it("sealedEdges 与统一引擎对齐：离开落点经箱子 X 推入下游可进容器 p2 时不封边", () => {
+    const state = load(
+      [
+        { id: "m", tiles: ["WWWWWWWWW", "WWWWWWW.W", "W....WWWW", "WWWWWWW.W", "WWWWWWWWW"] },
+        { id: "q", tiles: ["WWW", "W..", "WWW"] },
+        { id: "t2", tiles: OPEN5 },
+      ],
+      [
+        { type: "parabox", id: "Q", map: "m", position: { x: 2, y: 2 }, target: "q" },
+        { type: "box", id: "X", map: "m", position: { x: 3, y: 2 } },
+        { type: "parabox", id: "p2", map: "m", position: { x: 4, y: 2 }, target: "t2" },
+        { type: "player", id: "B", map: "q", position: { x: 2, y: 1 } },
+      ],
+    );
+
+    expect(sealedEdges(state, "q")).toEqual([]);
+    const next = step(state, Direction.East);
+    expect(next.entities.get("B")?.mapId).toBe("m");
+    expect(positionOf(next, "B")).toEqual({ x: 3, y: 2 });
+    expect(next.entities.get("X")?.mapId).toBe("t2");
+    expect(positionOf(next, "X")).toEqual({ x: 0, y: 2 });
   });
 });

@@ -60,20 +60,33 @@ export function compareArrivalKey(
 export interface Momentum {
   given: Direction | undefined;
   on: Map<Direction, MoveType>;
+  /** 携带 `via: "parabox"` 的方向集合（跨过容器边界产生的动量） */
+  via?: Set<Direction>;
 }
 
 export function addMomentum(
   momentum: Momentum,
   direction: Direction,
   type: MoveType,
+  via?: MoveVia,
 ): boolean {
   const current = momentum.on.get(direction);
-  if (
-    current !== undefined &&
-    moveTypePriority(current) >= moveTypePriority(type)
-  ) {
-    return false;
+  if (current !== undefined) {
+    const currentVia: MoveVia | undefined = momentum.via?.has(direction)
+      ? "parabox"
+      : undefined;
+    if (
+      compareArrivalKey({ type: current, via: currentVia }, { type, via }) >= 0
+    ) {
+      return false;
+    }
   }
   momentum.on.set(direction, type);
+  if (via === "parabox") {
+    if (!momentum.via) momentum.via = new Set();
+    momentum.via.add(direction);
+  } else {
+    momentum.via?.delete(direction);
+  }
   return true;
 }

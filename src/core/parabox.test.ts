@@ -675,9 +675,9 @@ describe("转移链与 Oracle", () => {
 
   it("在目标空间里进入旋转自指父箱：内部方向按容器朝向变换", () => {
     // p 位于西边界 (0,2) 且顺时针旋转 270°（rot=3）：
-    // A 从 (0,1) 向南进入 p -> 落点是西边中心 (0,2)（即 p 自身），内部运动方向变为向东；
-    // 1) 若 (1,2) 是空地，向东推开 p 并落到 (0,2)
-    const openState = GameState.fromLevel(
+    // A 从 (0,1) 向南进入 p -> p 本轮已作为静止通道打开（严格遵守闸门：同轮被进入的容器不能同时移动），
+    // 因此落点 (0,2) 再次经向东进入 p -> 落到南边中心 (2,4)，朝向累加为 rot=2；
+    const selfState = GameState.fromLevel(
       parseLevel({
         maps: [{ id: "m", tiles: [".....", ".....", ".....", "W....", "....."] }],
         objects: [
@@ -694,13 +694,45 @@ describe("转移链与 Oracle", () => {
         conditions: [],
       }),
     );
-    const pushed = openState.applyMovement(Direction.South).states.at(-1) ?? openState;
+    const selfEntered = selfState.applyMovement(Direction.South).states.at(-1) ?? selfState;
+    expect(selfEntered.entities.get("A")?.mapId).toBe("m");
+    expect(selfEntered.entities.get("A")?.position).toEqual({ x: 2, y: 4 });
+    expect(selfEntered.entities.get("p")?.position).toEqual({ x: 0, y: 2 });
+    expect(selfEntered.entities.get("A")?.orientation.rotation).toBe(2);
+
+    // 若经克隆 c（rot=3，位于 (2,2) 且下方是墙）进入，p 本身未打开，落点 (0,2) 向东可正常推开 p 到 (1,2)
+    const clonePushState = GameState.fromLevel(
+      parseLevel({
+        maps: [{ id: "m", tiles: [".....", ".....", ".....", "..W..", "....."] }],
+        objects: [
+          {
+            type: "parabox",
+            id: "p",
+            map: "m",
+            position: { x: 0, y: 2 },
+            target: "m",
+            orientation: { rotation: 3 },
+          },
+          {
+            type: "clone",
+            id: "c",
+            of: "p",
+            map: "m",
+            position: { x: 2, y: 2 },
+            orientation: { rotation: 3 },
+          },
+          { type: "player", id: "A", map: "m", position: { x: 2, y: 1 } },
+        ],
+        conditions: [],
+      }),
+    );
+    const pushed = clonePushState.applyMovement(Direction.South).states.at(-1) ?? clonePushState;
     expect(pushed.entities.get("A")?.mapId).toBe("m");
     expect(pushed.entities.get("A")?.position).toEqual({ x: 0, y: 2 });
     expect(pushed.entities.get("p")?.position).toEqual({ x: 1, y: 2 });
     expect(pushed.entities.get("A")?.orientation.rotation).toBe(3);
 
-    // 2) 若 (0,3) 和 (1,2) 都是墙：首轮推不动 p，进入后向东也推不动 p，再次向东进入 p -> 落到南边中心 (2,4)，朝向累加为 rot=2
+    // 若 (0,3) 和 (1,2) 都是墙：二次向东进入 p -> 落到南边中心 (2,4)，朝向累加为 rot=2
     const blockedState = GameState.fromLevel(
       parseLevel({
         maps: [{ id: "m", tiles: [".....", ".....", ".W...", "W....", "....."] }],
