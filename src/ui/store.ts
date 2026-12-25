@@ -134,6 +134,8 @@ export interface SaveSlot {
   collectibleSeen?: string[];
   /** 已做过「主线通关印章盖下仪式」的章节 id（解锁下一章时的盖章+新卡入册流程） */
   stampedChapters?: string[];
+  /** 已读过的收藏品卡片 id（未在列表中的卡片显示白色小灯未读标记） */
+  readCollectibles?: string[];
 }
 
 export const SAVE_SLOT_COUNT = 3;
@@ -252,25 +254,29 @@ function normalizeSlots(raw: unknown, fromVersion: number): (SaveSlot | null)[] 
   const list = Array.isArray(raw) ? (raw as (SaveSlot | null)[]) : [];
   return Array.from({ length: SAVE_SLOT_COUNT }, (_, i) => {
     const slot = list[i];
-    return slot && typeof slot.current === "string"
-      ? {
-          // 旧档可能存的是不带斜杠的文件名：统一补成 URL 形式；改名迁移按版本号只做一次
-          current: migrateLevelUrl(slot.current, fromVersion),
-          unlocked: Array.isArray(slot.unlocked)
-            ? slot.unlocked.map((u) => migrateLevelUrl(u, fromVersion))
-            : [migrateLevelUrl(slot.current, fromVersion)],
-          cleared: Array.isArray(slot.cleared)
-            ? slot.cleared.map((u) => migrateLevelUrl(u, fromVersion))
-            : [],
-          updatedAt: typeof slot.updatedAt === "number" ? slot.updatedAt : 0,
-          collectibleSeen: Array.isArray(slot.collectibleSeen)
-            ? slot.collectibleSeen.filter((id): id is string => typeof id === "string")
-            : [],
-          stampedChapters: Array.isArray(slot.stampedChapters)
-            ? slot.stampedChapters.filter((id): id is string => typeof id === "string")
-            : [],
-        }
-      : null;
+    if (!slot || typeof slot.current !== "string") return null;
+    const seen = Array.isArray(slot.collectibleSeen)
+      ? slot.collectibleSeen.filter((id): id is string => typeof id === "string")
+      : [];
+    return {
+      // 旧档可能存的是不带斜杠的文件名：统一补成 URL 形式；改名迁移按版本号只做一次
+      current: migrateLevelUrl(slot.current, fromVersion),
+      unlocked: Array.isArray(slot.unlocked)
+        ? slot.unlocked.map((u) => migrateLevelUrl(u, fromVersion))
+        : [migrateLevelUrl(slot.current, fromVersion)],
+      cleared: Array.isArray(slot.cleared)
+        ? slot.cleared.map((u) => migrateLevelUrl(u, fromVersion))
+        : [],
+      updatedAt: typeof slot.updatedAt === "number" ? slot.updatedAt : 0,
+      collectibleSeen: seen,
+      stampedChapters: Array.isArray(slot.stampedChapters)
+        ? slot.stampedChapters.filter((id): id is string => typeof id === "string")
+        : [],
+      // 旧档无 readCollectibles 时把已展示过的章节主线卡视为已读，其余新卡保持未读
+      readCollectibles: Array.isArray(slot.readCollectibles)
+        ? slot.readCollectibles.filter((id): id is string => typeof id === "string")
+        : seen.map((id) => `main:${id}`),
+    };
   });
 }
 
@@ -399,6 +405,26 @@ export function markChapterCollectibleSeen(chapterId: string): void {
   if (seen.has(chapterId)) return;
   seen.add(chapterId);
   data.slots[index] = { ...slot, collectibleSeen: [...seen] };
+  saveData(data);
+}
+
+/** 批量把收藏品卡片记为已读（不改动进度时间戳；已存在的 id 幂等跳过）。 */
+export function markCollectiblesRead(ids: readonly string[]): void {
+  if (ids.length === 0) return;
+  const data = loadData();
+  const index = data.active ?? pickWriteIndex(data);
+  const slot = data.slots[index];
+  if (!slot) return;
+  const set = new Set(slot.readCollectibles ?? []);
+  let changed = false;
+  for (const id of ids) {
+    if (!set.has(id)) {
+      set.add(id);
+      changed = true;
+    }
+  }
+  if (!changed) return;
+  data.slots[index] = { ...slot, readCollectibles: [...set] };
   saveData(data);
 }
 

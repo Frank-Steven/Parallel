@@ -4,6 +4,7 @@ import {
   loadSaves,
   markChapterCollectibleSeen,
   markChapterStamped,
+  markCollectiblesRead,
   recordLevelCleared,
   recordLevelStarted,
 } from "./store";
@@ -95,6 +96,18 @@ describe("存档迁移", () => {
     const slot = loadSaves()[0];
     expect(slot?.stampedChapters).toEqual(["1"]);
     expect(slot?.collectibleSeen).toEqual(["1", "2"]);
+  });
+
+  it("收藏品已读标记持久化且进度写入不丢失", () => {
+    seed({
+      v: 3,
+      active: 0,
+      slots: [{ current: "/1-1.json", unlocked: ["/1-1.json"], cleared: [], updatedAt: 1 }],
+    });
+    markCollectiblesRead(["main:1", "special:1-1.json"]);
+    markCollectiblesRead(["main:1"]);
+    recordLevelCleared("/1-1.json", "/1-2.json");
+    expect(loadSaves()[0]?.readCollectibles).toEqual(["main:1", "special:1-1.json"]);
   });
 });
 

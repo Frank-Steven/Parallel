@@ -1241,6 +1241,7 @@ body {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  padding: 12px;
   box-sizing: border-box;
   transform-origin: center center;
   border: none;
@@ -1248,13 +1249,13 @@ body {
   box-shadow: none;
 }
 .collectible-header {
-  height: 62px;
+  height: 68px;
   flex-shrink: 0;
   background: #1d2540;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 22px;
+  padding: 0 12px;
   box-sizing: border-box;
 }
 .collectible-header-left {
@@ -1279,21 +1280,35 @@ body {
   letter-spacing: 0.08em;
 }
 .collectible-hint {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   font-size: 13px;
   white-space: nowrap;
   color: #9aa5c8;
-  letter-spacing: 0.06em;
+}
+.collectible-hint-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }
 .collectible-close-btn {
   background: #2e3a63;
   color: #e8ecff;
   border: none;
   border-radius: 0;
-  padding: 11px 24px;
-  font-size: 14px;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  font-size: 20px;
+  line-height: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   font-family: inherit;
-  letter-spacing: 0.1em;
+  letter-spacing: 0;
   cursor: pointer;
+  flex-shrink: 0;
 }
 .collectible-close-btn:hover {
   background: #3c4b7d;
@@ -1357,6 +1372,21 @@ body {
 }
 .collectible-item-stamp.earned {
   background: #d45a4f;
+}
+.collectible-item-stamp.special.earned {
+  background: #8e6fe8;
+}
+.collectible-item-unread {
+  width: 8px;
+  height: 8px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 0 6px rgba(255, 255, 255, 0.85);
+  visibility: hidden;
+}
+.collectible-item-unread.on {
+  visibility: visible;
 }
 .collectible-right {
   flex: 1;
@@ -1456,6 +1486,9 @@ body {
 .collectible-stamp-seal.earned {
   background: #c85248;
   color: #171b2e;
+}
+.collectible-stamp-seal.earned.special {
+  background: #8e6fe8;
 }
 .collectible-stamp-seal.stamping {
   animation: stamp-drop-flat 0.2s ease-in forwards;
