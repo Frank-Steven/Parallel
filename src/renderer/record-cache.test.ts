@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { WorldRenderer } from "./world";
+import { WorldRenderer, computeRecorderTexel } from "./world";
 
 function setup(paraboxes: { id: string; map: string; target: string }[]) {
   const world = Object.create(WorldRenderer.prototype) as WorldRenderer;
@@ -67,5 +67,15 @@ describe("markMapActive 观测窗依赖传播", () => {
     mark(undefined);
     expect((world as unknown as { recordAllMaps: boolean }).recordAllMaps).toBe(true);
     expect(recordActiveMaps.size).toBe(0);
+  });
+});
+
+describe("computeRecorderTexel 录制分辨率策略", () => {
+  it("向上按 16 步长取整保证贴图不低于屏幕需求，同时尊重上限与 GPU 纹理尺寸预算", () => {
+    expect(computeRecorderTexel(165, 512, 8192, 11)).toBe(176);
+    expect(computeRecorderTexel(32, 512, 8192, 11)).toBe(32);
+    expect(computeRecorderTexel(165, 165, 8192, 11)).toBe(165); // cap 165 优先时不超上限
+    expect(computeRecorderTexel(900, 512, 8192, 11)).toBe(512);
+    expect(computeRecorderTexel(200, 512, 1024, 20)).toBe(51); // 预算上限 floor(1024/20)=51 → 夹在预算内
   });
 });

@@ -359,8 +359,15 @@ interface MapView extends MapFrame {
   钻箱变焦——保证条 ↔ 主区永远有展开/收起动画，主区也能同时
   保留多张图。钻箱变焦只用于条上没有卡的入口（如空 Oracle 的
   magnify/shrink 特效）。
-- **录制**：主图与卡共用同一张录制纹理，texel/格取「主槽所需」
-  与「卡片屏幕高度所需」的较大者，小卡不会拖累主图清晰度。
+- **录制**：主图与卡共用同一张录制纹理，texel/格取「主槽所需」、
+  「卡片屏幕高度所需」与「悖论盒观测窗屏幕像素折算所需（含 64 texel/格下限）」
+  的较大者，小卡不会拖累主图清晰度。录制纹理启用 **mipmap 三线性缩小**
+  （`generateMipmaps: true` + `LinearMipmapLinearFilter` + 各向异性 4，`samples: 4` MSAA
+  resolve 后自动生成 mipmap）：观测窗把整张目标图缩进 0.66 格小窗时走滤波平均而非跳采样，
+  内窗细节不发虚不走样；放大倍率保持 `LinearFilter` 且 texel 恒不低于屏幕需求。默认上限
+  `recorderMaxTexel = 512`（并受 GPU `maxTextureSize` 预算约束），目标 texel 按 16 步长向上取整，
+  重建滞回不对称（`rec.texel < wanted*0.98` 立即补建、`> wanted*1.6` 才降档缩容），杜绝主图长期低清放大。
+  主画布像素比默认 `min(DPR, 2)` 整数档 `[2,1]` 保守自适应（帧耗 EMA >40ms 才降 1x、<24ms 升回 2x）。
 
 ## 七、parabox
 

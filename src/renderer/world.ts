@@ -67,21 +67,54 @@ const IDLE_LOOK_DELAY = 3; // 静止多久后眼睛开始随机游移（秒）
 const GLANCE_MIN = 0.6; // 两次随机瞥视的最短间隔（秒）
 const GLANCE_SPAN = 1.6; // 间隔的随机部分
 
-// 渲染分辨率：原生 DPR 在高分屏上代价高昂（3x 屏每帧着色 9 倍像素），
-// 封顶 2 并按帧耗自动降档/回升，GPU 占用换几乎不可见的清晰度损失。
+// 渲染分辨率：原生 DPR 封顶 2，按帧耗保守降档/积极回升以优先保住清晰度。
 // 档位只取整数 2x/1x：非整数像素比（1.25/1.5/1.75）的再采样在移动端
-// WebView 上会产生明显模糊，整数档要么原生清晰、要么明确降档
+// WebView 上会产生明显模糊；掉 1x 门槛放到持续低于 25fps（EMA > 40ms），
+// 回升门槛放宽到 24ms（1x 下约 40fps 即升回 2x），避免 Retina 屏长期卡死在 1x 模糊态
 const PIXEL_RATIO_CAP = 2;
 const PIXEL_RATIO_STEPS = [2, 1];
-const FRAME_BUDGET_MS = 26; // 帧耗 EMA 持续超过 → 降一档
-const FRAME_HEADROOM_MS = 13; // 帧耗 EMA 持续低于 → 升一档
-const ADJUST_INTERVAL_S = 1.5; // 两次调整的最小间隔（秒）
+const FRAME_BUDGET_MS = 40; // 帧耗 EMA 持续超过（<25fps）→ 降一档
+const FRAME_HEADROOM_MS = 24; // 帧耗 EMA 持续低于（1x 下 >40fps 有余量）→ 升一档
+const ADJUST_INTERVAL_S = 2.5; // 两次调整的最小间隔（秒）
+/** 默认地图录制纹理每格最大像素数上限（高于屏幕需求靠 mipmap 三线性缩小保证锐利无走样） */
+const DEFAULT_RECORDER_MAX_TEXEL = 512;
+/** 录制每格像素数向上取整步长：纹理像素数恒不低于屏幕需求且避免连续缩放抖动反复重建 */
+const RECORDER_TEXEL_STEP = 16;
+
+/** 计算录制每格像素数（纯函数便于单测）：向上按步长取整、受上限与 GPU 最大纹理尺寸预算约束。 */
+export function computeRecorderTexel(
+  rawTexel: number,
+  maxTexel: number,
+  maxTextureSize: number,
+  maxCells: number,
+): number {
+  const budgetCap = Math.max(16, Math.floor(maxTextureSize / Math.max(1, maxCells)));
+  const cap = Math.max(16, Math.min(maxTexel, budgetCap));
+  const clamped = Math.max(32, Math.min(cap, Math.max(1, rawTexel)));
+  return Math.min(cap, Math.ceil(clamped / RECORDER_TEXEL_STEP) * RECORDER_TEXEL_STEP);
+}
 /** 传送钻入/钻出动画时长（秒）；关卡页据此阻塞进出 parabox 期间的操作 */
 export interface WorldRendererOptions {
   /** 自定义像素比提供器：设置后按它计算缓冲像素比并禁用自适应降档（如弹窗 transform 缩放下的高清超采样） */
   pixelRatioProvider?: () => number;
-  /** 地图录制纹理每格最大像素数上限（默认 192） */
+  /** 地图录制纹理每格最大像素数上限（默认 512） */
   recorderMaxTexel?: number;
+}
+
+function recorderTargetOptions(): THREE.RenderTargetOptions {
+  return {
+    samples: 4,
+    generateMipmaps: true,
+    minFilter: THREE.LinearMipmapLinearFilter,
+    magFilter: THREE.LinearFilter,
+  };
+}
+
+function applyRecorderTextureQuality(renderer: THREE.WebGLRenderer, target: THREE.WebGLRenderTarget): void {
+  target.texture.minFilter = THREE.LinearMipmapLinearFilter;
+  target.texture.magFilter = THREE.LinearFilter;
+  target.texture.generateMipmaps = true;
+  target.texture.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
 }
 
 export const TRANSFER_DURATION = 0.36;
@@ -922,8 +955,9 @@ export class WorldRenderer {
     const renderTarget = new THREE.WebGLRenderTarget(
       Math.max(1, Math.round(cells.w * texel)),
       Math.max(1, Math.round(cells.h * texel)),
-      { samples: 4 },
+      recorderTargetOptions(),
     );
+    applyRecorderTextureQuality(this.renderer, renderTarget);
     const camera = new THREE.OrthographicCamera();
     this.compositeScene.add(frame, map);
     const w = this.container.clientWidth || 1;
@@ -980,7 +1014,7 @@ export class WorldRenderer {
     const pixelRatio = this.renderer.getPixelRatio();
     const pxW = (target.w * w * pixelRatio) / Math.max(cells.w, 1);
     const pxH = (target.h * h * pixelRatio) / Math.max(cells.h, 1);
-    return Math.min(256, Math.max(64, Math.round(Math.max(pxW, pxH))));
+    return Math.min(512, Math.max(96, Math.ceil(Math.max(pxW, pxH))));
   }
 
   /** 更新打开放大预览的目标/收回矩形（resize 或条卡移动时逐帧跟随）。 */
@@ -3150,10 +3184,11 @@ export class WorldRenderer {
       if (this.paraboxRigs.size > 0) {
         const needed = new Set<string>();
         for (const parabox of this.paraboxRigs.values()) needed.add(parabox.target);
-        const cellPx = h / Math.max(rectHeight(view), 1e-3);
+        const physCellPx = (this.renderer.domElement.height || h) / Math.max(rectHeight(view), 1e-3);
         this.recordMaps(needed, (mapId) => {
           const cells = this.mapCells.get(mapId);
-          return (cellPx * PARABOX_WINDOW) / Math.max(cells?.w ?? 1, 1);
+          const perCell = (physCellPx * PARABOX_WINDOW) / Math.max(cells?.w ?? 1, 1);
+          return Math.max(perCell, 64);
         });
       }
       this.rig.render(this.renderer, this.scene, w, h);
@@ -3198,10 +3233,31 @@ export class WorldRenderer {
       );
       needed.add(plan.mapId);
     }
+    // 悖论盒观测窗所需的每格像素数：窗在屏幕上显示的物理宽/高对应整张目标图，按目标格数折算
+    const paraboxTexel = new Map<string, number>();
+    for (const [boxId, rig] of this.paraboxRigs) {
+      const boxMap = this.entityMap.get(boxId);
+      const slotScale = boxMap !== undefined ? plans.find((p) => p.mapId === boxMap)?.scale : undefined;
+      const parentCellPhysPx =
+        (slotScale ?? this.recorders.get(boxMap ?? "")?.texel ?? 96) * pixelRatio;
+      const winPhysPx = parentCellPhysPx * PARABOX_WINDOW;
+      const tCells = this.mapCells.get(rig.target);
+      const tw = Math.max(tCells?.w ?? 1, 1);
+      const th = Math.max(tCells?.h ?? 1, 1);
+      const perCell = winPhysPx / Math.max(1, Math.min(tw, th));
+      // 至少 64 texel/格：小窗内微缩实体/眼睛有足够源像素供 mipmap 干净三线性采样
+      const prev = paraboxTexel.get(rig.target) ?? 0;
+      paraboxTexel.set(rig.target, Math.max(prev, perCell, 64));
+    }
     for (const parabox of this.paraboxRigs.values()) needed.add(parabox.target);
     this.applyDives(dt);
     this.recordMaps(needed, (mapId) =>
-      Math.max(wanted.get(mapId) ?? 0, thumbnailTexel.get(mapId) ?? 0, 32),
+      Math.max(
+        wanted.get(mapId) ?? 0,
+        thumbnailTexel.get(mapId) ?? 0,
+        paraboxTexel.get(mapId) ?? 0,
+        32,
+      ),
     );
 
     this.syncQuads(plans, w, h);
@@ -3274,12 +3330,18 @@ export class WorldRenderer {
     const layer = this.mapLayers.get(mapId);
     const color = this.mapColors.get(mapId);
     if (!view || !cells || layer === undefined || !color) return undefined;
-    const wanted = Math.max(16, Math.min(this.worldOpts.recorderMaxTexel ?? 192, Math.round(texel)));
+    const wanted = computeRecorderTexel(
+      texel,
+      this.worldOpts.recorderMaxTexel ?? DEFAULT_RECORDER_MAX_TEXEL,
+      this.renderer.capabilities.maxTextureSize,
+      Math.max(cells.w, cells.h),
+    );
     let rec = this.recorders.get(mapId);
     // 同 id 跨关复用时地形尺寸/清屏色可能已变（如 "m"）：旧 target 的分辨率
     // 与清屏色都不能沿用，必须按新地形重建
     const sizeChanged = rec !== undefined && (rec.cells.w !== cells.w || rec.cells.h !== cells.h);
-    const texelChanged = rec !== undefined && (rec.texel < wanted * 0.72 || rec.texel > wanted * 1.38);
+    // 不对称滞回：分辨率不足立即补建（绝不让贴图低于屏幕需求），富余较多时才缩小避免抖动重建
+    const texelChanged = rec !== undefined && (rec.texel < wanted * 0.98 || rec.texel > wanted * 1.6);
     if (rec && (sizeChanged || !rec.color.equals(color) || texelChanged)) {
       rec.target.dispose();
       this.recorders.delete(mapId);
@@ -3289,8 +3351,9 @@ export class WorldRenderer {
       const target = new THREE.WebGLRenderTarget(
         Math.max(1, cells.w * wanted),
         Math.max(1, cells.h * wanted),
-        { samples: 4 },
+        recorderTargetOptions(),
       );
+      applyRecorderTextureQuality(this.renderer, target);
       const camera = new THREE.OrthographicCamera();
       camera.layers.set(layer);
       rec = { target, camera, layer, cells, texel: wanted, color, fresh: true };
