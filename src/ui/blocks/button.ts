@@ -1,3 +1,4 @@
+import * as THREE from "three";
 import { ACCENT, BLOCK_BG, BLOCK_BORDER, BLADE_OFF_Z, BLADE_ON_Z, HOVER_BG, KNOB_OFF, PRESS_BG, makeBlock, makeSwitch } from "../../renderer/theme";
 import type { BlockMats, SwitchMats } from "../../renderer/theme";
 import { rectAround } from "../../renderer/geometry";
@@ -20,6 +21,13 @@ import { audio } from "../../audio";
  * - 按下：高亮（底色更亮），松手后恢复
  * - 目标：点击后角色还没到位，块上闪烁圆环（见 block.setTargeted）
  */
+/** 按钮自定义配色（选关主线/挑战分色、亮暗分通关态）；缺省走统一深色外观 */
+export interface ButtonColorScheme {
+  bg: number;
+  border?: number;
+  text?: string;
+}
+
 export interface ButtonDef {
   id: string;
   rect: Rect;
@@ -28,6 +36,8 @@ export interface ButtonDef {
   action: () => void;
   /** 点亮状态（当前生效的页面/选项），缺省不点亮 */
   lit?: () => boolean;
+  /** 自定义配色回调：返回配色时覆盖默认底色/边框/文字色，悬停/按下在该色上微提亮 */
+  color?: () => ButtonColorScheme | undefined;
   /** 所属的按钮组：成组出现的按钮共享一个目标（见 group.ButtonGroup） */
   group?: ButtonGroup;
   /** 次要行（如存档槽的进度信息），onArrive 时随 refresh 更新 */
@@ -174,8 +184,19 @@ export class ButtonBlock extends Block {
     // （如点击后转场，resetHover 已刷回正常色，闪烁又把悬停色写回来，造成残留高亮）
     this.page.stage.effects.cancelFlash(this.mats.bgMat);
     const lit = this.def.lit?.() ?? false;
-    this.mats.borderMat.color.copy(lit ? ACCENT : BLOCK_BORDER);
-    this.mats.bgMat.color.copy(this.pressed ? PRESS_BG : this.hovered ? HOVER_BG : BLOCK_BG);
+    const scheme = this.def.color?.();
+    if (scheme) {
+      this.mats.borderMat.color.setHex(lit ? ACCENT.getHex() : (scheme.border ?? scheme.bg));
+      const bg = new THREE.Color(scheme.bg);
+      if (this.pressed) bg.lerp(new THREE.Color(0xffffff), 0.24);
+      else if (this.hovered) bg.lerp(new THREE.Color(0xffffff), 0.12);
+      this.mats.bgMat.color.copy(bg);
+      this.textEl.style.color = scheme.text ?? "";
+    } else {
+      this.mats.borderMat.color.copy(lit ? ACCENT : BLOCK_BORDER);
+      this.mats.bgMat.color.copy(this.pressed ? PRESS_BG : this.hovered ? HOVER_BG : BLOCK_BG);
+      this.textEl.style.color = "";
+    }
     if (this.detailEl && this.def.detail) this.detailEl.textContent = this.def.detail();
   }
 

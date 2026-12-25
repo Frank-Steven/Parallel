@@ -1,9 +1,14 @@
 import { cellKey, entityCell } from "../core/cell";
 import type { Cell } from "../core/cell";
 import { isDoor } from "../core/entity";
-import type { MapData } from "../core/level";
+import type { Entity } from "../core/entity";
+import { DIRECTION_BY_NAME } from "../core/direction";
+import type { Vec2 } from "../core/direction";
+import type { LevelData, MapData } from "../core/level";
 import type { GameRules } from "../core/rules";
 import type { GameState } from "../core/state";
+import { KEY_COLORS, KEY_SHAPES, PARABOX_WINDOW, PORTAL_COLORS } from "../renderer/theme";
+import type { KeyShape } from "../renderer/theme";
 
 /**
  * 关卡的两层视图：主区（有角色的图 ∪ 焦点图）与顶部缩略条（其余全部图）。
@@ -183,5 +188,131 @@ export function layoutThumbnailOverlayRect(
     y: area.y + (area.h - h) / 2,
     w,
     h,
+  };
+}
+
+/**
+ * 无 HUD 主区平铺的可见地图集合：按 rules.maps 声明顺序，去掉被切（损坏）的图；
+ * 普通地图无论是否为空都保留；神谕/无穷地图只在里面有角色（player）时保留。
+ */
+export function visibleTilingMaps(rules: GameRules, state: GameState): string[] {
+  const playerMaps = new Set<string>();
+  for (const entity of state.entities.values()) {
+    if (entity.type === "player") playerMaps.add(entity.mapId);
+  }
+  const out: string[] = [];
+  for (const [mapId, map] of rules.maps) {
+    if (state.cutMaps.has(mapId)) continue;
+    if (map.oracle && !playerMaps.has(mapId)) continue;
+    out.push(mapId);
+  }
+  return out;
+}
+
+/** 门的开合轴向自适应（与 LevelPage.doorRotation 同一实现）。 */
+export function doorRotationFor(
+  tiles: readonly string[] | undefined,
+  position: Vec2,
+  declared: number,
+): number {
+  const fallback = ((declared % 2) + 2) % 2;
+  if (!tiles) return fallback;
+  const isWall = (x: number, y: number) => tiles[y]?.[x] === "W";
+  const horizontal = isWall(position.x - 1, position.y) && isWall(position.x + 1, position.y);
+  const vertical = isWall(position.x, position.y - 1) && isWall(position.x, position.y + 1);
+  if (horizontal !== vertical) return horizontal ? 0 : 1;
+  return fallback;
+}
+
+/** 各钥匙的配对形状与配色（与 LevelPage.keyStyles 同一实现）。 */
+export function keyStylesFor(level: LevelData): Map<string, { shape: KeyShape; color: number }> {
+  const styles = new Map<string, { shape: KeyShape; color: number }>();
+  for (const object of level.objects) {
+    if (object.type !== "key") continue;
+    const index = styles.size;
+    styles.set(object.id, {
+      shape: KEY_SHAPES[index % KEY_SHAPES.length],
+      color: KEY_COLORS[index % KEY_COLORS.length],
+    });
+  }
+  return styles;
+}
+
+/** 传送门视觉数据（与 LevelPage.portalSpec 同一实现）。 */
+export function portalSpecFor(level: LevelData) {
+  const ends: { id: string; position: Vec2; direction: import("../core/direction").Direction; color: number; mapId?: string }[] = [];
+  level.portalPairs.forEach((pair, index) => {
+    const color = PORTAL_COLORS[index % PORTAL_COLORS.length];
+    for (const end of [pair.a, pair.b]) {
+      ends.push({
+        id: pair.id,
+        position: end.position,
+        direction: DIRECTION_BY_NAME[end.direction],
+        color,
+        mapId: end.mapId,
+      });
+    }
+  });
+  return { ends };
+}
+
+/** 跨图转移涉及的容器箱（与 LevelPage.transferBox 同一实现）。 */
+export function transferBoxFor(
+  state: GameState,
+  fromMap: string,
+  toMap: string,
+  near?: Vec2,
+): Entity | undefined {
+  const links = (box: Entity & { target: string }, a: string, b: string) =>
+    box.mapId === a && (box.target === b || (box.target === a && b.startsWith(`oracle:${a}:`)));
+  const containerId = state.rules.parentOfMap(fromMap);
+  let fallback: Entity | undefined;
+  for (const entity of state.entities.values()) {
+    if (entity.type !== "parabox" && entity.type !== "clone") continue;
+    if (!links(entity, fromMap, toMap) && !links(entity, toMap, fromMap)) continue;
+    fallback ??= entity;
+    if (containerId !== undefined && entity.id === containerId && entity.mapId === toMap) {
+      return entity;
+    }
+    if (
+      near &&
+      entity.mapId === fromMap &&
+      Math.max(Math.abs(entity.position.x - near.x), Math.abs(entity.position.y - near.y)) === 1
+    ) {
+      return entity;
+    }
+  }
+  return fallback;
+}
+
+/** 同族同图其余箱格（与 LevelPage.echoBoxes 同一实现）。 */
+export function echoBoxesFor(
+  state: GameState,
+  box: Entity,
+  mapId: string,
+): { position: Vec2; mapId: string }[] {
+  if (box.type !== "parabox" && box.type !== "clone") return [];
+  const parentId = box.type === "clone" ? state.rules.cloneParent(box.id) : box.id;
+  if (!parentId) return [];
+  const echoes: { position: Vec2; mapId: string }[] = [];
+  for (const entity of state.entities.values()) {
+    if (entity.id === box.id || entity.mapId !== mapId) continue;
+    const sameParent =
+      entity.id === parentId ||
+      (entity.type === "clone" && state.rules.cloneParent(entity.id) === parentId);
+    if (sameParent) echoes.push({ position: { ...entity.position }, mapId: entity.mapId });
+  }
+  return echoes;
+}
+
+/** 内图坐标映射到观测窗内的点（与 LevelPage.windowPoint 同一实现）。 */
+export function windowPointFor(
+  cells: { w: number; h: number },
+  boxPos: Vec2,
+  innerPos: Vec2,
+): Vec2 {
+  return {
+    x: boxPos.x + ((innerPos.x + 0.5) / cells.w - 0.5) * PARABOX_WINDOW,
+    y: boxPos.y + ((innerPos.y + 0.5) / cells.h - 0.5) * PARABOX_WINDOW,
   };
 }

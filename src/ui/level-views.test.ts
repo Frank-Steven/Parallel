@@ -10,6 +10,7 @@ import {
   layoutThumbnailOverlayRect,
   mainMaps,
   thumbMaps,
+  visibleTilingMaps,
 } from "./level-views";
 
 const TILES = ["WWWWW", "W...W", "W...W", "W...W", "WWWWW"];
@@ -23,6 +24,26 @@ function stateOf(objects: unknown[] = []): GameState {
     }),
   );
 }
+
+describe("无 HUD 平铺可见地图（收藏品演示）", () => {
+  it("普通地图全部保留，无穷 Oracle 只在有角色时可见", () => {
+    const state = stateOf([
+      { type: "player", id: "A", position: { x: 1, y: 1 } },
+      { type: "box", id: "b", map: "oracle:m:infinity", position: { x: 1, y: 1 } },
+    ]);
+    const maps = visibleTilingMaps(state.rules, state);
+    expect(maps).toContain("m");
+    expect(maps).not.toContain("oracle:m:epsilon");
+    // 只有箱子、没有角色的无穷图仍不显示
+    expect(maps).not.toContain("oracle:m:infinity");
+
+    const withPlayer = stateOf([
+      { type: "player", id: "A", position: { x: 1, y: 1 } },
+      { type: "player", id: "B", map: "oracle:m:infinity", position: { x: 2, y: 1 } },
+    ]);
+    expect(visibleTilingMaps(withPlayer.rules, withPlayer)).toContain("oracle:m:infinity");
+  });
+});
 
 describe("关卡视图集合", () => {
   it("空 Oracle 隐藏，非空 Oracle 与普通图保留", () => {
