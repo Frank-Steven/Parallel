@@ -1,6 +1,6 @@
 [package]
 name = "Parallel"
-version = "0.1.0"
+version = "0.2.0"
 description = ""
 authors = ["Frank Steven", "Zhou Chenyu"]
 license = "GPL-3.0"
