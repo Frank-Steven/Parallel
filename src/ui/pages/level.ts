@@ -2218,6 +2218,11 @@ export class LevelPage extends Page {
     // 挤压/被挡反馈在帧播放前先起，让「角色挤一下」发生在开关点亮/循环开始之前
     this.nudgeUnmoved(previous, states[0], direction);
     this.playStates(states, previous, realLoop, loopFrom, result, conflicts);
+    // 完成一次真实移动后触发撤销/重置教学（未确认过的部分才会排入；与移动引导同组原地接续）
+    guide.notifyMoveActions(
+      () => this.active() && !this.introEl && !this.clearShown && !this.poem && !this.leaving,
+      () => this.moveGuideTargetRect(),
+    );
   }
 
   /** 逐帧播放中间状态，最后一帧落定后做反馈与通关判定。 */

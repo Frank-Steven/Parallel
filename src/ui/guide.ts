@@ -21,6 +21,8 @@ export const GUIDE_IDS = [
   "collectible-panel",
   "level-select",
   "move",
+  "undo",
+  "reset",
   "level-clear",
   "collectible-close",
   "collectible-toast",
@@ -210,6 +212,22 @@ export const GUIDE_COPY = {
       "迈出第一步。一次输入会让场上所有角色同时移动，被墙或同伴挡住便留在原地，试着让彼此借力抵达目标。",
     ] as readonly GuideToken[],
     footnote: ["按", k("up"), k("left"), k("down"), k("right"), "走出第一步 · 按", k("back"), "暂时跳过"] as readonly GuideToken[],
+  },
+  undo: {
+    text: [
+      "走错一步不用慌。按",
+      k("undo"),
+      "撤销，刚才的移动会原路退回，场面恢复到这一步之前。",
+    ] as readonly GuideToken[],
+    footnote: ["按", k("undo"), "撤回刚才这一步 · 按", k("back"), "暂时跳过"] as readonly GuideToken[],
+  },
+  reset: {
+    text: [
+      "想把这一关彻底重来时，按",
+      k("reset"),
+      "重置。角色们回到本关最初的站位，从起点重新尝试。",
+    ] as readonly GuideToken[],
+    footnote: ["按", k("reset"), "重置本关 · 按", k("back"), "暂时跳过"] as readonly GuideToken[],
   },
   levelClear: {
     text: ["漂亮，这一步走成了。同章主线会直接续往下一关，跨章或终关会回到选关页；想补挑战 ★ 或回看收藏，随时可以折返。"] as readonly GuideToken[],
@@ -670,6 +688,7 @@ export class GuideManager {
       key: "move",
       id: "move",
       confirmId: "move",
+      chainGroup: "move-actions",
       canShow: () => canShow() && !hasSeenGuide("move"),
       buildOptions: () => {
         const km = loadSettings().keymap;
@@ -690,6 +709,53 @@ export class GuideManager {
         };
       },
     });
+    // 预排撤销/重置：移动确认后原地接续（首淡入、尾淡出），玩家做出真实移动后历史栈非空，撤销有实际意义
+    this.enqueueUndoResetChain(canShow, targetRect);
+  }
+
+  /** 玩家完成一次真实移动后触发：补排尚未确认的撤销/重置教学（只被确认一次；已确认则不重复）。 */
+  notifyMoveActions(canShow: () => boolean, targetRect: () => Box | null): void {
+    if (hasSeenGuide("undo") && hasSeenGuide("reset")) return;
+    this.enqueueUndoResetChain(canShow, targetRect);
+  }
+
+  private enqueueUndoResetChain(canShow: () => boolean, targetRect: () => Box | null): void {
+    const steps: {
+      key: "undo" | "reset";
+      tokens: { text: readonly GuideToken[]; footnote: readonly GuideToken[] };
+    }[] = [
+      { key: "undo", tokens: GUIDE_COPY.undo },
+      { key: "reset", tokens: GUIDE_COPY.reset },
+    ];
+    for (const step of steps) {
+      if (hasSeenGuide(step.key)) continue;
+      const confirmId: GuideId = step.key;
+      this.enqueue({
+        key: step.key,
+        id: confirmId,
+        confirmId,
+        chainGroup: "move-actions",
+        canShow: () => canShow() && !hasSeenGuide(confirmId),
+        buildOptions: () => {
+          const km = loadSettings().keymap;
+          return {
+            shape: { kind: "rect", rect: targetRect() ?? { x: 100, y: 100, width: 60, height: 60 }, padding: 14 },
+            getShape: () => {
+              const r = targetRect();
+              return r ? { kind: "rect", rect: r, padding: 14 } : { kind: "none" };
+            },
+            text: renderGuideTokens(step.tokens.text, km),
+            footnote: renderGuideTokens(step.tokens.footnote, km),
+            holeClick: { block: true, dismiss: false },
+            maskClick: { block: true, dismiss: false },
+            passThroughKeys: [km[step.key].toLowerCase()],
+            skipKeys: backKeys(km),
+            dismissOnAnyKey: false,
+            placement: "auto",
+          };
+        },
+      });
+    }
   }
 
   /** 5. 结算页面鼓励 + 介绍 */
