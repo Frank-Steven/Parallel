@@ -275,7 +275,24 @@ export class CollectibleModal {
 
   private renderSegments(item: CollectibleItem): void {
     this.textBodyEl.textContent = "";
-    for (const seg of item.segments) {
+    const km = loadSettings().keymap;
+    const isVim =
+      km.left.toLowerCase() === "h" &&
+      km.down.toLowerCase() === "j" &&
+      km.up.toLowerCase() === "k" &&
+      km.right.toLowerCase() === "l";
+    const segments =
+      item.id === "achievement:key-rebel" && isVim
+        ? [
+            ...item.segments.slice(0, 1),
+            {
+              kind: "lore" as const,
+              text: "检测到 H / J / K / L——尊贵的 Vim 教徒，欢迎用编辑器的指法推箱子。放心，退出关卡不用输入 :q!。",
+            },
+            ...item.segments.slice(1),
+          ]
+        : item.segments;
+    for (const seg of segments) {
       const el = document.createElement("div");
       el.className = seg.kind === "note" ? "note-seg" : "lore-seg";
       el.textContent = seg.kind === "note" ? seg.text.replace(/^玩法注解：/, "") : seg.text;

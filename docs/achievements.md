@@ -17,7 +17,7 @@
 | --- | --- | --- | --- | --- | --- |
 | 1 | `stage-tease` | 三心二意 | `遛人` | 在菜单中角色尚未走到按钮旁时，连续 3 次改点其他按钮打断走位 | `Stage.interact` |
 | 2 | `total-silence` | 绝对寂静 | `寂静` | 在设置页将音乐、音效、界面三组音量箱子全部推至 `0` | `SettingsPage` |
-| 3 | `key-rebel` | 键位叛徒 | `改键` | 在设置页将任意键位绑定修改为非默认按键 | `SettingsPage` |
+| 3 | `key-rebel` | 键位叛徒 | `改键` | 在设置页将任意键位绑定修改为非默认按键（设为 `H/J/K/L` 时触发 Vim 专属彩蛋台词） | `SettingsPage` |
 | 4 | `idle-watcher` | 摸鱼观察员 | `发呆` | 在菜单页不操作，静待小黄或小蓝自动开始闲置游走 | `Stage.tick` |
 
 ## 二、物理与失误整活（7 枚）
@@ -56,11 +56,11 @@
 | 24 | `optimal-clear` | 一步不差 | `最优` | 在第 6 章及之后的任意关卡中，0 撤销、0 重置且步数 ≤ 求解器最优步数通关 | `LevelPage.showClear` |
 | 25 | `attic-flawless` | 破晓阁楼 | `破晓` | 在最终主线关 `10-3 阁楼`（最优 30 步）做到 0 撤销、0 重置一次通关 | `LevelPage.showClear` |
 | 26 | `ten-chapters-flawless` | 十章无瑕 | `无瑕` | 第 1–10 章每一章都至少有 1 关做到 0 撤销、0 重置通关 | `recordFlawlessClear` |
-| 27 | `thousand-steps` | 千步之遥 | `执着` | 单关内累计走满 ≥ 1000 步不重开并最终通关 | `LevelPage.showClear` |
+| 27 | `thousand-steps` | 百转千回 | `执着` | 单关内累计走满 ≥ 250 步不重开并最终通关 | `LevelPage.showClear` |
 | 28 | `end-poem` | 终末之诗 | `终末` | 通关最终主线关 `10-3`（附带「重温终末之诗」入口与作者 / GitHub 外链） | `LevelPage.showClear` / 派生 |
 | 29 | `read-every-word` | 一字不落 | `细读` | 全程不跳过、不加速完整看完一遍《终末之诗》 | `EndPoem.finish` |
 | 30 | `all-levels-cleared` | 全图制霸 | `全通` | 通关全部主线关卡与全部挑战关卡 | `LevelPage.showClear` / 派生 |
-| 31 | `full-collection` | 藏册圆满 | `圆满` | 集齐并盖下全部主线章与特殊事件章 | `LevelSelectPage` / 派生 |
+| 31 | `full-collection` | 藏册圆满 | `圆满` | 集齐并盖下全部主线章、全部特殊事件章以及其余全部 30 枚成就章 | `LevelSelectPage` / 派生 |
 
 ---
 

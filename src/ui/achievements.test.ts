@@ -206,7 +206,7 @@ describe("成就持久化、旧档迁移与触发逻辑", () => {
     expect(slot.achievements).toContain("end-poem");
   });
 
-  it("listCollectibles 将终末之诗归为 achievement 类，并自动派生全图制霸与藏册圆满", () => {
+  it("listCollectibles 将终末之诗归为 achievement 类，并严格要求全部主线+特殊+其余成就章盖齐才解锁藏册圆满", () => {
     const allLevels = manifest.chapters.flatMap((c) => [
       ...c.levels.map(levelUrl),
       ...(c.challenges ?? []).map(levelUrl),
@@ -216,22 +216,35 @@ describe("成就持久化、旧档迁移与触发逻辑", () => {
       ...SPECIAL_EVENTS.map((sp) => `special:${sp.file}`),
     ];
 
-    const items = listCollectibles({
+    // 仅盖齐主线 + 特殊事件、其余成就未齐时，即使存档里残留 full-collection 也不得展示
+    const partial = listCollectibles({
       chapters: manifest.chapters,
       isChapterUnlocked: () => true,
       cleared: allLevels,
       stampedIds: allMainAndSpecial,
-      achievements: ["wall-stubborn"],
+      achievements: ["wall-stubborn", "full-collection"],
       names: manifest.names,
     });
-    const achievementItems = items.filter((it) => it.kind === "achievement");
-    const ids = achievementItems.map((it) => it.id);
-    expect(ids).toEqual([
+    expect(partial.filter((it) => it.kind === "achievement").map((it) => it.id)).toEqual([
       "achievement:wall-stubborn",
       "achievement:end-poem",
       "achievement:all-levels-cleared",
-      "achievement:full-collection",
     ]);
+
+    // 全部主线 + 全部特殊事件 + 其余全部 30 枚成就章均盖印后才派生藏册圆满
+    const allOtherAchievements = ACHIEVEMENTS.filter((a) => a.id !== "full-collection").map((a) =>
+      achievementCollectibleId(a.id),
+    );
+    const full = listCollectibles({
+      chapters: manifest.chapters,
+      isChapterUnlocked: () => true,
+      cleared: allLevels,
+      stampedIds: [...allMainAndSpecial, ...allOtherAchievements],
+      achievements: ACHIEVEMENTS.filter((a) => a.id !== "full-collection").map((a) => a.id),
+      names: manifest.names,
+    });
+    const achievementItems = full.filter((it) => it.kind === "achievement");
+    expect(achievementItems.some((it) => it.id === "achievement:full-collection")).toBe(true);
     const endPoem = achievementItems.find((it) => it.id === END_POEM_COLLECTIBLE_ID)!;
     expect(endPoem.replayEndPoem).toBe(true);
     expect(endPoem.links?.length).toBe(3);

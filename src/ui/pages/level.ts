@@ -2514,7 +2514,7 @@ export class LevelPage extends Page {
       const flawless = this.undos === 0 && !this.usedReset;
       const clearAchievements: AchievementId[] = [];
       if (this.undos >= 15) clearAchievements.push("time-rewind");
-      if (!this.usedReset && this.steps >= 1000) clearAchievements.push("thousand-steps");
+      if (!this.usedReset && this.steps >= 250) clearAchievements.push("thousand-steps");
       if (flawless) {
         if (chapterNum >= 4) clearAchievements.push("no-regret");
         if (

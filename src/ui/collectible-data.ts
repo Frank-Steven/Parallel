@@ -365,12 +365,17 @@ export function listCollectibles(input: CollectibleListInput): CollectibleItem[]
   ) {
     unlockedAchievements.add("all-levels-cleared");
   }
-  if (
+  const otherAchievements = ACHIEVEMENTS.filter((def) => def.id !== "full-collection");
+  const fullCollectionMet =
     chapters.length > 0 &&
     chapters.every((chapter) => stampedSet.has(`main:${chapter.id}`)) &&
-    SPECIAL_EVENTS.every((spDef) => stampedSet.has(`special:${spDef.file}`))
-  ) {
+    SPECIAL_EVENTS.every((spDef) => stampedSet.has(`special:${spDef.file}`)) &&
+    otherAchievements.every((def) => stampedSet.has(achievementCollectibleId(def.id)));
+  if (fullCollectionMet) {
     unlockedAchievements.add("full-collection");
+  } else {
+    // 严格以全藏册（主线 + 特殊事件 + 其余全部成就章）盖齐为准，避免旧档提前残留误显示
+    unlockedAchievements.delete("full-collection");
   }
 
   const lastChapterId = chapters[chapters.length - 1]?.id ?? "10";

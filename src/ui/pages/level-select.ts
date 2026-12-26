@@ -33,7 +33,7 @@ import { TextBlock } from "../blocks/text";
 import { CollectibleModal } from "../collectible";
 import { hasUnreadCollectibleLamp } from "../collectible-data";
 import { SPECIAL_EVENTS } from "../collectible-data";
-import { awardAchievement } from "../achievements";
+import { ACHIEVEMENTS, achievementCollectibleId, awardAchievement } from "../achievements";
 import { EndPoem } from "../end-poem";
 import { guide } from "../guide";
 import { audio } from "../../audio";
@@ -421,7 +421,10 @@ export class LevelSelectPage extends Page {
         const allSpecialStamped = SPECIAL_EVENTS.every((sp) =>
           stamped.has(`special:${sp.file}`),
         );
-        if (allMainStamped && allSpecialStamped) {
+        const allOtherAchievementsStamped = ACHIEVEMENTS.every(
+          (def) => def.id === "full-collection" || stamped.has(achievementCollectibleId(def.id)),
+        );
+        if (allMainStamped && allSpecialStamped && allOtherAchievementsStamped) {
           awardAchievement("full-collection");
         }
       },
