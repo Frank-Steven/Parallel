@@ -27,7 +27,6 @@ import { END_POEM_VIGNETTES } from "./end-poem-vignettes";
 import type { VignetteSpec } from "./end-poem-vignettes";
 import type { Stage } from "./stage";
 import { keyName, loadSettings } from "./store";
-import { awardAchievement } from "./achievements";
 
 /**
  * 终末之诗：通关最后一关后的谢幕字幕（不进转场黑场）。
@@ -451,7 +450,7 @@ export class EndPoem {
     private readonly stage: Stage,
     private readonly layer: HTMLElement,
     private readonly mapIds: string[],
-    private readonly onDone: () => void,
+    private readonly onDone: (info?: { untouched: boolean }) => void,
     private readonly onMapDeparted?: () => void,
   ) {
     this.chars = stage.charIds().slice(0, 2);
@@ -1131,7 +1130,7 @@ export class EndPoem {
   private finish(): void {
     if (this.phase === "done") return;
     this.phase = "done";
-    if (!this.touchedPlayback) awardAchievement("read-every-word");
+    const untouched = !this.touchedPlayback;
     this.disposeActiveDemo();
     this.choreo.reset();
     this.stage.setCharsActive(true);
@@ -1152,7 +1151,7 @@ export class EndPoem {
     this.timer = window.setTimeout(() => {
       this.timer = null;
       this.dispose();
-      this.onDone();
+      this.onDone({ untouched });
     }, FADE_MS);
   }
 }

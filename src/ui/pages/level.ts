@@ -1,10 +1,4 @@
-import {
-  DIRECTION_BY_NAME,
-  DIRECTION_DELTAS,
-  applyOrientation,
-  opposite,
-  sameCell,
-} from "../../core/direction";
+import { applyOrientation, sameCell } from "../../core/direction";
 import { Direction } from "../../core/direction";
 import type { Orientation, Vec2 } from "../../core/direction";
 import type { Cell } from "../../core/cell";
@@ -20,7 +14,7 @@ import { showCollectibleToast } from "../collectible-toast";
 import { guide } from "../guide";
 import type { LevelSelectPage } from "./level-select";
 import { musicForLevel, type MusicKey } from "../../audio/music";
-import { isConveyor, isMovableEntity } from "../../core/entity";
+import { isConveyor } from "../../core/entity";
 import type { Entity } from "../../core/entity";
 import type { ViewportRequest } from "../../renderer/viewport-layout";
 import { TRANSFER_DURATION, transferOrientationsFor } from "../../renderer/world";
@@ -61,14 +55,13 @@ import { isFinalLevel, levelIndex, levelTitle, levelUrl, nextLevel, sameChapter 
 import { consumeLevelTerrains, prefetchLevel } from "../level-prewarm";
 import type { KeyAction } from "../store";
 import {
-  OPTIMAL_STEPS,
   awardAchievement,
   awardAchievements,
   recordFlawlessClear,
   recordOracleVisit,
   resetFlawlessStreak,
 } from "../achievements";
-import type { AchievementId } from "../achievements";
+import { LevelAchievementTracker } from "../level-achievements";
 
 /**
  * 关卡场景：与菜单一样是一座岛（关卡 tiles 搭地形），切换走 SceneManager
@@ -284,14 +277,8 @@ export class LevelPage extends Page {
   /** 本次尝试的统计：成功移动的步数与撤销次数（重置清零），通关时展示 */
   private steps = 0;
   private undos = 0;
-  /** 成就统计：单关运行时计数（onSwapIn 重置；reset() 标记 usedReset 并清零连击） */
-  private usedReset = false;
-  private blockedStreak = 0;
-  private lastMoveDir: Direction | null = null;
-  private oscillateStreak = 0;
-  private maxDepthReached = 0;
-  private portalStreak = 0;
-  private switchToggles = 0;
+  /** 单关成就状态机（纯逻辑计数与事件判定，见 ui/level-achievements.ts） */
+  private readonly achTracker = new LevelAchievementTracker();
   /** 通关结算后点击画面的去向：清单中的下一关（连跳），null = 返回选关 */
   private clearedNext: string | null = null;
   /** 动作队列：播放中到达的输入（移动/撤销/重置）入队等待，至多 2 个；
@@ -936,13 +923,7 @@ export class LevelPage extends Page {
   onSwapIn(stage: Stage): void {
     this.initialCollectibleIds = this.collectibleIdSet();
     this.focusMap = this.initialFocusMap();
-    this.usedReset = false;
-    this.blockedStreak = 0;
-    this.lastMoveDir = null;
-    this.oscillateStreak = 0;
-    this.maxDepthReached = 0;
-    this.portalStreak = 0;
-    this.switchToggles = 0;
+    this.achTracker.resetAttempt();
     // 排布镜像槽位布局：地形按最终槽位的世界原点落位（在实体同步之前——
     // 实体世界坐标由视框变换给出，视框先就位才不会用错坐标架）
     const arrangement = this.computeArrange();
@@ -2187,31 +2168,16 @@ export class LevelPage extends Page {
     const { states, loopFrom, conflicts } = result;
     if (states.length === 0) {
       // 一步都没动（含被装置顶住的原地循环）：主动操作也要有挤压反馈
-      this.blockedStreak++;
-      this.lastMoveDir = null;
-      this.oscillateStreak = 0;
-      if (this.blockedStreak >= 8) awardAchievement("wall-stubborn");
+      const blockedEarned = this.achTracker.onBlocked();
+      if (blockedEarned.length > 0) awardAchievements(blockedEarned);
       audio.play("blocked", { cooldown: 0.08 });
       this.nudgeUnmoved(previous, previous, direction);
       return;
     }
-    this.blockedStreak = 0;
-    if (this.lastMoveDir !== null && opposite(this.lastMoveDir) === direction) {
-      this.oscillateStreak++;
-      if (this.oscillateStreak >= 5) awardAchievement("back-and-forth");
-    } else {
-      this.oscillateStreak = 0;
-    }
-    this.lastMoveDir = direction;
-    if (this.turnHadPlayerPortalJump(previous, states)) {
-      this.portalStreak++;
-      if (this.portalStreak >= 4) awardAchievement("portal-dizzy");
-    } else {
-      this.portalStreak = 0;
-    }
     this.history.push(previous);
     this.steps++;
-    this.maxDepthReached = Math.max(this.maxDepthReached, this.history.length);
+    const moveEarned = this.achTracker.onMove(direction, previous, states, this.history.length);
+    if (moveEarned.length > 0) awardAchievements(moveEarned);
     // 单帧自环（loopFrom === states.length - 1）是装置把物体顶住，不是真正的
     // 无限循环：只保留被挡反馈，不提示撤销
     const realLoop = loopFrom !== undefined && loopFrom < states.length - 1;
@@ -2254,7 +2220,8 @@ export class LevelPage extends Page {
       // 先更新平铺成员（必要时补建 Oracle 地形、登记钻箱变焦），传送动画与同步都需要视框就位
       this.updateTiling(state, before, true);
       this.playCuts(before, state);
-      this.checkDoorEscape(before, state);
+      const frameEarned = this.achTracker.onFrame(before, state);
+      if (frameEarned.length > 0) awardAchievements(frameEarned);
       this.playTransfers(before, state);
       if (this.movedPlayersOffConveyor(before, state) > 0) audio.step();
       this.playDeviceSounds(before, state);
@@ -2269,7 +2236,8 @@ export class LevelPage extends Page {
         this.later(() => runFrame(index + 1), FRAME_MS);
         return;
       }
-      this.checkTurnCuts(previous, states);
+      const turnEarned = this.achTracker.onTurnEnd(previous, states);
+      if (turnEarned.length > 0) awardAchievements(turnEarned);
       // 钻箱变焦期间保持锁定：变焦结束（endDive）才恢复输入
       this.chaining = false;
       this.playing = this.dive !== null;
@@ -2290,126 +2258,9 @@ export class LevelPage extends Page {
     const emptyCells = emptyConflictCells(state, cells);
     if (emptyCells.length > 0) {
       this.stage.effects.markConflicts(emptyCells);
-      awardAchievement("head-on-clash");
+      const conflictEarned = this.achTracker.onConflict(emptyCells.length);
+      if (conflictEarned.length > 0) awardAchievements(conflictEarned);
     }
-  }
-
-  /** 检测本回合内被移除的可移动实体与连锁切图成就。 */
-  private checkTurnCuts(previous: GameState, states: GameState[]): void {
-    const finalState = states[states.length - 1];
-    if (!finalState) return;
-    const earned: AchievementId[] = [];
-    let removedMovables = 0;
-    let playerCut = false;
-    for (const [id, entity] of previous.entities) {
-      if (finalState.entities.has(id)) continue;
-      if (!isMovableEntity(entity)) continue;
-      removedMovables++;
-      if (entity.type === "player") playerCut = true;
-    }
-    if (playerCut) earned.push("self-cut");
-    let wholeRoomCut = false;
-    let orphanOracle = false;
-    for (let i = 0; i < states.length && (!wholeRoomCut || !orphanOracle); i++) {
-      const before = i === 0 ? previous : states[i - 1];
-      const after = states[i];
-      for (const mapId of after.cutMaps) {
-        if (before.cutMaps.has(mapId)) continue;
-        if (!wholeRoomCut) {
-          for (const entity of before.entities.values()) {
-            if (entity.type === "player" && entity.mapId === mapId) {
-              wholeRoomCut = true;
-              break;
-            }
-          }
-        }
-        if (!orphanOracle) {
-          for (const entity of after.entities.values()) {
-            if (entity.type !== "player") continue;
-            const oracleMap = after.rules.maps.get(entity.mapId);
-            if (oracleMap?.oracle?.sourceMapId === mapId && !after.isMapCut(entity.mapId)) {
-              orphanOracle = true;
-              break;
-            }
-          }
-        }
-      }
-    }
-    if (wholeRoomCut) earned.push("whole-room-cut");
-    if (orphanOracle) earned.push("orphan-oracle");
-    if (removedMovables >= 2) earned.push("double-cut");
-    if (removedMovables >= 3) earned.push("triple-cut");
-    if (earned.length > 0) awardAchievements(earned);
-  }
-
-  /** 检测角色刚离开一扇开启的门格，同一帧内该门立即闭合（「门缝求生」）。 */
-  private checkDoorEscape(before: GameState, after: GameState): void {
-    const openBefore = openDoors(before);
-    if (openBefore.size === 0) return;
-    const openAfter = openDoors(after);
-    for (const doorId of openBefore) {
-      if (openAfter.has(doorId)) continue;
-      const door = before.entities.get(doorId);
-      if (!door || door.type !== "door" || !after.entities.has(doorId)) continue;
-      for (const entity of before.entities.values()) {
-        if (entity.type !== "player") continue;
-        if (entity.mapId !== door.mapId || !sameCell(entity.position, door.position)) continue;
-        const next = after.entities.get(entity.id);
-        if (!next) continue;
-        if (next.mapId !== door.mapId || !sameCell(next.position, door.position)) {
-          awardAchievement("door-escape");
-          return;
-        }
-      }
-    }
-  }
-
-  /** 检测本回合是否有任意玩家发生了传送门穿越（不含 parabox 钻箱/神谕空间）。 */
-  private turnHadPlayerPortalJump(previous: GameState, states: GameState[]): boolean {
-    if (previous.rules.pairs.size === 0) return false;
-    for (let i = 0; i < states.length; i++) {
-      const before = i === 0 ? previous : states[i - 1];
-      const after = states[i];
-      for (const entity of after.entities.values()) {
-        if (entity.type !== "player") continue;
-        const prev = before.entities.get(entity.id);
-        if (!prev) continue;
-        // 优先直接匹配传送门对（涵盖同图相邻门与含自指箱的混合关卡）
-        for (const pair of previous.rules.pairs.values()) {
-          const ends = [pair.a, pair.b] as const;
-          for (let k = 0; k < 2; k++) {
-            const enter = ends[k];
-            const exit = ends[1 - k];
-            const dIn = DIRECTION_DELTAS[DIRECTION_BY_NAME[enter.direction]];
-            const dOut = DIRECTION_DELTAS[DIRECTION_BY_NAME[exit.direction]];
-            const fromPos = { x: enter.position.x + dIn.x, y: enter.position.y + dIn.y };
-            const toPos = { x: exit.position.x + dOut.x, y: exit.position.y + dOut.y };
-            if (
-              prev.mapId === enter.mapId &&
-              entity.mapId === exit.mapId &&
-              sameCell(prev.position, fromPos) &&
-              sameCell(entity.position, toPos)
-            ) {
-              return true;
-            }
-          }
-        }
-        // 兜底：跨图或同图跳变 ≥ 2 格且非神谕/非 parabox 转移（如链式传送门）
-        if (prev.mapId !== entity.mapId) {
-          if (entity.mapId.startsWith("oracle:") || prev.mapId.startsWith("oracle:")) continue;
-          if (!this.transferBox(prev.mapId, entity.mapId, prev.position)) return true;
-        } else {
-          const jump = Math.max(
-            Math.abs(entity.position.x - prev.position.x),
-            Math.abs(entity.position.y - prev.position.y),
-          );
-          if (jump >= 2 && !this.transferBox(prev.mapId, entity.mapId, prev.position)) {
-            return true;
-          }
-        }
-      }
-    }
-    return false;
   }
 
   /** 显然无法达成：有未达成的条件，其必需的角色/目标已不存在
@@ -2508,33 +2359,15 @@ export class LevelPage extends Page {
     }
     try {
       const chapters = levelIndex().chapters;
-      const clearedAfter = activeSlot()?.slot.cleared ?? [];
-      const file = this.url.replace(/^\//, "");
-      const chapterNum = parseInt(file.split("-")[0], 10);
-      const flawless = this.undos === 0 && !this.usedReset;
-      const clearAchievements: AchievementId[] = [];
-      if (this.undos >= 15) clearAchievements.push("time-rewind");
-      if (!this.usedReset && this.steps >= 250) clearAchievements.push("thousand-steps");
-      if (flawless) {
-        if (chapterNum >= 4) clearAchievements.push("no-regret");
-        if (
-          chapterNum >= 6 &&
-          OPTIMAL_STEPS[file] !== undefined &&
-          this.steps <= OPTIMAL_STEPS[file]
-        ) {
-          clearAchievements.push("optimal-clear");
-        }
-        if (file === "10-3.json") clearAchievements.push("attic-flawless");
-      }
-      if (file === "10-3.json") clearAchievements.push("end-poem");
-      const clearedSet = new Set(clearedAfter);
-      const allLevelUrls = chapters.flatMap((ch) =>
-        [...ch.levels, ...(ch.challenges ?? [])].map(levelUrl),
-      );
-      if (allLevelUrls.length > 0 && allLevelUrls.every((u) => clearedSet.has(u))) {
-        clearAchievements.push("all-levels-cleared");
-      }
-      if (clearAchievements.length > 0) awardAchievements(clearAchievements);
+      const clearedAfter = new Set(activeSlot()?.slot.cleared ?? []);
+      const { earned, flawless } = this.achTracker.onClear({
+        url: this.url,
+        steps: this.steps,
+        undos: this.undos,
+        chapters,
+        clearedAfter,
+      });
+      if (earned.length > 0) awardAchievements(earned);
       if (flawless) recordFlawlessClear(this.url, chapters);
     } catch {
       /* 成就判定异常不影响通关流程 */
@@ -2656,8 +2489,8 @@ export class LevelPage extends Page {
       } else if (entity.type === "switch") {
         if (before.switchActive(entity.id) !== after.switchActive(entity.id)) {
           audio.play("switch", { cooldown: 0.06 });
-          this.switchToggles++;
-          if (this.switchToggles >= 10) awardAchievement("switch-disco");
+          const swEarned = this.achTracker.onSwitchToggle(1);
+          if (swEarned.length > 0) awardAchievements(swEarned);
         }
       } else if (entity.type === "keyhole") {
         if (!before.keyholeActive(entity.id) && after.keyholeActive(entity.id)) {
@@ -2756,15 +2589,12 @@ export class LevelPage extends Page {
     this.clearShown = false;
     const previous = this.history.pop();
     if (!previous) return;
-    this.blockedStreak = 0;
-    this.lastMoveDir = null;
-    this.oscillateStreak = 0;
-    this.portalStreak = 0;
     resetFlawlessStreak();
-    if (wasClearPending) awardAchievement("last-second-undo");
-    if (this.history.length === 0 && this.maxDepthReached >= 10 && !this.usedReset) {
-      awardAchievement("back-to-zero");
-    }
+    const undoEarned = this.achTracker.onUndo({
+      hadClearPending: wasClearPending,
+      remainingHistory: this.history.length,
+    });
+    if (undoEarned.length > 0) awardAchievements(undoEarned);
     audio.play("undo", { cooldown: 0.05 });
     this.undos++;
     const current = this.state;
@@ -2790,11 +2620,7 @@ export class LevelPage extends Page {
     this.solvedLoop = null;
     this.loopLocked = false;
     this.clearShown = false;
-    this.usedReset = true;
-    this.blockedStreak = 0;
-    this.lastMoveDir = null;
-    this.oscillateStreak = 0;
-    this.portalStreak = 0;
+    this.achTracker.onReset();
     resetFlawlessStreak();
     audio.play("reset", { cooldown: 0.1 });
     this.history.push(this.state);
@@ -2857,9 +2683,10 @@ export class LevelPage extends Page {
       this.stage,
       this.layer,
       this.level.maps.map((map) => map.id),
-      () => {
+      (info) => {
         if (this.poem !== poem) return;
         this.poem = null;
+        if (info?.untouched) awardAchievement("read-every-word");
         // 诗滚到哪里，选关岛就在哪里出现：把角色与镜头平移到选关岛旁（整数格
         // 保持网格对齐），随后的转场走位只剩屏幕内的短程，不再长途回岛
         const levelsScene = this.manager.sceneNamed("levels");

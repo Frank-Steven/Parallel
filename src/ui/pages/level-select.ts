@@ -31,9 +31,8 @@ import type { ButtonColorScheme } from "../blocks/button";
 import { ButtonGroup } from "../blocks/group";
 import { TextBlock } from "../blocks/text";
 import { CollectibleModal } from "../collectible";
-import { hasUnreadCollectibleLamp } from "../collectible-data";
-import { SPECIAL_EVENTS } from "../collectible-data";
-import { ACHIEVEMENTS, achievementCollectibleId, awardAchievement } from "../achievements";
+import { hasUnreadCollectibleLamp, isFullCollectionStamped } from "../collectible-data";
+import { awardAchievement } from "../achievements";
 import { EndPoem } from "../end-poem";
 import { guide } from "../guide";
 import { audio } from "../../audio";
@@ -416,15 +415,7 @@ export class LevelSelectPage extends Page {
       onStampItems: (ids) => {
         markCollectiblesStamped(ids);
         const stamped = new Set(activeSlot()?.slot.stampedCollectibles ?? []);
-        const allMainStamped =
-          chapters.length > 0 && chapters.every((ch) => stamped.has(`main:${ch.id}`));
-        const allSpecialStamped = SPECIAL_EVENTS.every((sp) =>
-          stamped.has(`special:${sp.file}`),
-        );
-        const allOtherAchievementsStamped = ACHIEVEMENTS.every(
-          (def) => def.id === "full-collection" || stamped.has(achievementCollectibleId(def.id)),
-        );
-        if (allMainStamped && allSpecialStamped && allOtherAchievementsStamped) {
+        if (isFullCollectionStamped(chapters, stamped)) {
           awardAchievement("full-collection");
         }
       },
@@ -739,9 +730,10 @@ export class LevelSelectPage extends Page {
       this.stage,
       this.layer,
       [MAIN_MAP_ID],
-      () => {
+      (info) => {
         if (this.poem !== poem) return;
         this.poem = null;
+        if (info?.untouched) awardAchievement("read-every-word");
         // 诗滚到哪里，选关岛就在哪里出现：把角色与镜头平移到选关岛旁，转场走位只剩短程
         const bounds = this.bounds();
         const charsRect = this.stage.charactersRect();

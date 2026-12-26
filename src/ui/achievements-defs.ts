@@ -480,3 +480,38 @@ export const OPTIMAL_STEPS: Readonly<Record<string, number>> = {
 export function achievementCollectibleId(id: AchievementId): string {
   return `achievement:${id}`;
 }
+
+export interface DirectionKeymap {
+  up: string;
+  down: string;
+  left: string;
+  right: string;
+}
+
+/** 当前方向键是否为 Vim 风格（H / J / K / L）。 */
+export function isVimKeymap(keymap: DirectionKeymap): boolean {
+  return (
+    keymap.left.toLowerCase() === "h" &&
+    keymap.down.toLowerCase() === "j" &&
+    keymap.up.toLowerCase() === "k" &&
+    keymap.right.toLowerCase() === "l"
+  );
+}
+
+/** 解析成就展示文案：将「键位叛徒」的 Vim 彩蛋收口在定义层，避免视图层硬编码业务 ID。 */
+export function resolveAchievementSegments(
+  def: AchievementDef,
+  keymap?: DirectionKeymap,
+): { kind: "lore" | "note"; text: string }[] {
+  if (def.id === "key-rebel" && keymap && isVimKeymap(keymap)) {
+    return [
+      ...def.segments.slice(0, 1),
+      {
+        kind: "lore",
+        text: "检测到 H / J / K / L——尊贵的 Vim 教徒，欢迎用编辑器的指法推箱子。放心，退出关卡不用输入 :q!。",
+      },
+      ...def.segments.slice(1),
+    ];
+  }
+  return [...def.segments];
+}

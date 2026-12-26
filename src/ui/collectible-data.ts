@@ -2,8 +2,13 @@ import { Direction } from "../core/direction";
 import type { ChapterInfo } from "./levels";
 import { levelName, levelUrl } from "./levels";
 import { isChapterMainlineCleared } from "./progression";
-import { ACHIEVEMENTS, achievementCollectibleId } from "./achievements-defs";
-import type { AchievementId } from "./achievements-defs";
+import {
+  ACHIEVEMENTS,
+  achievementCollectibleId,
+  resolveAchievementSegments,
+  type AchievementId,
+  type DirectionKeymap,
+} from "./achievements-defs";
 
 export type { AchievementId };
 export type CollectibleKind = "main" | "special" | "achievement";
@@ -281,6 +286,38 @@ export interface CollectibleListInput {
   names?: Record<string, string>;
   /** 已解锁的成就 id 集合 */
   achievements?: Iterable<string>;
+  /** 当前方向键配置（用于成就动态彩蛋文案，如 Vim H/J/K/L） */
+  keymap?: DirectionKeymap;
+}
+
+/** 全图制霸判定（单一真相）：全部主线关卡与挑战关卡均已通关。 */
+export function isAllLevelsCleared(
+  chapters: readonly ChapterInfo[],
+  cleared: ReadonlySet<string>,
+): boolean {
+  return (
+    chapters.length > 0 &&
+    chapters.every(
+      (chapter) =>
+        chapter.levels.every((file) => cleared.has(levelUrl(file))) &&
+        (chapter.challenges ?? []).every((file) => cleared.has(levelUrl(file))),
+    )
+  );
+}
+
+/** 藏册圆满判定（单一真相）：全部主线章、全部特殊事件章及除自身外全部成就章均已盖印。 */
+export function isFullCollectionStamped(
+  chapters: readonly ChapterInfo[],
+  stamped: ReadonlySet<string>,
+): boolean {
+  return (
+    chapters.length > 0 &&
+    chapters.every((chapter) => stamped.has(`main:${chapter.id}`)) &&
+    SPECIAL_EVENTS.every((spDef) => stamped.has(`special:${spDef.file}`)) &&
+    ACHIEVEMENTS.every(
+      (def) => def.id === "full-collection" || stamped.has(achievementCollectibleId(def.id)),
+    )
+  );
 }
 
 function mCode(file: string): string {
@@ -355,23 +392,10 @@ export function listCollectibles(input: CollectibleListInput): CollectibleItem[]
   if (done.has(levelUrl("10-3.json"))) {
     unlockedAchievements.add("end-poem");
   }
-  if (
-    chapters.length > 0 &&
-    chapters.every(
-      (chapter) =>
-        chapter.levels.every((file) => done.has(levelUrl(file))) &&
-        (chapter.challenges ?? []).every((file) => done.has(levelUrl(file))),
-    )
-  ) {
+  if (isAllLevelsCleared(chapters, done)) {
     unlockedAchievements.add("all-levels-cleared");
   }
-  const otherAchievements = ACHIEVEMENTS.filter((def) => def.id !== "full-collection");
-  const fullCollectionMet =
-    chapters.length > 0 &&
-    chapters.every((chapter) => stampedSet.has(`main:${chapter.id}`)) &&
-    SPECIAL_EVENTS.every((spDef) => stampedSet.has(`special:${spDef.file}`)) &&
-    otherAchievements.every((def) => stampedSet.has(achievementCollectibleId(def.id)));
-  if (fullCollectionMet) {
+  if (isFullCollectionStamped(chapters, stampedSet)) {
     unlockedAchievements.add("full-collection");
   } else {
     // 严格以全藏册（主线 + 特殊事件 + 其余全部成就章）盖齐为准，避免旧档提前残留误显示
@@ -390,7 +414,7 @@ export function listCollectibles(input: CollectibleListInput): CollectibleItem[]
       chapterIndex: lastChapterIndex,
       title: def.title,
       archiveCode: def.archiveCode,
-      segments: [...def.segments],
+      segments: resolveAchievementSegments(def, input.keymap),
       stampText: def.stampText,
       stampCaption: stampedSet.has(itemId)
         ? `成就印章 · 已画押`

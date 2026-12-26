@@ -1,6 +1,7 @@
 import { WorldRenderer } from "./renderer/world";
 import { audio } from "./audio";
 import { Stage } from "./ui/stage";
+import { awardAchievement } from "./ui/achievements";
 import { SceneManager } from "./ui/scene";
 import { loadLevelIndex } from "./ui/levels";
 import {
@@ -45,6 +46,10 @@ async function main(): Promise<void> {
 
   const world = new WorldRenderer(container);
   const stage = new Stage(world);
+  stage.setHooks({
+    onTease: () => awardAchievement("stage-tease"),
+    onIdleWander: () => awardAchievement("idle-watcher"),
+  });
   const manager = new SceneManager(
     container,
     stage,

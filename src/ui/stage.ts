@@ -16,7 +16,6 @@ import { findEdgeEntry, pickStation, planRoster, MAX_ENTER_STEPS } from "./roste
 import type { Entrance, RosterPlan } from "./roster";
 import { matchGrid, planWalk, straightPath, taperPath } from "./grid-match";
 import { audio } from "../audio";
-import { awardAchievement } from "./achievements";
 
 /**
  * 舞台：常驻世界 + 常驻角色们（数量不限，见 character.ts）。
@@ -75,6 +74,14 @@ export interface ScreenAnchor {
   view: Rect;
 }
 
+/** 舞台对外暴露的轻量事件钩子（解耦成就等上层业务，不反向依赖存档/toast）。 */
+export interface StageHooks {
+  /** 角色尚未到位时连续 3 次更换交互目标 */
+  onTease?: () => void;
+  /** 闲置角色开始自主游走 */
+  onIdleWander?: () => void;
+}
+
 export class Stage {
   readonly effects: WorldRenderer["effects"];
   private characters: Character[] = [];
@@ -122,8 +129,9 @@ export class Stage {
   /** 待生效的挤压交互与其生效拍号（挤压在拍点上开始，数拍后生效） */
   private pendingEffect: { atBeat: number; effect: () => void } | null = null;
   private pendingInteraction: { rect: Rect; effect: () => void; onCancel?: () => void } | null = null;
-  /** 角色尚未到位时连续更换交互目标的次数（「三心二意」成就计数） */
+  /** 角色尚未到位时连续更换交互目标的次数 */
   private teaseStreak = 0;
+  private hooks: StageHooks | null = null;
   /** 排队的交互任务（如连续点击多个踏板；当前交互完成后依次执行） */
   private readonly jobs: (() => void)[] = [];
   private readonly idleCallbacks: (() => void)[] = [];
@@ -135,6 +143,10 @@ export class Stage {
     this.effects = world.effects;
     this.timer = window.setInterval(() => this.tick(), 50);
     this.world.addFrameListener(this.flushCompletionCallbacks);
+  }
+
+  setHooks(hooks: StageHooks | null): void {
+    this.hooks = hooks;
   }
 
   dispose(): void {
@@ -861,7 +873,7 @@ export class Stage {
     const prev = this.pendingInteraction;
     if (prev && !sameRect(prev.rect, rect)) {
       this.teaseStreak++;
-      if (this.teaseStreak >= 3) awardAchievement("stage-tease");
+      if (this.teaseStreak >= 3) this.hooks?.onTease?.();
     }
     this.cancelPending(false); // 取消旧的待交互，walkAround 不被守卫拦住
     this.walkAround(rect);
@@ -1056,7 +1068,7 @@ export class Stage {
           if (target) {
             const path = findPath((x, y) => this.blocked(x, y), char.pos, target);
             char.path = path;
-            if (path.length > 0) awardAchievement("idle-watcher");
+            if (path.length > 0) this.hooks?.onIdleWander?.();
           }
           char.idleSince = now;
         }
