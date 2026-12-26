@@ -365,7 +365,7 @@ export class LevelPage extends Page {
     this.music = musicForLevel(url);
     this.tiles = level.maps[0].tiles;
     this.state = GameState.fromLevel(level);
-    this.focusMap = level.maps[0].id;
+    this.focusMap = this.initialFocusMap();
     // 固定次序/配色锚定 rules.maps 的插入顺序（声明地图在前，每张源图的
     // ε/∞ Oracle 依次在后）：缩略条与主区共用，和访问历史无关
     let mapIndex = 0;
@@ -477,12 +477,21 @@ export class LevelPage extends Page {
 
   /** 初始视口请求：与揭示时 updateTiling 的首次调用产出完全一致
    *  （成员 = 有角色的图 ∪ 出生焦点图；槽键/次序/排序同规则）。 */
+  /** 初始焦点图：优先首个有角色的图（与 updateTiling 首次调用的焦点让位规则严格一致），
+   *  避免声明首图无角色（如 6-c1 玩家都在 t、首图 m 只放悖论箱）时预算布局混入无人图。 */
+  private initialFocusMap(): string {
+    for (const entity of this.state.entities.values()) {
+      if (entity.type === "player") return entity.mapId;
+    }
+    return this.level.maps[0].id;
+  }
+
   private initialRequests(): ViewportRequest[] {
     const withPlayers = new Set<string>();
     for (const entity of this.state.entities.values()) {
       if (entity.type === "player") withPlayers.add(entity.mapId);
     }
-    const membership = new Set([...withPlayers, this.focusMap]);
+    const membership = new Set([...withPlayers, withPlayers.size > 0 ? this.initialFocusMap() : this.focusMap]);
     const requests: ViewportRequest[] = [...membership].map((mapId) => ({
       slotKey: `slot:${mapId}`,
       mapId,
@@ -926,7 +935,7 @@ export class LevelPage extends Page {
   /** 黑场盖满后换入关卡岛：实体换为关卡实体，传送带按出口定向，目标圆环按绑定角色分段。 */
   onSwapIn(stage: Stage): void {
     this.initialCollectibleIds = this.collectibleIdSet();
-    this.focusMap = this.level.maps[0].id;
+    this.focusMap = this.initialFocusMap();
     this.usedReset = false;
     this.blockedStreak = 0;
     this.lastMoveDir = null;
