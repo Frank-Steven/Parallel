@@ -4,6 +4,8 @@ import { describe, expect, it } from "vitest";
 import { GameState } from "../core/state";
 import { parseLevel } from "../core/level";
 import { litLamps, openDoors } from "../core/signals";
+import { isActiveClone } from "../core/queries";
+import { hasRealCycle } from "../core/turn";
 import {
   CHAPTER_COLLECTIBLES,
   CHAPTER_DEMOS,
@@ -17,7 +19,7 @@ import {
   hasUnreadCollectibleLamp,
   isCollectibleLampOn,
 } from "./collectible-data";
-import { END_POEM_DEMO, SPECIAL_DEMOS, collectibleDemo } from "./collectible-special-demos";
+import { ACHIEVEMENT_DEMOS, END_POEM_DEMO, SPECIAL_DEMOS, collectibleDemo } from "./collectible-special-demos";
 import { levelUrl, type ChapterInfo } from "./levels";
 import { ACHIEVEMENTS, achievementCollectibleId } from "./achievements-defs";
 import { isChapterUnlocked } from "./progression";
@@ -360,6 +362,60 @@ describe("特殊事件收藏卡专属微缩剧本（全量覆盖与真实 GameSt
     expect(runSpecial("9-1.json").lastRes?.loopFrom).toBeDefined();
     expect(runSpecial("10-3.json").lastRes?.loopFrom).toBeDefined();
     expect(runSpecial("10-3.json").state.isSolved(runSpecial("10-3.json").lastRes)).toBe(true);
+    // 9-c2 同样在最后一次入环时完成全部条件（不再先成环再主动移动）
+    expect(runSpecial("9-c2.json").lastRes?.loopFrom).toBeDefined();
+    expect(runSpecial("9-c2.json").state.isSolved(runSpecial("9-c2.json").lastRes)).toBe(true);
+  });
+
+  it("全部 moves 剧本都不在构造真循环之后再执行主动移动，9-c2/10-3 末步入环且全帧满足条件", () => {
+    const all: (readonly [string, { data: unknown; moves: readonly import("../core/direction").Direction[] }])[] = [
+      ...Object.entries(CHAPTER_DEMOS).map(([k, v]) => [`chapter:${k}`, v] as const),
+      ...Object.entries(SPECIAL_DEMOS).map(([k, v]) => [`special:${k}`, v] as const),
+      ...Object.entries(ACHIEVEMENT_DEMOS).map(([k, v]) => [`ach:${k}`, v] as const),
+    ];
+    for (const [id, demo] of all) {
+      let state = GameState.fromLevel(parseLevel(demo.data));
+      for (let i = 0; i < demo.moves.length; i++) {
+        const res = state.applyMovement(demo.moves[i]);
+        if (hasRealCycle(res)) {
+          expect(i, `${id} 在真循环之后仍有主动输入`).toBe(demo.moves.length - 1);
+          if (id === "special:9-c2.json" || id === "special:10-3.json") {
+            expect(res.loopFrom).toBeDefined();
+            expect(
+              res.states.slice(res.loopFrom!).every((st) => st.isSolved(res)),
+              `${id} 末步真循环并非每帧都满足条件`,
+            ).toBe(true);
+          }
+        }
+        state = res.states.at(-1) ?? state;
+      }
+    }
+  });
+
+  it("7-c2 克隆退化演示：首步切父箱后克隆失去活性，第二步把它当普通箱推上板亮灯", () => {
+    const demo = SPECIAL_DEMOS["7-c2.json"];
+    let state = GameState.fromLevel(parseLevel(demo.data));
+    expect(isActiveClone(state, state.entities.get("c")!)).toBe(true);
+    state = state.applyMovement(demo.moves[0]).states.at(-1)!;
+    const clone = state.entities.get("c")!;
+    expect(isActiveClone(state, clone)).toBe(false);
+    state = state.applyMovement(demo.moves[1]).states.at(-1)!;
+    const pushed = state.entities.get("c")!;
+    expect(pushed.position.x).toBe(clone.position.x + 1);
+    expect(litLamps(state).has("l")).toBe(true);
+    expect(state.isSolved()).toBe(true);
+  });
+
+  it("closer-look 与 idle-watcher 使用真实缩略图交互和自主游走动作", () => {
+    const closer = ACHIEVEMENT_DEMOS["closer-look"];
+    expect(closer.thumbnails).toBe(true);
+    const mapIds = new Set(closer.data.maps.map((m) => m.id));
+    for (const action of closer.actions ?? []) {
+      if (action.type === "thumbOpen") expect(action.mapId && mapIds.has(action.mapId)).toBe(true);
+    }
+    expect(closer.actions?.at(-1)?.type).toBe("thumbClose");
+    const idle = ACHIEVEMENT_DEMOS["idle-watcher"];
+    expect(idle.actions).toEqual([{ type: "wander", durationMs: 12000 }]);
   });
 
   it("通关 10-3 后在收藏列表末尾解锁「终末之诗」藏品，附带重温入口、制作者超链接与专属演示", () => {

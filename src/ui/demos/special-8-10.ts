@@ -218,7 +218,7 @@ export const SPECIAL_DEMOS_8_10: Readonly<Record<string, ChapterDemoSpec>> = {
         { type: "loop" },
       ],
     },
-    moves: [E, N],
+    moves: [N, E, S, E],
   },
 
   "9-c3.json": {
@@ -339,7 +339,7 @@ export const SPECIAL_DEMOS_8_10: Readonly<Record<string, ChapterDemoSpec>> = {
         { type: "match", player: "A", flag: "fa" },
       ],
     },
-    moves: [N, E],
+    moves: [W, N, E, N],
   },
 
   "10-c1.json": {

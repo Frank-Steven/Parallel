@@ -63,8 +63,15 @@ describe("31 枚成就章定义与专属微缩剧本校验", () => {
         state = res.states.at(-1) ?? state;
       }
       expect(demo.caption.trim().length, `${id} 缺少演示说明`).toBeGreaterThan(0);
-      expect(demo.moves.length, `${id} 缺少演示步骤`).toBeGreaterThan(0);
-      expect(produced, `${id} 演示未产生状态变化`).toBeGreaterThan(0);
+      if (demo.actions) {
+        expect(demo.actions.length, `${id} 缺少演示动作`).toBeGreaterThan(0);
+        const gameMoves = demo.actions.filter((a) => a.type === "move").map((a) => a.direction);
+        expect(demo.moves).toEqual(gameMoves);
+        if (gameMoves.length > 0) expect(produced).toBeGreaterThan(0);
+      } else {
+        expect(demo.moves.length, `${id} 缺少演示步骤`).toBeGreaterThan(0);
+        expect(produced, `${id} 演示未产生状态变化`).toBeGreaterThan(0);
+      }
     }
     // 校验「无根之页」演示确实切掉来源图 t 且 B 在 oracle:t:epsilon 中安然存活并满足条件
     const orphanDemo = ACHIEVEMENT_DEMOS["orphan-oracle"];

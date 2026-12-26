@@ -2,6 +2,7 @@ import type { Direction } from "../core/direction";
 import { parseLevel } from "../core/level";
 import type { LevelData } from "../core/level";
 import { GameState } from "../core/state";
+import { hasRealCycle } from "../core/turn";
 import { TRANSFER_DURATION } from "../renderer/world";
 import { transferBoxFor } from "./level-views";
 
@@ -10,8 +11,25 @@ export const DEMO_FRAME_INTERVAL_MS = 260;
 export const DEMO_STEP_GAP_MS = 850;
 export const DEMO_HOLD_MS = 2200;
 export const DEMO_START_DELAY_MS = 180;
+export const DEMO_THUMB_OPEN_MS = 1800;
+export const DEMO_THUMB_CLOSE_MS = 650;
+export const DEMO_WANDER_MS = 11000;
 const DIVE_MS = 400;
 const ORACLE_DIVE_MS = 650;
+
+/** 演示脚本单步动作：规则移动、自主随机游走、缩略图放大/切换、缩回缩略图。 */
+export type DemoScriptAction =
+  | { readonly type: "move"; readonly direction: Direction }
+  | { readonly type: "wander"; readonly durationMs?: number }
+  | { readonly type: "thumbOpen"; readonly mapId?: string }
+  | { readonly type: "thumbClose" };
+
+export function demoActionsFor(spec: {
+  moves: readonly Direction[];
+  actions?: readonly DemoScriptAction[];
+}): readonly DemoScriptAction[] {
+  return spec.actions ?? spec.moves.map((direction) => ({ type: "move", direction }));
+}
 
 export interface DemoPlanOptions {
   stepGapMs?: number;
@@ -93,6 +111,14 @@ export function planDemoScript(
   moves: readonly Direction[],
   options: DemoPlanOptions = {},
 ): DemoScriptPlan {
+  return planDemoActions(level, moves.map((direction) => ({ type: "move", direction })), options);
+}
+
+export function planDemoActions(
+  level: LevelData,
+  actions: readonly DemoScriptAction[],
+  options: DemoPlanOptions = {},
+): DemoScriptPlan {
   const frameInterval = options.frameIntervalMs ?? DEMO_FRAME_INTERVAL_MS;
   const stepGap = options.stepGapMs ?? DEMO_STEP_GAP_MS;
   const holdDuration = options.holdMs ?? DEMO_HOLD_MS;
@@ -105,6 +131,7 @@ export function planDemoScript(
   let busyUntil = 0;
   let lastActionDoneAt: number | null = null;
   let scriptIndex = 0;
+  let scriptLocked = false;
   let queue: GameState[] = [];
   let hasMovement = false;
   const steps: DemoStepWindow[] = [];
@@ -135,51 +162,80 @@ export function planDemoScript(
           pendingStep = null;
         }
       } else {
-        if (queue.length === 0 && scriptIndex < moves.length && now >= nextStepAt && now >= busyUntil) {
+        if (
+          queue.length === 0 &&
+          !scriptLocked &&
+          scriptIndex < actions.length &&
+          now >= nextStepAt &&
+          now >= busyUntil
+        ) {
           const startAt = now;
-          const direction = moves[scriptIndex];
-          const result = state.applyMovement(direction);
+          const action = actions[scriptIndex];
           scriptIndex++;
-          if (result.states.length === 0) {
-            lastActionDoneAt = startAt;
-            nextStepAt = startAt + stepGap;
+          if (action.type !== "move") {
+            const durMs =
+              action.type === "thumbOpen"
+                ? DEMO_THUMB_OPEN_MS
+                : action.type === "thumbClose"
+                  ? DEMO_THUMB_CLOSE_MS
+                  : (action.durationMs ?? DEMO_WANDER_MS);
+            lastActionDoneAt = startAt + durMs;
+            nextStepAt = lastActionDoneAt + stepGap;
+            if (action.type === "wander") scriptLocked = true;
             steps.push({
               index: scriptIndex - 1,
               startMs: startAt,
-              lastFrameMs: startAt,
+              lastFrameMs: lastActionDoneAt,
               readyAtMs: Math.max(nextStepAt, busyUntil),
               loopFrames: 0,
             });
           } else {
-            for (const s of result.states) {
-              for (const e of s.entities.values()) {
-                const prev = state.entities.get(e.id);
-                if (!prev || prev.mapId !== e.mapId || prev.position.x !== e.position.x || prev.position.y !== e.position.y) {
-                  hasMovement = true;
+            const result = state.applyMovement(action.direction);
+            if (hasRealCycle(result)) scriptLocked = true;
+            if (result.states.length === 0) {
+              lastActionDoneAt = startAt;
+              nextStepAt = startAt + stepGap;
+              steps.push({
+                index: scriptIndex - 1,
+                startMs: startAt,
+                lastFrameMs: startAt,
+                readyAtMs: Math.max(nextStepAt, busyUntil),
+                loopFrames: 0,
+              });
+            } else {
+              for (const s of result.states) {
+                for (const e of s.entities.values()) {
+                  const prev = state.entities.get(e.id);
+                  if (!prev || prev.mapId !== e.mapId || prev.position.x !== e.position.x || prev.position.y !== e.position.y) {
+                    hasMovement = true;
+                  }
                 }
               }
+              queue = result.states.slice();
+              nextFrameAt = startAt;
+              pendingStep = {
+                index: scriptIndex - 1,
+                startMs: startAt,
+                loopFrames:
+                  result.loopFrom !== undefined && result.loopFrom < result.states.length - 1
+                    ? result.states.length - result.loopFrom
+                    : 0,
+              };
             }
-            queue = result.states.slice();
-            nextFrameAt = startAt;
-            pendingStep = {
-              index: scriptIndex - 1,
-              startMs: startAt,
-              loopFrames:
-                result.loopFrom !== undefined && result.loopFrom < result.states.length - 1
-                  ? result.states.length - result.loopFrom
-                  : 0,
-            };
           }
         }
       }
       now += rafStep;
-      if (queue.length === 0 && scriptIndex >= moves.length && !pendingStep) break;
+      if (queue.length === 0 && (scriptIndex >= actions.length || scriptLocked) && !pendingStep) break;
     }
   };
 
   // 逐段推进到完成：动作未完成时跑到下一个下一动作可触发时刻，最后停留到 holdDuration 结束
   let guard = 0;
-  while ((scriptIndex < moves.length || queue.length > 0 || pendingStep) && guard++ < moves.length * 50 + 200) {
+  while (
+    ((scriptIndex < actions.length && !scriptLocked) || queue.length > 0 || pendingStep) &&
+    guard++ < actions.length * 50 + 200
+  ) {
     const target =
       queue.length > 0
         ? nextFrameAt + frameInterval
@@ -195,6 +251,14 @@ export function planDemoScript(
     steps,
     hasMovement,
   };
+}
+
+export function planDemoSpec(
+  level: LevelData,
+  spec: { moves: readonly Direction[]; actions?: readonly DemoScriptAction[] },
+  options: DemoPlanOptions = {},
+): DemoScriptPlan {
+  return planDemoActions(level, demoActionsFor(spec), options);
 }
 
 export function planDemoFromData(

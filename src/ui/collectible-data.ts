@@ -1,4 +1,5 @@
 import { Direction } from "../core/direction";
+import type { DemoScriptAction } from "./demo-script-plan";
 import type { ChapterInfo } from "./levels";
 import { levelName, levelUrl } from "./levels";
 import { isChapterMainlineCleared } from "./progression";
@@ -525,6 +526,10 @@ export interface ChapterDemoSpec {
   caption: string;
   data: ChapterDemoData;
   moves: Direction[];
+  /** 提供后替代 moves 依次执行（支持缩略图放大/收回、自主随机游走等非方向动作） */
+  actions?: readonly DemoScriptAction[];
+  /** 是否启用顶部缩略条（非主区图显示为小卡）；含 thumbOpen 动作时自动开启 */
+  thumbnails?: boolean;
 }
 
 const OPEN7 = ["WWWWWWW", "W.....W", "W.....W", "W.....W", "W.....W", "W.....W", "WWWWWWW"];

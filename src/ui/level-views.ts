@@ -2,6 +2,7 @@ import { cellKey, entityCell } from "../core/cell";
 import type { Cell } from "../core/cell";
 import { isDoor } from "../core/entity";
 import type { Entity } from "../core/entity";
+import { isActiveClone } from "../core/queries";
 import { DIRECTION_BY_NAME } from "../core/direction";
 import { IDENTITY_ORIENTATION, inverseOrientation } from "../core/direction";
 import type { Orientation, Vec2 } from "../core/direction";
@@ -10,6 +11,7 @@ import type { GameRules } from "../core/rules";
 import type { GameState } from "../core/state";
 import { KEY_COLORS, KEY_SHAPES, PARABOX_WINDOW, PORTAL_COLORS } from "../renderer/theme";
 import type { KeyShape } from "../renderer/theme";
+import type { ViewportRect } from "../renderer/camera";
 
 /**
  * 关卡的两层视图：主区（有角色的图 ∪ 焦点图）与顶部缩略条（其余全部图）。
@@ -269,7 +271,7 @@ export function transferBoxFor(
   const containerId = state.rules.parentOfMap(fromMap);
   let fallback: Entity | undefined;
   for (const entity of state.entities.values()) {
-    if (entity.type !== "parabox" && entity.type !== "clone") continue;
+    if (entity.type !== "parabox" && !(entity.type === "clone" && isActiveClone(state, entity))) continue;
     if (!links(entity, fromMap, toMap) && !links(entity, toMap, fromMap)) continue;
     fallback ??= entity;
     if (containerId !== undefined && entity.id === containerId && entity.mapId === toMap) {
@@ -299,8 +301,10 @@ export function echoBoxesFor(
   for (const entity of state.entities.values()) {
     if (entity.id === box.id || entity.mapId !== mapId) continue;
     const sameParent =
-      entity.id === parentId ||
-      (entity.type === "clone" && state.rules.cloneParent(entity.id) === parentId);
+      (entity.id === parentId && entity.type === "parabox") ||
+      (entity.type === "clone" &&
+        isActiveClone(state, entity) &&
+        state.rules.cloneParent(entity.id) === parentId);
     if (sameParent) {
       echoes.push({
         position: { ...entity.position },
@@ -310,6 +314,60 @@ export function echoBoxesFor(
     }
   }
   return echoes;
+}
+
+/** 顶向下 px 矩形 → WorldRenderer 复合层归一化矩形（y 自底向上）。 */
+export function pxRectToViewport(rect: PxRect, areaW: number, areaH: number): ViewportRect {
+  const w = Math.max(areaW, 1);
+  const h = Math.max(areaH, 1);
+  return {
+    x: rect.x / w,
+    y: 1 - (rect.y + rect.h) / h,
+    w: rect.w / w,
+    h: rect.h / h,
+  };
+}
+
+/** 演示组件缩略条高度（px）：按画布高度取紧凑区间。 */
+export function demoThumbnailStripHeight(areaH: number): number {
+  return Math.round(Math.min(56, Math.max(32, areaH * 0.16)));
+}
+
+/** 演示组件顶部缩略卡计划（与关卡同用 layoutThumbnailCards，卡片不被放大遮罩盖住由渲染层 z 序保证）。 */
+export function demoThumbnailPlans(
+  mapIds: readonly string[],
+  cellsOf: (mapId: string) => { w: number; h: number },
+  areaW: number,
+  areaH: number,
+  tintOf: (mapId: string) => number | undefined,
+  mainIds?: ReadonlySet<string>,
+): { stripH: number; plans: { mapId: string; rect: ViewportRect; tint?: number; visible: boolean }[] } {
+  const stripH = demoThumbnailStripHeight(areaH);
+  const cards = layoutThumbnailCards(
+    mapIds.map((mapId) => ({ mapId, cells: cellsOf(mapId) })),
+    { x: 0, y: 2, w: areaW, h: Math.max(stripH - 4, 8) },
+    { padding: 2, gap: 5 },
+  );
+  return {
+    stripH,
+    plans: cards.map(({ mapId, rect }) => ({
+      mapId,
+      rect: pxRectToViewport(rect, areaW, areaH),
+      tint: tintOf(mapId),
+      visible: !mainIds?.has(mapId),
+    })),
+  };
+}
+
+/** 演示组件缩略图放大目标矩形（底向上归一化）：在主区有效内容区内等比居中放大。 */
+export function demoThumbnailOverlayTarget(
+  cells: { w: number; h: number },
+  contentArea: PxRect,
+  areaW: number,
+  areaH: number,
+  maxFrac = 0.72,
+): ViewportRect {
+  return pxRectToViewport(layoutThumbnailOverlayRect(contentArea, cells, maxFrac), areaW, areaH);
 }
 
 /** 内图坐标映射到观测窗内的点（含旋转/镜像容器的逆朝向变换）。 */

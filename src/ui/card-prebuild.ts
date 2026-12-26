@@ -5,7 +5,7 @@ import { GameState } from "../core/state";
 import type { TerrainSpec } from "../renderer/map-view";
 import { disposeGroup } from "../renderer/world";
 import { MAP_TINTS, makeTerrain } from "../renderer/theme";
-import { planDemoScript } from "./demo-script-plan";
+import { planDemoSpec } from "./demo-script-plan";
 import type { DemoPlanOptions, DemoScriptPlan } from "./demo-script-plan";
 import type { DemoSpec } from "./collectible-demo";
 import { sliceScheduler, type SliceHandle } from "./slice-scheduler";
@@ -114,7 +114,7 @@ export function scheduleCardPrebuild(
       if (phase === "plan") return false;
     }
     if (phase === "plan" && entry.plan === null) {
-      entry.plan = planDemoScript(entry.level!, spec.moves, opts);
+      entry.plan = planDemoSpec(entry.level!, spec, opts);
       phase = "terrain";
       return false;
     }

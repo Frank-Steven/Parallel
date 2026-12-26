@@ -311,7 +311,7 @@ export const SPECIAL_DEMOS_5_7: Readonly<Record<string, ChapterDemoSpec>> = {
         { type: "lamps", on: ["l"], off: [] },
       ],
     },
-    moves: [E, E, S],
+    moves: [E, E],
   },
 
   "7-c3.json": {

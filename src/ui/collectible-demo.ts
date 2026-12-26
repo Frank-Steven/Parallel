@@ -10,6 +10,8 @@ import type { LevelData } from "../core/level";
 import { GameState } from "../core/state";
 import { activeSignalSources, litLamps, openDoors } from "../core/signals";
 import { sealedEdges } from "../core/queries";
+import { hasRealCycle } from "../core/turn";
+import type { ViewportRect } from "../renderer/camera";
 import type { ViewportRequest } from "../renderer/viewport-layout";
 import { TRANSFER_DURATION, WorldRenderer, transferOrientationsFor } from "../renderer/world";
 import {
@@ -24,12 +26,22 @@ import {
   DEMO_HOLD_MS,
   DEMO_START_DELAY_MS,
   DEMO_STEP_GAP_MS,
+  DEMO_THUMB_CLOSE_MS,
+  DEMO_THUMB_OPEN_MS,
+  DEMO_WANDER_MS,
+  demoActionsFor,
 } from "./demo-script-plan";
+import type { DemoScriptAction } from "./demo-script-plan";
+import { createWanderSim, stepWanderSim } from "./demo-wander";
+import type { WanderSim } from "./demo-wander";
 import {
+  demoThumbnailOverlayTarget,
+  demoThumbnailPlans,
   doorRotationFor,
   echoBoxesFor,
   emptyConflictCells,
   keyStylesFor,
+  mainMaps,
   portalSpecFor,
   transferBoxFor,
   visibleTilingMaps,
@@ -64,6 +76,8 @@ interface DiveSpec {
 export interface DemoSpec {
   readonly data: unknown;
   readonly moves: readonly Direction[];
+  readonly actions?: readonly DemoScriptAction[];
+  readonly thumbnails?: boolean;
 }
 
 export interface DemoOptions {
@@ -96,16 +110,26 @@ export interface DemoOptions {
  * 投影平铺（setViewportRequests 槽位 + 录制投影合成 + 悖论盒实时观测窗）、
  * 完整实体/钥匙/机关/门方向/信号配色（与 LevelPage.onSwapIn 同源）、
  * 逐帧状态播放 + 切割碎块 + 跨图/传送门 playTransfer + 钻箱变焦 playDive +
- * 被挡挤压 nudge，只去掉 HUD 与顶部缩略条（contentInset=0、thumbnailPlans=null）。
- * 可见地图：未切（未损坏）的普通地图全部在主区平铺可见；无穷（神谕）地图
- * 只在里面有角色（player）时可见；角色进入无穷小等神谕空间后，原地图在变焦结束后退出平铺。
+ * 被挡挤压 nudge，去掉 HUD。默认所有可见普通地图在主区平铺（不显示缩略条）；
+ * spec.thumbnails=true 或含 thumbOpen 动作时改走关卡式主区/顶部缩略条划分，
+ * 支持 thumbOpen/thumbClose 缩略图放大、切换与收回；wander 动作用于主菜单式自主随机游走。
+ * 真循环形成后锁定后续剧本动作（与关卡 loopLocked 一致），无限循环在间隙与末段停留期持续播放。
+ * 无穷（神谕）地图只在里面有角色（player）时可见；角色进入无穷小等神谕空间后，原地图在变焦结束后退出平铺。
  * 默认静音（soundGain = 0），传入 soundGain > 0 时按该倍率播放一次性关卡音效。
  */
 export class CollectibleDemo {
   private readonly world: WorldRenderer;
   private readonly ownsWorld: boolean;
   private readonly level: LevelData;
-  private readonly moves: readonly Direction[];
+  private readonly actions: readonly DemoScriptAction[];
+  private readonly thumbnailsEnabled: boolean;
+  private readonly host: HTMLElement;
+  private thumbnailPlansCache: { mapId: string; rect: ViewportRect }[] = [];
+  private thumbInsetPx = 0;
+  private thumbSizeKey = "";
+  private openThumbMap: string | null = null;
+  private scriptLocked = false;
+  private wander: WanderSim | null = null;
   private readonly tints = new Map<string, number>();
   private readonly mapOrder = new Map<string, number>();
   private readonly boxColors = new Map<string, number>();
@@ -154,7 +178,10 @@ export class CollectibleDemo {
   constructor(host: HTMLElement, chapterIdOrSpec: string | DemoSpec, options?: DemoOptions) {
     const demo =
       typeof chapterIdOrSpec === "string" ? chapterDemo(chapterIdOrSpec) : chapterIdOrSpec;
-    this.moves = demo.moves;
+    this.host = host;
+    this.actions = demoActionsFor(demo);
+    this.thumbnailsEnabled =
+      demo.thumbnails ?? this.actions.some((action) => action.type === "thumbOpen");
     this.level = options?.level ?? parseLevel(demo.data);
     this.state = GameState.fromLevel(this.level);
     this.focusMap = this.level.maps[0].id;
@@ -629,6 +656,7 @@ export class CollectibleDemo {
 
     if (this.dive?.hold) {
       this.ensureTerrain(this.dive.target, state);
+      this.syncThumbnails(state, new Set([this.dive.source]));
       this.world.setViewportRequests([
         {
           slotKey: this.dive.key,
@@ -649,10 +677,16 @@ export class CollectibleDemo {
     }
     for (const mapId of withPlayers) this.exitedSourceMaps.delete(mapId);
 
-    const membership = this.visibleMaps(state).filter(
-      (mapId) => !this.exitedSourceMaps.has(mapId) || withPlayers.has(mapId),
+    const display = this.visibleMaps(state);
+    const mainSet = this.thumbnailsEnabled
+      ? new Set(mainMaps(state, this.focusMap, state.rules))
+      : null;
+    const membership = display.filter(
+      (mapId) =>
+        (!mainSet || mainSet.has(mapId)) &&
+        (!this.exitedSourceMaps.has(mapId) || withPlayers.has(mapId)),
     );
-    for (const mapId of membership) this.ensureTerrain(mapId, state);
+    for (const mapId of display) this.ensureTerrain(mapId, state);
 
     const memberSet = new Set(membership);
     const requests: ViewportRequest[] = [];
@@ -688,7 +722,62 @@ export class CollectibleDemo {
       if (!memberSet.has(mapId)) this.slotOf.delete(mapId);
     }
     requests.sort((a, b) => a.order - b.order);
+    this.syncThumbnails(state, new Set(requests.map((r) => r.mapId)));
     this.world.setViewportRequests(requests);
+  }
+
+  /** 缩略图模式：未进主区平铺的正常地图进顶部缩略条，并为缩略条预留顶部内缩。 */
+  private syncThumbnails(state: GameState, mainIds: ReadonlySet<string>): void {
+    if (!this.thumbnailsEnabled) {
+      this.thumbInsetPx = 0;
+      this.world.setContentInset(0);
+      return;
+    }
+    const w = this.host.clientWidth || 1;
+    const h = this.host.clientHeight || 1;
+    this.thumbSizeKey = `${w}x${h}`;
+    const thumbs = this.visibleMaps(state).filter(
+      (mapId) => !mainIds.has(mapId) && !state.cutMaps.has(mapId),
+    );
+    const { stripH, plans } = demoThumbnailPlans(
+      thumbs,
+      (mapId) => this.mapCells(mapId),
+      w,
+      h,
+      (mapId) => this.tintOf(mapId),
+      mainIds,
+    );
+    this.thumbInsetPx = stripH;
+    this.thumbnailPlansCache = plans.map((p) => ({ mapId: p.mapId, rect: p.rect }));
+    this.world.setContentInset(stripH);
+    this.world.setThumbnailPlans(plans);
+  }
+
+  private thumbOverlayRects(mapId: string): { target: ViewportRect; source: ViewportRect } {
+    const w = this.host.clientWidth || 1;
+    const h = this.host.clientHeight || 1;
+    const target = demoThumbnailOverlayTarget(
+      this.mapCells(mapId),
+      this.world.contentAreaWithInset(this.thumbInsetPx),
+      w,
+      h,
+    );
+    const source =
+      this.world.thumbnailCardRect(mapId) ??
+      this.thumbnailPlansCache.find((p) => p.mapId === mapId)?.rect ??
+      target;
+    return { target, source };
+  }
+
+  private openThumbOverlayFor(mapId?: string): void {
+    const resolved =
+      mapId && this.state.rules.maps.has(mapId)
+        ? mapId
+        : (this.thumbnailPlansCache[0]?.mapId ?? this.focusMap);
+    this.ensureTerrain(resolved, this.state);
+    const { target, source } = this.thumbOverlayRects(resolved);
+    this.world.openThumbnailOverlay(resolved, target, source, this.tintOf(resolved));
+    this.openThumbMap = resolved;
   }
 
   private findTransferBox(
@@ -856,7 +945,7 @@ export class CollectibleDemo {
                 mapId: echo.mapId,
               }))
             : undefined,
-          transferOrientationsFor(prev.orientation, entity.orientation, prev.mapId, entity.mapId, box),
+          transferOrientationsFor(prev.orientation, entity.orientation),
         );
         this.busyUntil = Math.max(this.busyUntil, now + TRANSFER_DURATION * 1000);
         if (this.dive && this.dive.source === prev.mapId && this.dive.target === entity.mapId) {
@@ -895,7 +984,7 @@ export class CollectibleDemo {
           { position: entity.position, mapId: entity.mapId },
           undefined,
           undefined,
-          transferOrientationsFor(prev.orientation, entity.orientation, prev.mapId, entity.mapId),
+          transferOrientationsFor(prev.orientation, entity.orientation),
         );
         this.busyUntil = Math.max(this.busyUntil, now + TRANSFER_DURATION * 1000);
       }
@@ -954,6 +1043,11 @@ export class CollectibleDemo {
   private reset(): void {
     this.clearLater();
     this.dive = null;
+    this.wander = null;
+    this.scriptLocked = false;
+    this.openThumbMap = null;
+    this.world.clearThumbnails();
+    this.world.setContentInset(0);
     this.state = GameState.fromLevel(this.level);
     this.focusMap = this.level.maps[0].id;
     this.scriptIndex = 0;
@@ -977,6 +1071,31 @@ export class CollectibleDemo {
     const frameInterval = FRAME_INTERVAL_MS / speed;
     const stepGap = this.stepGapMs / speed;
     const holdDuration = this.holdMs / speed;
+
+    if (this.thumbnailsEnabled) {
+      const sizeKey = `${this.host.clientWidth || 1}x${this.host.clientHeight || 1}`;
+      if (sizeKey !== this.thumbSizeKey) this.updateTiling(this.state, undefined, false);
+      if (this.openThumbMap) {
+        const { target, source } = this.thumbOverlayRects(this.openThumbMap);
+        this.world.setThumbnailOverlayTarget(target, source);
+      }
+    }
+
+    // 自主随机游走段落：各角色独立选路/步频/停顿直接驱动世界网格补间，不走全局规则输入
+    if (this.wander) {
+      if (now < this.wander.until) {
+        const firstMap = this.level.maps[0]?.id ?? this.focusMap;
+        for (const move of stepWanderSim(this.wander, this.state.rules.maps.get(firstMap)?.tiles ?? [""], now, speed)) {
+          const mapId = this.state.entities.get(move.id)?.mapId ?? firstMap;
+          this.world.moveEntity(move.id, this.world.mapToWorld(move.pos, mapId));
+        }
+        return;
+      }
+      const endedAt = this.wander.until;
+      this.wander = null;
+      this.lastActionDoneAt = endedAt;
+      this.nextStepAt = endedAt + stepGap;
+    }
 
     // 当前动作自身的中间状态帧逐帧呈现（rAF 驱动、绝对时间步进防累积漂移，有限追帧防长帧后爆发）
     if (this.frameQueue.length > 0) {
@@ -1006,9 +1125,9 @@ export class CollectibleDemo {
       if (this.nextFrameAt < now - frameInterval * 2) this.nextFrameAt = now + frameInterval;
     }
 
-    if (this.scriptIndex < this.moves.length) {
+    if (!this.scriptLocked && this.scriptIndex < this.actions.length) {
       if (now >= this.nextStepAt && now >= this.busyUntil) {
-        this.runScriptAction(now, stepGap);
+        this.runScriptAction(now, stepGap, speed);
       }
       return;
     }
@@ -1028,12 +1147,40 @@ export class CollectibleDemo {
     }
   }
 
-  private runScriptAction(now: number, stepGap: number): void {
-    const before = this.state;
-    const direction = this.moves[this.scriptIndex];
-    const result = this.state.applyMovement(direction);
+  private runScriptAction(now: number, stepGap: number, speed: number): void {
+    const action = this.actions[this.scriptIndex];
     this.scriptIndex++;
     this.loopCycle = null;
+    if (action.type === "thumbOpen") {
+      this.openThumbOverlayFor(action.mapId);
+      const dur = DEMO_THUMB_OPEN_MS / speed;
+      this.lastActionDoneAt = now + dur;
+      this.nextStepAt = now + dur + stepGap;
+      return;
+    }
+    if (action.type === "thumbClose") {
+      this.world.closeThumbnailOverlay();
+      this.openThumbMap = null;
+      const dur = DEMO_THUMB_CLOSE_MS / speed;
+      this.lastActionDoneAt = now + dur;
+      this.nextStepAt = now + dur + stepGap;
+      return;
+    }
+    if (action.type === "wander") {
+      const players = [...this.state.entities.values()]
+        .filter((e) => e.type === "player")
+        .map((e) => ({ id: e.id, position: e.position }));
+      this.wander = createWanderSim(players, now, action.durationMs ?? DEMO_WANDER_MS, speed);
+      this.lastActionDoneAt = this.wander.until;
+      this.nextStepAt = this.wander.until;
+      this.scriptLocked = true;
+      return;
+    }
+    const before = this.state;
+    const direction = action.direction;
+    const result = this.state.applyMovement(direction);
+    // 真循环（含已满足循环条件的胜利循环）在关卡里锁定移动，演示同样不再执行后续主动输入
+    if (hasRealCycle(result)) this.scriptLocked = true;
     if (result.states.length === 0) {
       this.playSfx("blocked", { cooldown: 0.08 });
       this.nudgeUnmoved(before, before, direction);
@@ -1062,6 +1209,8 @@ export class CollectibleDemo {
     if (this.ownsWorld) {
       this.world.dispose();
     } else {
+      this.world.clearThumbnails();
+      this.world.setContentInset(0);
       this.world.setViewportRequests([]);
       this.world.setPaused(true);
     }

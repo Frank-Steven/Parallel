@@ -9,6 +9,8 @@ import type { Orientation } from "../core/direction";
 import { parseLevel } from "../core/level";
 import { GameState } from "../core/state";
 import {
+  demoThumbnailOverlayTarget,
+  demoThumbnailPlans,
   displayMaps,
   echoBoxesFor,
   emptyConflictCells,
@@ -17,7 +19,9 @@ import {
   layoutThumbnailCards,
   layoutThumbnailOverlayRect,
   mainMaps,
+  pxRectToViewport,
   thumbMaps,
+  transferBoxFor,
   visibleTilingMaps,
   windowPointFor,
 } from "./level-views";
@@ -296,5 +300,58 @@ describe("旋转/镜像 parabox 观测窗映射与同族回声", () => {
     expect(echoes).toEqual([
       { position: { x: 2, y: 1 }, mapId: "m", orientation: { rotation: 1, mirrored: false } },
     ]);
+  });
+});
+
+
+describe("演示缩略图布局与退化克隆传送过滤", () => {
+  it("pxRectToViewport 转换为底向上归一化矩形，且与 layoutThumbnailCards 坐标系一致", () => {
+    const r = pxRectToViewport({ x: 10, y: 20, w: 100, h: 50 }, 200, 400);
+    expect(r).toEqual({ x: 0.05, y: 0.825, w: 0.5, h: 0.125 });
+  });
+
+  it("demoThumbnailPlans 只为非主区图生成顶部条内卡片，放大目标在主区内居中且保持宽高比", () => {
+    const { stripH, plans } = demoThumbnailPlans(
+      ["t", "n"],
+      (id) => (id === "t" ? { w: 5, h: 5 } : { w: 6, h: 4 }),
+      400,
+      300,
+      () => 0x123456,
+      new Set(["m"]),
+    );
+    expect(plans.map((p) => p.mapId)).toEqual(["t", "n"]);
+    expect(stripH).toBeGreaterThan(0);
+    for (const p of plans) {
+      expect(p.rect.y + p.rect.h).toBeLessThanOrEqual(1);
+      // 卡片落在顶部 stripH 像素带内（归一化底坐标大于 1 - stripH/300）
+      expect(p.rect.y).toBeGreaterThanOrEqual(1 - stripH / 300 - 0.001);
+    }
+    const target = demoThumbnailOverlayTarget({ w: 5, h: 5 }, { x: 0, y: stripH, w: 400, h: 300 - stripH }, 400, 300);
+    expect(Math.abs(target.w * 400 - target.h * 300)).toBeLessThan(1e-6);
+    // 换算回顶向下 px 检查不侵入顶部缩略条
+    const topPxY = (1 - (target.y + target.h)) * 300;
+    expect(topPxY).toBeGreaterThanOrEqual(stripH - 0.01);
+  });
+
+  it("父箱被切后 transferBoxFor 不再把退化克隆当成跨图窗口容器", () => {
+    const level = parseLevel({
+      maps: [
+        { id: "m", tiles: ["WWWWWWW", "W.....W", "W.....W", "W.....W", "WWWWWWW"] },
+        { id: "t", tiles: ["WWW", "W.W", "WWW"] },
+      ],
+      objects: [
+        { type: "player", id: "A", map: "m", position: { x: 2, y: 2 } },
+        { type: "plate", id: "pl", map: "m", position: { x: 2, y: 2 } },
+        { type: "door", id: "d", map: "m", position: { x: 5, y: 1 }, signals: ["pl"] },
+        { type: "parabox", id: "p", map: "m", position: { x: 5, y: 1 }, target: "t" },
+        { type: "clone", id: "c", of: "p", map: "m", position: { x: 4, y: 3 } },
+      ],
+      conditions: [],
+    });
+    const s0 = GameState.fromLevel(level);
+    expect(transferBoxFor(s0, "m", "t")).toBeDefined();
+    const s1 = s0.applyMovement("EAST" as never).states.at(-1) ?? s0;
+    expect(s1.entities.has("p")).toBe(false);
+    expect(transferBoxFor(s1, "m", "t")).toBeUndefined();
   });
 });

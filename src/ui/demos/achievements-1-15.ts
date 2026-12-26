@@ -5,7 +5,6 @@ const { North: N, South: S, East: E, West: W } = Direction;
 
 const OPEN5 = ["WWWWW", "W...W", "W...W", "W...W", "WWWWW"];
 const OPEN7x5 = ["WWWWWWW", "W.....W", "W.....W", "W.....W", "WWWWWWW"];
-const OPEN7 = ["WWWWWWW", "W.....W", "W.....W", "W.....W", "W.....W", "W.....W", "WWWWWWW"];
 
 /** 成就章 1–15 专属微缩演示剧本（按成就 id 索引）。 */
 export const ACHIEVEMENT_DEMOS_1_15: Readonly<Record<string, ChapterDemoSpec>> = {
@@ -86,22 +85,30 @@ export const ACHIEVEMENT_DEMOS_1_15: Readonly<Record<string, ChapterDemoSpec>> =
   },
 
   "idle-watcher": {
-    caption: "摸鱼观察员 · 两人在空旷大厅里慢悠悠各逛各的",
+    caption: "摸鱼观察员 · 闲置片刻后两人各自随机挑处空地，迈着不同步频各逛各的",
     data: {
-      maps: [{ id: "m", tiles: OPEN7 }],
+      maps: [
+        {
+          id: "m",
+          tiles: [
+            "WWWWWWWWW",
+            "W.......W",
+            "W...W...W",
+            "W.......W",
+            "W.W.....W",
+            "W.......W",
+            "WWWWWWWWW",
+          ],
+        },
+      ],
       objects: [
         { type: "player", id: "A", map: "m", position: { x: 2, y: 2 } },
-        {
-          type: "player",
-          id: "B",
-          map: "m",
-          position: { x: 4, y: 4 },
-          orientation: { rotation: 1 },
-        },
+        { type: "player", id: "B", map: "m", position: { x: 6, y: 4 } },
       ],
       conditions: [],
     },
-    moves: [E, S, E, N, W, S],
+    moves: [],
+    actions: [{ type: "wander", durationMs: 12000 }],
   },
 
   // ── 二、物理与失误整活（5–11）─────────────────────────────────────────
@@ -194,20 +201,32 @@ export const ACHIEVEMENT_DEMOS_1_15: Readonly<Record<string, ChapterDemoSpec>> =
   },
 
   "closer-look": {
-    caption: "凑近瞧瞧 · 两张小图并排平铺，角色钻进观测窗张望后退回",
+    caption: "凑近瞧瞧 · 点开顶部缩略小卡放大端详盒内机关，切换另一张细看后缩回",
+    thumbnails: true,
     data: {
       maps: [
-        { id: "m", tiles: OPEN5 },
-        { id: "t", tiles: ["WW.WW", "W...W", ".....", "W...W", "WW.WW"] },
+        { id: "m", tiles: OPEN7x5 },
+        { id: "t", tiles: ["WWWWW", "W...W", "WW.WW", "W...W", "WWWWW"] },
+        { id: "n", tiles: OPEN7x5 },
       ],
       objects: [
         { type: "player", id: "A", map: "m", position: { x: 2, y: 2 } },
-        { type: "parabox", id: "p", map: "m", position: { x: 3, y: 2 }, target: "t" },
-        { type: "box", id: "inner", map: "t", position: { x: 2, y: 1 } },
+        { type: "parabox", id: "p", map: "m", position: { x: 4, y: 1 }, target: "t" },
+        { type: "parabox", id: "p2", map: "m", position: { x: 4, y: 3 }, target: "n" },
+        { type: "box", id: "innerBox", map: "t", position: { x: 2, y: 1 } },
+        { type: "plate", id: "tPlate", map: "t", position: { x: 3, y: 1 } },
+        { type: "lamp", id: "tLamp", map: "t", position: { x: 2, y: 3 }, signals: ["tPlate"] },
+        { type: "switch", id: "nSw", map: "n", position: { x: 2, y: 2 }, active: true },
+        { type: "lamp", id: "nLamp", map: "n", position: { x: 3, y: 1 }, signals: ["nSw"] },
       ],
       conditions: [],
     },
-    moves: [E, E, N, S, W, W],
+    moves: [],
+    actions: [
+      { type: "thumbOpen", mapId: "t" },
+      { type: "thumbOpen", mapId: "n" },
+      { type: "thumbClose" },
+    ],
   },
 
   // ── 三、机关与规则奇观（12–15）────────────────────────────────────────

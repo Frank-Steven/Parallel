@@ -1,12 +1,12 @@
 import * as THREE from "three";
 import {
-  composeOrientation,
   DIRECTION_DELTAS,
   IDENTITY_ORIENTATION,
   inverseOrientation,
   opposite,
 } from "../core/direction";
 import type { Direction, Orientation, Vec2 } from "../core/direction";
+import { isActiveClone } from "../core/queries";
 import type { GameState } from "../core/state";
 import { Background } from "./background";
 import type { BackgroundKind } from "./background";
@@ -283,40 +283,15 @@ export interface TransferOrientationSpec {
   ghost: { from: Orientation; to: Orientation };
 }
 
-/** 按源/目标各自所处坐标系计算传送首尾朝向：
- *  - 非悖论跨图（传送门等）或同图跳变：两侧直接按 prevO → toO 插值；
- *  - 出悖论箱：内图原体保持 prevO（内图局部坐标）；外图分身从「窗内视朝向」compose(prevO, inv(boxO))
- *    转到 toO（规则 exitOrientation 与此一致，故窗内与窗外视朝向连续，不会无故多转一次）；
- *  - 进悖论箱：外图原体从 prevO 转到「目标在窗内的视朝向」compose(toO, inv(boxO))；内图分身按内图局部 toO 常量呈现。 */
-export function transferOrientationsFor(
-  prevO: Orientation,
-  toO: Orientation,
-  fromMapId: string,
-  toMapId: string,
-  box?: { mapId: string; target?: string; orientation?: Orientation } | undefined,
-): TransferOrientationSpec {
-  if (box && box.target && fromMapId !== toMapId) {
-    const boxO = box.orientation ?? IDENTITY_ORIENTATION;
-    if (box.mapId === fromMapId && box.target === toMapId) {
-      // 进入：mesh 在外图，ghost 在内图
-      return {
-        mesh: { from: prevO, to: composeOrientation(toO, inverseOrientation(boxO)) },
-        ghost: { from: toO, to: toO },
-      };
-    }
-    if (box.target === fromMapId && box.mapId === toMapId) {
-      // 离开：mesh 在内图，ghost 在外图
-      return {
-        mesh: { from: prevO, to: prevO },
-        ghost: { from: composeOrientation(prevO, inverseOrientation(boxO)), to: toO },
-      };
-    }
-  }
-  // 同图跳变/传送门（同一坐标系）：prevO→toO；其它特殊跨图（神谕等）：原体保持源朝向、分身直接以目标朝向呈现
-  if (fromMapId === toMapId) {
-    return { mesh: { from: prevO, to: toO }, ghost: { from: prevO, to: toO } };
-  }
-  return { mesh: { from: prevO, to: prevO }, ghost: { from: toO, to: toO } };
+/** 传送动画统一朝向规则（关卡与所有演示组件共用）：
+ *  源侧缩没原体全程保持源朝向 prevO，目标侧钻出分身直接以末态朝向 toO 长出并全程保持。
+ *  进出悖论箱、旋转/镜像容器、传送门与跨图跳变都不在动画过程中做额外旋转或镜像翻转，
+ *  分身结束时本身已是 toO，与落定 setOrientation(toO) 完全一致（零跳变）。 */
+export function transferOrientationsFor(prevO: Orientation, toO: Orientation): TransferOrientationSpec {
+  return {
+    mesh: { from: prevO, to: prevO },
+    ghost: { from: toO, to: toO },
+  };
 }
 
 function objectPathFrom(root: THREE.Object3D, target: THREE.Object3D | undefined): number[] | null {
@@ -475,6 +450,9 @@ export class WorldRenderer {
   private portalMarks: Vec2[] = [];
   /** parabox/克隆：观测窗贴目标地图的录制纹理（每帧维护 windowMat.map） */
   private readonly paraboxRigs = new Map<string, { rig: ParaboxRig; target: string }>();
+  /** 克隆体的静态外观参数（用于父箱被切退化/撤销恢复时原地换壳） */
+  private readonly cloneSpecs = new Map<string, { target: string; color?: number }>();
+  private readonly degradedClones = new Set<string>();
   /** 信号源角落小灯（源 id → 灯；亮起/黯淡由 updateDevices 的 sourcesActive 驱动） */
   private readonly sourceLamps = new Map<
     string,
@@ -1487,6 +1465,12 @@ export class WorldRenderer {
     this.effects.clear();
   }
 
+  /** 立即清空缩略卡与缩略图放大预览（演示组件重置/卸载时无残留切换）。 */
+  clearThumbnails(): void {
+    this.invalidateRecordings();
+    this.clearThumbnailEffects();
+  }
+
   /** 清掉缩略卡与切割碎片（缩略条整组消失时调用；特效另由 Effects.clear 处理）。 */
   private clearThumbnailEffects(): void {
     for (const ov of this.thumbnailOverlays) this.disposeThumbnailOverlay(ov);
@@ -2319,6 +2303,8 @@ export class WorldRenderer {
     });
     this.entities.delete(id);
     this.paraboxRigs.delete(id);
+    this.cloneSpecs?.delete(id);
+    this.degradedClones?.delete(id);
     this.orientations?.delete(id);
   }
 
@@ -2646,9 +2632,16 @@ export class WorldRenderer {
     for (const box of boxes) {
       const expectedKind: EntityKind = box.clone ? "clone" : "parabox";
       const existing = this.entities.get(box.id);
-      if (existing && (existing.kind !== expectedKind || this.paraboxRigs.get(box.id)?.target !== box.target)) {
+      if (
+        existing &&
+        (existing.kind !== expectedKind ||
+          this.paraboxRigs.get(box.id)?.target !== box.target ||
+          this.degradedClones?.has(box.id))
+      ) {
         this.removeNonPlayerEntity(box.id);
       }
+      if (box.clone) this.cloneSpecs?.set(box.id, { target: box.target, color: box.color });
+      else this.cloneSpecs?.delete(box.id);
       if (this.entities.has(box.id)) {
         this.setOrientation(box.id, box.orientation ?? IDENTITY_ORIENTATION);
         continue;
@@ -2904,6 +2897,7 @@ export class WorldRenderer {
     const skipPlayers = options?.skipPlayers ?? false;
     for (const entity of state.entities.values()) {
       if (skipPlayers && entity.type === "player") continue;
+      if (entity.type === "clone") this.syncCloneContainer(state, entity.id, entity.mapId, entity.orientation);
       const entry = this.entities.get(entity.id);
       const previous = entry?.target ?? entry?.pos;
       const world = this.worldPos(entity.position, entity.mapId);
@@ -2934,6 +2928,58 @@ export class WorldRenderer {
         if (dx !== 0 || dy !== 0) this.setLook(rig, dx, -dy);
       }
     }
+  }
+
+  /** 父箱被切时克隆体退化为普通灰蓝箱（撤掉观测窗/白纱，露出实心方箱）；
+   *  父箱恢复（撤销）时换回原观测窗克隆外观。位置补间、可见性与所属图保持不变。 */
+  private syncCloneContainer(
+    state: GameState,
+    id: string,
+    fallbackMapId: string,
+    orientation: Orientation,
+  ): void {
+    const spec = this.cloneSpecs?.get(id);
+    const entry = this.entities.get(id);
+    if (!spec || !entry) return;
+    const entity = state.entities.get(id);
+    if (!entity) return;
+    const active = isActiveClone(state, entity);
+    const degraded = this.degradedClones?.has(id) ?? false;
+    if (active !== degraded) return;
+    if (this.transferAnims.has(id)) return;
+
+    const oldObj = entry.object;
+    const x = entry.pos.x;
+    const z = entry.pos.y;
+    this.scene.remove(oldObj);
+    if (!active) {
+      this.paraboxRigs.delete(id);
+      const mesh = new THREE.Mesh(
+        new THREE.PlaneGeometry(0.7, 0.7),
+        new THREE.MeshBasicMaterial({ color: BOX_COLOR, transparent: true }),
+      );
+      mesh.rotation.x = -Math.PI / 2;
+      mesh.position.set(x, LAYER.movable, z);
+      entry.object = mesh;
+      this.degradedClones?.add(id);
+    } else {
+      const rig = makeParabox(true, spec.color);
+      rig.group.position.set(x, 0, z);
+      entry.object = rig.group;
+      this.paraboxRigs.set(id, { rig, target: spec.target });
+      this.degradedClones?.delete(id);
+    }
+    entry.object.visible = oldObj.visible;
+    oldObj.traverse((obj) => {
+      (obj as THREE.Mesh).geometry?.dispose();
+      const mat = (obj as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
+      if (Array.isArray(mat)) for (const m of mat) m.dispose();
+      else mat?.dispose();
+    });
+    this.scene.add(entry.object);
+    this.setEntityLayer(id, this.entityMap.get(id) ?? fallbackMapId);
+    this.setOrientation(id, orientation);
+    this.invalidateRecordings();
   }
 
   /** 移动被阻挡时的视觉反馈：向挤压方向挤出（缩短/拉长/位移）再弹回。 */

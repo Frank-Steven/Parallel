@@ -1231,13 +1231,7 @@ export class LevelPage extends Page {
                 mapId: echo.mapId,
               }))
             : undefined,
-          transferOrientationsFor(
-            prev.orientation,
-            entity.orientation,
-            prev.mapId,
-            entity.mapId,
-            box,
-          ),
+          transferOrientationsFor(prev.orientation, entity.orientation),
         );
         // 单角色图的钻箱变焦（updateTiling 已登记）：进入从观测窗放大铺满槽，离开缩回
         if (this.dive && this.dive.source === prev.mapId && this.dive.target === entity.mapId) {
@@ -1278,7 +1272,7 @@ export class LevelPage extends Page {
           { position: entity.position, mapId: entity.mapId },
           undefined,
           undefined,
-          transferOrientationsFor(prev.orientation, entity.orientation, prev.mapId, entity.mapId),
+          transferOrientationsFor(prev.orientation, entity.orientation),
         );
       }
     }
