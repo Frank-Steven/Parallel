@@ -398,6 +398,9 @@ export function disposeGroup(group: THREE.Group): void {
  *  输出到离屏纹理；投影阶段纹理贴上屏幕空间的槽四边形。 */
 interface MapRecorder {
   target: THREE.WebGLRenderTarget;
+  /** 自指箱（map 内含 target === mapId 的 parabox/clone）按需分配的双缓冲，
+   *  写入 backTarget 时观测窗安全采样 target.texture，避免 WebGL 反馈环渲染黑块 */
+  backTarget?: THREE.WebGLRenderTarget;
   camera: THREE.OrthographicCamera;
   layer: number;
   cells: { w: number; h: number };
@@ -756,7 +759,10 @@ export class WorldRenderer {
     const canvas = this.renderer.domElement;
     canvas.removeEventListener("webglcontextlost", this.onContextLost);
     canvas.removeEventListener("webglcontextrestored", this.onContextRestored);
-    for (const rec of this.recorders.values()) rec.target.dispose();
+    for (const rec of this.recorders.values()) {
+      rec.target.dispose();
+      rec.backTarget?.dispose();
+    }
     this.recorders.clear();
     this.mapFades = [];
     this.renderer.dispose();
@@ -929,6 +935,7 @@ export class WorldRenderer {
     for (const [mapId, rec] of [...this.recorders]) {
       if (keep.has(mapId)) continue;
       rec.target.dispose();
+      rec.backTarget?.dispose();
       this.recorders.delete(mapId);
       this.recordIdle.delete(mapId);
     }
@@ -3609,12 +3616,57 @@ export class WorldRenderer {
         }
       }
       this.recordIdle.set(mapId, 0);
+      const wasFresh = rec.fresh;
       rec.fresh = false;
       rec.lastRecordAt = wallNow;
       this.scene.background = rec.color;
       bgSet = true;
-      this.renderer.setRenderTarget(rec.target);
-      this.renderer.render(this.scene, rec.camera);
+
+      const selfRefRigs: ParaboxRig[] = [];
+      for (const [id, parabox] of this.paraboxRigs) {
+        if (parabox.target === mapId && this.entityMap.get(id) === mapId) {
+          selfRefRigs.push(parabox.rig);
+        }
+      }
+
+      if (selfRefRigs.length === 0) {
+        this.renderer.setRenderTarget(rec.target);
+        this.renderer.render(this.scene, rec.camera);
+      } else {
+        // 自指箱双缓冲（ping-pong）：写入 backTarget、窗面采样 front(target)，杜绝
+        // WebGL2 帧缓冲与采样纹理同绑的反馈环（否则 ANGLE/Metal 采样出纯黑块）。
+        // 新建/重建纹理时连跑 3 趟预热（首趟隐藏自指窗露出底板），立刻填满多层嵌套
+        if (!rec.backTarget) {
+          rec.backTarget = new THREE.WebGLRenderTarget(
+            rec.target.width,
+            rec.target.height,
+            recorderTargetOptions(),
+          );
+          applyRecorderTextureQuality(this.renderer, rec.backTarget);
+        } else if (
+          rec.backTarget.width !== rec.target.width ||
+          rec.backTarget.height !== rec.target.height
+        ) {
+          rec.backTarget.setSize(rec.target.width, rec.target.height);
+        }
+        const passes = wasFresh ? 3 : 1;
+        for (let pass = 0; pass < passes; pass++) {
+          if (wasFresh && pass === 0) {
+            for (const rig of selfRefRigs) rig.windowMesh.visible = false;
+          }
+          this.renderer.setRenderTarget(rec.backTarget);
+          this.renderer.render(this.scene, rec.camera);
+          const nextFront = rec.backTarget;
+          rec.backTarget = rec.target;
+          rec.target = nextFront;
+          for (const parabox of this.paraboxRigs.values()) {
+            if (parabox.target !== mapId) continue;
+            parabox.rig.windowMat.map = rec.target.texture;
+            parabox.rig.windowMat.needsUpdate = true;
+            parabox.rig.windowMesh.visible = true;
+          }
+        }
+      }
     }
     if (bgSet) this.scene.background = previousBg;
     this.renderer.setRenderTarget(null);
@@ -3651,10 +3703,10 @@ export class WorldRenderer {
     if (rec && (sizeChanged || texelChanged || !rec.color.equals(color))) {
       // 就地 setSize 复用 RenderTarget 与 Texture 引用：免 dispose/new、免换绑 windowMat.map
       // （setSize 内部仅在尺寸确实变化时重建 GPU 附件，纯变色走 copy 零重分配）
-      rec.target.setSize(
-        Math.max(1, Math.round(cells.w * wanted)),
-        Math.max(1, Math.round(cells.h * wanted)),
-      );
+      const rtW = Math.max(1, Math.round(cells.w * wanted));
+      const rtH = Math.max(1, Math.round(cells.h * wanted));
+      rec.target.setSize(rtW, rtH);
+      rec.backTarget?.setSize(rtW, rtH);
       rec.cells = { w: cells.w, h: cells.h };
       rec.texel = wanted;
       rec.color.copy(color);

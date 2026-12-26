@@ -72,3 +72,88 @@ describe("trackFrameBudget p95 负载检测", () => {
     expect(internals.recordThrottled).toBe(false);
   });
 });
+
+describe("recordMaps 自指箱双缓冲防 WebGL 反馈环", () => {
+  it("自指箱所在图录制时绝不把当前 windowMat.map 绑作渲染目标，且新/重建纹理先预热消除黑块", () => {
+    const { w } = makeWorldForRecorder();
+    const windowMat = new THREE.MeshBasicMaterial();
+    const windowMesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), windowMat);
+    windowMesh.visible = true;
+
+    const paraboxRigs = new Map([
+      ["p2", { rig: { windowMat, windowMesh }, target: "m" }],
+    ]);
+    const entityMap = new Map([["p2", "m"]]);
+
+    let activeTarget: THREE.WebGLRenderTarget | null = null;
+    const renderEvents: Array<{
+      target: THREE.WebGLRenderTarget | null;
+      sampledMap: THREE.Texture | null;
+      visible: boolean;
+    }> = [];
+
+    Object.assign(w, {
+      paraboxRigs,
+      entityMap,
+      lastPlans: [{ mapId: "m" }],
+      thumbnailPlans: [],
+      recordAllMaps: true,
+      recordActiveMaps: new Set(["m"]),
+      recordIdle: new Map(),
+      renderer: {
+        capabilities: { maxTextureSize: 8192, getMaxAnisotropy: () => 4 },
+        getPixelRatio: () => 2,
+        setScissorTest: vi.fn(),
+        setRenderTarget: vi.fn((rt: THREE.WebGLRenderTarget | null) => {
+          activeTarget = rt;
+        }),
+        render: vi.fn(() => {
+          renderEvents.push({
+            target: activeTarget,
+            sampledMap: windowMat.map,
+            visible: windowMesh.visible,
+          });
+        }),
+      },
+    });
+
+    const priv = w as unknown as {
+      recordMaps(needed: ReadonlySet<string>, texelOf: (mapId: string) => number): void;
+      recorders: Map<string, { target: THREE.WebGLRenderTarget; backTarget?: THREE.WebGLRenderTarget }>;
+    };
+
+    // 首帧（fresh）：应做多趟 ping-pong 预热，首趟隐藏自指窗避免采样未初始化黑纹理，
+    // 任意一趟渲染时当前写入的 RenderTarget 都绝不能等于 windowMat.map（避免 WebGL 反馈环）
+    priv.recordMaps(new Set(["m"]), () => 128);
+
+    expect(renderEvents.length).toBeGreaterThanOrEqual(2);
+    expect(renderEvents[0].visible).toBe(false);
+    for (const ev of renderEvents) {
+      expect(ev.target).not.toBeNull();
+      if (ev.visible) {
+        expect(ev.sampledMap).not.toBe(ev.target!.texture);
+      }
+    }
+    const rec = priv.recorders.get("m")!;
+    expect(windowMesh.visible).toBe(true);
+    expect(windowMat.map).toBe(rec.target.texture);
+
+    // 稳态帧（非 fresh）：单趟 ping-pong，渲染写入另一张缓冲，绝不触发反馈环
+    renderEvents.length = 0;
+    const prevFront = rec.target;
+    priv.recordMaps(new Set(["m"]), () => 128);
+
+    expect(renderEvents.length).toBe(1);
+    expect(renderEvents[0].visible).toBe(true);
+    expect(renderEvents[0].sampledMap).toBe(prevFront.texture);
+    expect(renderEvents[0].target).not.toBe(prevFront);
+    expect(renderEvents[0].sampledMap).not.toBe(renderEvents[0].target!.texture);
+    expect(rec.target).toBe(renderEvents[0].target);
+    expect(windowMat.map).toBe(rec.target.texture);
+
+    rec.target.dispose();
+    rec.backTarget?.dispose();
+    windowMat.dispose();
+    windowMesh.geometry.dispose();
+  });
+});
