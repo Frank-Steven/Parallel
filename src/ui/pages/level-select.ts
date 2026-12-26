@@ -428,7 +428,6 @@ export class LevelSelectPage extends Page {
       onReplayEndPoem: () => this.startEndPoemReplay(),
       onClosed: (lastItemId) => {
         this.collectible = null;
-        this.stage.world.setPaused(false);
         if (lastItemId) markLastCollectible(lastItemId);
         const target = closeTarget;
         if (target !== null && chapters[target]) {
@@ -452,8 +451,7 @@ export class LevelSelectPage extends Page {
         }
       },
     });
-    // 弹窗暗背板覆盖期间挂起背后主世界渲染（演示自带独立渲染器不受影响），关窗恢复
-    this.stage.world.setPaused(true);
+    // 弹窗背板下的原选关页仍可见（非离屏）：主世界渲染与舞台游走逻辑都保持实时运行、同步更新
     guide.notifyCollectiblePanelOpen(() => this.collectible !== null);
   }
 
@@ -560,8 +558,6 @@ export class LevelSelectPage extends Page {
   }
 
   onDepart(): void {
-    // 离场/转场必须恢复共享主世界渲染，否则后续黑场走位不再出图
-    this.stage.world.setPaused(false);
     this.pendingAutoOpen = null;
     this.returnChapterIndex = null;
     this.postModalChapter = null;
@@ -725,7 +721,6 @@ export class LevelSelectPage extends Page {
   /** 从「终末之诗」藏品卡重温完整的终末之诗演出；播完或跳过后走标准黑场转场回到选关页。 */
   private startEndPoemReplay(): void {
     if (this.poem || !this.active()) return;
-    this.stage.world.setPaused(false);
     this.stage.cancelInteraction();
     this.stage.clearJobs();
     this.blurKb();
