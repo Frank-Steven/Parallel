@@ -50,7 +50,7 @@
 | `4-2` | 放手 | 主线 | 23 | `entity-cut+match` | BFS / A* safe |
 | `4-3` | 撤步 | 主线 | 22 | `entity-cut+match` | BFS / A* safe |
 | `4-c1` | 遗物 | 挑战 ★ | 29 | `entity-cut+match` | BFS / A* safe |
-| `4-c2` | 原位 | 挑战 ★ | 33 | `entity-cut+match` | BFS / A* safe |
+| `4-c2` | 就地 | 挑战 ★ | 33 | `entity-cut+match` | BFS / A* safe |
 | `5-1` | 穿缝 | 主线 |  6 | `match` | BFS / A* safe |
 | `5-2` | 对岸 | 主线 | 20 | `match` | BFS / A* safe |
 | `5-3` | 错轴 | 主线 | 20 | `match` | BFS / A* safe |
@@ -73,7 +73,7 @@
 | `7-c1` | 同归 | 挑战 ★ | 18 | `entity-cut+map-cut+match` | BFS / A* safe |
 | `7-c2` | 替身 | 挑战 ★ | 21 | `match+entity-cut` | BFS / A* safe |
 | `7-c3` | 搬家 | 挑战 ★ | 31 | `map-cut+match` | BFS / A* safe |
-| `7-c4` | 失声 | 挑战 ★ | 37 | `map-cut+entity-cut+match` | BFS / A* safe |
+| `7-c4` | 失声 | 挑战 ★ | 37 | `map-cut+match` | BFS / A* safe |
 | `7-c5` | 归途 | 挑战 ★ | 41 | `entity-cut+map-cut+match` | witness |
 | `7-c6` | 两难 | 挑战 ★ | 45 | `entity-cut+map-cut+match` | BFS / A* safe |
 | `8-1` | 空页 | 主线 |  5 | `enter-oracle(infinity)+enter-oracle(epsilon)` | BFS / A* safe |
