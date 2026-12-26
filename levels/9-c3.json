@@ -21,8 +21,6 @@
         "W.........W",
         "W.........W",
         "W.........W",
-        "W.........W",
-        "W.........W",
         "WW....WWWWW",
         "W.W.......W",
         "W..W..WW.WW",
@@ -104,7 +102,7 @@
       "id": "s2_b0",
       "position": {
         "x": 3,
-        "y": 4
+        "y": 2
       },
       "map": "s2"
     },
@@ -113,7 +111,7 @@
       "id": "s2_b1",
       "position": {
         "x": 3,
-        "y": 5
+        "y": 3
       },
       "map": "s2"
     },
@@ -122,7 +120,7 @@
       "id": "s2_b2",
       "position": {
         "x": 5,
-        "y": 6
+        "y": 4
       },
       "map": "s2"
     },
@@ -131,7 +129,7 @@
       "id": "s2_c0",
       "position": {
         "x": 4,
-        "y": 4
+        "y": 2
       },
       "entrance": "south",
       "exit": "east",
@@ -142,7 +140,7 @@
       "id": "s2_c1",
       "position": {
         "x": 6,
-        "y": 4
+        "y": 2
       },
       "entrance": "west",
       "exit": "south",
@@ -153,7 +151,7 @@
       "id": "s2_c2",
       "position": {
         "x": 6,
-        "y": 5
+        "y": 3
       },
       "entrance": "north",
       "exit": "west",
@@ -164,7 +162,7 @@
       "id": "s2_c3",
       "position": {
         "x": 4,
-        "y": 5
+        "y": 3
       },
       "entrance": "east",
       "exit": "north",
@@ -175,7 +173,7 @@
       "id": "s2_d",
       "position": {
         "x": 5,
-        "y": 4
+        "y": 2
       },
       "signals": [
         "s2_sw",
@@ -189,7 +187,7 @@
       "id": "s2_p",
       "position": {
         "x": 2,
-        "y": 9
+        "y": 7
       },
       "map": "s2"
     },
@@ -198,7 +196,7 @@
       "id": "s2_bflag",
       "position": {
         "x": 2,
-        "y": 9
+        "y": 7
       },
       "map": "s2"
     },
@@ -207,7 +205,7 @@
       "id": "s2_aflag",
       "position": {
         "x": 8,
-        "y": 7
+        "y": 5
       },
       "map": "s2"
     },
@@ -216,7 +214,7 @@
       "id": "s2_sw",
       "position": {
         "x": 8,
-        "y": 8
+        "y": 6
       },
       "map": "s2"
     },
@@ -225,7 +223,7 @@
       "id": "s2_d2",
       "position": {
         "x": 6,
-        "y": 7
+        "y": 5
       },
       "signals": [
         "s2_p"
@@ -247,7 +245,7 @@
         "mapId": "s2",
         "position": {
           "x": 7,
-          "y": 6
+          "y": 4
         },
         "direction": "south"
       }
@@ -267,7 +265,7 @@
         "mapId": "s2",
         "position": {
           "x": 2,
-          "y": 7
+          "y": 5
         },
         "direction": "south"
       }
