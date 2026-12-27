@@ -16,6 +16,7 @@ import type { CharacterSpec } from "./character";
 import { recordLevelStarted } from "./store";
 import { levelIndex, levelUrl } from "./levels";
 import { collectibleFlow } from "./collectible-flow";
+import { guide } from "./guide";
 import type { LevelSelectPage } from "./pages/level-select";
 
 /**
@@ -141,6 +142,8 @@ export class SceneManager {
     this.root.className = "menu-ui";
     container.appendChild(this.root);
     window.addEventListener("keydown", (event) => {
+      // 引导优先裁决（含虚拟按键派发的 isTrusted=false 合成键与引导弹出间隙）；已消费则不再进场景
+      if (guide.handleSceneKeydown(event)) return;
       // 游戏接管一切 DOM 键盘操作（滚动/焦点跳转等默认行为一律拦截；
       // 浏览器级快捷键如刷新/开发者工具不受影响）
       event.preventDefault();

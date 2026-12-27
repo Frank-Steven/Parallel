@@ -6,8 +6,9 @@
  *   · block: false 穿透点击（事件原样直达下方元素）
  *   · onClick 点击事件回调（可用于精准推进步骤，如「必须点镂空区域才进入下一步」）
  *   · dismiss 点击后是否关闭本层叠层（默认 true；onClick 若已自行替换叠层则不会重复关）
- * - 键盘在捕获阶段处理；passThroughKeys 中的按键关闭叠层但不拦截（透传给底层）；
- *   advanceKeys 中的按键被吞掉并调用 onAdvance（分段导览推进）。
+ * - 键盘由 GuideManager 统一路由后调用 handleKey；passThroughKeys 中的按键不拦截（透传给底层，
+ *   默认同时关闭叠层，可用 dismissOnPassThrough=false 保持叠层等动作生效回调）；
+ *   advanceKeys 中的按键被吞掉并代点 advanceTarget 或调用 onAdvance / 推进。
  */
 
 export interface Box {
@@ -172,8 +173,10 @@ export interface GuideOverlayOptions {
   holeClick?: GuideZoneClick;
   /** 非镂空区域（遮罩与提示卡）点击策略（默认：屏蔽点击并关闭叠层） */
   maskClick?: GuideZoneClick;
-  /** 这些按键关闭叠层但不拦截（透传给底层，如方向键） */
+  /** 这些按键透传给底层游戏（不拦截） */
   passThroughKeys?: readonly string[];
+  /** passThroughKeys 按下时是否立即以 pass 原因收起叠层（默认 true；教学类真实生效才确认时设 false） */
+  dismissOnPassThrough?: boolean;
   /** 这些按键被拦截并调用 onAdvance（不关闭叠层，由回调决定下一步） */
   advanceKeys?: readonly string[];
   onAdvance?: () => void;
@@ -521,17 +524,7 @@ export class GuideOverlay {
       const actionType = this.opts.blockOnPointerDown ? "pointerdown" : "click";
       if (event.type === actionType) {
         if (actionType === "pointerdown") this.attachTailShield();
-        if (!cfg.onClick && cfg.dismiss === false) {
-          // 用户点了不该点的地方：高亮圈轻脉冲一下提示正确位置
-          if (this.hole.kind !== "none") {
-            this.ring.animate(
-              [{ transform: "scale(1)" }, { transform: "scale(1.05)" }, { transform: "scale(1)" }],
-              { duration: 240 },
-            );
-          } else {
-            this.card.animate([{ opacity: "0.7" }, { opacity: "1" }], { duration: 220 });
-          }
-        }
+        if (!cfg.onClick && cfg.dismiss === false) this.pulseHint();
         cfg.onClick?.();
         if (!this.disposed && cfg.dismiss !== false) {
           this.dismiss(zone === "hole" ? "target" : "mask");
@@ -548,41 +541,52 @@ export class GuideOverlay {
     }
   };
 
-  private onKeyDown = (event: KeyboardEvent): void => {
-    if (this.disposed || this.fadingOut) return;
-    // 虚拟按键派发的合成 keydown（isTrusted=false）只驱动引导状态变化，绝不吞键拦截底层输入
-    const swallow = () => {
-      if (event.isTrusted) {
-        event.preventDefault();
-        event.stopImmediatePropagation();
-      }
-    };
+  /** 用户点了不该点/暂时不可代点的位置时轻脉冲提示正确位置（不关闭引导）。 */
+  private pulseHint(): void {
+    if (this.hole.kind !== "none") {
+      this.ring.animate(
+        [{ transform: "scale(1)" }, { transform: "scale(1.05)" }, { transform: "scale(1)" }],
+        { duration: 240 },
+      );
+    } else {
+      this.card.animate([{ opacity: "0.7" }, { opacity: "1" }], { duration: 220 });
+    }
+  }
+
+  /** 处理一次按键（统一由 GuideManager 路由调用，物理键与虚拟按键合成键同等对待）：
+   *  返回 true = 引导已消费该键（调用方须 preventDefault/stopImmediatePropagation）；
+   *  返回 false = 放行给底层游戏（如 passThroughKeys）。 */
+  handleKey(event: KeyboardEvent): boolean {
+    if (this.disposed || this.fadingOut) return false;
+    if (event.metaKey || event.ctrlKey) return false;
     const key = event.key.toLowerCase();
     if (this.opts.advanceKeys?.includes(key)) {
-      swallow();
       if (!event.repeat) {
         if (this.opts.advanceTarget) {
-          const target = this.opts.advanceTarget();
+          const target = this.opts.advanceTarget() as HTMLButtonElement | null;
+          // 目标不存在、已脱离文档或被禁用时绝不盲收引导记确认，只给脉冲提示
+          if (!target || !target.isConnected || target.disabled) {
+            this.pulseHint();
+            return true;
+          }
           this.dismiss("target");
-          if (target && target.isConnected) target.click();
+          if (target.isConnected && !target.disabled) target.click();
         } else if (this.opts.onAdvance) this.opts.onAdvance();
         else this.dismiss("advance");
       }
-      return;
+      return true;
     }
     if (this.opts.skipKeys?.includes(key)) {
-      swallow();
       if (!event.repeat) this.dismiss("key");
-      return;
+      return true;
     }
-    const passThrough = this.opts.passThroughKeys?.includes(key) ?? false;
-    if (passThrough) {
-      if (!event.repeat) this.dismiss("pass");
-      return;
+    if (this.opts.passThroughKeys?.includes(key)) {
+      if (this.opts.dismissOnPassThrough !== false && !event.repeat) this.dismiss("pass");
+      return false;
     }
-    swallow();
     if (!event.repeat && this.opts.dismissOnAnyKey !== false) this.dismiss("key");
-  };
+    return true;
+  }
 
   /** 临时尾段事件护盾：pointerdown 吞掉后仍监听 window 捕获，把本次手势的 pointerup/mouseup/click 全部吞掉不穿透到下方按钮 */
   private attachTailShield(): void {
@@ -617,7 +621,6 @@ export class GuideOverlay {
     for (const type of ["pointerdown", "pointermove", "mousedown", "mouseup", "click"] as const) {
       window.addEventListener(type, this.onMouseEvent, true);
     }
-    window.addEventListener("keydown", this.onKeyDown, true);
     window.addEventListener("resize", this.onResize);
     window.addEventListener("orientationchange", this.onResize);
     window.visualViewport?.addEventListener("resize", this.onResize);
@@ -629,7 +632,6 @@ export class GuideOverlay {
     for (const type of ["pointerdown", "pointermove", "mousedown", "mouseup", "click"] as const) {
       window.removeEventListener(type, this.onMouseEvent, true);
     }
-    window.removeEventListener("keydown", this.onKeyDown, true);
     window.removeEventListener("resize", this.onResize);
     window.removeEventListener("orientationchange", this.onResize);
     window.visualViewport?.removeEventListener("resize", this.onResize);
@@ -644,6 +646,8 @@ export class GuideOverlay {
       return;
     }
     if (this.opts.onTryDismiss?.(reason)) return;
+    // onTryDismiss 内的 onDone 可能已顺带把弹窗/本叠层 dispose（如 level-goal 联动关目标页）
+    if (this.disposed) return;
     // 淡出期间先摘掉事件监听：不挡穿透点击的后续 mousedown/click，也不拦截后续按键
     this.fadingOut = true;
     this.root.style.pointerEvents = "none";

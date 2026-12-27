@@ -37,29 +37,31 @@ export const GUIDE_IDS = [
   "settings-overview",
   "level-overview",
   "stamp-drop",
-  "reader-stamp",
   "hud-reopen",
 ] as const;
 export type GuideId = (typeof GUIDE_IDS)[number];
 
 const STORAGE_KEY = "parallel:guides-seen";
-const STAMP_LIST_TRIGGERED_KEY = "parallel:stamp-list-guide-triggered";
-let listStampGuideTriggeredFallback = false;
+const STAMP_GUIDE_TRIGGERED_KEY = "parallel:stamp-list-guide-triggered";
+let stampGuideTriggeredFallback = false;
 let memoryFallback = new Set<string>();
 
-function isListStampGuideTriggered(): boolean {
-  if (listStampGuideTriggeredFallback || hasSeenGuide("stamp-drop")) return true;
+/** 盖章说明引导是否已出现过：读卡页与藏品册共用，全局只出现一次（旧版独立 reader-stamp 记录兼容视为已出现）。 */
+function isStampGuideTriggered(): boolean {
+  if (stampGuideTriggeredFallback) return true;
+  const seen = loadSeenGuides();
+  if (seen.has("stamp-drop") || seen.has("reader-stamp")) return true;
   try {
-    return localStorage.getItem(STAMP_LIST_TRIGGERED_KEY) === "1";
+    return localStorage.getItem(STAMP_GUIDE_TRIGGERED_KEY) === "1";
   } catch {
     return false;
   }
 }
 
-function markListStampGuideTriggered(): void {
-  listStampGuideTriggeredFallback = true;
+function markStampGuideTriggered(): void {
+  stampGuideTriggeredFallback = true;
   try {
-    localStorage.setItem(STAMP_LIST_TRIGGERED_KEY, "1");
+    localStorage.setItem(STAMP_GUIDE_TRIGGERED_KEY, "1");
   } catch {
     /* 无存储权限时用内存兜底 */
   }
@@ -102,9 +104,9 @@ export function resetAllGuides(): void {
   } catch {
     /* 忽略存储异常 */
   }
-  listStampGuideTriggeredFallback = false;
+  stampGuideTriggeredFallback = false;
   try {
-    localStorage.removeItem(STAMP_LIST_TRIGGERED_KEY);
+    localStorage.removeItem(STAMP_GUIDE_TRIGGERED_KEY);
   } catch {
     /* 忽略存储异常 */
   }
@@ -192,7 +194,7 @@ function confirmKeys(km: Keymap): string[] {
 export const GUIDE_COPY = {
   collectibleTour: [
     ["这是一册慢慢攒起来的收藏。去过的地方、撞见的巧思，都收在这里面。"],
-    ["左边这一列排着已经收进来的卡片，点哪张就看哪张。"],
+    ["左边这一列排着收进来的卡片，之后在册子里点哪张就能看哪张。"],
   ] as readonly (readonly GuideToken[])[],
   collectibleTourFootnote: (step: number, total: number): readonly GuideToken[] => [
     "点高亮处或按",
@@ -211,7 +213,7 @@ export const GUIDE_COPY = {
   },
   collectibleClose: {
     text: ["想合上册子时点右上角的叉。现在先点一下，把这段小提示收起来就好。"] as readonly GuideToken[],
-    footnote: ["点击或按", k("back"), k("confirm"), "只收起这段提示"] as readonly GuideToken[],
+    footnote: ["点击或按", k("confirm"), "/", k("back"), "只收起这段提示"] as readonly GuideToken[],
   },
   unreadCollectible: {
     text: ["带小白点的是还没读完的卡，慢慢读完它，白点就熄了。"] as readonly GuideToken[],
@@ -224,7 +226,7 @@ export const GUIDE_COPY = {
   nextChapterSelect: (chapterTitle: string): readonly GuideToken[] => [
     `新章节「${chapterTitle}」已经开启。选关页仍停在上一章，点击左侧亮起的章节格即可切过去。`,
   ],
-  nextChapterFootnote: ["点击高亮的新章节继续 · 按", k("back"), "暂时跳过"] as readonly GuideToken[],
+  nextChapterFootnote: ["点击高亮的新章节或按", k("confirm"), "切换 · 按", k("back"), "暂时跳过"] as readonly GuideToken[],
   chapter2Challenge: {
     text: [
       "本章的挑战关 ★ 已经全部开启。它们不阻塞主线，也不用现在就去打。想试试可以稍后点进任意挑战关，现在点击或按确认键就能继续逛选关。",
@@ -232,9 +234,9 @@ export const GUIDE_COPY = {
     footnote: [
       "点击任意处或按",
       k("confirm"),
-      "知道了 · 不会强制进入挑战（按",
+      "知道了 · 按",
       k("back"),
-      "同样关闭）",
+      "暂时跳过（不会进入挑战关）",
     ] as readonly GuideToken[],
   },
   levelSelect: {
@@ -282,11 +284,11 @@ export const GUIDE_COPY = {
   },
   acquireText: {
     text: ["这里写着旅途里的故事，还有几行把玩法说透的注解。"] as readonly GuideToken[],
-    footnote: ["文字长了会自己往下滚，也可以用滚轮翻"] as readonly GuideToken[],
+    footnote: ["文字长了可用滚轮翻看 · 点一下或按", k("confirm"), "继续"] as readonly GuideToken[],
   },
   acquireNav: {
     text: ["右上角用来前后翻页。没读完时按钮写着「扫描中」，读完了就能点「下一个」。"] as readonly GuideToken[],
-    footnote: ["一路翻到最后一页点「收集」，这组记录就收进册子了"] as readonly GuideToken[],
+    footnote: ["先不用急着点它 · 点高亮处或按", k("confirm"), "继续"] as readonly GuideToken[],
   },
   acquireRead: {
     text: ["现在把这一页读了吧：上面演一遍，这里也读到底。"] as readonly GuideToken[],
@@ -315,19 +317,19 @@ export const GUIDE_COPY = {
   settingsOverview: [
     {
       text: ["这里调的是声音、画面和按键的习惯。想换哪一类，点左边那排标签。"],
-      footnote: ["点高亮处或按", k("confirm"), "看看这里的控件怎么用"],
+      footnote: ["点一下或按", k("confirm"), "继续看看这里的控件"],
     },
     {
       text: ["这里的滑条是一排小踏板加一只箱子：点想要的那一格，角色会把箱子推过去。"],
-      footnote: ["焦点停在滑条上时，按左右键也能一格一格推"],
+      footnote: ["滑条聚焦时左右键也能一格一格推 · 点一下或按", k("confirm"), "继续"],
     },
     {
       text: ["开关是一只小铡刀，角色挤它一下就会翻转，不是随手打勾的小方框。"],
-      footnote: ["侧栏和按钮也是交给小角色走过去按的"],
+      footnote: ["侧栏和按钮也是交给小角色走过去按的 · 点一下或按", k("confirm"), "继续"],
     },
     {
       text: ["改键位时先点那一行，等它说「按键…」后按下新键；不想改了就再点它一下。"],
-      footnote: ["这些改动会自己记住，不用另外保存"],
+      footnote: ["这些改动会自己记住 · 点一下或按", k("confirm"), "完成介绍"],
     },
   ] as readonly { text: readonly GuideToken[]; footnote: readonly GuideToken[] }[],
   levelGoal: {
@@ -486,13 +488,15 @@ export class GuideManager {
   private holdCount = 0;
   private holdAllowGroup: string | null = null;
   private holdAllowGroups: readonly string[] | null = null;
+  private keyDecisions?: WeakMap<KeyboardEvent, boolean>;
 
   constructor() {
     activeGuideManager = this;
-    // 常驻「引导弹出间隙」输入护盾：有立即可弹的排队引导但叠层尚未接管输入时（含动画结束→引导弹出、前导淡出→后续入队引导），
-    // 在捕获阶段拦截按键与鼠标点击，避免玩家在间隙里误关目标弹窗、移动菜单光标或触发底层按钮。
+    // 常驻键盘路由（捕获阶段、先于场景与弹窗注册）+「引导弹出间隙」输入护盾：
+    // 物理键与虚拟按键派发的合成键统一在这里裁决一次（吞键 / passThrough 放行 / 间隙拦截），
+    // scene.ts 的全局按键入口也会调 handleSceneKeydown，借 WeakMap 保证同一事件绝不重复裁决。
     if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
-      window.addEventListener("keydown", this.onPendingInputKey, true);
+      window.addEventListener("keydown", this.onWindowKeyRoute, true);
       for (const type of ["pointerdown", "mousedown", "mouseup", "click", "dblclick", "contextmenu"]) {
         window.addEventListener(type, this.onPendingPointer, true);
       }
@@ -515,12 +519,39 @@ export class GuideManager {
     return false;
   }
 
-  private onPendingInputKey = (event: KeyboardEvent): void => {
-    if (event.metaKey || event.ctrlKey) return; // 放行系统快捷键
-    if (!event.isTrusted || !this.shouldBlockPendingInput()) return;
-    event.preventDefault();
-    event.stopImmediatePropagation();
+  /** 供 SceneManager 全局 keydown 入口调用：返回 true 表示引导已消费该键，场景不要再处理。 */
+  handleSceneKeydown(event: KeyboardEvent): boolean {
+    return this.routeKeyEvent(event);
+  }
+
+  private onWindowKeyRoute = (event: KeyboardEvent): void => {
+    this.routeKeyEvent(event);
   };
+
+  private routeKeyEvent(event: KeyboardEvent): boolean {
+    if (event.metaKey || event.ctrlKey) return false; // 放行浏览器/系统快捷键
+    if (!this.keyDecisions) this.keyDecisions = new WeakMap();
+    const prev = this.keyDecisions.get(event);
+    if (prev !== undefined) {
+      if (prev) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+      return prev;
+    }
+    let decision = false;
+    if (this.current && !this.current.isFading()) {
+      decision = this.current.handleKey(event);
+    } else if (this.shouldBlockPendingInput()) {
+      decision = true;
+    }
+    this.keyDecisions.set(event, decision);
+    if (decision) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
+    return decision;
+  }
 
   private onPendingPointer = (event: Event): void => {
     if (typeof Element !== "undefined" && event.target instanceof Element && event.target.closest(".vpad")) return;
@@ -688,7 +719,7 @@ export class GuideManager {
           holeClick: { block: false, dismiss: true },
           maskClick: { block: true, dismiss: false },
           advanceKeys: confirmKeys(km),
-          advanceTarget: () => findByDataBtnId("menu:new"),
+          advanceTarget: () => (canShow() ? findByDataBtnId("menu:new") : null),
           dismissOnAnyKey: false,
           skipKeys: backKeys(km),
           placement: "auto",
@@ -737,7 +768,7 @@ export class GuideManager {
           holeClick: { block: false, dismiss: true },
           maskClick: { block: true, dismiss: false },
           advanceKeys: confirmKeys(km),
-          advanceTarget: findSlotTarget,
+          advanceTarget: () => (canShow() && isPickingNewGame() ? findSlotTarget() : null),
           dismissOnAnyKey: false,
           skipKeys: backKeys(km),
           placement: "auto",
@@ -746,7 +777,7 @@ export class GuideManager {
     });
   }
 
-  /** 2. 收藏品引导链：分块导览四段 + 未读引导 + 关闭流程引导，整链只首淡入一次、尾淡入淡出各一次 */
+  /** 2. 收藏品引导链：列表窗导览 + 未读引导 + 关闭流程引导，同组链原地接续不反复淡入淡出 */
   notifyCollectiblePanelOpen(canShow: () => boolean): void {
     if (this.current && this.currentItem?.chainGroup !== "collectible-modal") {
       this.disposeCurrentSilently();
@@ -864,7 +895,7 @@ export class GuideManager {
           holeClick: { block: false, dismiss: true },
           maskClick: { block: true, dismiss: false },
           advanceKeys: confirmKeys(km),
-          advanceTarget: () => findUnreadRow(),
+          advanceTarget: () => (canShow() ? findUnreadRow() : null),
           dismissOnAnyKey: false,
           skipKeys: backKeys(km),
           placement: "right",
@@ -963,6 +994,12 @@ export class GuideManager {
           footnote: renderGuideTokens(GUIDE_COPY.nextChapterFootnote, km),
           holeClick: { block: false, dismiss: true },
           maskClick: { block: true, dismiss: false },
+          advanceKeys: confirmKeys(km),
+          advanceTarget: () => {
+            if (!canShow()) return null;
+            const b = findByDataBtnId(`chapter:${chapterId}`);
+            return b && !b.disabled ? b : null;
+          },
           dismissOnAnyKey: false,
           skipKeys: backKeys(km),
           placement: "right",
@@ -999,7 +1036,8 @@ export class GuideManager {
           maskClick: { block: true, dismiss: true },
           advanceKeys: confirmKeys(km),
           skipKeys: backKeys(km),
-          confirmReasons: ["target", "mask", "advance", "pass", "key"],
+          // back（key）仅跳过本次不记确认；点击任意处或按 confirm 关闭才算确认
+          confirmReasons: ["target", "mask", "advance"],
           dismissOnAnyKey: false,
           placement: "bottom",
         };
@@ -1057,7 +1095,7 @@ export class GuideManager {
           holeClick: { block: false, dismiss: true },
           maskClick: { block: true, dismiss: false },
           advanceKeys: confirmKeys(km),
-          advanceTarget: () => find11(),
+          advanceTarget: () => (canShow() ? find11() : null),
           skipKeys: backKeys(km),
           dismissOnAnyKey: false,
           placement: "auto",
@@ -1091,6 +1129,7 @@ export class GuideManager {
           holeClick: { block: true, dismiss: false },
           maskClick: { block: true, dismiss: false },
           passThroughKeys: moveKeys,
+          dismissOnPassThrough: false,
           dismissOnAnyKey: false,
           skipKeys: backKeys(km),
           placement: "auto",
@@ -1101,10 +1140,21 @@ export class GuideManager {
     this.enqueueUndoResetChain(canShow, targetRect);
   }
 
-  /** 玩家完成一次真实移动后触发：补排尚未确认的撤销/重置教学（只被确认一次；已确认则不重复）。 */
+  /** 玩家完成一次真实移动后触发：若正停在 move 教学步则按 pass 确认并原地链入下一步；
+   *  否则补排尚未确认的撤销/重置教学（只被确认一次；已确认则不重复）。 */
   notifyMoveActions(canShow: () => boolean, targetRect: () => Box | null): void {
+    if (this.currentItem?.key === "move" && this.current && !this.current.isFading()) {
+      this.current.dismiss("pass");
+      return;
+    }
     if (hasSeenGuide("undo") && hasSeenGuide("reset")) return;
     this.enqueueUndoResetChain(canShow, targetRect);
+  }
+
+  /** 撤销/重置在关卡内真正生效后回调：仅在对应教学步展示中时确认推进（空栈撤销/未执行不提前确认）。 */
+  notifyMoveActionDone(kind: "undo" | "reset"): void {
+    if (this.currentItem?.key !== kind || !this.current || this.current.isFading()) return;
+    this.current.dismiss("pass");
   }
 
   private enqueueUndoResetChain(canShow: () => boolean, targetRect: () => Box | null): void {
@@ -1137,6 +1187,7 @@ export class GuideManager {
             holeClick: { block: true, dismiss: false },
             maskClick: { block: true, dismiss: false },
             passThroughKeys: [km[step.key].toLowerCase()],
+            dismissOnPassThrough: false,
             skipKeys: backKeys(km),
             dismissOnAnyKey: false,
             placement: "auto",
@@ -1180,10 +1231,6 @@ export class GuideManager {
     });
   }
 
-  /**
-   * 「获得新收藏品」页组的两步引导：先讲扫描/自动滚动与非必须品直读，再引导点击「下一个/收集」按钮。
-   * 与获得弹窗同生命周期（chainGroup = "acquire-flow"），只被确认一次；按钮尺寸/位置变化经 getShape 跟随。
-   */
   /** 选关页「收藏品」按钮冒未读白灯时的引导：点按钮穿透打开收藏页并确认一次；其他按键只收起不确认。 */
   notifyCollectibleButtonLamp(canShow: () => boolean): void {
     if (hasSeenGuide("collectible-btn-lamp")) return;
@@ -1208,7 +1255,7 @@ export class GuideManager {
           holeClick: { block: false, dismiss: true },
           maskClick: { block: true, dismiss: false },
           advanceKeys: confirmKeys(km),
-          advanceTarget: () => findByDataBtnId("open-collectible"),
+          advanceTarget: () => (canShow() ? findCollectibleButtonWithLamp() : null),
           dismissOnAnyKey: false,
           skipKeys: backKeys(km),
           placement: "auto",
@@ -1254,6 +1301,11 @@ export class GuideManager {
       chainGroup: "level-goal",
       chainable: false,
       confirmReasons: ["target", "mask", "advance"],
+      // 只在确认关闭时连带关掉目标页；统一放在 onDone（finishItem 内先于弹窗清理执行），
+      // 避免点击路径 onClick 先关弹窗触发静默 dispose 导致漏记确认
+      onDone: (reason) => {
+        if (isGuideConfirmReason(reason, ["target", "mask", "advance"])) onCloseGoal?.();
+      },
       canShow: () => canShow() && !hasSeenGuide("level-goal") && findLevelGoalPanel() !== null,
       buildOptions: () => {
         const el = findLevelGoalPanel();
@@ -1266,13 +1318,9 @@ export class GuideManager {
           },
           text: renderGuideTokens(GUIDE_COPY.levelGoal.text, km),
           footnote: renderGuideTokens(GUIDE_COPY.levelGoal.footnote, km),
-          holeClick: { block: true, dismiss: true, onClick: () => onCloseGoal?.() },
-          maskClick: { block: true, dismiss: true, onClick: () => onCloseGoal?.() },
+          holeClick: { block: true, dismiss: true },
+          maskClick: { block: true, dismiss: true },
           advanceKeys: confirmKeys(km),
-          onAdvance: () => {
-            this.current?.dismiss("target");
-            onCloseGoal?.();
-          },
           skipKeys: backKeys(km),
           dismissOnAnyKey: false,
           placement: "bottom",
@@ -1305,7 +1353,7 @@ export class GuideManager {
           holeClick: { block: false, dismiss: true },
           maskClick: { block: true, dismiss: false },
           advanceKeys: confirmKeys(km),
-          advanceTarget: () => findHudNameEl(),
+          advanceTarget: () => (canShow() ? findHudNameEl() : null),
           skipKeys: backKeys(km),
           dismissOnAnyKey: false,
           placement: "bottom",
@@ -1327,7 +1375,8 @@ export class GuideManager {
     this.scheduleDrain(180);
   }
 
-  /** 阅读页引导：整体介绍→元素介绍→带读（期间卡锁为未读/扫描中，带读结束才记已读并让按钮变「下一个」）→点「下一个」直接翻页并确认。 */
+  /** 「获得新收藏品」阅读页引导：整体介绍→元素介绍（动画/文案/翻页区）→带读（期间卡锁为未读/扫描中，
+   *  带读步结束才记已读并让按钮变「下一个」）→点「下一个」直接翻页并确认一次；与弹窗同生命周期。 */
   notifyAcquireFlow(canShow: () => boolean, onReadStepDone?: () => void): void {
     if (hasSeenGuide("acquire-flow")) return;
     const chainGroup = "acquire-flow";
@@ -1403,17 +1452,21 @@ export class GuideManager {
       },
     });
 
-    // 翻页引导步：指向刚由「扫描中」变为「下一个」的按钮；点镂空穿透点击真实按钮（或按确认键代点）直接跳下一页并确认一次
+    // 翻页引导步：指向刚由「扫描中」变为「下一个」且可点的按钮；点镂空穿透点击真实按钮（或按确认键代点）直接跳下一页并确认一次
+    const findEnabledNextBtn = (): HTMLButtonElement | null => {
+      const b = findAcquireNextBtn();
+      return b && !b.disabled ? b : null;
+    };
     this.enqueue({
       key: "acquire-flow-next",
       id: "acquire-flow",
       chainGroup,
       chainable: false,
       confirmId: "acquire-flow",
-      canShow: () => canShow() && !hasSeenGuide("acquire-flow") && findAcquireNextBtn() !== null,
+      canShow: () => canShow() && !hasSeenGuide("acquire-flow") && findEnabledNextBtn() !== null,
       buildOptions: () => {
         const km = loadSettings().keymap;
-        const el = findAcquireNextBtn();
+        const el = findEnabledNextBtn();
         return {
           shape: el ? { kind: "rect", rect: rectOf(el), padding: 8 } : { kind: "none" },
           getShape: () => {
@@ -1425,7 +1478,7 @@ export class GuideManager {
           holeClick: { block: false, dismiss: true },
           maskClick: { block: true, dismiss: false },
           advanceKeys: confirmKeys(km),
-          advanceTarget: findAcquireNextBtn,
+          advanceTarget: findEnabledNextBtn,
           skipKeys: backKeys(km),
           dismissOnAnyKey: false,
           placement: "bottom",
@@ -1434,28 +1487,23 @@ export class GuideManager {
     });
   }
 
-  /** 盖章落印砸下那一刻弹出的盖章说明引导：分列表（stamp-drop）与读卡页（reader-stamp）两条独立 ID。
-   *  若列表盖章引导已先触发展示过（或已被确认过），读卡页的盖章引导不再触发。 */
+  /** 盖章落印砸下那一刻弹出的盖章说明引导：读卡页与藏品册共用同一引导 ID（stamp-drop）与「已展示」标记，
+   *  全局总共只出现一次（任何一处展示过或确认过后，另一处都不再触发）；
+   *  各自保留原 chainGroup 以兼容读卡链挂起放行与关闭弹窗时的清理。 */
   notifyStampDrop(canShow: () => boolean, source: "library" | "reader" = "library"): void {
+    if (isStampGuideTriggered()) return;
     const isReader = source === "reader";
-    const confirmId: GuideId = isReader ? "reader-stamp" : "stamp-drop";
-    if (hasSeenGuide(confirmId)) return;
-    if (isReader && isListStampGuideTriggered()) return;
     const findBox = (): HTMLElement | null =>
       isReader ? findAcquireSelector(".collectible-stamp-box") : findOpenStampBox();
     this.enqueue({
-      key: isReader ? "reader-stamp-guide" : "stamp-drop-guide",
-      id: confirmId,
-      confirmId,
+      key: "stamp-drop-guide",
+      id: "stamp-drop",
+      confirmId: "stamp-drop",
       chainGroup: isReader ? "reader-stamp" : "stamp-drop",
       chainable: false,
       confirmReasons: ["target", "mask", "advance"],
-      canShow: () =>
-        canShow() &&
-        !hasSeenGuide(confirmId) &&
-        (!isReader || !isListStampGuideTriggered()) &&
-        findBox() !== null,
-      ...(isReader ? {} : { onShow: markListStampGuideTriggered }),
+      canShow: () => canShow() && !isStampGuideTriggered() && findBox() !== null,
+      onShow: markStampGuideTriggered,
       buildOptions: () => {
         const km = loadSettings().keymap;
         const el = findBox();
@@ -1606,10 +1654,12 @@ export class GuideManager {
       return false;
     }
     if (isGuideConfirmReason(reason, item.confirmReasons)) {
+      // 先结算当前项（写确认 + 触发 onDone 解锁下一步前置，如阅读步结束解锁「下一个」），再挑下一项；
+      // 若下一项不存在返回 false，wrapOptions 会再次调 finishItem（幂等）不会重复写确认
+      this.finishItem(item, reason);
       const m = this.holdMatcher();
       const next = m === null ? null : this.takeNextReady(m);
       if (!next) return false;
-      this.finishItem(item, reason);
       this.currentItem = next;
       overlay.updateOptions(this.wrapOptions(next, () => overlay, next.buildOptions()));
       next.onShow?.();

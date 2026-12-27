@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import { isPointInHole, layoutGuideCard, normalizeHole } from "./guide-overlay";
+import { beforeEach, describe, expect, it, vi, afterEach } from "vitest";
+import { GuideOverlay, isPointInHole, layoutGuideCard, normalizeHole } from "./guide-overlay";
 import type { GuideDismissReason } from "./guide-overlay";
 import {
   GUIDE_COPY,
@@ -103,8 +103,8 @@ describe("新手引导全局只被确认一次记录", () => {
     expect(isGuideConfirmReason("pass", custom)).toBe(false);
   });
 
-  it("二十二个引导 id 独立记录、跨读取持久，且只用同一个全局 localStorage 键", () => {
-    expect(GUIDE_IDS).toHaveLength(22);
+  it("二十一个引导 id 独立记录、跨读取持久，且只用同一个全局 localStorage 键", () => {
+    expect(GUIDE_IDS).toHaveLength(21);
     expect(GUIDE_COPY.levelSelect.text.join("")).not.toContain("挑战");
     for (const id of GUIDE_IDS) expect(hasSeenGuide(id)).toBe(false);
     markGuideSeen("new-game-save");
@@ -207,7 +207,7 @@ describe("新手引导全局只被确认一次记录", () => {
 
     const closeResolved = resolveGuideTokens(GUIDE_COPY.collectibleClose.footnote, customKm);
     const closeKeys = closeResolved.filter((p) => p.kind === "kbd").map((p) => p.label);
-    expect(closeKeys).toEqual([keyName("Backspace"), keyName("Enter")]);
+    expect(closeKeys).toEqual([keyName("Enter"), keyName("Backspace")]);
   });
 
   it("引导叠层的 skip/advance/passThrough 键集合只含绑定键，不含额外 Esc/空格/方向键", () => {
@@ -555,17 +555,19 @@ describe("获得新收藏品流程引导与分组挂起", () => {
       expect(opts.advanceKeys).toEqual([DEFAULT_KEYMAP.confirm.toLowerCase()]);
       expect(opts.skipKeys).toContain(DEFAULT_KEYMAP.back.toLowerCase());
       expect(queue[0].confirmReasons).not.toContain("key");
-      // 确认引导即直接关闭目标弹窗（点击 onClick 与键盘 onAdvance 都触发关闭回调）
+      // 确认引导即直接关闭目标弹窗：统一在 onDone 内联动关闭（点击与键盘同路径，back 跳过不关目标页）
       const closeGoal = vi.fn();
       const dismissSpy = vi.fn();
       (gm as any).current = { dismiss: dismissSpy };
       (gm as any).notifyLevelGoalGuide(() => true, closeGoal);
-      const closeOpts = queue[1].buildOptions();
-      closeOpts.holeClick.onClick();
+      const item = queue[1];
+      item.onDone("key");
+      expect(closeGoal).not.toHaveBeenCalled();
+      item.onDone("target");
       expect(closeGoal).toHaveBeenCalledTimes(1);
-      closeOpts.onAdvance();
+      item.onDone("advance");
       expect(closeGoal).toHaveBeenCalledTimes(2);
-      expect(dismissSpy).toHaveBeenCalledWith("target");
+      expect(item.holeClick).toBeUndefined();
 
       // HUD 重开引导：镂空穿透、确认键代点、confirmId = hud-reopen
       (gm as any).notifyHudReopenGuide(() => true);
@@ -670,9 +672,8 @@ describe("获得新收藏品流程引导与分组挂起", () => {
   });
 });
 
-describe("列表与读卡页盖章引导的触发优先级", () => {
-  it("列表 stamp-drop 真正展示过（onShow）后，读卡页 reader-stamp 不再触发；清空教程重置后可再触发", () => {
-    resetAllGuides();
+describe("盖章引导在读卡页与藏品册全局只出现一次", () => {
+  const setupDom = () => {
     const fakeBox = { isConnected: true, getBoundingClientRect: () => ({ left: 10, top: 10, width: 80, height: 80 }), classList: { contains: () => true } };
     vi.stubGlobal("document", {
       querySelectorAll: () => [fakeBox],
@@ -680,41 +681,290 @@ describe("列表与读卡页盖章引导的触发优先级", () => {
       createElement: () => ({ tagName: "DIV", className: "", textContent: "", style: {}, classList: { add: () => {}, toggle: () => {} }, setAttribute: () => {} }),
     });
     vi.stubGlobal("getComputedStyle", () => ({ visibility: "visible" }));
+  };
+  const makeGm = () => {
+    const gm = Object.create(GuideManager.prototype) as GuideManager;
+    Object.assign(gm, { current: null, currentItem: null, queue: [], timer: null, holdCount: 0, holdAllowGroup: null, scheduleDrain: () => {}, enqueue: (item: any) => {
+      // 与 GuideManager.enqueue 一致的按 key 替换语义
+      const idx = (gm as any).queue.findIndex((q: any) => q.key === item.key);
+      if (idx >= 0) (gm as any).queue.splice(idx, 1);
+      (gm as any).queue.push(item);
+    } });
+    return gm;
+  };
+  afterEach(() => {
+    vi.stubGlobal("document", undefined);
+    vi.stubGlobal("getComputedStyle", undefined);
+    resetAllGuides();
+  });
+
+  it("读卡页先展示后，藏品册不再触发；读卡页自身 id/confirmId 统一为 stamp-drop，chainGroup 保留 reader-stamp", () => {
+    resetAllGuides();
+    setupDom();
+    const gmReader = makeGm();
+    (gmReader as any).notifyStampDrop(() => true, "reader");
+    const item = (gmReader as any).queue[0];
+    expect(item.id).toBe("stamp-drop");
+    expect(item.confirmId).toBe("stamp-drop");
+    expect(item.chainGroup).toBe("reader-stamp");
+    expect(item.canShow()).toBe(true);
+    item.onShow();
+
+    // 同一实例与另一实例后续都不再入队
+    (gmReader as any).notifyStampDrop(() => true, "library");
+    expect((gmReader as any).queue.length).toBe(1);
+    const gmLib = makeGm();
+    (gmLib as any).notifyStampDrop(() => true, "library");
+    expect((gmLib as any).queue.length).toBe(0);
+  });
+
+  it("藏品册先展示后（即使未点确认），读卡页不再触发；清空教程后可再出现", () => {
+    resetAllGuides();
+    setupDom();
+    const gmLib = makeGm();
+    (gmLib as any).notifyStampDrop(() => true, "library");
+    const libItem = (gmLib as any).queue[0];
+    expect(libItem.id).toBe("stamp-drop");
+    libItem.onShow();
+
+    const gmReader = makeGm();
+    (gmReader as any).notifyStampDrop(() => true, "reader");
+    expect((gmReader as any).queue.length).toBe(0);
+
+    resetAllGuides();
+    (gmReader as any).notifyStampDrop(() => true, "reader");
+    expect((gmReader as any).queue.length).toBe(1);
+  });
+
+  it("两来源使用同一队列 key 去重；旧版已确认 reader-stamp 存档也视为已出现", () => {
+    resetAllGuides();
+    setupDom();
+    const gm = makeGm();
+    (gm as any).notifyStampDrop(() => true, "reader");
+    (gm as any).notifyStampDrop(() => true, "library");
+    expect((gm as any).queue.length).toBe(1);
+    expect((gm as any).queue[0].id).toBe("stamp-drop");
+
+    // 模拟老存档已确认过旧独立 reader-stamp ID
+    localStorage.setItem("parallel:guides-seen", JSON.stringify(["reader-stamp"]));
+    const gmLegacy = makeGm();
+    (gmLegacy as any).notifyStampDrop(() => true, "library");
+    (gmLegacy as any).notifyStampDrop(() => true, "reader");
+    expect((gmLegacy as any).queue.length).toBe(0);
+    localStorage.removeItem("parallel:guides-seen");
+  });
+});
+
+describe("引导规范修复回归：键盘路由、代点保护、真实生效确认", () => {
+  afterEach(() => {
+    vi.stubGlobal("document", undefined);
+    vi.stubGlobal("window", undefined);
+    vi.stubGlobal("getComputedStyle", undefined);
+    resetAllGuides();
+  });
+
+  function fakeKey(key: string): KeyboardEvent {
+    const ev = {
+      key,
+      isTrusted: false,
+      metaKey: false,
+      ctrlKey: false,
+      repeat: false,
+      defaultPrevented: false,
+      preventDefault() { this.defaultPrevented = true; },
+      stopImmediatePropagation: vi.fn(),
+    };
+    return ev as unknown as KeyboardEvent;
+  }
+
+  function bareOverlay(opts: any) {
+    const o: any = {
+      disposed: false,
+      fadingOut: false,
+      opts,
+      hole: { kind: "rect", x: 0, y: 0, width: 10, height: 10 },
+      ring: { animate: vi.fn() },
+      card: { animate: vi.fn() },
+      dismiss: vi.fn(),
+      pulseHint: undefined,
+    };
+    // 绑定原型上的真实方法
+    o.handleKey = GuideOverlay.prototype["handleKey"].bind(o);
+    o.pulseHint = () => GuideOverlay.prototype["pulseHint"].call(o);
+    return o;
+  }
+
+  it("handleKey 对 isTrusted=false 的合成键同样裁决；passThrough 配置不立即关闭；禁用目标不代点不收起", () => {
+    const clickSpy = vi.fn();
+    const btn = { isConnected: true, disabled: true, click: clickSpy } as unknown as HTMLButtonElement;
+    const advanceTarget = vi.fn(() => btn);
+    const o = bareOverlay({
+      advanceKeys: ["enter"],
+      advanceTarget,
+      skipKeys: ["escape"],
+      passThroughKeys: ["w"],
+      dismissOnPassThrough: false,
+      dismissOnAnyKey: false,
+    });
+    // 合成键 confirm 在目标禁用时：吞键（返回 true）但不 dismiss 不 click
+    const evDisabled = fakeKey("Enter");
+    expect(evDisabled.isTrusted).toBe(false);
+    expect(o.handleKey(evDisabled)).toBe(true);
+    expect(o.dismiss).not.toHaveBeenCalled();
+    expect(clickSpy).not.toHaveBeenCalled();
+
+    // 目标可用后：先 dismiss("target") 再 click 一次
+    btn.disabled = false;
+    const evOk = fakeKey("Enter");
+    expect(o.handleKey(evOk)).toBe(true);
+    expect(o.dismiss).toHaveBeenCalledWith("target");
+    expect(clickSpy).toHaveBeenCalledTimes(1);
+
+    // passThrough 配 dismissOnPassThrough=false：不 dismiss 且返回 false 放行
+    expect(o.handleKey(fakeKey("W"))).toBe(false);
+    expect(o.dismiss).toHaveBeenCalledTimes(1);
+
+    // 普通未指定键：吞掉但不关闭（不轻易跳过）
+    expect(o.handleKey(fakeKey("q"))).toBe(true);
+    expect(o.dismiss).toHaveBeenCalledTimes(1);
+  });
+
+  it("GuideManager 路由对同一 KeyboardEvent 只裁决一次（window 监听与 scene.ts 双入口不重复代点）", () => {
+    const clickSpy = vi.fn();
+    const target = { isConnected: true, disabled: false, click: clickSpy } as unknown as HTMLButtonElement;
+    const gm: any = Object.create(GuideManager.prototype);
+    gm.current = bareOverlay({ advanceKeys: ["enter"], advanceTarget: () => target });
+    gm.current.isFading = () => false;
+    gm.current.dismiss = () => {};
+    const ev = fakeKey("Enter");
+    expect(gm.handleSceneKeydown(ev)).toBe(true); // scene.ts 先调
+    expect(clickSpy).toHaveBeenCalledTimes(1);
+
+    // passThrough 事件：两次入口都返回 false 且不重复执行 dismiss
+    gm.current = bareOverlay({ passThroughKeys: ["w"], dismissOnPassThrough: false });
+    gm.current.isFading = () => false;
+    const evPass = fakeKey("w");
+    expect(gm.handleSceneKeydown(evPass)).toBe(false);
+    expect(gm.handleSceneKeydown(evPass)).toBe(false);
+  });
+
+  it("间隙护盾在排程空窗期同样拦截合成键", () => {
+    const gm: any = Object.create(GuideManager.prototype);
+    gm.current = null;
+    gm.queue = [{ key: "q1", confirmId: "move", canShow: () => true }];
+    gm.holdCount = 0;
+    const ev = fakeKey("Enter");
+    expect(gm.handleSceneKeydown(ev)).toBe(true);
+    expect(ev.defaultPrevented).toBe(true);
+  });
+
+  it("handleTryChain 先结算当前项 onDone 再检查下一项 canShow（阅读步解锁按钮后能接上）", () => {
+    resetAllGuides();
+    let unlocked = false;
+    const nextItem: any = {
+      key: "acquire-flow-next",
+      confirmId: "acquire-flow",
+      chainGroup: "acquire-flow",
+      chainable: false,
+      canShow: () => unlocked,
+      buildOptions: () => ({}),
+    };
+    const readItem: any = {
+      key: "acquire-flow-read",
+      chainGroup: "acquire-flow",
+      chainable: true,
+      canShow: () => true,
+      buildOptions: () => ({}),
+      onDone: () => { unlocked = true; },
+    };
+    const gm: any = Object.create(GuideManager.prototype);
+    Object.assign(gm, { queue: [nextItem], currentItem: readItem, holdCount: 0, timer: null, scheduleDrain: () => {} });
+    const overlay = { updateOptions: vi.fn() };
+    expect(gm.handleTryChain(overlay, readItem, "advance")).toBe(true);
+    expect(unlocked).toBe(true);
+    expect(overlay.updateOptions).toHaveBeenCalledTimes(1);
+  });
+
+  it("move 由真实移动 notifyMoveActions 确认推进；undo/reset 仅在当前步由 notifyMoveActionDone 确认", () => {
+    resetAllGuides();
+    const gm: any = Object.create(GuideManager.prototype);
+    const dismiss = vi.fn();
+    gm.current = { dismiss, isFading: () => false };
+    gm.currentItem = { key: "move" };
+    (gm as any).notifyMoveActionDone("undo"); // 当前不是 undo 步 → 不动
+    expect(dismiss).not.toHaveBeenCalled();
+    (gm as any).notifyMoveActions(() => true, () => null);
+    expect(dismiss).toHaveBeenCalledWith("pass");
+
+    dismiss.mockClear();
+    gm.currentItem = { key: "reset" };
+    (gm as any).notifyMoveActionDone("reset");
+    expect(dismiss).toHaveBeenCalledWith("pass");
+  });
+
+  it("level-goal 点击确认时即使 closeIntro 同步触发 notifyLevelGoalClosed 静默清场，也先落库确认并关目标页", () => {
+    resetAllGuides();
+    vi.stubGlobal("document", { createElement: () => ({ className: "", textContent: "" }), querySelector: () => null, querySelectorAll: () => [] });
+    const gm: any = Object.create(GuideManager.prototype);
+    let panelOpen = true;
+    Object.assign(gm, { current: null, currentItem: null, queue: [], timer: null, scheduleDrain: () => {}, holdCount: 0 });
+    gm.notifyLevelGoalGuide(() => true, () => {
+      panelOpen = false;
+      gm.notifyLevelGoalClosed(); // 模拟 closeIntro 内同步清引导
+    });
+    const item = gm.queue[0];
+    const fakeOverlay: any = {
+      disposed: false,
+      opts: null,
+      isFading() { return this.disposed; },
+      dispose() { this.disposed = true; },
+      dismiss(r: string) {
+        if (this.disposed) return;
+        this.opts.onTryDismiss?.(r);
+        if (!this.disposed) { this.disposed = true; }
+      },
+    };
+    const wrapped = gm.wrapOptions(item, () => fakeOverlay, item.buildOptions());
+    fakeOverlay.opts = wrapped;
+    gm.current = fakeOverlay;
+    gm.currentItem = item;
+
+    // 模拟鼠标点击镂空（overlay dismiss("target")）
+    fakeOverlay.dismiss("target");
+    expect(panelOpen).toBe(false);
+    expect(hasSeenGuide("level-goal")).toBe(true);
+    expect(gm.current).toBeNull();
+
+    // back 跳过路径不关闭目标页也不记确认
+    resetAllGuides();
+    let panelOpen2 = true;
+    gm.notifyLevelGoalGuide(() => true, () => { panelOpen2 = false; });
+    const item2 = gm.queue[0];
+    gm.finishItem(item2, "key");
+    expect(panelOpen2).toBe(true);
+    expect(hasSeenGuide("level-goal")).toBe(false);
+  });
+
+  it("next-chapter-select 具备确认键代点；chapter2-challenge 按 back 不记确认", () => {
+    resetAllGuides();
+    const fakeBtn = { isConnected: true, disabled: false, getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 30 }), classList: { contains: () => false } };
+    vi.stubGlobal("document", { querySelectorAll: () => [fakeBtn], querySelector: () => null, createElement: () => ({ className: "", textContent: "" }) });
+    vi.stubGlobal("getComputedStyle", () => ({ visibility: "visible" }));
     try {
-      const makeGm = () => {
-        const gm = Object.create(GuideManager.prototype) as GuideManager;
-        Object.assign(gm, { current: null, currentItem: null, queue: [], timer: null, holdCount: 0, holdAllowGroup: null, scheduleDrain: () => {}, enqueue: (item: any) => (gm as any).queue.push(item) });
-        return gm;
-      };
-      const gmReaderBefore = makeGm();
-      (gmReaderBefore as any).notifyStampDrop(() => true, "reader");
-      expect((gmReaderBefore as any).queue[0].id).toBe("reader-stamp");
-      expect((gmReaderBefore as any).queue[0].canShow()).toBe(true);
+      const gm: any = Object.create(GuideManager.prototype);
+      Object.assign(gm, { current: null, queue: [], timer: null, scheduleDrain: () => {}, enqueue: (it: any) => gm.queue.push(it) });
+      gm.notifyNextChapterGuide("2", "测试章", () => true);
+      const chItem = gm.queue[0];
+      const chOpts = chItem.buildOptions();
+      expect(chOpts.advanceKeys).toEqual([DEFAULT_KEYMAP.confirm.toLowerCase()]);
+      expect(chOpts.advanceTarget()).toBe(fakeBtn);
 
-      // 列表引导入队但尚未 onShow 展示时，还不算触发
-      const gmLib = makeGm();
-      (gmLib as any).notifyStampDrop(() => true, "library");
-      const libItem = (gmLib as any).queue[0];
-      expect(libItem.id).toBe("stamp-drop");
-      (gmReaderBefore as any).queue.length = 0;
-      (gmReaderBefore as any).notifyStampDrop(() => true, "reader");
-      expect((gmReaderBefore as any).queue[0].canShow()).toBe(true);
-
-      // 列表引导真正 onShow 展示后：读卡页 reader-stamp 不再入队（即使列表那次未点确认）
-      libItem.onShow();
-      const gmReaderAfter = makeGm();
-      (gmReaderAfter as any).notifyStampDrop(() => true, "reader");
-      expect((gmReaderAfter as any).queue.length).toBe(0);
-
-      // 清空教程重置后，读卡页引导可再次触发
-      resetAllGuides();
-      const gmReaderReset = makeGm();
-      (gmReaderReset as any).notifyStampDrop(() => true, "reader");
-      expect((gmReaderReset as any).queue.length).toBe(1);
+      gm.notifyChapter2Challenge(() => true);
+      const c2 = gm.queue[1];
+      expect(isGuideConfirmReason("key", c2.confirmReasons)).toBe(false);
+      expect(isGuideConfirmReason("mask", c2.confirmReasons)).toBe(true);
     } finally {
       vi.stubGlobal("document", undefined);
-      vi.stubGlobal("getComputedStyle", undefined);
-      resetAllGuides();
     }
   });
 });

@@ -2773,6 +2773,7 @@ export class LevelPage extends Page {
     this.updateConds();
     audio.setConveyorDucked(false);
     this.syncConveyor(this.state);
+    guide.notifyMoveActionDone("undo");
   }
 
   private reset(): void {
@@ -2803,6 +2804,7 @@ export class LevelPage extends Page {
     this.updateConds();
     audio.setConveyorDucked(false);
     this.syncConveyor(this.state);
+    guide.notifyMoveActionDone("reset");
   }
 
   /** 通关结算后的去向：同章还有下一关则连跳进入（不回选关页）；已是清单
