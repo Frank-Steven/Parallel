@@ -217,3 +217,32 @@ TEST(cli_analyze选项与json输出) {
     EXPECT_EQ(badDepth.code, 1);
     EXPECT_NE(badDepth.err.find("--reverse-depth"), std::string::npos);
 }
+
+TEST(cli_analyze表格输出与无旧分隔符) {
+    const CliResult single = invokeSolver({levelPath(), "--analyze"});
+    EXPECT_EQ(single.code, 0);
+    EXPECT_NE(single.out.find("┌"), std::string::npos);
+    EXPECT_NE(single.out.find("结构总分"), std::string::npos);
+    EXPECT_NE(single.out.find("误导副分"), std::string::npos);
+    EXPECT_EQ(single.out.find("==="), std::string::npos);
+    EXPECT_EQ(single.out.find("---"), std::string::npos);
+
+    const CliResult batch = invokeSolver(
+        {repoPath("levels/1-1.json"), repoPath("levels/1-2.json"),
+         "--analyze"});
+    EXPECT_EQ(batch.code, 0);
+    EXPECT_NE(batch.out.find("最短解数"), std::string::npos);
+    EXPECT_NE(batch.out.find("必经点"), std::string::npos);
+    EXPECT_NE(batch.out.find("结构分 Top 10"), std::string::npos);
+    EXPECT_EQ(batch.out.find("---"), std::string::npos);
+    EXPECT_EQ(batch.out.find("SOLS"), std::string::npos);
+
+    const CliResult asciiSingle =
+        invokeSolver({levelPath(), "--analyze", "--ascii"});
+    EXPECT_EQ(asciiSingle.code, 0);
+    EXPECT_NE(asciiSingle.out.find("Total Score"), std::string::npos);
+    EXPECT_NE(asciiSingle.out.find("Misdirection"), std::string::npos);
+    for (unsigned char ch : asciiSingle.out) {
+        EXPECT_TRUE(ch < 0x80);
+    }
+}

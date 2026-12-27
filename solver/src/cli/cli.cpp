@@ -9,6 +9,7 @@
 #include "cli/terminal.h"
 #include "cli/text.h"
 #include "cli/tui/app.h"
+#include "cli/tui/frame.h"
 #include "analysis/metrics.h"
 #include "engine/level.h"
 #include "engine/rules.h"
@@ -2422,173 +2423,538 @@ namespace parallel {
             std::cout << "]}";
         }
 
+        struct BoxChars {
+            const char *tl;
+            const char *tr;
+            const char *bl;
+            const char *br;
+            const char *h;
+            const char *v;
+            const char *tm;
+            const char *bm;
+            const char *lm;
+            const char *rm;
+            const char *cross;
+        };
+
+        BoxChars boxCharsFor(bool ascii) {
+            if (ascii) {
+                return {"+", "+", "+", "+", "-", "|",
+                        "+", "+", "+", "+", "+"};
+            }
+            return {"┌", "┐", "└", "┘", "─", "│",
+                    "┬", "┴", "├", "┤", "┼"};
+        }
+
+        std::string repeatStr(std::string_view unit, int count) {
+            std::string out;
+            if (count <= 0)
+                return out;
+            out.reserve(unit.size() * static_cast<size_t>(count));
+            for (int i = 0; i < count; ++i)
+                out.append(unit);
+            return out;
+        }
+
+        std::string tint(bool color, const char *ansiCode,
+                         const std::string &text) {
+            if (!color || text.empty())
+                return text;
+            return std::string(ansiCode) + text + "\x1b[0m";
+        }
+
+        std::string padCell(const std::string &text, int width,
+                            bool rightAlign) {
+            const int w = tui::displayWidth(text);
+            if (w >= width)
+                return text;
+            const std::string pad(static_cast<size_t>(width - w), ' ');
+            return rightAlign ? (pad + text) : (text + pad);
+        }
+
+        std::string fmtFixed(double v, int prec) {
+            std::ostringstream oss;
+            oss << std::fixed << std::setprecision(prec) << v;
+            return oss.str();
+        }
+
+        std::string makeScoreBar(double value, double maxVal, int width,
+                                 bool ascii, bool color) {
+            const double ratio =
+                maxVal > 0.0
+                    ? std::max(0.0, std::min(1.0, value / maxVal))
+                    : 0.0;
+            const int filled = static_cast<int>(std::round(ratio * width));
+            const std::string full =
+                repeatStr(ascii ? "#" : "█", filled);
+            const std::string empty =
+                repeatStr(ascii ? "-" : "░", width - filled);
+            const char *barColor = ratio >= 0.80   ? "\x1b[32m"
+                                   : ratio >= 0.60 ? "\x1b[36m"
+                                   : ratio >= 0.40 ? "\x1b[33m"
+                                                   : "\x1b[31m";
+            return tint(color, barColor, full) + tint(color, "\x1b[2m", empty);
+        }
+
+        /** 按自然章节编号排序关卡文件名（如 1-4 < 2-1 < 10-1 < ex1-1 < ex2-10） */
+        bool naturalLevelLess(const std::string &a, const std::string &b) {
+            size_t i = 0;
+            size_t j = 0;
+            while (i < a.size() && j < b.size()) {
+                const bool da = std::isdigit(static_cast<unsigned char>(a[i]));
+                const bool db = std::isdigit(static_cast<unsigned char>(b[j]));
+                if (da && db) {
+                    size_t ni = i;
+                    while (ni < a.size() &&
+                           std::isdigit(static_cast<unsigned char>(a[ni]))) {
+                        ++ni;
+                    }
+                    size_t nj = j;
+                    while (nj < b.size() &&
+                           std::isdigit(static_cast<unsigned char>(b[nj]))) {
+                        ++nj;
+                    }
+                    const long long va =
+                        std::stoll(a.substr(i, ni - i));
+                    const long long vb =
+                        std::stoll(b.substr(j, nj - j));
+                    if (va != vb)
+                        return va < vb;
+                    i = ni;
+                    j = nj;
+                    continue;
+                }
+                if (a[i] != b[j])
+                    return a[i] < b[j];
+                ++i;
+                ++j;
+            }
+            return a.size() < b.size();
+        }
+
+        /** 批量表格用的简明可读标签名 */
+        std::string shortTagLabel(const std::string &code, bool ascii) {
+            if (code == "DEAD_SPACE")
+                return tr(ascii, "废格", "dead");
+            if (code == "UNUSED_MECHANISM")
+                return tr(ascii, "闲机关", "unused");
+            if (code == "HIGH_TEDIUM")
+                return tr(ascii, "赶路多", "tedium");
+            if (code == "LOOSE_ENDGAME")
+                return tr(ascii, "终局松", "loose");
+            if (code == "WIDE_SOLUTIONS")
+                return tr(ascii, "解过宽", "wide");
+            if (code == "LOW_DENSITY")
+                return tr(ascii, "密度低", "sparse");
+            if (code == "SOLVER_FALLBACK")
+                return tr(ascii, "回退", "fallback");
+            if (code == "RAZOR_CHOKE")
+                return tr(ascii, "咽喉", "choke");
+            if (code == "TIGHT_ENDGAME")
+                return tr(ascii, "紧终局", "tight");
+            if (code == "HIGH_DENSITY")
+                return tr(ascii, "高密", "dense");
+            if (code == "HIGH_REUSE")
+                return tr(ascii, "高复", "reuse");
+            if (code == "COUNTER_INTUITIVE")
+                return tr(ascii, "回撤", "detour");
+            if (code == "SPECTACLE_LOOP")
+                return tr(ascii, "真循环", "loop");
+            if (code == "TEMPTING_TRAP")
+                return tr(ascii, "诱饵", "trap");
+            if (code == "DELAYED_CLIFF")
+                return tr(ascii, "悬崖", "cliff");
+            if (code == "NEAR_MISS_TRAP")
+                return tr(ascii, "近赢", "near");
+            if (code == "GREEDY_SOLVABLE")
+                return tr(ascii, "贪心通", "greedy");
+            if (code == "LINEAR_TUBE")
+                return tr(ascii, "窄管", "tube");
+            return code;
+        }
+
+        /** 对齐良好的 Unicode / ASCII 线框表格渲染器 */
+        struct BoxTable {
+            std::string title;
+            std::vector<std::string> headers;
+            std::vector<bool> rightAlign;
+            struct Row {
+                bool divider = false;
+                std::vector<std::string> cells;
+            };
+            std::vector<Row> rows;
+            std::vector<std::string> footers;
+
+            void addRow(std::vector<std::string> cells) {
+                rows.push_back(Row{false, std::move(cells)});
+            }
+            void addDivider() { rows.push_back(Row{true, {}}); }
+            void addFooter(std::string line) {
+                footers.push_back(std::move(line));
+            }
+
+            void print(std::ostream &os, bool ascii, bool color) const {
+                const BoxChars b = boxCharsFor(ascii);
+                const size_t cols = headers.size();
+                if (cols == 0)
+                    return;
+
+                std::vector<int> widths(cols, 0);
+                for (size_t c = 0; c < cols; ++c)
+                    widths[c] = tui::displayWidth(headers[c]);
+                for (const Row &r : rows) {
+                    if (r.divider)
+                        continue;
+                    for (size_t c = 0; c < cols && c < r.cells.size(); ++c) {
+                        widths[c] =
+                            std::max(widths[c], tui::displayWidth(r.cells[c]));
+                    }
+                }
+
+                // 若通栏标题或脚注比列宽总和更宽，自动扩宽最后一列保齐整
+                auto innerWidth = [&]() {
+                    int total = 0;
+                    for (size_t c = 0; c < cols; ++c)
+                        total += widths[c] + 2;
+                    total += static_cast<int>(cols) - 1;
+                    return total;
+                };
+                int minSpan = 0;
+                if (!title.empty())
+                    minSpan = std::max(minSpan, tui::displayWidth(title) + 2);
+                for (const std::string &f : footers)
+                    minSpan = std::max(minSpan, tui::displayWidth(f) + 2);
+                const int curSpan = innerWidth();
+                if (minSpan > curSpan)
+                    widths[cols - 1] += minSpan - curSpan;
+                const int fullSpan = innerWidth();
+
+                const auto border = [&](const std::string &s) {
+                    return tint(color, "\x1b[2m", s);
+                };
+                const auto hRule = [&](const char *left, const char *mid,
+                                       const char *right) {
+                    std::string line = left;
+                    for (size_t c = 0; c < cols; ++c) {
+                        if (c > 0)
+                            line += mid;
+                        line += repeatStr(b.h, widths[c] + 2);
+                    }
+                    line += right;
+                    os << border(line) << "\n";
+                };
+                const auto spanRule = [&](const char *left, const char *right) {
+                    os << border(std::string(left) + repeatStr(b.h, fullSpan) +
+                                 right)
+                       << "\n";
+                };
+                const auto spanLine = [&](const std::string &text) {
+                    os << border(b.v) << " "
+                       << padCell(text, fullSpan - 2, false) << " "
+                       << border(b.v) << "\n";
+                };
+
+                if (!title.empty()) {
+                    spanRule(b.tl, b.tr);
+                    spanLine(tint(color, "\x1b[1m", title));
+                    hRule(b.lm, b.tm, b.rm);
+                } else {
+                    hRule(b.tl, b.tm, b.tr);
+                }
+
+                os << border(b.v);
+                for (size_t c = 0; c < cols; ++c) {
+                    const bool ra = c < rightAlign.size() && rightAlign[c];
+                    const std::string cell =
+                        tint(color, "\x1b[1m",
+                             padCell(headers[c], widths[c], ra));
+                    os << " " << cell << " " << border(b.v);
+                }
+                os << "\n";
+                hRule(b.lm, b.cross, b.rm);
+
+                for (const Row &r : rows) {
+                    if (r.divider) {
+                        hRule(b.lm, b.cross, b.rm);
+                        continue;
+                    }
+                    os << border(b.v);
+                    for (size_t c = 0; c < cols; ++c) {
+                        const bool ra = c < rightAlign.size() && rightAlign[c];
+                        const std::string val =
+                            c < r.cells.size() ? r.cells[c] : std::string{};
+                        os << " " << padCell(val, widths[c], ra) << " "
+                           << border(b.v);
+                    }
+                    os << "\n";
+                }
+
+                if (!footers.empty()) {
+                    hRule(b.lm, b.bm, b.rm);
+                    for (const std::string &f : footers)
+                        spanLine(f);
+                    spanRule(b.bl, b.br);
+                } else {
+                    hRule(b.bl, b.bm, b.br);
+                }
+            }
+        };
+
         void printAnalyzeSingleText(const std::string &levelName,
-                                    const LevelAnalysis &a, bool ascii) {
+                                    const LevelAnalysis &a, bool ascii,
+                                    bool color) {
             if (!a.ok) {
                 std::cout << levelName << ": "
                           << tr(ascii, "分析失败：", "analysis failed: ")
                           << a.error << "\n";
                 return;
             }
-            std::cout << "=== " << levelName << " ===\n";
-            std::cout << tr(ascii, "总分：", "Total score: ") << std::fixed
-                      << std::setprecision(1) << a.score.total << " / 100"
-                      << "  [密度 " << a.score.density << " | 咽喉 "
-                      << a.score.bottleneck << " | 终局 " << a.score.endgame
-                      << " | 复用 " << a.score.depthReuse << " | 干净 "
-                      << a.score.cleanliness << "]\n";
-            std::cout << tr(ascii, "路径：", "Path: ") << a.length
-                      << tr(ascii, " 步（来源：", " steps (source: ") << a.source
-                      << tr(ascii, "，耗时 ", ", time ") << std::setprecision(2)
-                      << a.totalSeconds << "s"
-                      << tr(ascii, "）\n", ")\n");
+
+            const std::string srcLabel =
+                a.source == "bfs"
+                    ? tr(ascii, "精确 BFS", "exact BFS")
+                    : (a.source == "witness" ? tr(ascii, "解表回退", "witness")
+                                             : tr(ascii, "给定路径", "verify"));
+
+            BoxTable table;
+            table.title =
+                std::string(tr(ascii, "关卡分析 · ", "Level Analysis - ")) +
+                levelName + "   " + std::to_string(a.length) +
+                tr(ascii, " 步（", " steps (") + srcLabel +
+                tr(ascii, "，", ", ") + fmtFixed(a.totalSeconds, 2) +
+                tr(ascii, "s）", "s)");
+            table.headers = {
+                tr(ascii, "维度", "Dimension"),
+                tr(ascii, "得分", "Score"),
+                tr(ascii, "分布条", "Meter"),
+                tr(ascii, "关键数据", "Details"),
+            };
+            table.rightAlign = {false, true, false, false};
+
+            // 1. 结构总分与五维明细
+            table.addRow({
+                tint(color, "\x1b[1m", tr(ascii, "结构总分", "Total Score")),
+                tint(color, "\x1b[1m", fmtFixed(a.score.total, 1) + " / 100"),
+                makeScoreBar(a.score.total, 100.0, 10, ascii, color),
+                tr(ascii, "五维结构综合（不含误导副分）",
+                   "5-axis structural total (excl. misdirection)"),
+            });
+
+            table.addRow({
+                tr(ascii, "空间密度", "Density"),
+                fmtFixed(a.score.density, 1) + " /  20",
+                makeScoreBar(a.score.density, 20.0, 10, ascii, color),
+                std::to_string(a.visitedFloorCells) + "/" +
+                    std::to_string(a.floorCells) +
+                    tr(ascii, " 格 (", " tiles (") +
+                    std::to_string(static_cast<int>(
+                        std::round(a.spatialCoverage * 100.0))) +
+                    "%), " + fmtFixed(a.stepsPerFloor, 2) +
+                    tr(ascii, " 步/格, 机关 ", " steps/tile, mechs ") +
+                    std::to_string(a.usedMechanisms) + "/" +
+                    std::to_string(a.totalMechanisms),
+            });
+
+            std::string dagDesc = tr(ascii, "未展开全解骨架", "DAG unavailable");
             if (a.dagKnown) {
-                std::cout << tr(ascii, "最优解骨架：", "Shortest DAG: ")
-                          << a.solutionCount
-                          << (a.solutionsTruncated ? "+" : "")
-                          << tr(ascii, " 条解，咽喉点 ", " sols, chokes ")
-                          << a.chokePoints << " ("
-                          << static_cast<int>(std::round(a.chokeRatio * 100.0))
-                          << "%)"
-                          << tr(ascii, "，均宽 ", ", avgW ")
-                          << std::setprecision(2) << a.avgDagWidth
-                          << tr(ascii, "，最大宽 ", ", maxW ") << a.maxDagWidth
-                          << "\n";
+                dagDesc =
+                    std::to_string(a.solutionCount) +
+                    (a.solutionsTruncated ? "+" : "") +
+                    tr(ascii, " 条最短解, 必经点 ", " opt sols, chokes ") +
+                    std::to_string(a.chokePoints) + " (" +
+                    std::to_string(
+                        static_cast<int>(std::round(a.chokeRatio * 100.0))) +
+                    tr(ascii, "%), 均宽 ", "%), avgW ") +
+                    fmtFixed(a.avgDagWidth, 2) +
+                    tr(ascii, ", 最大 ", ", max ") +
+                    std::to_string(a.maxDagWidth);
             }
+            table.addRow({
+                tr(ascii, "咽喉约束", "Bottleneck"),
+                fmtFixed(a.score.bottleneck, 1) + " /  20",
+                makeScoreBar(a.score.bottleneck, 20.0, 10, ascii, color),
+                dagDesc,
+            });
+
+            std::string endDesc = tr(ascii, "未开启反图漏斗", "funnel off");
             if (a.funnelSkippedMapCut) {
-                std::cout
-                    << tr(ascii, "终局反图：末步为 map-cut（跳过跨切图反推）\n",
-                          "Reverse funnel: skipped (map-cut finale)\n");
+                endDesc = tr(ascii, "末步为 map-cut（不跨切图反推）",
+                             "skipped (map-cut finale)");
             } else if (a.reverseDepthReached > 0) {
                 if (a.funnelFromPreLoop) {
-                    std::cout
-                        << tr(ascii, "终局反图（点火前单帧，环长 ",
-                              "Reverse funnel (pre-loop, cyc=")
-                        << a.loopCycleLength
-                        << tr(ascii, "）：点火位 ", "): ign=")
-                        << a.loopIgnitionPlayers
-                        << tr(ascii, "（吸引域 ", " (basin=")
-                        << a.loopBasinPredecessors1
-                        << tr(ascii, "），分支 ", "), br=")
-                        << std::setprecision(2) << a.reverseBranching
-                        << tr(ascii, "，各层 [", ", layers=[");
+                    endDesc =
+                        tr(ascii, "真循环环长 ", "loop cyc ") +
+                        std::to_string(a.loopCycleLength) +
+                        tr(ascii, ", 点火位 ", ", ignition ") +
+                        std::to_string(a.loopIgnitionPlayers) +
+                        tr(ascii, " (吸引域 ", " (basin ") +
+                        std::to_string(a.loopBasinPredecessors1) +
+                        tr(ascii, "), 分支 ", "), br ") +
+                        fmtFixed(a.reverseBranching, 2);
                 } else {
-                    std::cout << tr(ascii, "终局反图（深 ", "Reverse funnel (d=")
-                              << a.reverseDepthReached
-                              << tr(ascii, "）：1 步前驱 ", "): pred1=")
-                              << a.predecessors1
-                              << tr(ascii, "，分支 ", ", br=")
-                              << std::setprecision(2) << a.reverseBranching
-                              << tr(ascii, "，唯一尾链 ", ", forcedTail=")
-                              << a.forcedTailSteps
-                              << tr(ascii, "，各层 [", ", layers=[");
+                    endDesc =
+                        tr(ascii, "1 步前驱 ", "pred1 ") +
+                        std::to_string(a.predecessors1) +
+                        tr(ascii, ", 分支 ", ", br ") +
+                        fmtFixed(a.reverseBranching, 2) +
+                        tr(ascii, ", 唯一尾链 ", ", forcedTail ") +
+                        std::to_string(a.forcedTailSteps) +
+                        (a.funnelTruncated
+                             ? tr(ascii, " (截断)", " (trunc)")
+                             : "");
                 }
-                for (size_t i = 0; i < a.reverseLayerCounts.size(); ++i) {
-                    if (i > 0)
-                        std::cout << ",";
-                    std::cout << a.reverseLayerCounts[i];
-                }
-                std::cout << "]"
-                          << (a.funnelTruncated
-                                  ? tr(ascii, "（截断）", " (truncated)")
-                                  : "")
-                          << "\n";
             }
-            std::cout << tr(ascii, "空间密度：", "Space: ")
-                      << a.visitedFloorCells << "/" << a.floorCells
-                      << tr(ascii, " 格（", " tiles (")
-                      << static_cast<int>(std::round(a.spatialCoverage * 100.0))
-                      << "%），" << std::setprecision(2) << a.stepsPerFloor
-                      << tr(ascii, " 步/格，", " steps/tile, ")
-                      << a.stepsPerEntity
-                      << tr(ascii, " 步/体，机关 ", " steps/obj, mechs ")
-                      << a.usedMechanisms << "/" << a.totalMechanisms << "\n";
-            std::cout << tr(ascii, "互动深度：", "Depth: ")
-                      << tr(ascii, "推箱占比 ", "push=")
-                      << static_cast<int>(std::round(a.pushRatio * 100.0))
-                      << "%"
-                      << tr(ascii, "，回撤 ", ", detours=") << a.goalDetours
-                      << tr(ascii, "，离旗 ", ", flagVacates=") << a.flagVacates
-                      << tr(ascii, "，多角色体 ", ", multiRole=")
-                      << a.multiRoleEntities
-                      << tr(ascii, "，赶路占比 ", ", tedium=")
-                      << static_cast<int>(std::round(a.tediumRatio * 100.0))
-                      << "% (maxRun=" << a.maxStraightRun << ")\n";
+            table.addRow({
+                tr(ascii, "终局收口", "Endgame"),
+                fmtFixed(a.score.endgame, 1) + " /  20",
+                makeScoreBar(a.score.endgame, 20.0, 10, ascii, color),
+                endDesc,
+            });
+
+            table.addRow({
+                tr(ascii, "深度复用", "Depth/Reuse"),
+                fmtFixed(a.score.depthReuse, 1) + " /  20",
+                makeScoreBar(a.score.depthReuse, 20.0, 10, ascii, color),
+                tr(ascii, "推箱 ", "push ") +
+                    std::to_string(
+                        static_cast<int>(std::round(a.pushRatio * 100.0))) +
+                    tr(ascii, "%, 回撤 ", "%, detours ") +
+                    std::to_string(a.goalDetours) +
+                    tr(ascii, ", 离旗 ", ", vacates ") +
+                    std::to_string(a.flagVacates) +
+                    tr(ascii, ", 复用体 ", ", multiRole ") +
+                    std::to_string(a.multiRoleEntities),
+            });
+
+            std::string cleanDesc =
+                tr(ascii, "赶路 ", "tedium ") +
+                std::to_string(
+                    static_cast<int>(std::round(a.tediumRatio * 100.0))) +
+                tr(ascii, "% (最长直走 ", "% (maxRun ") +
+                std::to_string(a.maxStraightRun) + ")";
+            if (a.ablationRan) {
+                cleanDesc +=
+                    tr(ascii, ", 废格 ", ", dead ") +
+                    std::to_string(a.redundantCount) + "/" +
+                    std::to_string(a.ablationTested) + " (" +
+                    std::to_string(static_cast<int>(
+                        std::round(a.redundantRatio * 100.0))) +
+                    "%, " + a.ablationMode + ")";
+            } else {
+                cleanDesc +=
+                    tr(ascii, ", 未跑消融 (加 --ablate)", ", no ablation");
+            }
+            table.addRow({
+                tr(ascii, "干净程度", "Cleanliness"),
+                fmtFixed(a.score.cleanliness, 1) + " /  20",
+                makeScoreBar(a.score.cleanliness, 20.0, 10, ascii, color),
+                cleanDesc,
+            });
+
+            // 2. 独立误导副分（双轴分离）
             if (a.misdirection.analyzed) {
                 const MisdirectionAnalysis &m = a.misdirection;
-                std::cout << tr(ascii, "误导副分：", "Misdirection: ")
-                          << std::fixed << std::setprecision(1) << m.score
-                          << " / 20"
-                          << tr(ascii, "  [均选 ", "  [choices=")
-                          << std::setprecision(2) << m.avgChoices
-                          << tr(ascii, " | 首步反直觉 ", " | ciStart=")
-                          << (m.counterIntuitiveStart
-                                  ? tr(ascii, "是", "yes")
-                                  : tr(ascii, "否", "no"))
-                          << tr(ascii, " | 诱饵深 ", " | lure=")
-                          << m.greedyLureDepth
-                          << tr(ascii, " | 延迟悬崖 ", " | dCliff=")
-                          << m.delayedCliffs << "/" << m.deadCliffs
-                          << tr(ascii, " | 近赢陷阱 ", " | nearMiss=")
-                          << m.nearMissDeadEnds << "+" << m.nearMissFarCount
-                          << tr(ascii, " | 贪心直通 ", " | greedyWin=")
-                          << (m.greedySolved ? tr(ascii, "是", "yes")
-                                             : tr(ascii, "否", "no"))
-                          << "]";
-                if (!m.tags.empty()) {
-                    std::cout << " ";
-                    for (size_t i = 0; i < m.tags.size(); ++i) {
-                        if (i > 0)
-                            std::cout << " / ";
-                        std::cout << "[" << m.tags[i].code << "]";
-                    }
-                }
-                std::cout << "\n";
+                table.addDivider();
+                table.addRow({
+                    tint(color, "\x1b[1m",
+                         tr(ascii, "误导副分", "Misdirection")),
+                    tint(color, "\x1b[1m", fmtFixed(m.score, 1) + " /  20"),
+                    makeScoreBar(m.score, 20.0, 10, ascii, color),
+                    tr(ascii, "均选 ", "choices ") + fmtFixed(m.avgChoices, 2) +
+                        tr(ascii, ", 首步反直觉 ", ", ciStart ") +
+                        (m.counterIntuitiveStart ? tr(ascii, "是", "yes")
+                                                 : tr(ascii, "否", "no")) +
+                        tr(ascii, ", 诱饵深 ", ", lure ") +
+                        std::to_string(m.greedyLureDepth) +
+                        tr(ascii, ", 贪心直通 ", ", greedyWin ") +
+                        (m.greedySolved ? tr(ascii, "是", "yes")
+                                        : tr(ascii, "否", "no")),
+                });
+                table.addRow({
+                    tr(ascii, "陷阱明细", "Trap Details"),
+                    std::to_string(static_cast<int>(
+                        std::round(m.temptingRatio * 100.0))) +
+                        tr(ascii, "% 错步", "% tempt"),
+                    tr(ascii, "悬崖 ", "cliff ") +
+                        std::to_string(m.delayedCliffs) + "/" +
+                        std::to_string(m.deadCliffs),
+                    tr(ascii, "高代价旁支 ", "highRegret ") +
+                        std::to_string(m.highRegretBranches) +
+                        tr(ascii, ", 近赢死局 ", ", nearDead ") +
+                        std::to_string(m.nearMissDeadEnds) +
+                        tr(ascii, ", 近赢假峰 ", ", nearFar ") +
+                        std::to_string(m.nearMissFarCount),
+                });
             }
-            if (a.ablationRan) {
-                std::cout << tr(ascii, "废格消融（", "Ablation (")
-                          << a.ablationMode << tr(ascii, "）：测 ", "): tested ")
-                          << a.ablationTested
-                          << tr(ascii, " 格，冗余 ", ", redundant ")
-                          << a.redundantCount << " ("
-                          << static_cast<int>(
-                                 std::round(a.redundantRatio * 100.0))
-                          << "%)";
-                if (!a.redundantCells.empty()) {
-                    std::cout << " [";
-                    const size_t show =
-                        std::min<size_t>(a.redundantCells.size(), 12);
-                    for (size_t i = 0; i < show; ++i) {
-                        if (i > 0)
-                            std::cout << ", ";
-                        std::cout << a.redundantCells[i];
-                    }
-                    if (a.redundantCells.size() > show)
-                        std::cout << ", ...";
-                    std::cout << "]";
+
+            // 3. 底部通栏：各层前驱、废格明细、亮点/误导/告警标签
+            if (!a.reverseLayerCounts.empty()) {
+                std::string layers = "[";
+                for (size_t i = 0; i < a.reverseLayerCounts.size(); ++i) {
+                    if (i > 0)
+                        layers += ", ";
+                    layers += std::to_string(a.reverseLayerCounts[i]);
                 }
-                std::cout << "\n";
+                layers += "]";
+                table.addFooter(
+                    std::string(tr(ascii, "详情  终局各层前驱 ",
+                                   "Info  Reverse layers ")) +
+                    layers + tr(ascii, " · 步/体 ", " | steps/obj ") +
+                    fmtFixed(a.stepsPerEntity, 2));
+            }
+            if (a.ablationRan && !a.redundantCells.empty()) {
+                std::string cells;
+                const size_t show =
+                    std::min<size_t>(a.redundantCells.size(), 12);
+                for (size_t i = 0; i < show; ++i) {
+                    if (i > 0)
+                        cells += ", ";
+                    cells += a.redundantCells[i];
+                }
+                if (a.redundantCells.size() > show)
+                    cells += ", ...";
+                table.addFooter(
+                    tint(color, "\x1b[33m",
+                         std::string(tr(ascii, "废格  ", "Dead  ")) + cells));
             }
             if (!a.highlights.empty()) {
-                std::cout << tr(ascii, "亮点：", "Highlights: ");
+                std::string line = tr(ascii, "亮点  ", "Good  ");
                 for (size_t i = 0; i < a.highlights.size(); ++i) {
                     if (i > 0)
-                        std::cout << " / ";
-                    std::cout << (ascii ? a.highlights[i].en
-                                        : a.highlights[i].zh);
+                        line += "  ";
+                    line += tint(color, "\x1b[32m",
+                                 std::string("+ ") +
+                                     (ascii ? a.highlights[i].en
+                                            : a.highlights[i].zh));
                 }
-                std::cout << "\n";
+                table.addFooter(line);
+            }
+            if (a.misdirection.analyzed && !a.misdirection.tags.empty()) {
+                std::string line = tr(ascii, "误导  ", "Trap  ");
+                for (size_t i = 0; i < a.misdirection.tags.size(); ++i) {
+                    if (i > 0)
+                        line += "  ";
+                    line += tint(color, "\x1b[35m",
+                                 std::string("~ ") +
+                                     (ascii ? a.misdirection.tags[i].en
+                                            : a.misdirection.tags[i].zh));
+                }
+                table.addFooter(line);
             }
             if (!a.warnings.empty()) {
-                std::cout << tr(ascii, "告警：", "Warnings: ");
+                std::string line = tr(ascii, "告警  ", "Warn  ");
                 for (size_t i = 0; i < a.warnings.size(); ++i) {
                     if (i > 0)
-                        std::cout << " / ";
-                    std::cout << "[" << a.warnings[i].code << "] "
-                              << (ascii ? a.warnings[i].en : a.warnings[i].zh);
+                        line += "  ";
+                    line += tint(color, "\x1b[31m",
+                                 std::string("! ") +
+                                     (ascii ? a.warnings[i].en
+                                            : a.warnings[i].zh));
                 }
-                std::cout << "\n";
+                table.addFooter(line);
             }
+
+            table.print(std::cout, ascii, color);
         }
 
         int runAnalyze(const std::vector<std::string> &files,
@@ -2671,117 +3037,256 @@ namespace parallel {
                 return anyError ? 2 : 0;
             }
 
+            const bool color = useColor(options.color);
             if (results.size() == 1) {
                 printAnalyzeSingleText(results[0].name, results[0].analysis,
-                                       options.ascii);
+                                       options.ascii, color);
                 return anyError ? 2 : 0;
             }
 
-            // 批量文本模式：逐关表格 + Top/Bottom 排名 + 告警汇总
-            std::cout << std::left << std::setw(12) << "LEVEL" << std::right
-                      << std::setw(6) << "SCORE" << std::setw(5) << "MIS"
-                      << std::setw(5) << "LEN" << std::setw(5) << "SRC"
-                      << std::setw(24) << "D/B/E/R/C" << std::setw(7) << "SOLS"
-                      << std::setw(5) << "CHK" << std::setw(10) << "REV1/BR"
-                      << std::setw(6) << "COV%" << std::setw(6) << "TED%";
-            if (options.ablate)
-                std::cout << std::setw(7) << "DEAD";
-            std::cout << "  TAGS\n";
+            // 批量文本展示按自然章号排序，避免 10-1 排在 2-1 前面
+            std::vector<size_t> displayOrder(results.size());
+            for (size_t i = 0; i < results.size(); ++i)
+                displayOrder[i] = i;
+            std::stable_sort(displayOrder.begin(), displayOrder.end(),
+                             [&](size_t ia, size_t ib) {
+                                 return naturalLevelLess(results[ia].name,
+                                                         results[ib].name);
+                             });
 
-            for (const Entry &e : results) {
+            BoxTable mainTable;
+            mainTable.headers = {
+                tr(options.ascii, "关卡", "Level"),
+                tr(options.ascii, "结构分", "Score"),
+                tr(options.ascii, "误导分", "Misdir"),
+                tr(options.ascii, "步数", "Steps"),
+                tr(options.ascii, "来源", "Src"),
+                tr(options.ascii, "密/咽/终/复/净", "D/B/E/R/C"),
+                tr(options.ascii, "最短解数", "OptSols"),
+                tr(options.ascii, "必经点", "Chokes"),
+                tr(options.ascii, "终局前驱/分支", "EndPred/Br"),
+                tr(options.ascii, "覆盖率", "Cov"),
+                tr(options.ascii, "赶路率", "Tedium"),
+            };
+            mainTable.rightAlign = {false, true, true, true,  false, true,
+                                    true,  true, true, true,  true};
+            if (options.ablate) {
+                mainTable.headers.push_back(tr(options.ascii, "废格", "Dead"));
+                mainTable.rightAlign.push_back(true);
+            }
+            mainTable.headers.push_back(tr(options.ascii, "标签", "Tags"));
+            mainTable.rightAlign.push_back(false);
+
+            double sumScore = 0.0;
+            double sumMis = 0.0;
+            size_t okCount = 0;
+            size_t bfsCount = 0;
+            size_t warnCount = 0;
+            size_t deadSum = 0;
+
+            for (size_t idx : displayOrder) {
+                const Entry &e = results[idx];
                 const LevelAnalysis &a = e.analysis;
                 if (!a.ok) {
-                    std::cout << std::left << std::setw(12) << e.name
-                              << "  ERROR: " << a.error << "\n";
+                    std::vector<std::string> errRow(mainTable.headers.size(),
+                                                    "-");
+                    errRow[0] = e.name;
+                    errRow.back() =
+                        tint(color, "\x1b[31m",
+                             std::string(tr(options.ascii, "失败：", "ERR: ")) +
+                                 a.error);
+                    mainTable.addRow(std::move(errRow));
                     continue;
                 }
-                std::ostringstream sub;
-                sub << std::fixed << std::setprecision(0) << a.score.density
-                    << "/" << a.score.bottleneck << "/" << a.score.endgame
-                    << "/" << a.score.depthReuse << "/" << a.score.cleanliness;
-                std::ostringstream rev;
-                if (a.funnelSkippedMapCut) {
-                    rev << "mapcut";
-                } else if (a.funnelFromPreLoop) {
-                    rev << "L" << a.loopIgnitionPlayers << "/" << std::fixed
-                        << std::setprecision(1) << a.reverseBranching;
-                } else {
-                    rev << a.predecessors1 << "/" << std::fixed
-                        << std::setprecision(1) << a.reverseBranching;
-                }
-                std::string sols = "-";
-                if (a.dagKnown) {
-                    sols = std::to_string(a.solutionCount) +
-                           (a.solutionsTruncated ? "+" : "");
-                }
-                std::string srcTag =
-                    a.source == "bfs" ? "bfs"
-                                      : (a.source == "witness" ? "wit" : "ver");
-                std::cout << std::left << std::setw(12) << e.name << std::right
-                          << std::setw(6) << std::fixed << std::setprecision(1)
-                          << a.score.total << std::setw(5)
-                          << a.misdirection.score << std::setw(5) << a.length
-                          << std::setw(5) << srcTag << std::setw(24)
-                          << sub.str() << std::setw(7) << sols << std::setw(5)
-                          << (a.dagKnown ? std::to_string(a.chokePoints) : "-")
-                          << std::setw(10) << rev.str() << std::setw(6)
-                          << static_cast<int>(
-                                 std::round(a.spatialCoverage * 100.0))
-                          << std::setw(6)
-                          << static_cast<int>(std::round(a.tediumRatio * 100.0));
+
+                ++okCount;
+                sumScore += a.score.total;
+                sumMis += a.misdirection.score;
+                if (a.source == "bfs")
+                    ++bfsCount;
+                warnCount += a.warnings.size();
                 if (options.ablate)
-                    std::cout << std::setw(7) << a.redundantCount;
-                std::cout << "  ";
-                bool firstTag = true;
+                    deadSum += static_cast<size_t>(a.redundantCount);
+
+                const std::string sub =
+                    fmtFixed(a.score.density, 0) + "/" +
+                    fmtFixed(a.score.bottleneck, 0) + "/" +
+                    fmtFixed(a.score.endgame, 0) + "/" +
+                    fmtFixed(a.score.depthReuse, 0) + "/" +
+                    fmtFixed(a.score.cleanliness, 0);
+
+                std::string rev;
+                if (a.funnelSkippedMapCut) {
+                    rev = tr(options.ascii, "切图", "mapcut");
+                } else if (a.funnelFromPreLoop) {
+                    rev = std::string(tr(options.ascii, "环", "L")) +
+                          std::to_string(a.loopIgnitionPlayers) + "/" +
+                          fmtFixed(a.reverseBranching, 1);
+                } else {
+                    rev = std::to_string(a.predecessors1) + "/" +
+                          fmtFixed(a.reverseBranching, 1);
+                }
+
+                const std::string sols =
+                    a.dagKnown
+                        ? (std::to_string(a.solutionCount) +
+                           (a.solutionsTruncated ? "+" : ""))
+                        : "-";
+                const std::string chokes =
+                    a.dagKnown ? std::to_string(a.chokePoints) : "-";
+                const std::string srcTag =
+                    a.source == "bfs"
+                        ? "BFS"
+                        : (a.source == "witness"
+                               ? tr(options.ascii, "解表", "wit")
+                               : tr(options.ascii, "校验", "ver"));
+
+                std::string tags;
+                const auto appendTag = [&](const std::string &token) {
+                    if (!tags.empty())
+                        tags += " ";
+                    tags += token;
+                };
                 for (const AnalyzeTag &w : a.warnings) {
-                    if (!firstTag)
-                        std::cout << ",";
-                    std::cout << "!" << w.code;
-                    firstTag = false;
+                    appendTag(tint(color, "\x1b[31m",
+                                   "!" + shortTagLabel(w.code, options.ascii)));
                 }
                 for (const AnalyzeTag &h : a.highlights) {
-                    if (!firstTag)
-                        std::cout << ",";
-                    std::cout << "+" << h.code;
-                    firstTag = false;
+                    appendTag(tint(color, "\x1b[32m",
+                                   "+" + shortTagLabel(h.code, options.ascii)));
                 }
-                std::cout << "\n";
+                for (const AnalyzeTag &mt : a.misdirection.tags) {
+                    appendTag(
+                        tint(color, "\x1b[35m",
+                             "~" + shortTagLabel(mt.code, options.ascii)));
+                }
+
+                const std::string scoreStr = fmtFixed(a.score.total, 1);
+                const std::string misStr = fmtFixed(a.misdirection.score, 1);
+                const char *scColor = a.score.total >= 85.0   ? "\x1b[32m"
+                                      : a.score.total >= 75.0 ? "\x1b[36m"
+                                                              : "\x1b[33m";
+                const char *msColor = a.misdirection.score >= 14.0 ? "\x1b[35m"
+                                      : a.misdirection.score >= 8.0 ? "\x1b[36m"
+                                                                    : "\x1b[2m";
+
+                std::vector<std::string> row = {
+                    e.name,
+                    tint(color, scColor, scoreStr),
+                    tint(color, msColor, misStr),
+                    std::to_string(a.length),
+                    srcTag,
+                    sub,
+                    sols,
+                    chokes,
+                    rev,
+                    std::to_string(
+                        static_cast<int>(std::round(a.spatialCoverage * 100.0))) +
+                        "%",
+                    std::to_string(
+                        static_cast<int>(std::round(a.tediumRatio * 100.0))) +
+                        "%",
+                };
+                if (options.ablate) {
+                    const std::string dStr = std::to_string(a.redundantCount);
+                    row.push_back(a.redundantCount > 0
+                                      ? tint(color, "\x1b[33m", dStr)
+                                      : dStr);
+                }
+                row.push_back(tags);
+                mainTable.addRow(std::move(row));
             }
 
-            std::vector<size_t> order;
+            if (okCount > 0) {
+                std::string summary =
+                    std::string(tr(options.ascii, "汇总  共 ", "Summary  ")) +
+                    std::to_string(okCount) +
+                    tr(options.ascii, " 关（精确 BFS ", " levels (exact BFS ") +
+                    std::to_string(bfsCount) + "/" + std::to_string(okCount) +
+                    tr(options.ascii, "） · 结构均分 ", ") | avg Score ") +
+                    fmtFixed(sumScore / static_cast<double>(okCount), 2) +
+                    tr(options.ascii, " · 误导均分 ", " | avg Misdir ") +
+                    fmtFixed(sumMis / static_cast<double>(okCount), 2) +
+                    tr(options.ascii, " · 告警 ", " | warnings ") +
+                    std::to_string(warnCount);
+                if (options.ablate) {
+                    summary += tr(options.ascii, " · 废格合计 ", " | dead ") +
+                               std::to_string(deadSum);
+                }
+                mainTable.addFooter(summary);
+            }
+            mainTable.addFooter(tr(
+                options.ascii,
+                "图例  ! 告警  + 结构亮点  ~ 误导特征 · 终局「环N」表示真循环点火位组合数",
+                "Legend  ! warning  + highlight  ~ misdirection | EndPred 'LN' = loop ignition spots"));
+            mainTable.print(std::cout, options.ascii, color);
+
+            // 三栏合并排名表：结构分 Top 10 / 误导分 Top 10 / 结构分 Bottom 10
+            std::vector<size_t> byScore;
             for (size_t i = 0; i < results.size(); ++i) {
                 if (results[i].analysis.ok)
-                    order.push_back(i);
+                    byScore.push_back(i);
             }
-            std::sort(order.begin(), order.end(), [&](size_t a, size_t b) {
-                return results[a].analysis.score.total >
-                       results[b].analysis.score.total;
-            });
+            if (!byScore.empty()) {
+                std::vector<size_t> byMis = byScore;
+                std::sort(byScore.begin(), byScore.end(),
+                          [&](size_t a, size_t b) {
+                              if (results[a].analysis.score.total !=
+                                  results[b].analysis.score.total) {
+                                  return results[a].analysis.score.total >
+                                         results[b].analysis.score.total;
+                              }
+                              return naturalLevelLess(results[a].name,
+                                                      results[b].name);
+                          });
+                std::sort(byMis.begin(), byMis.end(),
+                          [&](size_t a, size_t b) {
+                              if (results[a].analysis.misdirection.score !=
+                                  results[b].analysis.misdirection.score) {
+                                  return results[a].analysis.misdirection.score >
+                                         results[b].analysis.misdirection.score;
+                              }
+                              return results[a].analysis.score.total >
+                                     results[b].analysis.score.total;
+                          });
 
-            if (!order.empty()) {
-                const size_t topN = std::min<size_t>(10, order.size());
-                std::cout << "\n"
-                          << tr(options.ascii, "--- Top 10 综合参考分 ---\n",
-                                "--- Top 10 Scores ---\n");
+                const size_t topN = std::min<size_t>(10, byScore.size());
+                const auto fmtRankCell = [&](const Entry &e, double val,
+                                             const char *valColor) {
+                    return padCell(e.name, 11, false) + " " +
+                           tint(color, valColor,
+                                padCell(fmtFixed(val, 1), 4, true)) +
+                           " (" + padCell(std::to_string(e.analysis.length), 2,
+                                          true) +
+                           tr(options.ascii, "步)", "st)");
+                };
+
+                BoxTable rankTable;
+                rankTable.headers = {
+                    tr(options.ascii, "名次", "#"),
+                    tr(options.ascii, "结构分 Top 10", "Score Top 10"),
+                    tr(options.ascii, "误导分 Top 10", "Misdir Top 10"),
+                    tr(options.ascii, "结构分 Bottom 10", "Score Bottom 10"),
+                };
+                rankTable.rightAlign = {true, false, false, false};
+
                 for (size_t i = 0; i < topN; ++i) {
-                    const Entry &e = results[order[i]];
-                    std::cout << std::setw(2) << (i + 1) << ". " << std::left
-                              << std::setw(12) << e.name << std::right
-                              << std::fixed << std::setprecision(1)
-                              << e.analysis.score.total << " ("
-                              << e.analysis.length << " steps)\n";
+                    const Entry &topS = results[byScore[i]];
+                    const Entry &topM = results[byMis[i]];
+                    const Entry &botS =
+                        results[byScore[byScore.size() - 1 - i]];
+                    rankTable.addRow({
+                        std::to_string(i + 1),
+                        fmtRankCell(topS, topS.analysis.score.total,
+                                    "\x1b[32m"),
+                        fmtRankCell(topM, topM.analysis.misdirection.score,
+                                    "\x1b[35m"),
+                        fmtRankCell(botS, botS.analysis.score.total,
+                                    "\x1b[33m"),
+                    });
                 }
-                std::cout << "\n"
-                          << tr(options.ascii, "--- Bottom 10 综合参考分 ---\n",
-                                "--- Bottom 10 Scores ---\n");
-                for (size_t i = 0; i < topN; ++i) {
-                    const Entry &e = results[order[order.size() - 1 - i]];
-                    std::cout << std::setw(2) << (i + 1) << ". " << std::left
-                              << std::setw(12) << e.name << std::right
-                              << std::fixed << std::setprecision(1)
-                              << e.analysis.score.total << " ("
-                              << e.analysis.length << " steps)\n";
-                }
+                std::cout << "\n";
+                rankTable.print(std::cout, options.ascii, color);
             }
             return anyError ? 2 : 0;
         }
