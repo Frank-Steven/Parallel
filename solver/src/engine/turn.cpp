@@ -19,14 +19,6 @@ namespace parallel {
             return plan;
         }
 
-        bool occupiesSlot(const RuleSet &rules, const World &world,
-                          uint64_t doors, int slot) {
-            const EntityDef &def = rules.entities[static_cast<size_t>(slot)];
-            if (def.isDoor)
-                return ((doors >> slot) & 1) == 0;
-            return blocksCell(rules, world, slot);
-        }
-
         void addMoved(TurnScratch &scratch, int slot) {
             const uint64_t bit = uint64_t{1} << static_cast<uint64_t>(slot);
             if ((scratch.moved & bit) != 0)
@@ -106,25 +98,20 @@ namespace parallel {
             scratch.movedCount = 0;
             scratch.hasStep = 0;
 
-            for (int slot = 0; slot < rules.entityCount; ++slot) {
+            for (int slot : rules.dynamicSlots) {
                 if (!world.visible(rules, slot))
                     continue;
                 const uint64_t bit = uint64_t{1}
                                      << static_cast<uint64_t>(slot);
                 scratch.planned |= bit;
-                const EntityDef &def = rules.entities[static_cast<size_t>(slot)];
-                if (def.movable) {
-                    bool stepped = false;
-                    scratch.final[slot] = planMove(
-                        rules, world, slot, scratch.momentums[slot],
-                        openContainers, scratch.steps[slot], stepped);
-                    if (stepped)
-                        scratch.hasStep |= bit;
-                    if (scratch.final[slot].direction >= 0) {
-                        addMoved(scratch, slot);
-                    }
-                } else {
-                    scratch.final[slot] = blockedPlan(world.cell[slot]);
+                bool stepped = false;
+                scratch.final[slot] = planMove(
+                    rules, world, slot, scratch.momentums[slot],
+                    openContainers, scratch.steps[slot], stepped);
+                if (stepped)
+                    scratch.hasStep |= bit;
+                if (scratch.final[slot].direction >= 0) {
+                    addMoved(scratch, slot);
                 }
             }
         }
@@ -132,40 +119,55 @@ namespace parallel {
         /** 对末位置仲裁：落点按移动类型的赢面竞争，输家退回原位，循环到不再变化 */
         void arbitrateArrivals(const RuleSet &rules, const World &world,
                                TurnScratch &scratch, uint64_t doors) {
+            if (scratch.movedCount == 0)
+                return;
+
             struct Arrival {
                 int entity;
                 Cell cell;
                 ArrivalKey key;
             };
 
-            int arrivalSlots[kMaxEntities];
+            Arrival arrivals[kMaxEntities];
+            int arrivalIdx[kMaxEntities];
             int arrivalSlotCount = 0;
-            for (int other = 0; other < rules.entityCount; ++other) {
-                if (((scratch.planned >> other) & 1) == 0)
+            const ArrivalKey kBlockedKey = arrivalKey(MoveType::Blocked, false);
+
+            for (int slot : rules.dynamicSlots) {
+                if (((scratch.planned >> slot) & 1) == 0)
                     continue;
-                if (!occupiesSlot(rules, world, doors, other))
+                if (!blocksCell(rules, world, slot))
                     continue;
-                arrivalSlots[arrivalSlotCount++] = other;
+                arrivalIdx[slot] = arrivalSlotCount;
+                arrivals[arrivalSlotCount++] = Arrival{
+                    slot, scratch.final[slot].cell,
+                    arrivalKey(scratch.final[slot].type,
+                               scratch.final[slot].via)};
+            }
+            for (int slot : rules.occupyingStaticSlots) {
+                if (!world.visible(rules, slot))
+                    continue;
+                const EntityDef &def = rules.entities[static_cast<size_t>(slot)];
+                if (def.isDoor && ((doors >> slot) & 1) != 0)
+                    continue;
+                arrivals[arrivalSlotCount++] =
+                    Arrival{slot, def.home, kBlockedKey};
             }
 
-            bool changed = true;
-            while (changed) {
-                changed = false;
-
-                Arrival arrivals[kMaxEntities];
-                for (int i = 0; i < arrivalSlotCount; ++i) {
-                    const int other = arrivalSlots[i];
-                    arrivals[i] = Arrival{
-                        other, scratch.final[other].cell,
-                        arrivalKey(scratch.final[other].type,
-                                   scratch.final[other].via)};
-                }
+            int losers[kMaxEntities];
+            while (true) {
+                int loserCount = 0;
 
                 for (int i = 0; i < scratch.movedCount; ++i) {
                     const int entity = scratch.movedOrder[i];
                     if (((scratch.moved >> entity) & 1) == 0)
                         continue;
                     const MovePlan &plan = scratch.final[entity];
+
+                    if (blocksTerrain(rules, world, plan.cell)) {
+                        losers[loserCount++] = entity;
+                        continue;
+                    }
 
                     ArrivalKey top{-2, -2};
                     int winner = -1;
@@ -182,16 +184,22 @@ namespace parallel {
                         }
                     }
 
-                    const bool isLoser =
-                        blocksTerrain(rules, world, plan.cell) ||
-                        winnerCount != 1 || winner != entity;
-                    if (!isLoser)
-                        continue;
+                    if (winnerCount != 1 || winner != entity) {
+                        losers[loserCount++] = entity;
+                    }
+                }
 
+                if (loserCount == 0)
+                    break;
+
+                for (int i = 0; i < loserCount; ++i) {
+                    const int entity = losers[i];
                     scratch.moved &=
                         ~(uint64_t{1} << static_cast<uint64_t>(entity));
                     scratch.final[entity] = blockedPlan(world.cell[entity]);
-                    changed = true;
+                    const int idx = arrivalIdx[entity];
+                    arrivals[idx].cell = world.cell[entity];
+                    arrivals[idx].key = kBlockedKey;
                 }
             }
         }
@@ -446,6 +454,18 @@ namespace parallel {
                     Orientation{world.orient[slot]}, openContainers);
                 if (stepped.blocked)
                     continue;
+                const int cid = rules.cellId(stepped.cell);
+                if (cid >= 0) {
+                    const int sw =
+                        rules.switchAtCell[static_cast<size_t>(cid)];
+                    if (sw == -1)
+                        continue;
+                    if (sw >= 0) {
+                        if (world.visible(rules, sw))
+                            ++presses[sw];
+                        continue;
+                    }
+                }
                 int occupants[kMaxEntities];
                 const int count = entitiesAt(rules, world, stepped.cell,
                                              occupants, kMaxEntities);
@@ -484,7 +504,58 @@ namespace parallel {
                 if (plan.hasOrientation)
                     world.orient[slot] = plan.orientation;
             }
-            world.syncLatchedKeys(rules);
+            if (rules.hasKeys)
+                world.syncLatchedKeys(rules);
+        }
+
+        /** 当前世界是否有可见可移动实体站在可见传送带上（判定下一帧是否会有传送带动量） */
+        bool hasConveyorRider(const RuleSet &rules, const World &world) {
+            if (!rules.hasConveyors)
+                return false;
+            for (int slot : rules.dynamicSlots) {
+                if (!world.visible(rules, slot) || !canMove(rules, world, slot))
+                    continue;
+                if (conveyorAt(rules, world, world.cell[slot]) >= 0)
+                    return true;
+            }
+            return false;
+        }
+
+        /** 无副作用预检：当前是否存在落在关门格里会被切掉的实体 */
+        bool hasClosedDoorVictim(const RuleSet &rules, const World &world) {
+            if (!rules.hasDoors)
+                return false;
+            bool anyOnDoor = false;
+            for (int slot : rules.dynamicSlots) {
+                if (!world.visible(rules, slot) || !canMove(rules, world, slot))
+                    continue;
+                const int cid = rules.cellId(world.cell[slot]);
+                if (cid >= 0 &&
+                    rules.doorAtCell[static_cast<size_t>(cid)] != -1) {
+                    anyOnDoor = true;
+                    break;
+                }
+            }
+            if (!anyOnDoor)
+                return false;
+            const uint64_t open = world.openDoors(rules);
+            for (int doorSlot : rules.doorSlots) {
+                if (((open >> doorSlot) & 1) != 0)
+                    continue;
+                const int doorMap = world.cell[doorSlot].map;
+                if (doorMap < 0 || ((world.cut >> doorMap) & 1) != 0)
+                    continue;
+                const Cell &doorCell = world.cell[doorSlot];
+                for (int slot : rules.dynamicSlots) {
+                    if (!world.visible(rules, slot) ||
+                        !canMove(rules, world, slot)) {
+                        continue;
+                    }
+                    if (world.cell[slot] == doorCell)
+                        return true;
+                }
+            }
+            return false;
         }
 
         void applySwitchToggles(const RuleSet &rules, World &world,
@@ -531,7 +602,7 @@ namespace parallel {
             const int frameIndex = result.frames;
             scratch.seenFrames.emplace_back(key, frameIndex);
             ++result.frames;
-            scratch.lastFrame = world;
+            copyWorld(rules, scratch.lastFrame, world);
             scratch.hasLastFrame = true;
             if (scratch.trackLoopWin && !isSolvedExceptLoop(rules, world))
                 scratch.lastUnsolvedFrame = frameIndex;
@@ -542,10 +613,11 @@ namespace parallel {
 
         const auto finish = [&]() {
             if (scratch.hasLastFrame)
-                world = scratch.lastFrame;
+                copyWorld(rules, world, scratch.lastFrame);
             return result;
         };
 
+        bool firstIteration = true;
         while (true) {
             uint64_t doors = 0;
             if (rules.hasDoors) {
@@ -563,6 +635,9 @@ namespace parallel {
                         return finish();
                 }
             }
+
+            if (!firstIteration && !hasConveyorRider(rules, world))
+                return finish();
 
             uint64_t openContainers = 0;
             runUnifiedPass(rules, world, scratch, openContainers, doors);
@@ -594,9 +669,21 @@ namespace parallel {
                 applySwitchToggles(rules, world, toggles);
             }
 
+            // 单帧快路径：本回合无先置切门帧，且后续既无传送带骑手也无关门切割，
+            // 必然止步于当前第 1 帧，省去 packKey / seenFrames / lastFrame 拷贝 / 二次波前
+            if (firstIteration && result.frames == 0 &&
+                !hasConveyorRider(rules, world) &&
+                !hasClosedDoorVictim(rules, world)) {
+                result.frames = 1;
+                if (observer != nullptr)
+                    (*observer)(world);
+                return result;
+            }
+
             if (pushFrame())
                 return finish();
             resetMomentums(rules, world, momentums);
+            firstIteration = false;
         }
     }
 

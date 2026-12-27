@@ -55,6 +55,7 @@ ctest --test-dir solver/build --output-on-failure
 | `--weight W`     | 启发式权重，`f = g + W·h`；默认 1.0，必须 ≥ 1.0；只对快速/重开模式生效 |
 | `--max-depth N`  | 步数上限，默认 40                                                      |
 | `--max-states N` | 状态数上限，默认 2000000                                               |
+| `--threads N`    | BFS 并行线程数，默认 0（按硬件核心自动选择）；1 表示强制单线程         |
 | `--via <文件>`   | 两段求解，仅单关                                                       |
 | `--repeat N`     | 单关重复求解 N 次，输出 min/median/mean                                |
 | `--timeout <秒>` | 搜索墙钟上限，默认 0 表示不限                                          |
@@ -325,7 +326,7 @@ ctest --test-dir solver/build --output-on-failure
 
 ## 设计约束
 
-- 搜索单线程，没有并行或分布式扩展。
+- 默认 BFS 支持确定性按层多线程并行（前沿 ≥ 2048 自动启用，可用 `--threads N` 显式指定或 `--threads 1` 关闭）；A\* 与解收集模式为单线程。
 - `--max-states` 的内存开销随状态数增长；上限调高时 visited 表同步变大，大规模批量求解需要关注内存。
 - `--timeout` 只覆盖搜索阶段；关卡解析、渲染与文件输出不计入。
 - 解收集模式用多父 BFS 记录前驱；`--max-solutions` 达到上限后停止输出并标记 `truncated`。

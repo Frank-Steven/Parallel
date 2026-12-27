@@ -177,3 +177,21 @@ TEST(cli_批量json遇坏文件仍输出闭合数组) {
     EXPECT_TRUE(foundError);
     EXPECT_TRUE(foundSolved);
 }
+
+TEST(cli_threads选项解析与校验) {
+    const CliResult single =
+        invokeSolver({levelPath(), "--threads", "1", "--json"});
+    EXPECT_EQ(single.code, 0);
+    EXPECT_TRUE(single.err.empty());
+    EXPECT_TRUE(parseJson(single.out).at("solved").boolean);
+
+    const CliResult multi =
+        invokeSolver({levelPath(), "--threads=4", "--json"});
+    EXPECT_EQ(multi.code, 0);
+    EXPECT_TRUE(multi.err.empty());
+    EXPECT_TRUE(parseJson(multi.out).at("solved").boolean);
+
+    const CliResult bad = invokeSolver({levelPath(), "--threads", "-1"});
+    EXPECT_EQ(bad.code, 1);
+    EXPECT_NE(bad.err.find("--threads"), std::string::npos);
+}

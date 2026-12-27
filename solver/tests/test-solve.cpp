@@ -534,6 +534,23 @@ TEST(solve_大搜索重复求解) {
         EXPECT_EQ(again.expanded, first.expanded);
         EXPECT_EQ(again.visited, first.visited);
     }
+
+    // 单线程与多线程（4 线程）给出相同最优长度，且多线程多次运行完全确定
+    SearchOptions single = options;
+    single.threads = 1;
+    const SearchResult singleRes = solver.solve(single);
+    EXPECT_TRUE(singleRes.solved);
+    EXPECT_EQ(singleRes.length, first.length);
+
+    SearchOptions multi = options;
+    multi.threads = 4;
+    const SearchResult m1 = solver.solve(multi);
+    const SearchResult m2 = solver.solve(multi);
+    EXPECT_TRUE(m1.solved);
+    EXPECT_EQ(m1.length, singleRes.length);
+    EXPECT_EQ(m1.moves, m2.moves);
+    EXPECT_EQ(m1.expanded, m2.expanded);
+    EXPECT_EQ(m1.visited, m2.visited);
 }
 
 TEST(solve_默认参数不受超时与取消影响) {

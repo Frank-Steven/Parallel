@@ -53,6 +53,21 @@ namespace parallel {
         const uint64_t open = world.openDoors(rules);
         if (openOut != nullptr)
             *openOut = open;
+
+        // 快路径：绝大多数回合没有动态实体站在门格上，直接返回
+        bool anyOnDoor = false;
+        for (int slot : rules.dynamicSlots) {
+            if (!world.visible(rules, slot) || !canMove(rules, world, slot))
+                continue;
+            const int cid = rules.cellId(world.cell[slot]);
+            if (cid >= 0 && rules.doorAtCell[static_cast<size_t>(cid)] != -1) {
+                anyOnDoor = true;
+                break;
+            }
+        }
+        if (!anyOnDoor)
+            return false;
+
         Cutter cutter{rules, world, 0, world.cut};
 
         for (int doorSlot : rules.doorSlots) {
@@ -62,12 +77,12 @@ namespace parallel {
             if (doorMap < 0 || ((cutter.cut >> doorMap) & 1) != 0)
                 continue;
 
-            int occupants[kMaxEntities];
-            const int count = entitiesAt(rules, world, world.cell[doorSlot],
-                                         occupants, kMaxEntities);
-            for (int i = 0; i < count; ++i) {
-                if (canMove(rules, world, occupants[i])) {
-                    cutter.cutEntity(occupants[i]);
+            const Cell &doorCell = world.cell[doorSlot];
+            for (int slot : rules.dynamicSlots) {
+                if (!world.visible(rules, slot) || !canMove(rules, world, slot))
+                    continue;
+                if (world.cell[slot] == doorCell) {
+                    cutter.cutEntity(slot);
                 }
             }
         }
@@ -77,7 +92,8 @@ namespace parallel {
 
         world.alive &= ~cutter.removed;
         world.cut = cutter.cut;
-        world.syncLatchedKeys(rules);
+        if (rules.hasKeys)
+            world.syncLatchedKeys(rules);
         return true;
     }
 

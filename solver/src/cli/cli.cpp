@@ -61,6 +61,7 @@ namespace parallel {
 
             int maxDepth = 40;
             size_t maxStates = 2000000;
+            int threads = 0;
             int repeat = 1;
             bool allSolutions = false;
             int solutionAt = -1;
@@ -114,6 +115,8 @@ namespace parallel {
                        "each stage obeys --max-depth)\n"
                     << "  --max-depth N       maximum steps (default 40)\n"
                     << "  --max-states N      maximum states (default 2000000)\n"
+                    << "  --threads N         BFS worker threads (default 0 = "
+                       "auto, 1 = single-threaded)\n"
                     << "  --timeout S         wall-clock timeout per solve in "
                        "seconds (default 0 = unlimited)\n"
                     << "  A real loop is solved only if every frame inside it "
@@ -205,6 +208,7 @@ namespace parallel {
                 << "                      --max-depth 限制）\n"
                 << "  --max-depth N       最大步数（默认 40）\n"
                 << "  --max-states N      最大状态数（默认 2000000）\n"
+                << "  --threads N         BFS 并行线程数（默认 0 表示自动，1 表示单线程）\n"
                 << "  --timeout S         单次求解的墙钟超时秒数（默认 0 表示不限制）\n"
                 << "  真循环内所有帧都满足全部通关条件才判胜（单帧顶住不算）\n"
                 << "  --repeat N          单关重复求解 N 次，输出 min/median/mean\n"
@@ -455,6 +459,8 @@ namespace parallel {
                 } else if (name == "--max-states") {
                     options.maxStates = static_cast<size_t>(
                         takeInteger(1, std::numeric_limits<long long>::max()));
+                } else if (name == "--threads") {
+                    options.threads = static_cast<int>(takeInteger(0, 256));
                 } else if (name == "--repeat") {
                     options.repeat = static_cast<int>(takeInteger(
                         1, std::numeric_limits<int>::max()));
@@ -1027,6 +1033,7 @@ namespace parallel {
             searchOptions.weight = options.weight;
             searchOptions.maxDepth = options.maxDepth;
             searchOptions.maxStates = options.maxStates;
+            searchOptions.threads = options.threads;
             searchOptions.timeoutSeconds = options.timeoutSeconds;
             return searchOptions;
         }

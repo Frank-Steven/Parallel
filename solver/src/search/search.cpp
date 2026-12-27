@@ -3,14 +3,22 @@
 #include "search/search.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdlib>
+#include <cstring>
 #include <functional>
 #include <limits>
+#include <mutex>
 #include <queue>
-#include <unordered_map>
+#include <thread>
 #include <utility>
+
+#if defined(__x86_64__) || defined(_M_X64)
+#include <immintrin.h>
+#endif
 
 namespace parallel {
 
@@ -29,33 +37,6 @@ namespace parallel {
     }
 
     namespace {
-        struct AllKeyHash {
-            int words = 1;
-            size_t operator()(const Key &key) const {
-                return static_cast<size_t>(hashKey(key, words));
-            }
-        };
-
-        /** 精确步数/小于步数模式需要区分同一状态的不同到达深度 */
-        struct DepthKey {
-            Key key;
-            uint16_t depth = 0;
-        };
-
-        struct DepthKeyHash {
-            int words = 1;
-            size_t operator()(const DepthKey &value) const {
-                return static_cast<size_t>(hashKey(value.key, words)) ^
-                       (static_cast<size_t>(value.depth) *
-                        0x9e3779b97f4a7c15ull);
-            }
-        };
-
-        struct DepthKeyEqual {
-            bool operator()(const DepthKey &a, const DepthKey &b) const {
-                return a.depth == b.depth && a.key == b.key;
-            }
-        };
 
         /** 对称组内是否有箱子换了格子或存活位；没变时无需重新规范化 */
         bool boxGroupChanged(const RuleSet &rules, const World &before,
@@ -87,34 +68,25 @@ namespace parallel {
             return capacity;
         }
 
-        /**
-         * 起始预分配上限
-         * @description 小关卡不为 maxStates 的整表清零买单；超出后按需翻倍
-         */
         constexpr size_t kTablePreallocCap = 1u << 12;
         constexpr size_t kNodeReserveCap = 1u << 12;
-        /** 节点数超过该阈值才一次性扩到按 maxStates 估算的容量 */
         constexpr size_t kTableJumpNodes = 1u << 16;
-        /** 一次性扩容的容量上限，避免超大 maxStates 直接申请整表 */
         constexpr size_t kTableJumpCap = 1u << 24;
 
         /**
          * 墙钟超时与外部取消的检查点
          * @description
-         * 搜索主循环每展开一个节点调用一次 check()；未设置超时且 cancel 为空时
-         * 只多一次分支判断，行为与未加超时时一致。
+         * 首次调用（tick == 0）立即检查（保证极小 timeout 在根节点前触发）；
+         * 之后每 4096 次检查一次墙钟，消除每节点 steady_clock::now() 开销。
          */
         struct AbortGuard {
-            /** 外部取消标志；为空表示不检查 */
             const std::atomic<bool> *cancel = nullptr;
-            /** 搜索起点；hasDeadline 为 false 时无效 */
             std::chrono::steady_clock::time_point started{};
-            /** 超时秒数；只保存 double，避免超大值转换成整数时长时溢出 */
             double timeoutSeconds = 0.0;
-            /** 是否设置了有限的墙钟超时；非有限值按不限制处理 */
             bool hasDeadline = false;
             bool timedOut = false;
             bool cancelled = false;
+            uint64_t tick = 0;
 
             AbortGuard(const SearchOptions &options,
                        std::chrono::steady_clock::time_point start)
@@ -127,11 +99,7 @@ namespace parallel {
                 }
             }
 
-            /**
-             * 检查一次超时与取消
-             * @returns 需要中断搜索时为 true，并置位 timedOut / cancelled
-             */
-            bool check() {
+            bool checkNow() {
                 if (cancel != nullptr &&
                     cancel->load(std::memory_order_relaxed)) {
                     cancelled = true;
@@ -149,13 +117,873 @@ namespace parallel {
                 }
                 return false;
             }
+
+            bool check() {
+                if (cancel != nullptr &&
+                    cancel->load(std::memory_order_relaxed)) {
+                    cancelled = true;
+                    return true;
+                }
+                if (hasDeadline) {
+                    if ((tick++ & 4095u) == 0) {
+                        const double elapsed =
+                            std::chrono::duration<double>(
+                                std::chrono::steady_clock::now() - started)
+                                .count();
+                        if (elapsed >= timeoutSeconds) {
+                            timedOut = true;
+                            return true;
+                        }
+                    }
+                }
+                return false;
+            }
         };
+
+        inline void cpuRelax() {
+#if defined(__x86_64__) || defined(_M_X64)
+            _mm_pause();
+#elif defined(__aarch64__)
+            asm volatile("yield" ::: "memory");
+#endif
+        }
+
+        /**
+         * 轻量级可复用线程池（调用线程兼任 worker 0）
+         * @description
+         * 混合短自旋 + 条件变量：消除 Windows libwinpthread 层间唤醒抖动，
+         * 仅当 BFS 前沿首次跨越并行阈值时懒创建，小关卡零线程开销。
+         */
+        class LevelPool {
+        public:
+            explicit LevelPool(int threadCount)
+                : count_(std::max(1, threadCount)) {
+                workers_.reserve(static_cast<size_t>(count_ - 1));
+                for (int id = 1; id < count_; ++id) {
+                    workers_.emplace_back([this, id] { workerLoop(id); });
+                }
+            }
+
+            ~LevelPool() {
+                {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    stop_.store(true, std::memory_order_release);
+                    generation_.fetch_add(1, std::memory_order_release);
+                }
+                cvWork_.notify_all();
+                for (std::thread &worker : workers_)
+                    worker.join();
+            }
+
+            LevelPool(const LevelPool &) = delete;
+            LevelPool &operator=(const LevelPool &) = delete;
+
+            int threadCount() const { return count_; }
+
+            template <typename Fn>
+            void run(Fn &&fn) {
+                if (count_ <= 1) {
+                    fn(0);
+                    return;
+                }
+                std::function<void(int)> task(std::forward<Fn>(fn));
+                task_ = &task;
+                remaining_.store(count_ - 1, std::memory_order_release);
+                generation_.fetch_add(1, std::memory_order_seq_cst);
+                if (sleeping_.load(std::memory_order_seq_cst) > 0) {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    cvWork_.notify_all();
+                }
+                task(0);
+                // 短自旋等其余核心收尾，避开系统调用延迟
+                while (remaining_.load(std::memory_order_acquire) > 0) {
+                    cpuRelax();
+                }
+                task_ = nullptr;
+            }
+
+        private:
+            void workerLoop(int id) {
+                size_t seenGeneration = 0;
+                while (true) {
+                    size_t gen = generation_.load(std::memory_order_acquire);
+                    if (gen == seenGeneration) {
+                        for (int spin = 0; spin < 4000; ++spin) {
+                            cpuRelax();
+                            gen = generation_.load(std::memory_order_acquire);
+                            if (gen != seenGeneration)
+                                break;
+                        }
+                    }
+                    if (gen == seenGeneration) {
+                        sleeping_.fetch_add(1, std::memory_order_seq_cst);
+                        {
+                            std::unique_lock<std::mutex> lock(mutex_);
+                            cvWork_.wait(lock, [this, seenGeneration] {
+                                return stop_.load(std::memory_order_acquire) ||
+                                       generation_.load(
+                                           std::memory_order_seq_cst) !=
+                                           seenGeneration;
+                            });
+                        }
+                        sleeping_.fetch_sub(1, std::memory_order_seq_cst);
+                        gen = generation_.load(std::memory_order_acquire);
+                    }
+                    if (stop_.load(std::memory_order_acquire))
+                        return;
+                    seenGeneration = gen;
+                    (*task_)(id);
+                    remaining_.fetch_sub(1, std::memory_order_release);
+                }
+            }
+
+            int count_ = 1;
+            std::vector<std::thread> workers_;
+            std::mutex mutex_;
+            std::condition_variable cvWork_;
+            const std::function<void(int)> *task_ = nullptr;
+            alignas(64) std::atomic<size_t> generation_{0};
+            alignas(64) std::atomic<int> remaining_{0};
+            alignas(64) std::atomic<int> sleeping_{0};
+            std::atomic<bool> stop_{false};
+        };
+
+        /** 按关卡位宽特化的紧凑 Key（1 字 8B / 2 字 16B / 5 字 40B） */
+        template <int Words>
+        struct CompactKey {
+            uint64_t w[Words] = {};
+
+            bool isZero() const {
+                if constexpr (Words == 1) {
+                    return w[0] == 0;
+                } else if constexpr (Words == 2) {
+                    return (w[0] | w[1]) == 0;
+                } else if constexpr (Words == 3) {
+                    return (w[0] | w[1] | w[2]) == 0;
+                } else {
+                    uint64_t acc = 0;
+                    for (int i = 0; i < Words; ++i)
+                        acc |= w[i];
+                    return acc == 0;
+                }
+            }
+
+            bool operator==(const CompactKey &other) const {
+                if constexpr (Words == 1) {
+                    return w[0] == other.w[0];
+                } else if constexpr (Words == 2) {
+                    return w[0] == other.w[0] && w[1] == other.w[1];
+                } else if constexpr (Words == 3) {
+                    return w[0] == other.w[0] && w[1] == other.w[1] &&
+                           w[2] == other.w[2];
+                } else {
+                    for (int i = 0; i < Words; ++i) {
+                        if (w[i] != other.w[i])
+                            return false;
+                    }
+                    return true;
+                }
+            }
+        };
+
+        template <int Words>
+        inline CompactKey<Words> toCompactKey(const Key &full) {
+            CompactKey<Words> out;
+            for (int i = 0; i < Words; ++i)
+                out.w[i] = full.words[i];
+            return out;
+        }
+
+        template <int Words>
+        inline uint64_t hashCompactKey(const CompactKey<Words> &k,
+                                       int wordCount) {
+            if constexpr (Words == 1) {
+                (void)wordCount;
+                return mix64(k.w[0]);
+            } else if constexpr (Words == 2) {
+                (void)wordCount;
+                return mix64(mix64(k.w[0]) ^
+                             (k.w[1] + 0x9e3779b97f4a7c15ull));
+            } else if constexpr (Words == 3) {
+                (void)wordCount;
+                uint64_t h = mix64(k.w[0]);
+                h = mix64(h ^ (k.w[1] + 0x9e3779b97f4a7c15ull));
+                return mix64(h ^ (k.w[2] + 0x9e3779b97f4a7c15ull));
+            } else {
+                uint64_t h = mix64(k.w[0]);
+                for (int i = 1; i < wordCount; ++i) {
+                    h = mix64(h ^ (k.w[i] + 0x9e3779b97f4a7c15ull));
+                }
+                return h;
+            }
+        }
+
+        /** BFS 紧凑节点：1 字 16B（3× 缩容）/ 2 字 24B（2× 缩容） */
+        template <int Words>
+        struct CompactNode {
+            CompactKey<Words> key;
+            uint32_t parent = 0;
+            uint16_t depth = 0;
+            int8_t move = -1;
+        };
+
+        /**
+         * 单分片内联开放寻址集合（直接存储 CompactKey，零指针追踪到 nodes_）
+         * @description 按 64 字节缓存行对齐，消除多线程 Phase 2 的伪共享。
+         */
+        template <int Words>
+        struct alignas(64) InlineShard {
+            static constexpr size_t kInitialCap = 64;
+
+            std::vector<CompactKey<Words>> slots;
+            size_t mask = 0;
+            size_t count = 0;
+            bool hasZero = false;
+
+            InlineShard() : slots(kInitialCap), mask(kInitialCap - 1) {}
+
+            bool contains(const CompactKey<Words> &key, uint64_t hash) const {
+                if (key.isZero())
+                    return hasZero;
+                size_t idx = static_cast<size_t>(hash) & mask;
+                while (true) {
+                    const CompactKey<Words> &entry = slots[idx];
+                    if (entry.isZero())
+                        return false;
+                    if (entry == key)
+                        return true;
+                    idx = (idx + 1) & mask;
+                }
+            }
+
+            bool insertIfAbsent(const CompactKey<Words> &key, uint64_t hash,
+                                int wordCount) {
+                if (key.isZero()) {
+                    if (hasZero)
+                        return false;
+                    hasZero = true;
+                    ++count;
+                    return true;
+                }
+                if ((count + 1) * 10 >= slots.size() * 7) {
+                    rehash(slots.size() * 2, wordCount);
+                }
+                size_t idx = static_cast<size_t>(hash) & mask;
+                while (true) {
+                    CompactKey<Words> &entry = slots[idx];
+                    if (entry.isZero()) {
+                        entry = key;
+                        ++count;
+                        return true;
+                    }
+                    if (entry == key)
+                        return false;
+                    idx = (idx + 1) & mask;
+                }
+            }
+
+            void prefetch(uint64_t hash) const {
+#if defined(__GNUC__) || defined(__clang__)
+                __builtin_prefetch(&slots[static_cast<size_t>(hash) & mask], 0,
+                                   1);
+#else
+                (void)hash;
+#endif
+            }
+
+            void rehash(size_t newCap, int wordCount) {
+                std::vector<CompactKey<Words>> next(newCap);
+                const size_t nextMask = newCap - 1;
+                for (const CompactKey<Words> &entry : slots) {
+                    if (entry.isZero())
+                        continue;
+                    const uint64_t h = hashCompactKey(entry, wordCount);
+                    size_t idx = static_cast<size_t>(h) & nextMask;
+                    while (!next[idx].isZero())
+                        idx = (idx + 1) & nextMask;
+                    next[idx] = entry;
+                }
+                slots.swap(next);
+                mask = nextMask;
+            }
+        };
+
+        /**
+         * 按模板位宽特化的确定性分层并行 BFS（64 分片无锁去重）
+         * @description
+         * - 小前沿（< 2048）或单线程：纯调用线程零同步开销执行；
+         * - 大前沿（>= 2048）且多线程：
+         *   Phase 1 动态窃取 32 块并行展开 + 只读无锁预过滤（拦截 ~80% 旧状态）；
+         *   Phase 2 按 64 分片无锁并行去重，严格按块序 0..31 提交保证 100% 确定性；
+         *   Phase 3 前缀和并行拷贝进连续 nodes 数组。
+         */
+        template <int Words>
+        SearchResult runCompactBfs(
+            const RuleSet &rules, const World &root,
+            const SearchOptions &options, int wordCount, int loopWord,
+            uint64_t loopBit, bool symmetry, TurnScratch &mainScratch,
+            std::chrono::steady_clock::time_point started) {
+            constexpr size_t kNumShards = 64;
+            constexpr size_t kNumBlocks = 32;
+            constexpr size_t kParallelThreshold = 2048;
+            constexpr Direction kOrder[4] = {Direction::North, Direction::South,
+                                             Direction::East, Direction::West};
+
+            SearchResult result;
+            AbortGuard abort(options, started);
+
+            const auto packCompact = [&](const World &w,
+                                         bool looped) -> CompactKey<Words> {
+                Key full = packKey(rules, w);
+                if (looped && loopBit != 0) {
+                    full.words[static_cast<size_t>(loopWord)] |= loopBit;
+                }
+                return toCompactKey<Words>(full);
+            };
+
+            const auto unpackCompact = [&](const CompactKey<Words> &ck,
+                                           World &w) {
+                Key full{};
+                for (int i = 0; i < Words; ++i)
+                    full.words[i] = ck.w[i];
+                unpackKeyInto(rules, full, w);
+            };
+
+            const auto reconstruct = [&](const std::vector<CompactNode<Words>>
+                                             &nodes,
+                                         uint32_t nodeIndex) {
+                std::string path;
+                uint32_t idx = nodeIndex;
+                while (nodes[idx].move >= 0) {
+                    path.push_back(
+                        moveLetter(static_cast<Direction>(nodes[idx].move)));
+                    idx = nodes[idx].parent;
+                }
+                std::reverse(path.begin(), path.end());
+                return path;
+            };
+
+            int effectiveThreads = options.threads;
+            if (effectiveThreads <= 0) {
+                const unsigned int hw = std::thread::hardware_concurrency();
+                effectiveThreads =
+                    hw == 0 ? 1 : static_cast<int>(std::min(hw, 16u));
+            }
+
+            std::vector<InlineShard<Words>> shards(kNumShards);
+            std::vector<CompactNode<Words>> nodes;
+            nodes.reserve(std::min(std::max<size_t>(options.maxStates, 1),
+                                   kNodeReserveCap));
+
+            const CompactKey<Words> rootKey =
+                packCompact(root, options.looped);
+            const uint64_t rootHash = hashCompactKey(rootKey, wordCount);
+            nodes.push_back(CompactNode<Words>{rootKey, 0, 0, -1});
+            shards[static_cast<size_t>(rootHash >> 58)].insertIfAbsent(
+                rootKey, rootHash, wordCount);
+
+            World baseWorld = World::initial(rules);
+            World nextWorld = World::initial(rules);
+
+            struct PendingChild {
+                CompactKey<Words> key;
+                uint64_t hash;
+                uint32_t parent;
+                int8_t move;
+            };
+
+            struct WorkerState {
+                TurnScratch scratch;
+                World base;
+                World next;
+                /** 单流顺序写入临时缓冲：消除 64 路散写与 Windows HeapAlloc 锁争用 */
+                std::vector<PendingChild> flatBuf;
+                uint32_t bestWinParent = std::numeric_limits<uint32_t>::max();
+                int8_t bestWinMove = -1;
+                CompactKey<Words> bestWinKey{};
+            };
+
+            struct BlockPartition {
+                std::vector<PendingChild> data;
+                uint32_t shardOff[kNumShards + 1] = {};
+            };
+
+            std::unique_ptr<LevelPool> pool;
+            std::vector<WorkerState> workerStates;
+            std::vector<BlockPartition> blockParts;
+            std::vector<std::vector<CompactNode<Words>>> shardNewNodes;
+
+            size_t levelBegin = 0;
+            size_t levelEnd = 1;
+            uint16_t currentDepth = 0;
+            bool limited = false;
+            bool solved = false;
+
+            while (levelBegin < levelEnd) {
+                if (abort.checkNow())
+                    break;
+                if (nodes.size() >= options.maxStates) {
+                    limited = true;
+                    break;
+                }
+                if (currentDepth >= options.maxDepth) {
+                    limited = true;
+                    break;
+                }
+
+                const size_t frontierSize = levelEnd - levelBegin;
+                const bool useParallel =
+                    effectiveThreads > 1 &&
+                    frontierSize >= kParallelThreshold &&
+                    (options.maxStates - nodes.size()) >= 4096;
+
+                if (!useParallel) {
+                    for (size_t index = levelBegin; index < levelEnd; ++index) {
+                        if (abort.check())
+                            break;
+                        if (nodes.size() >= options.maxStates) {
+                            limited = true;
+                            break;
+                        }
+                        unpackCompact(nodes[index].key, baseWorld);
+                        ++result.expanded;
+
+                        for (Direction direction : kOrder) {
+                            if (nodes.size() >= options.maxStates) {
+                                limited = true;
+                                break;
+                            }
+                            copyWorld(rules, nextWorld, baseWorld);
+                            const TurnResult turn = runTurn(
+                                rules, nextWorld, direction, mainScratch);
+                            if (turn.frames == 0)
+                                continue;
+                            if (symmetry &&
+                                boxGroupChanged(rules, baseWorld, nextWorld)) {
+                                canonicalizeBoxSymmetry(rules, nextWorld);
+                            }
+                            const bool looped = hasRealCycle(turn);
+                            if (looped && !turn.loopSolved)
+                                continue;
+                            const bool childSolved =
+                                looped ? turn.loopSolved
+                                       : isSolved(rules, nextWorld, false);
+                            const CompactKey<Words> key =
+                                packCompact(nextWorld, looped);
+                            if (childSolved) {
+                                const uint32_t child =
+                                    static_cast<uint32_t>(nodes.size());
+                                nodes.push_back(CompactNode<Words>{
+                                    key, static_cast<uint32_t>(index),
+                                    static_cast<uint16_t>(currentDepth + 1),
+                                    static_cast<int8_t>(direction)});
+                                result.solved = true;
+                                result.moves = reconstruct(nodes, child);
+                                result.length =
+                                    static_cast<int>(result.moves.size());
+                                solved = true;
+                                break;
+                            }
+                            const uint64_t h = hashCompactKey(key, wordCount);
+                            InlineShard<Words> &shard =
+                                shards[static_cast<size_t>(h >> 58)];
+                            if (!shard.insertIfAbsent(key, h, wordCount))
+                                continue;
+                            nodes.push_back(CompactNode<Words>{
+                                key, static_cast<uint32_t>(index),
+                                static_cast<uint16_t>(currentDepth + 1),
+                                static_cast<int8_t>(direction)});
+                        }
+                        if (solved || limited)
+                            break;
+                    }
+                    if (solved || limited || abort.timedOut || abort.cancelled)
+                        break;
+                    levelBegin = levelEnd;
+                    levelEnd = nodes.size();
+                    ++currentDepth;
+                    continue;
+                }
+
+                // 懒创建并行池与工作缓冲区
+                if (!pool) {
+                    pool = std::make_unique<LevelPool>(effectiveThreads);
+                    workerStates.resize(static_cast<size_t>(effectiveThreads));
+                    for (WorkerState &ws : workerStates) {
+                        ws.scratch.trackLoopWin = true;
+                        ws.base = World::initial(rules);
+                        ws.next = World::initial(rules);
+                        ws.flatBuf.reserve(8192);
+                    }
+                    blockParts.resize(kNumBlocks);
+                    shardNewNodes.resize(kNumShards);
+                }
+
+                size_t blockBegin[kNumBlocks];
+                size_t blockEnd[kNumBlocks];
+                for (size_t b = 0; b < kNumBlocks; ++b) {
+                    blockBegin[b] = levelBegin + (frontierSize * b) / kNumBlocks;
+                    blockEnd[b] =
+                        levelBegin + (frontierSize * (b + 1)) / kNumBlocks;
+                    std::memset(blockParts[b].shardOff, 0,
+                                sizeof(blockParts[b].shardOff));
+                }
+
+                std::atomic<size_t> nextBlock{0};
+                std::atomic<uint32_t> minWinParent{
+                    std::numeric_limits<uint32_t>::max()};
+                std::atomic<bool> stopWorkers{false};
+                std::atomic<bool> workerTimedOut{false};
+                std::atomic<bool> workerCancelled{false};
+
+                for (WorkerState &ws : workerStates) {
+                    ws.bestWinParent = std::numeric_limits<uint32_t>::max();
+                    ws.bestWinMove = -1;
+                }
+
+                // Phase 1：动态块窃取并行展开 + 冻结旧表只读预过滤 + 块末单次 L2 计数散射
+                pool->run([&](int tid) {
+                    WorkerState &ws = workerStates[static_cast<size_t>(tid)];
+                    uint32_t localTicks = 0;
+                    while (true) {
+                        if (stopWorkers.load(std::memory_order_relaxed))
+                            break;
+                        const size_t b =
+                            nextBlock.fetch_add(1, std::memory_order_relaxed);
+                        if (b >= kNumBlocks)
+                            break;
+                        const size_t begin = blockBegin[b];
+                        const size_t end = blockEnd[b];
+                        if (begin > minWinParent.load(std::memory_order_relaxed))
+                            break;
+
+                        ws.flatBuf.clear();
+                        uint32_t counts[kNumShards] = {};
+
+                        for (size_t idx = begin; idx < end; ++idx) {
+                            if ((++localTicks & 511u) == 0) {
+                                if (idx > minWinParent.load(
+                                              std::memory_order_relaxed) ||
+                                    stopWorkers.load(
+                                        std::memory_order_relaxed)) {
+                                    break;
+                                }
+                                if (abort.cancel != nullptr &&
+                                    abort.cancel->load(
+                                        std::memory_order_relaxed)) {
+                                    workerCancelled.store(
+                                        true, std::memory_order_relaxed);
+                                    stopWorkers.store(
+                                        true, std::memory_order_relaxed);
+                                    break;
+                                }
+                                if (abort.hasDeadline && tid == 0) {
+                                    const double elapsed =
+                                        std::chrono::duration<double>(
+                                            std::chrono::steady_clock::now() -
+                                            abort.started)
+                                            .count();
+                                    if (elapsed >= abort.timeoutSeconds) {
+                                        workerTimedOut.store(
+                                            true, std::memory_order_relaxed);
+                                        stopWorkers.store(
+                                            true, std::memory_order_relaxed);
+                                        break;
+                                    }
+                                }
+                            }
+
+                            unpackCompact(nodes[idx].key, ws.base);
+                            for (Direction direction : kOrder) {
+                                copyWorld(rules, ws.next, ws.base);
+                                const TurnResult turn = runTurn(
+                                    rules, ws.next, direction, ws.scratch);
+                                if (turn.frames == 0)
+                                    continue;
+                                if (symmetry &&
+                                    boxGroupChanged(rules, ws.base, ws.next)) {
+                                    canonicalizeBoxSymmetry(rules, ws.next);
+                                }
+                                const bool looped = hasRealCycle(turn);
+                                if (looped && !turn.loopSolved)
+                                    continue;
+                                const bool childSolved =
+                                    looped ? turn.loopSolved
+                                           : isSolved(rules, ws.next, false);
+                                const CompactKey<Words> key =
+                                    packCompact(ws.next, looped);
+                                if (childSolved) {
+                                    const uint32_t parentIdx =
+                                        static_cast<uint32_t>(idx);
+                                    if (parentIdx < ws.bestWinParent) {
+                                        ws.bestWinParent = parentIdx;
+                                        ws.bestWinMove =
+                                            static_cast<int8_t>(direction);
+                                        ws.bestWinKey = key;
+                                    }
+                                    uint32_t cur = minWinParent.load(
+                                        std::memory_order_relaxed);
+                                    while (parentIdx < cur &&
+                                           !minWinParent.compare_exchange_weak(
+                                               cur, parentIdx,
+                                               std::memory_order_relaxed)) {
+                                    }
+                                    break;
+                                }
+
+                                const uint64_t h =
+                                    hashCompactKey(key, wordCount);
+                                const size_t s = static_cast<size_t>(h >> 58);
+                                if (shards[s].contains(key, h))
+                                    continue;
+                                ++counts[s];
+                                ws.flatBuf.push_back(PendingChild{
+                                    key, h, static_cast<uint32_t>(idx),
+                                    static_cast<int8_t>(direction)});
+                            }
+                        }
+
+                        // 块末按 64 分片紧凑重排至单块连续缓冲（零碎片、单次扩容）
+                        BlockPartition &part = blockParts[b];
+                        uint32_t cursor[kNumShards];
+                        uint32_t acc = 0;
+                        for (size_t s = 0; s < kNumShards; ++s) {
+                            part.shardOff[s] = acc;
+                            cursor[s] = acc;
+                            acc += counts[s];
+                        }
+                        part.shardOff[kNumShards] = acc;
+                        if (acc > 0) {
+                            part.data.resize(acc);
+                            for (const PendingChild &item : ws.flatBuf) {
+                                const size_t s =
+                                    static_cast<size_t>(item.hash >> 58);
+                                part.data[cursor[s]++] = item;
+                            }
+                        }
+                    }
+                });
+
+                if (workerCancelled.load(std::memory_order_relaxed)) {
+                    abort.cancelled = true;
+                    break;
+                }
+                if (workerTimedOut.load(std::memory_order_relaxed)) {
+                    abort.timedOut = true;
+                    break;
+                }
+                if (abort.checkNow()) {
+                    break;
+                }
+
+                const uint32_t winParent =
+                    minWinParent.load(std::memory_order_relaxed);
+                if (winParent != std::numeric_limits<uint32_t>::max()) {
+                    const WorkerState *winner = nullptr;
+                    for (const WorkerState &ws : workerStates) {
+                        if (ws.bestWinParent == winParent) {
+                            winner = &ws;
+                            break;
+                        }
+                    }
+                    const uint32_t child =
+                        static_cast<uint32_t>(nodes.size());
+                    nodes.push_back(CompactNode<Words>{
+                        winner->bestWinKey, winParent,
+                        static_cast<uint16_t>(currentDepth + 1),
+                        winner->bestWinMove});
+                    result.expanded = static_cast<size_t>(winParent) + 1;
+                    result.solved = true;
+                    result.moves = reconstruct(nodes, child);
+                    result.length = static_cast<int>(result.moves.size());
+                    solved = true;
+                    break;
+                }
+
+                // Phase 2：按 64 分片无锁并行去重，严格按块序 0..31 写入保证 100% 确定性
+                std::atomic<size_t> nextShard{0};
+                const uint16_t nextDepth =
+                    static_cast<uint16_t>(currentDepth + 1);
+                pool->run([&](int) {
+                    while (true) {
+                        const size_t s =
+                            nextShard.fetch_add(1, std::memory_order_relaxed);
+                        if (s >= kNumShards)
+                            break;
+                        InlineShard<Words> &shard = shards[s];
+                        std::vector<CompactNode<Words>> &out = shardNewNodes[s];
+                        out.clear();
+                        for (size_t b = 0; b < kNumBlocks; ++b) {
+                            const BlockPartition &part = blockParts[b];
+                            const uint32_t lo = part.shardOff[s];
+                            const uint32_t hi = part.shardOff[s + 1];
+                            if (lo == hi)
+                                continue;
+                            const PendingChild *ptr = part.data.data();
+                            for (uint32_t i = lo; i < hi; ++i) {
+                                if (i + 8 < hi)
+                                    shard.prefetch(ptr[i + 8].hash);
+                                const PendingChild &cand = ptr[i];
+                                if (shard.insertIfAbsent(cand.key, cand.hash,
+                                                         wordCount)) {
+                                    out.push_back(CompactNode<Words>{
+                                        cand.key, cand.parent, nextDepth,
+                                        cand.move});
+                                }
+                            }
+                        }
+                    }
+                });
+
+                result.expanded += frontierSize;
+
+                // Phase 3：前缀和 + 拷贝至连续 nodes 数组（按 maxStates 精确截断）
+                size_t shardOffsets[kNumShards];
+                size_t shardTake[kNumShards];
+                const size_t budget = options.maxStates - nodes.size();
+                size_t totalTake = 0;
+                for (size_t s = 0; s < kNumShards; ++s) {
+                    shardOffsets[s] = totalTake;
+                    const size_t avail = shardNewNodes[s].size();
+                    const size_t take = std::min(avail, budget - totalTake);
+                    shardTake[s] = take;
+                    totalTake += take;
+                    if (avail > take)
+                        limited = true;
+                }
+
+                const size_t baseOffset = nodes.size();
+                nodes.resize(baseOffset + totalTake);
+                if (totalTake >= 16384) {
+                    std::atomic<size_t> copyShard{0};
+                    pool->run([&](int) {
+                        while (true) {
+                            const size_t s = copyShard.fetch_add(
+                                1, std::memory_order_relaxed);
+                            if (s >= kNumShards)
+                                break;
+                            const size_t take = shardTake[s];
+                            if (take > 0) {
+                                std::memcpy(nodes.data() + baseOffset +
+                                                shardOffsets[s],
+                                            shardNewNodes[s].data(),
+                                            take * sizeof(CompactNode<Words>));
+                            }
+                        }
+                    });
+                } else {
+                    for (size_t s = 0; s < kNumShards; ++s) {
+                        const size_t take = shardTake[s];
+                        if (take > 0) {
+                            std::memcpy(nodes.data() + baseOffset +
+                                            shardOffsets[s],
+                                        shardNewNodes[s].data(),
+                                        take * sizeof(CompactNode<Words>));
+                        }
+                    }
+                }
+
+                if (limited)
+                    break;
+                levelBegin = levelEnd;
+                levelEnd = nodes.size();
+                ++currentDepth;
+            }
+
+            result.timedOut = abort.timedOut;
+            result.cancelled = abort.cancelled;
+            result.limited = limited && !solved;
+            result.visited = nodes.size();
+            result.seconds =
+                std::chrono::duration<double>(std::chrono::steady_clock::now() -
+                                              started)
+                    .count();
+            return result;
+        }
+
+        /** solveAll 专用紧凑开放寻址表（替代 std::unordered_map，零节点堆分配） */
+        class FlatIndexTable {
+        public:
+            explicit FlatIndexTable(size_t initialCap = 1024) {
+                size_t cap = 16;
+                while (cap < initialCap)
+                    cap <<= 1;
+                table_.assign(cap, 0);
+                mask_ = cap - 1;
+            }
+
+            template <typename KeyEquals>
+            uint32_t find(uint64_t hash, KeyEquals &&equals) const {
+                const uint32_t tag = static_cast<uint32_t>(hash >> 32);
+                size_t idx = static_cast<size_t>(hash) & mask_;
+                while (true) {
+                    const uint64_t entry = table_[idx];
+                    if (entry == 0)
+                        return std::numeric_limits<uint32_t>::max();
+                    if (static_cast<uint32_t>(entry >> 32) == tag) {
+                        const uint32_t nodeIdx =
+                            static_cast<uint32_t>(entry) - 1;
+                        if (equals(nodeIdx))
+                            return nodeIdx;
+                    }
+                    idx = (idx + 1) & mask_;
+                }
+            }
+
+            template <typename HashAt>
+            void insert(uint64_t hash, uint32_t nodeIndex,
+                        HashAt &&hashAtNode) {
+                if ((count_ + 1) * 10 >= table_.size() * 7)
+                    rehash(table_.size() * 2, hashAtNode);
+                const uint64_t tagBits =
+                    static_cast<uint64_t>(static_cast<uint32_t>(hash >> 32))
+                    << 32;
+                const uint64_t entry =
+                    tagBits | (static_cast<uint64_t>(nodeIndex) + 1);
+                size_t idx = static_cast<size_t>(hash) & mask_;
+                while (table_[idx] != 0)
+                    idx = (idx + 1) & mask_;
+                table_[idx] = entry;
+                ++count_;
+            }
+
+        private:
+            template <typename HashAt>
+            void rehash(size_t newCap, HashAt &&hashAtNode) {
+                std::vector<uint64_t> next(newCap, 0);
+                const size_t nextMask = newCap - 1;
+                for (uint64_t entry : table_) {
+                    if (entry == 0)
+                        continue;
+                    const uint32_t nodeIdx = static_cast<uint32_t>(entry) - 1;
+                    const uint64_t h = hashAtNode(nodeIdx);
+                    size_t idx = static_cast<size_t>(h) & nextMask;
+                    while (next[idx] != 0)
+                        idx = (idx + 1) & nextMask;
+                    next[idx] = entry;
+                }
+                table_.swap(next);
+                mask_ = nextMask;
+            }
+
+            std::vector<uint64_t> table_;
+            size_t mask_ = 0;
+            size_t count_ = 0;
+        };
+
     } // namespace
 
-    Solver::Solver(const RuleSet &rules)
-        : rules_(rules),
-          wordCount_(rules.layout.wordCount +
-                     (rules.hasLoopCondition ? 1 : 0)) {
+    Solver::Solver(const RuleSet &rules) : rules_(rules) {
+        if (rules.hasLoopCondition) {
+            loopWord_ = rules.layout.totalBits >> 6;
+            loopBit_ = uint64_t{1}
+                       << static_cast<uint64_t>(rules.layout.totalBits & 63);
+            wordCount_ = (rules.layout.totalBits + 1 + 63) / 64;
+        } else {
+            loopWord_ = 0;
+            loopBit_ = 0;
+            wordCount_ = rules.layout.wordCount;
+        }
         table_.assign(tableCapacityFor(0), 0);
         mask_ = table_.size() - 1;
         scratch_.trackLoopWin = true;
@@ -163,15 +991,13 @@ namespace parallel {
 
     Key Solver::keyOf(const World &world, bool looped) const {
         Key key = packKey(rules_, world);
-        if (rules_.hasLoopCondition) {
-            key.words[static_cast<size_t>(rules_.layout.wordCount)] =
-                looped ? 1 : 0;
+        if (looped && loopBit_ != 0) {
+            key.words[static_cast<size_t>(loopWord_)] |= loopBit_;
         }
         return key;
     }
 
-    uint32_t Solver::lookup(const Key &key) const {
-        const uint64_t hash = hashOf(key);
+    uint32_t Solver::lookup(const Key &key, uint64_t hash) const {
         const uint32_t tag = static_cast<uint32_t>(hash >> 32);
         size_t index = static_cast<size_t>(hash) & mask_;
         while (true) {
@@ -192,7 +1018,8 @@ namespace parallel {
         }
     }
 
-    void Solver::insertKey(const Key &key, uint32_t nodeIndex) {
+    void Solver::insertKey(const Key &key, uint64_t hash, uint32_t nodeIndex) {
+        (void)key;
         if (table_.size() < tableTarget_ &&
             nodes_.size() >= kTableJumpNodes) {
             rehash(tableTarget_);
@@ -200,7 +1027,6 @@ namespace parallel {
         if ((tableCount_ + 1) * 10 >= table_.size() * 7) {
             rehash(table_.size() * 2);
         }
-        const uint64_t hash = hashOf(key);
         const uint64_t tagBits =
             static_cast<uint64_t>(static_cast<uint32_t>(hash >> 32)) << 32;
         const uint64_t entry =
@@ -217,7 +1043,8 @@ namespace parallel {
         mask_ = table_.size() - 1;
         tableCount_ = 0;
         for (uint32_t index = 0; index < nodes_.size(); ++index) {
-            insertKey(nodes_[index].key, index);
+            const uint64_t h = hashOf(nodes_[index].key);
+            insertKey(nodes_[index].key, h, index);
         }
     }
 
@@ -252,7 +1079,6 @@ namespace parallel {
                                    const SearchOptions &options) {
         const auto started = std::chrono::steady_clock::now();
         SearchResult result;
-        AbortGuard abort(options, started);
 
         const bool symmetry =
             options.boxSymmetry && rules_.boxSymmetrySlots.size() >= 2;
@@ -277,8 +1103,28 @@ namespace parallel {
             return result;
         }
 
+        // BFS 走按位宽特化的紧凑分片引擎（支持确定性多线程并行）
+        if (!options.astar) {
+            if (wordCount_ == 1) {
+                return runCompactBfs<1>(rules_, root, options, 1, loopWord_,
+                                        loopBit_, symmetry, scratch_, started);
+            }
+            if (wordCount_ == 2) {
+                return runCompactBfs<2>(rules_, root, options, 2, loopWord_,
+                                        loopBit_, symmetry, scratch_, started);
+            }
+            if (wordCount_ == 3) {
+                return runCompactBfs<3>(rules_, root, options, 3, loopWord_,
+                                        loopBit_, symmetry, scratch_, started);
+            }
+            return runCompactBfs<5>(rules_, root, options, wordCount_,
+                                    loopWord_, loopBit_, symmetry, scratch_,
+                                    started);
+        }
+
+        AbortGuard abort(options, started);
+
         nodes_.clear();
-        // 只做小规模预分配，超出后按需增长；避免小关卡为整表清零买单
         nodes_.reserve(
             std::min(std::max<size_t>(options.maxStates, 1), kNodeReserveCap));
         const size_t desiredCapacity = tableCapacityFor(options.maxStates);
@@ -303,70 +1149,10 @@ namespace parallel {
         constexpr Direction kOrder[4] = {Direction::North, Direction::South,
                                          Direction::East, Direction::West};
 
-        const bool useAstar = options.astar;
-        if (!useAstar) {
-            for (uint32_t index = 0; index < nodes_.size(); ++index) {
-                if (abort.check())
-                    break;
-                if (nodes_.size() >= options.maxStates) {
-                    limited = true;
-                    break;
-                }
-                const uint16_t depth = nodes_[index].depth;
-                if (depth >= options.maxDepth) {
-                    limited = true;
-                    continue;
-                }
+        World base = World::initial(rules_);
+        World next = World::initial(rules_);
 
-                World base;
-                unpackKey(rules_, nodes_[index].key, base);
-                ++result.expanded;
-
-                for (Direction direction : kOrder) {
-                    if (nodes_.size() >= options.maxStates) {
-                        limited = true;
-                        break;
-                    }
-                    World next = base;
-                    const TurnResult turn =
-                        runTurn(rules_, next, direction, scratch_);
-                    if (turn.frames == 0)
-                        continue;
-                    if (symmetry && boxGroupChanged(rules_, base, next))
-                        canonicalizeBoxSymmetry(rules_, next);
-                    const bool looped = hasRealCycle(turn);
-                    if (looped && !turn.loopSolved)
-                        continue;
-                    const bool childSolved =
-                        looped ? turn.loopSolved
-                               : isSolved(rules_, next, false);
-                    const Key key = keyOf(next, looped);
-                    if (childSolved) {
-                        const uint32_t child =
-                            static_cast<uint32_t>(nodes_.size());
-                        nodes_.push_back(Node{key, index,
-                                              static_cast<int8_t>(direction),
-                                              static_cast<uint16_t>(depth +
-                                                                    1)});
-                        result.solved = true;
-                        result.moves = reconstruct(child);
-                        result.length = static_cast<int>(result.moves.size());
-                        solved = true;
-                        break;
-                    }
-                    if (lookup(key) != std::numeric_limits<uint32_t>::max()) {
-                        continue;
-                    }
-                    const uint32_t child = static_cast<uint32_t>(nodes_.size());
-                    nodes_.push_back(Node{key, index,
-                                          static_cast<int8_t>(direction),
-                                          static_cast<uint16_t>(depth + 1)});
-                    insertKey(key, child);
-                }
-                if (solved || limited)
-                    break;
-            }
-        } else if (options.safeHeuristic || options.reopen) {
+        if (options.safeHeuristic || options.reopen) {
             const Heuristic &hfun = heuristic(options.safeHeuristic);
             const double weight = options.safeHeuristic
                                       ? 1.0
@@ -420,15 +1206,13 @@ namespace parallel {
                     continue;
                 closed_[index] = 1;
 
-                World base;
-                unpackKey(rules_, nodes_[index].key, base);
+                unpackKeyInto(rules_, nodes_[index].key, base);
                 ++result.expanded;
 
                 const bool nodeLooped =
-                    rules_.hasLoopCondition &&
-                    nodes_[index]
-                            .key.words[static_cast<size_t>(
-                                rules_.layout.wordCount)] != 0;
+                    loopBit_ != 0 &&
+                    (nodes_[index].key.words[static_cast<size_t>(loopWord_)] &
+                     loopBit_) != 0;
                 if (!nodeLooped && isSolved(rules_, base, false)) {
                     result.solved = true;
                     result.moves = reconstruct(index);
@@ -448,7 +1232,7 @@ namespace parallel {
                         limited = true;
                         break;
                     }
-                    World next = base;
+                    copyWorld(rules_, next, base);
                     const TurnResult turn =
                         runTurn(rules_, next, direction, scratch_);
                     if (turn.frames == 0)
@@ -477,8 +1261,8 @@ namespace parallel {
                     }
                     if (hfun.dead(next))
                         continue;
-                    const uint32_t existing =
-                        lookup(key);
+                    const uint64_t h = hashOf(key);
+                    const uint32_t existing = lookup(key, h);
                     if (existing == std::numeric_limits<uint32_t>::max()) {
                         const uint32_t child =
                             static_cast<uint32_t>(nodes_.size());
@@ -486,7 +1270,7 @@ namespace parallel {
                                               static_cast<int8_t>(direction),
                                               newG});
                         closed_.push_back(0);
-                        insertKey(key, child);
+                        insertKey(key, h, child);
                         const int childH = hfun.estimate(next);
                         queue.push(QueueEntry{
                             static_cast<double>(newG) +
@@ -559,8 +1343,7 @@ namespace parallel {
                     continue;
                 }
 
-                World base;
-                unpackKey(rules_, nodes_[index].key, base);
+                unpackKeyInto(rules_, nodes_[index].key, base);
                 ++result.expanded;
 
                 for (Direction direction : kOrder) {
@@ -568,7 +1351,7 @@ namespace parallel {
                         limited = true;
                         break;
                     }
-                    World next = base;
+                    copyWorld(rules_, next, base);
                     const TurnResult turn =
                         runTurn(rules_, next, direction, scratch_);
                     if (turn.frames == 0)
@@ -597,14 +1380,16 @@ namespace parallel {
                     }
                     if (hfun.dead(next))
                         continue;
-                    if (lookup(key) != std::numeric_limits<uint32_t>::max()) {
+                    const uint64_t h = hashOf(key);
+                    if (lookup(key, h) !=
+                        std::numeric_limits<uint32_t>::max()) {
                         continue;
                     }
                     const uint32_t child = static_cast<uint32_t>(nodes_.size());
                     nodes_.push_back(Node{key, index,
                                           static_cast<int8_t>(direction),
                                           static_cast<uint16_t>(depth + 1)});
-                    insertKey(key, child);
+                    insertKey(key, h, child);
 
                     const int childH = hfun.estimate(next);
                     const double f = static_cast<double>(depth) + 1.0 +
@@ -689,17 +1474,24 @@ namespace parallel {
             std::vector<std::pair<uint32_t, int8_t>> parents;
         };
         std::vector<AllNode> nodes;
+        nodes.reserve(std::min(std::max<size_t>(options.maxStates, 1),
+                               kNodeReserveCap));
         const bool depthDedup = mode != CollectMode::Shortest;
-        std::unordered_map<Key, uint32_t, AllKeyHash> shortestIndex(
-            1024, AllKeyHash{wordCount_});
-        std::unordered_map<DepthKey, uint32_t, DepthKeyHash, DepthKeyEqual>
-            depthIndex(1024, DepthKeyHash{wordCount_});
-        nodes.push_back(AllNode{keyOf(startWorld, options.looped), 0, false, {}});
-        if (depthDedup) {
-            depthIndex.emplace(DepthKey{nodes[0].key, 0}, 0);
-        } else {
-            shortestIndex.emplace(nodes[0].key, 0);
-        }
+        FlatIndexTable indexTable(1024);
+
+        const auto hashEntry = [&](const Key &key, uint16_t depth) -> uint64_t {
+            const uint64_t h = hashOf(key);
+            return depthDedup ? mix64(h ^ (static_cast<uint64_t>(depth) *
+                                           0x9e3779b97f4a7c15ull))
+                              : h;
+        };
+        const auto hashAtNode = [&](uint32_t nodeIdx) -> uint64_t {
+            return hashEntry(nodes[nodeIdx].key, nodes[nodeIdx].depth);
+        };
+
+        nodes.push_back(
+            AllNode{keyOf(startWorld, options.looped), 0, false, {}});
+        indexTable.insert(hashAtNode(0), 0, hashAtNode);
 
         uint32_t head = 0;
         int goalDepth = -1;
@@ -711,7 +1503,9 @@ namespace parallel {
         bool limited = false;
         constexpr Direction kOrder[4] = {Direction::North, Direction::South,
                                          Direction::East, Direction::West};
-        World base;
+        World base = World::initial(rules_);
+        World next = World::initial(rules_);
+
         for (; head < nodes.size(); ++head) {
             if (abort.check())
                 break;
@@ -732,26 +1526,25 @@ namespace parallel {
                 limited = true;
                 break;
             }
-            unpackKey(rules_, nodes[head].key, base);
-            const Key parentRaw = packKey(rules_, base);
+            unpackKeyInto(rules_, nodes[head].key, base);
+            const Key parentKey = nodes[head].key;
             ++result.expanded;
             for (Direction direction : kOrder) {
-                World next = base;
+                copyWorld(rules_, next, base);
                 const TurnResult turn =
                     runTurn(rules_, next, direction, scratch_);
                 if (turn.frames == 0)
                     continue;
                 const bool looped = hasRealCycle(turn);
-                if (!looped && packKey(rules_, next) == parentRaw)
+                const Key key = keyOf(next, looped);
+                if (!looped && keyEquals(key, parentKey, wordCount_))
                     continue;
                 if (looped && !turn.loopSolved)
                     continue;
                 const bool childSolved =
                     looped ? turn.loopSolved
                            : isSolved(rules_, next, false);
-                const Key key = keyOf(next, looped);
-                const uint16_t childDepth =
-                    static_cast<uint16_t>(depth + 1);
+                const uint16_t childDepth = static_cast<uint16_t>(depth + 1);
                 if (childSolved) {
                     if (nodes.size() >= options.maxStates) {
                         limited = true;
@@ -775,36 +1568,22 @@ namespace parallel {
                     }
                     continue;
                 }
-                uint32_t child = 0;
-                if (depthDedup) {
-                    const DepthKey childKey{key, childDepth};
-                    auto it = depthIndex.find(childKey);
-                    if (it == depthIndex.end()) {
-                        if (nodes.size() >= options.maxStates) {
-                            limited = true;
-                            break;
-                        }
-                        child = static_cast<uint32_t>(nodes.size());
-                        nodes.push_back(AllNode{key, childDepth, false, {}});
-                        depthIndex.emplace(childKey, child);
-                    } else {
-                        child = it->second;
+                const uint64_t h = hashEntry(key, childDepth);
+                uint32_t child = indexTable.find(h, [&](uint32_t nodeIdx) {
+                    if (depthDedup && nodes[nodeIdx].depth != childDepth)
+                        return false;
+                    return keyEquals(nodes[nodeIdx].key, key, wordCount_);
+                });
+                if (child == std::numeric_limits<uint32_t>::max()) {
+                    if (nodes.size() >= options.maxStates) {
+                        limited = true;
+                        break;
                     }
-                } else {
-                    auto it = shortestIndex.find(key);
-                    if (it == shortestIndex.end()) {
-                        if (nodes.size() >= options.maxStates) {
-                            limited = true;
-                            break;
-                        }
-                        child = static_cast<uint32_t>(nodes.size());
-                        nodes.push_back(AllNode{key, childDepth, false, {}});
-                        shortestIndex.emplace(key, child);
-                    } else {
-                        child = it->second;
-                        if (nodes[child].depth != childDepth)
-                            continue;
-                    }
+                    child = static_cast<uint32_t>(nodes.size());
+                    nodes.push_back(AllNode{key, childDepth, false, {}});
+                    indexTable.insert(h, child, hashAtNode);
+                } else if (!depthDedup && nodes[child].depth != childDepth) {
+                    continue;
                 }
                 nodes[child].parents.emplace_back(
                     head, static_cast<int8_t>(direction));
@@ -818,7 +1597,6 @@ namespace parallel {
         result.timedOut = abort.timedOut;
         result.cancelled = abort.cancelled;
         if (abort.timedOut || abort.cancelled) {
-            // 枚举被中断，已收集的 goals 不完整，不作为解输出
             result.seconds =
                 std::chrono::duration<double>(std::chrono::steady_clock::now() -
                                               started)

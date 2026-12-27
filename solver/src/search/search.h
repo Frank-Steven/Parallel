@@ -43,6 +43,8 @@ namespace parallel {
         bool boxSymmetry = true;
         int maxDepth = 40;
         size_t maxStates = 2000000;
+        /** BFS 并行线程数；0 表示自动（按硬件核心数），1 表示单线程 */
+        int threads = 0;
         /** 收集方式；solve() 忽略 */
         CollectMode collectMode = CollectMode::Shortest;
         /** Exact / Under 的步数；Shortest 忽略 */
@@ -128,6 +130,9 @@ namespace parallel {
         size_t tableCount_ = 0;
         size_t mask_ = 0;
         int wordCount_ = 1;
+        /** loop 位在 Key 中的字下标与位掩码（打包进 totalBits，不额外占整字） */
+        int loopWord_ = 0;
+        uint64_t loopBit_ = 0;
 
         TurnScratch scratch_;
         std::unique_ptr<Heuristic> heuristic_;
@@ -136,16 +141,20 @@ namespace parallel {
         const Heuristic &heuristic(bool safe);
         /** 打包世界状态；存在 loop 条件时把上一回合的循环位写入额外字 */
         Key keyOf(const World &world, bool looped) const;
-        /** 1 字 key 的 FNV-1a 快路径；多字回退到 hashKey */
+        /** 1 字 key 的 SplitMix64 快路径；多字回退到 hashKey */
         uint64_t hashOf(const Key &key) const {
-            if (wordCount_ == 1) {
-                return (14695981039346656037ull ^ key.words[0]) *
-                       1099511628211ull;
-            }
+            if (wordCount_ == 1)
+                return mix64(key.words[0]);
             return hashKey(key, wordCount_);
         }
-        uint32_t lookup(const Key &key) const;
-        void insertKey(const Key &key, uint32_t nodeIndex);
+        uint32_t lookup(const Key &key, uint64_t hash) const;
+        uint32_t lookup(const Key &key) const {
+            return lookup(key, hashOf(key));
+        }
+        void insertKey(const Key &key, uint64_t hash, uint32_t nodeIndex);
+        void insertKey(const Key &key, uint32_t nodeIndex) {
+            insertKey(key, hashOf(key), nodeIndex);
+        }
         void rehash(size_t capacity);
         std::string reconstruct(uint32_t nodeIndex) const;
     };

@@ -122,6 +122,7 @@ namespace parallel::tui {
             options.safeHeuristic = false;
             options.maxDepth = maxDepth_;
             options.maxStates = maxStates_;
+            options.threads = 1;
             options.looped = looped;
             options.timeoutSeconds = timeoutSeconds_;
             options.cancel = &cancel_;
