@@ -569,9 +569,9 @@ describe("fromLevel", () => {
     expect(level.portalPairs).toEqual([]);
     expect([...state.entities.keys()]).toEqual(["A", "B", "a", "b"]);
 
-    const after = step(state, Direction.East);
-    expect(positionOf(after, "A")).toEqual({ x: 2, y: 1 });
-    expect(positionOf(after, "B")).toEqual({ x: 6, y: 4 });
+    const after = step(state, Direction.South);
+    expect(positionOf(after, "A")).toEqual({ x: 1, y: 3 });
+    expect(positionOf(after, "B")).toEqual({ x: 5, y: 3 });
     expect(after.isSolved()).toBe(false);
   });
 });
