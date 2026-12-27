@@ -800,6 +800,13 @@ namespace parallel {
                                              error.message());
                 }
                 if (directory) {
+#ifdef _WIN32
+                    constexpr std::wstring_view kJsonExt = L".json";
+                    constexpr std::wstring_view kIndexName = L"index.json";
+#else
+                    constexpr std::string_view kJsonExt = ".json";
+                    constexpr std::string_view kIndexName = "index.json";
+#endif
                     std::vector<std::string> found;
                     std::error_code iterError;
                     for (std::filesystem::recursive_directory_iterator
@@ -812,9 +819,9 @@ namespace parallel {
                         std::error_code fileError;
                         if (!it->is_regular_file(fileError) || fileError)
                             continue;
-                        if (it->path().extension() != ".json")
+                        if (it->path().extension().native() != kJsonExt)
                             continue;
-                        if (it->path().filename() == "index.json")
+                        if (it->path().filename().native() == kIndexName)
                             continue;
                         found.push_back(it->path().string());
                     }

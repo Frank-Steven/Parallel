@@ -151,7 +151,7 @@ TEST(cli_批量json遇坏文件仍输出闭合数组) {
 
     const CliResult result = invokeSolver({dir.path().string(), "--json"});
     EXPECT_EQ(result.code, 1);
-    EXPECT_TRUE(result.err.empty());
+    EXPECT_EQ(result.err, std::string());
 
     const Json root = parseJson(result.out);
     EXPECT_EQ(static_cast<int>(root.type),
