@@ -39,6 +39,7 @@ add_library(parallel_core STATIC
     src/engine/momentum-chain.cpp
     src/engine/signals.cpp
     src/engine/turn.cpp
+    src/engine/reverse.cpp
     src/search/search.cpp
     src/search/heuristic.cpp
     src/cli/notation.cpp
@@ -66,6 +67,7 @@ add_executable(parallel_solver_tests
     tests/test-level.cpp
     tests/test-key.cpp
     tests/test-turn.cpp
+    tests/test-reverse.cpp
     tests/test-notation.cpp
     tests/test-render.cpp
     tests/test-session.cpp
