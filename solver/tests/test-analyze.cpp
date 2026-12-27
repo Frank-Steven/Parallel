@@ -90,7 +90,7 @@ TEST(analyze_废格消融与闲置机关准确触发告警) {
 }
 
 TEST(analyze_反直觉离旗回撤与真循环收尾正常统计) {
-    // 9-1 末步进入环长 8 真循环，反图漏斗与循环标签均应命中
+    // 9-1 末步进入环长 4 真循环，反图漏斗与循环标签均应命中
     const LevelData level = loadLevelFile(repoPath("levels/9-1.json"));
     const RuleSet rules = RuleSet::fromLevel(level);
 
@@ -99,10 +99,10 @@ TEST(analyze_反直觉离旗回撤与真循环收尾正常统计) {
     const LevelAnalysis res = analyzeLevel(level, rules, opt);
 
     EXPECT_TRUE(res.ok);
-    EXPECT_EQ(res.length, 4);
+    EXPECT_EQ(res.length, 5);
     EXPECT_TRUE(res.loopTriggered);
     EXPECT_TRUE(res.funnelFromPreLoop);
-    EXPECT_EQ(res.loopCycleLength, 8);
+    EXPECT_EQ(res.loopCycleLength, 4);
     EXPECT_TRUE(res.loopIgnitionPlayers >= 1);
     EXPECT_TRUE(res.reverseDepthReached >= 1);
     EXPECT_TRUE(hasTag(res.highlights, "SPECTACLE_LOOP"));

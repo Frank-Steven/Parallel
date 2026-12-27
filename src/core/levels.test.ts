@@ -44,10 +44,10 @@ const { North, South, East, West } = Direction;
 
 /** 各关卡的参考解法（按键序列）。 */
 const SOLUTIONS: Record<string, Direction[]> = {
-  "1-1.json": [North, West, West, South, West, South, East, East, East, East, East, North, East, North],
+  "1-1.json": [South, East, North, East, North, East, East, South, West, West, South, West, North, North, West],
   "1-4.json": [West, South, West, North, South, South, West, North, East, North, North, South, East, East, West, West, North, East],
   "2-3.json": [East, South, East, South, East, East, North, North, North, South, South, North, East, East],
-  "2-4.json": [South, South, West, West, North, North, West, West, South, East, South, East, East, East, East, East, South, South, South, East, South, East],
+  "2-4.json": [North, East, East, East, West, West, South, East, East, East, North, East, East, South, East, East, North],
   "6-3.json": [West, West, South, East, East, North, South, South, South, South, West, West, North, West, North, West],
 };
 

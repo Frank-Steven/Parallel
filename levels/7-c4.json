@@ -3,25 +3,21 @@
     {
       "id": "m",
       "tiles": [
-        "WWWWWWWWWWWWW",
-        "W......W....W",
-        "W......W...WW",
-        "W......W....W",
-        "W...........W",
-        "W......W...WW",
-        "WWW....W..W.W",
-        "W......W....W",
-        "WWWWWWWWWWWWW"
+        "WWWWWWWWWWW",
+        "WW...WWW..W",
+        "W.........W",
+        "WW.W.WW.WWW",
+        "WW...WW.W.W",
+        "W..WWWW...W",
+        "WWWWWWWWWWW"
       ]
     },
     {
       "id": "t",
       "tiles": [
-        ".....",
-        ".....",
-        ".....",
-        ".....",
-        "....."
+        "WWW",
+        "..W",
+        "..W"
       ]
     }
   ],
@@ -30,8 +26,8 @@
       "type": "player",
       "id": "A",
       "position": {
-        "x": 2,
-        "y": 4
+        "x": 1,
+        "y": 2
       },
       "map": "m"
     },
@@ -40,7 +36,7 @@
       "id": "B",
       "position": {
         "x": 1,
-        "y": 7
+        "y": 5
       },
       "map": "m"
     },
@@ -48,8 +44,8 @@
       "type": "parabox",
       "id": "p",
       "position": {
-        "x": 6,
-        "y": 4
+        "x": 5,
+        "y": 2
       },
       "map": "m",
       "target": "t"
@@ -58,8 +54,8 @@
       "type": "clone",
       "id": "c",
       "position": {
-        "x": 8,
-        "y": 4
+        "x": 7,
+        "y": 2
       },
       "map": "m",
       "of": "p"
@@ -68,8 +64,8 @@
       "type": "door",
       "id": "dP",
       "position": {
-        "x": 6,
-        "y": 4
+        "x": 5,
+        "y": 2
       },
       "map": "m",
       "signals": [
@@ -80,8 +76,8 @@
       "type": "switch",
       "id": "sP",
       "position": {
-        "x": 5,
-        "y": 3
+        "x": 4,
+        "y": 1
       },
       "map": "m",
       "active": true
@@ -90,8 +86,8 @@
       "type": "door",
       "id": "dD",
       "position": {
-        "x": 7,
-        "y": 4
+        "x": 6,
+        "y": 2
       },
       "map": "m",
       "signals": [
@@ -103,7 +99,7 @@
       "id": "dB",
       "position": {
         "x": 2,
-        "y": 7
+        "y": 5
       },
       "map": "m",
       "signals": [
@@ -114,8 +110,8 @@
       "type": "plate",
       "id": "qB",
       "position": {
-        "x": 3,
-        "y": 4
+        "x": 2,
+        "y": 2
       },
       "map": "m"
     },
@@ -123,8 +119,8 @@
       "type": "plate",
       "id": "qO",
       "position": {
-        "x": 3,
-        "y": 6
+        "x": 2,
+        "y": 4
       },
       "map": "m"
     },
@@ -133,7 +129,7 @@
       "id": "O1",
       "position": {
         "x": 0,
-        "y": 3
+        "y": 2
       },
       "map": "t"
     },
@@ -141,7 +137,7 @@
       "type": "flag",
       "id": "fa",
       "position": {
-        "x": 11,
+        "x": 9,
         "y": 1
       },
       "map": "m"
@@ -150,8 +146,8 @@
       "type": "flag",
       "id": "fc",
       "position": {
-        "x": 10,
-        "y": 4
+        "x": 9,
+        "y": 2
       },
       "map": "m"
     },
@@ -159,8 +155,8 @@
       "type": "flag",
       "id": "fb",
       "position": {
-        "x": 11,
-        "y": 6
+        "x": 9,
+        "y": 4
       },
       "map": "m"
     }

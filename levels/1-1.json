@@ -3,21 +3,19 @@
     {
       "id": "1",
       "tiles": [
-        "WWWWWWWWW",
-        "W..W...WW",
-        "W..W..W.W",
-        "W.......W",
-        "W..W....W",
-        "W..W....W",
-        "WWWWWWWWW"
+        "WWWWWWW",
+        "WWWWW.W",
+        "W.W...W",
+        "W...W.W",
+        "WWWWWWW"
       ]
     }
   ],
   "objects": [
-    {"type": "player", "id": "A", "position": {"x": 1, "y": 1}},
-    {"type": "player", "id": "B", "position": {"x": 5, "y": 4}},
-    {"type": "flag", "id": "a", "position": {"x": 7, "y": 2}},
-    {"type": "flag", "id": "b", "position": {"x": 3, "y": 3}}
+    {"type": "player", "id": "A", "position": {"x": 1, "y": 2}},
+    {"type": "player", "id": "B", "position": {"x": 5, "y": 3}},
+    {"type": "flag", "id": "a", "position": {"x": 5, "y": 1}},
+    {"type": "flag", "id": "b", "position": {"x": 1, "y": 3}}
   ],
   "conditions": [
     {"type": "match", "player": "A", "flag": "a"},

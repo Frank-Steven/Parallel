@@ -4,23 +4,23 @@
       "id": "m",
       "tiles": [
         "WWWWWWWWW",
-        "W....W..W",
-        "W.......W",
-        "W.......W",
-        "W.......W",
-        "W.......W",
+        "WW...WWWW",
+        "WW.W..WWW",
+        "WW.W....W",
+        "WW......W",
+        "WW.....WW",
         "WWWWWWWWW"
       ]
     },
     {
       "id": "t",
       "tiles": [
+        "WWWWWWW",
         "WWW.WWW",
-        "W.....W",
-        "W.....W",
-        ".......",
-        "W.....W",
-        "W.....W",
+        "W...WWW",
+        "W......",
+        "WWWWWWW",
+        "WWW.WWW",
         "WWW.WWW"
       ]
     }

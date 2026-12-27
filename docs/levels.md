@@ -2,9 +2,9 @@
 
 > 67 关（10 章：37 主线 + 30 不阻塞主线的挑战关 ★）的清单、逐关数据与设计标准。关卡 JSON 的字段、加载期校验与状态快照见 [关卡 JSON 格式](level-format.md)。
 
-- 状态：**67 / 67 可解**；已知最短步数合计 **1514**。
+- 状态：**67 / 67 可解**；全部由精确 BFS 证明最短，步数合计 **1277**。
 - 推进规则：每章主线 3–4 关，按顺序解锁下一主线关与下一章；挑战关（`challenges` / `★`）随所在章解锁，不阻塞主线推进，也不触发终末之诗（终末之诗仅在最后一主线关 `10-3 阁楼` 通关后触发）。
-- 验证：64 关已由 BFS 或可采纳 A*（`--astar-safe`）证明最短；3 关为已验证 witness（`7-c5`、`9-c3`、`10-2`）。
+- 验证：67 / 67 关均已由精确 BFS 证明最短（9800X3D 全量求解 < 1s）。
 - `L` = 已知最短步数。完整 67 条解见 `solver/tests/witnesses.txt`，CI 逐关 `--verify`。
 
 ## 章节
@@ -26,83 +26,77 @@
 
 | 关卡 | 名字 | 类型 | L | conditions | 验证 |
 | :--- | :--- | :---: | --: | :--- | :--- |
-| `1-1` | 醒来 | 主线 | 14 | `match` | BFS / A* safe |
-| `1-2` | 天井 | 主线 |  9 | `match` | BFS / A* safe |
-| `1-3` | 台阶 | 主线 | 18 | `match` | BFS / A* safe |
-| `1-4` | 垫步 | 主线 | 18 | `match` | BFS / A* safe |
-| `2-1` | 照影 | 主线 |  7 | `match` | BFS / A* safe |
-| `2-2` | 并步 | 主线 | 19 | `match` | BFS / A* safe |
-| `2-3` | 转角 | 主线 | 14 | `match` | BFS / A* safe |
-| `2-4` | 让道 | 主线 | 22 | `match` | BFS / A* safe |
-| `2-c1` | 夹道 | 挑战 ★ | 23 | `match` | BFS / A* safe |
-| `2-c2` | 中途 | 挑战 ★ | 27 | `match` | BFS / A* safe |
-| `2-c3` | 转手 | 挑战 ★ | 24 | `match` | BFS / A* safe |
-| `2-c4` | 斜交 | 挑战 ★ | 19 | `match` | BFS / A* safe |
-| `3-1` | 搭手 | 主线 | 22 | `match` | BFS / A* safe |
-| `3-2` | 松手 | 主线 | 24 | `match+lamps off` | BFS / A* safe |
-| `3-3` | 落闩 | 主线 | 18 | `match` | BFS / A* safe |
-| `3-4` | 擦肩 | 主线 | 25 | `match` | BFS / A* safe |
-| `3-c1` | 相望 | 挑战 ★ | 22 | `match` | BFS / A* safe |
-| `3-c2` | 借光 | 挑战 ★ | 21 | `match+lamps on/off` | BFS / A* safe |
-| `3-c3` | 合拍 | 挑战 ★ | 24 | `match+lamps on/off` | BFS / A* safe |
-| `3-c4` | 静默 | 挑战 ★ | 33 | `match+lamps off` | BFS / A* safe |
-| `4-1` | 扶门 | 主线 | 17 | `match+entity-cut` | BFS / A* safe |
-| `4-2` | 放手 | 主线 | 23 | `entity-cut+match` | BFS / A* safe |
-| `4-3` | 撤步 | 主线 | 22 | `entity-cut+match` | BFS / A* safe |
-| `4-c1` | 遗物 | 挑战 ★ | 29 | `entity-cut+match` | BFS / A* safe |
-| `4-c2` | 就地 | 挑战 ★ | 33 | `entity-cut+match` | BFS / A* safe |
-| `5-1` | 穿缝 | 主线 |  6 | `match` | BFS / A* safe |
-| `5-2` | 对岸 | 主线 | 20 | `match` | BFS / A* safe |
-| `5-3` | 错轴 | 主线 | 20 | `match` | BFS / A* safe |
-| `5-4` | 口袋 | 主线 | 22 | `match` | BFS / A* safe |
-| `5-c1` | 错位 | 挑战 ★ | 30 | `match` | BFS / A* safe |
-| `5-c2` | 隔刃 | 挑战 ★ | 20 | `entity-cut+match` | BFS / A* safe |
-| `6-1` | 入匣 | 主线 |  7 | `match` | BFS / A* safe |
-| `6-2` | 应声 | 主线 | 17 | `match` | BFS / A* safe |
-| `6-3` | 旋身 | 主线 | 16 | `match` | BFS / A* safe |
-| `6-4` | 照面 | 主线 | 17 | `self-contain+match` | BFS / A* safe |
-| `6-c1` | 侧身 | 挑战 ★ | 17 | `match` | BFS / A* safe |
-| `6-c2` | 豁口 | 挑战 ★ | 22 | `match` | BFS / A* safe |
-| `6-c3` | 落脚 | 挑战 ★ | 27 | `match` | BFS / A* safe |
-| `6-c4` | 取景 | 挑战 ★ | 28 | `match` | BFS / A* safe |
-| `6-c5` | 拥挤 | 挑战 ★ | 26 | `self-contain+match` | BFS / A* safe |
-| `7-1` | 留守 | 主线 | 23 | `map-cut+match` | BFS / A* safe |
-| `7-2` | 匣中 | 主线 | 20 | `map-cut+match` | BFS / A* safe |
-| `7-3` | 衔尾 | 主线 | 25 | `map-cut+self-contain+match` | BFS / A* safe |
-| `7-4` | 转身 | 主线 | 20 | `map-cut+match` | BFS / A* safe |
-| `7-c1` | 同归 | 挑战 ★ | 18 | `entity-cut+map-cut+match` | BFS / A* safe |
-| `7-c2` | 替身 | 挑战 ★ | 21 | `match+entity-cut` | BFS / A* safe |
-| `7-c3` | 搬家 | 挑战 ★ | 31 | `map-cut+match` | BFS / A* safe |
-| `7-c4` | 失声 | 挑战 ★ | 37 | `map-cut+match` | BFS / A* safe |
-| `7-c5` | 归途 | 挑战 ★ | 41 | `entity-cut+map-cut+match` | witness |
-| `7-c6` | 两难 | 挑战 ★ | 45 | `entity-cut+map-cut+match` | BFS / A* safe |
-| `8-1` | 空页 | 主线 |  5 | `enter-oracle(infinity)+enter-oracle(epsilon)` | BFS / A* safe |
-| `8-2` | 渡口 | 主线 | 20 | `enter-oracle(epsilon)+entity-cut+lamps off+match` | BFS / A* safe |
-| `8-3` | 首尾 | 主线 | 26 | `enter-oracle(infinity)+enter-oracle(epsilon)+map-cut` | BFS / A* safe |
-| `8-c1` | 内室 | 挑战 ★ | 28 | `enter-oracle(epsilon)+self-contain+lamps off+match` | BFS / A* safe |
-| `8-c2` | 折界 | 挑战 ★ | 23 | `enter-oracle(epsilon)+enter-oracle(infinity)` | BFS / A* safe |
-| `9-1` | 发条 | 主线 |  4 | `match+loop` | BFS / A* safe |
-| `9-2` | 换手 | 主线 | 19 | `match+loop` | BFS / A* safe |
-| `9-3` | 对镜 | 主线 | 21 | `loop+self-contain+match` | BFS / A* safe |
-| `9-4` | 巡夜 | 主线 | 23 | `loop+match` | BFS / A* safe |
-| `9-c1` | 目送 | 挑战 ★ | 28 | `match+loop` | BFS / A* safe |
-| `9-c2` | 余温 | 挑战 ★ | 30 | `loop+map-cut+lamps on+match` | BFS / A* safe |
-| `9-c3` | 接力 | 挑战 ★ | 43 | `match+loop` | witness |
-| `10-1` | 上弦 | 主线 | 20 | `self-contain+loop+match` | BFS / A* safe |
-| `10-2` | 借刀 | 主线 | 26 | `self-contain+map-cut+entity-cut+match` | witness |
-| `10-3` | 阁楼 | 主线 | 30 | `loop+self-contain+map-cut+match` | BFS / A* safe |
-| `10-c1` | 自影 | 挑战 ★ | 32 | `match+self-contain+lamps off` | BFS / A* safe |
-| `10-c2` | 入夜 | 挑战 ★ | 33 | `map-cut+match+lamps off` | BFS / A* safe |
+| `1-1` | 醒来 | 主线 | 15 | `match` | BFS |
+| `1-2` | 天井 | 主线 |  9 | `match` | BFS |
+| `1-3` | 台阶 | 主线 | 12 | `match` | BFS |
+| `1-4` | 垫步 | 主线 | 18 | `match` | BFS |
+| `2-1` | 照影 | 主线 |  7 | `match` | BFS |
+| `2-2` | 并步 | 主线 | 19 | `match` | BFS |
+| `2-3` | 转角 | 主线 | 14 | `match` | BFS |
+| `2-4` | 让道 | 主线 | 17 | `match` | BFS |
+| `2-c1` | 夹道 | 挑战 ★ | 20 | `match` | BFS |
+| `2-c2` | 中途 | 挑战 ★ | 14 | `match` | BFS |
+| `2-c3` | 转手 | 挑战 ★ | 24 | `match` | BFS |
+| `2-c4` | 斜交 | 挑战 ★ | 19 | `match` | BFS |
+| `3-1` | 搭手 | 主线 | 15 | `match` | BFS |
+| `3-2` | 松手 | 主线 | 15 | `match+lamps off` | BFS |
+| `3-3` | 落闩 | 主线 | 18 | `match` | BFS |
+| `3-4` | 擦肩 | 主线 | 20 | `match` | BFS |
+| `3-c1` | 相望 | 挑战 ★ | 17 | `match` | BFS |
+| `3-c2` | 借光 | 挑战 ★ | 21 | `match+lamps on/off` | BFS |
+| `3-c3` | 合拍 | 挑战 ★ | 20 | `match+lamps on/off` | BFS |
+| `3-c4` | 静默 | 挑战 ★ | 32 | `match+lamps off` | BFS |
+| `4-1` | 扶门 | 主线 | 16 | `match+entity-cut` | BFS |
+| `4-2` | 放手 | 主线 | 20 | `entity-cut+match` | BFS |
+| `4-3` | 撤步 | 主线 | 22 | `entity-cut+match` | BFS |
+| `4-c1` | 遗物 | 挑战 ★ | 23 | `entity-cut+match` | BFS |
+| `4-c2` | 就地 | 挑战 ★ | 32 | `entity-cut+match` | BFS |
+| `5-1` | 穿缝 | 主线 |  6 | `match` | BFS |
+| `5-2` | 对岸 | 主线 | 15 | `match` | BFS |
+| `5-3` | 错轴 | 主线 | 20 | `match` | BFS |
+| `5-4` | 口袋 | 主线 | 22 | `match` | BFS |
+| `5-c1` | 错位 | 挑战 ★ | 28 | `match` | BFS |
+| `5-c2` | 隔刃 | 挑战 ★ | 20 | `entity-cut+match` | BFS |
+| `6-1` | 入匣 | 主线 |  7 | `match` | BFS |
+| `6-2` | 应声 | 主线 | 14 | `match` | BFS |
+| `6-3` | 旋身 | 主线 | 16 | `match` | BFS |
+| `6-4` | 照面 | 主线 | 15 | `self-contain+match` | BFS |
+| `6-c1` | 侧身 | 挑战 ★ | 16 | `match` | BFS |
+| `6-c2` | 豁口 | 挑战 ★ | 20 | `match` | BFS |
+| `6-c3` | 落脚 | 挑战 ★ | 26 | `match` | BFS |
+| `6-c4` | 取景 | 挑战 ★ | 25 | `match` | BFS |
+| `6-c5` | 拥挤 | 挑战 ★ | 20 | `self-contain+match` | BFS |
+| `7-1` | 留守 | 主线 | 18 | `map-cut+match` | BFS |
+| `7-2` | 匣中 | 主线 | 14 | `map-cut+match` | BFS |
+| `7-3` | 衔尾 | 主线 | 23 | `map-cut+self-contain+match` | BFS |
+| `7-4` | 转身 | 主线 | 20 | `map-cut+match` | BFS |
+| `7-c1` | 同归 | 挑战 ★ | 19 | `entity-cut+map-cut+match` | BFS |
+| `7-c2` | 替身 | 挑战 ★ | 20 | `match+entity-cut` | BFS |
+| `7-c3` | 搬家 | 挑战 ★ | 27 | `map-cut+match` | BFS |
+| `7-c4` | 失声 | 挑战 ★ | 34 | `map-cut+match` | BFS |
+| `7-c5` | 归途 | 挑战 ★ | 28 | `entity-cut+map-cut+match` | BFS |
+| `7-c6` | 两难 | 挑战 ★ | 25 | `entity-cut+map-cut+match` | BFS |
+| `8-1` | 空页 | 主线 |  9 | `enter-oracle(infinity)+enter-oracle(epsilon)` | BFS |
+| `8-2` | 渡口 | 主线 | 21 | `enter-oracle(epsilon)+entity-cut+lamps off+match` | BFS |
+| `8-3` | 首尾 | 主线 | 21 | `enter-oracle(infinity)+enter-oracle(epsilon)+map-cut` | BFS |
+| `8-c1` | 内室 | 挑战 ★ | 21 | `enter-oracle(epsilon)+self-contain+lamps off+match` | BFS |
+| `8-c2` | 折界 | 挑战 ★ | 23 | `enter-oracle(epsilon)+enter-oracle(infinity)` | BFS |
+| `9-1` | 发条 | 主线 |  5 | `match+loop` | BFS |
+| `9-2` | 换手 | 主线 | 19 | `match+loop` | BFS |
+| `9-3` | 对镜 | 主线 | 16 | `loop+self-contain+match` | BFS |
+| `9-4` | 巡夜 | 主线 | 17 | `loop+match` | BFS |
+| `9-c1` | 目送 | 挑战 ★ | 28 | `match+loop` | BFS |
+| `9-c2` | 余温 | 挑战 ★ | 16 | `loop+map-cut+lamps on+match` | BFS |
+| `9-c3` | 接力 | 挑战 ★ | 20 | `match+loop` | BFS |
+| `10-1` | 上弦 | 主线 | 20 | `self-contain+loop+match` | BFS |
+| `10-2` | 借刀 | 主线 | 18 | `self-contain+map-cut+entity-cut+match` | BFS |
+| `10-3` | 阁楼 | 主线 | 27 | `loop+self-contain+map-cut+match` | BFS |
+| `10-c1` | 自影 | 挑战 ★ | 17 | `match+self-contain+lamps off` | BFS |
+| `10-c2` | 入夜 | 挑战 ★ | 22 | `map-cut+match+lamps off` | BFS |
 
 ## witness
 
-`solver/tests/witnesses.txt` 保存 67 关各一条已验证解，长度与表中的 `L` 一致；CI 逐关 `--verify`。下表列出仍未证明最短的 3 关，长度为当前已知最好解：
-
-```text
-7-c5   41 步  NNSWSSSSWSSNESWWWWWWSSSEEEENESEEESSWWWWWW
-9-c3   43 步  WENWWWEESEEENWWWSWSSSSWWWNWWWNNEWSESSEEEEES
-10-2   26 步  EEENNNWWWWSSSESSESENNSSSSS
-```
+`solver/tests/witnesses.txt` 保存全部 67 关各一条精确 BFS 最短解，长度与表中的 `L` 一致；CI 逐关 `--verify`（67/67 全部已由 BFS 证明最短，不再存在未证最短的 witness）。
 
 `loop` 关以 `--verify` 为准，A* 对 loop 可能返回假解。
 

@@ -3,13 +3,13 @@
     {
       "id": "1",
       "tiles": [
-        "WWWWWWWWWWWWW",
-        "WWWWWW....WWW",
-        "W....W.....WW",
-        "WWWWWW.WWW.WW",
-        "W....W.....WW",
-        "WWWWWW.....WW",
-        "WWWWWWWWWWWWW"
+        "WWWWWWWWW",
+        "W..WW..WW",
+        "WW..W...W",
+        "WWWWW.WWW",
+        "W...W...W",
+        "WWWWWWWWW",
+        "WWWWWWWWW"
       ]
     }
   ],
@@ -19,7 +19,7 @@
       "id": "A",
       "position": {
         "x": 1,
-        "y": 2
+        "y": 1
       }
     },
     {
@@ -42,8 +42,8 @@
       "type": "plate",
       "id": "q2",
       "position": {
-        "x": 10,
-        "y": 3
+        "x": 7,
+        "y": 2
       }
     },
     {
@@ -73,14 +73,14 @@
       "id": "p1",
       "a": {
         "position": {
-          "x": 5,
+          "x": 4,
           "y": 2
         },
         "direction": "west"
       },
       "b": {
         "position": {
-          "x": 5,
+          "x": 4,
           "y": 4
         },
         "direction": "east"
@@ -91,24 +91,24 @@
       "id": "p2",
       "a": {
         "position": {
-          "x": 5,
+          "x": 4,
           "y": 4
         },
         "direction": "west"
       },
       "b": {
         "position": {
-          "x": 5,
-          "y": 2
+          "x": 6,
+          "y": 0
         },
-        "direction": "east"
+        "direction": "south"
       }
     },
     {
       "type": "flag",
       "id": "a",
       "position": {
-        "x": 9,
+        "x": 6,
         "y": 2
       }
     },
@@ -116,7 +116,7 @@
       "type": "flag",
       "id": "b",
       "position": {
-        "x": 9,
+        "x": 5,
         "y": 1
       }
     },
@@ -124,7 +124,7 @@
       "type": "box",
       "id": "O1",
       "position": {
-        "x": 7,
+        "x": 6,
         "y": 4
       }
     },
@@ -132,7 +132,7 @@
       "type": "flag",
       "id": "c",
       "position": {
-        "x": 8,
+        "x": 7,
         "y": 4
       }
     }
