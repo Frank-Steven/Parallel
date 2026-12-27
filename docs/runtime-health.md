@@ -419,3 +419,88 @@ console 缓冲，再砍历史自愈列表，`stateJson` 与堆栈最后保留）
 3. **设置页诊断入口位置**：放在设置页底部版本信息附近，命名「运行与故障诊断」，
    不单独占一级主菜单。
 4. **自动联网上报**：默认**不做**，全部本地留证，玩家主动点导出/复制/跳 issue 才外发。
+
+---
+
+## 十二、契合度评估与第一期实施记录（2026-12-27 已落地）
+
+### 12.1 实现前代码核对与方案微调
+
+按设计逐条核对现有实现后，第一期做了以下贴合现状的调整：
+
+1. **`runTransition` 代际保护补齐**：原实现只在 `catch/finally` 和 `waitCameraSettled`
+   检查 `transitionSeq`，`await` 正常 resolve 后未检查代际；补了每个关键 `await`
+   后的 `if (seq !== this.transitionSeq) return;`，并记录 `pendingTarget` 与
+   `transitionStartedAt`。强解（`forceSettleTransition`）与即时落地（`instantLand`）
+   通过递增 `transitionSeq` 让旧转场所有迟到的续体直接失效。
+2. **黑场与 NaN 镜头即时恢复**：
+   - `Blackout.set` 是渐进趋近（约 1 秒），强解时若主循环慢则撤黑慢，新增
+     `Blackout.forceClear()` 立即清零且不触发旧渐变回调；
+   - `Camera.update` 累加 `view.cx += dcx` 一旦 NaN 会自锁，因此恢复时必须先
+     `direct(null)` 清定向视野再用 `recoverFiniteView(aspect)` 重建 `view`。
+3. **`collectibleFlow` 复用既有 `dispose()`**：`dispose()` 先将内部引用置空再销毁
+   modal（因此 `handleModalClosed` 提前返回、不触发旧任务的 `onDones` 回调），天然
+   适合作为「静默丢弃卡死任务、释放引导挂起」的对账修复动作。补 `reconcile()`
+   同时处理「关态残留孤儿 `.acquisition-modal` DOM」与「无 modal 但有排队任务」。
+4. **`guide.reconcile()` 直接比对叠层根实例**：比 token 更简单可靠——任何不等于
+   当前 `GuideOverlay.rootElement` 的 `.guide-overlay` 节点都是孤儿/重复残留，直接移除；
+   同时修复 `current` 引用已脱离文档叠层的悬挂状态。救生面板打开时以
+   `document.body.dataset.lifeboatActive = "1"` 标记独占键盘鼠标，`guide`、
+   `scene.ts`、`collectible-acquire` 键盘入口统一检查该标记放行给救生面板。
+5. **启动完成标记时机修正（实测发现）**：原方案用 12 秒定时器标记启动完成，
+   实测发现玩家若在启动后 12 秒内手动重载，会被误判「上次启动未完成」而丢弃
+   `resume-intent`。改为 **`main()` 同步完成启动路由后立即标记启动完成**——只有
+   启动代码自身在路由完成前抛错中断（进入 `main().catch` 救生面板）才保留未完成标记。
+6. **转场卡死判定看 `lockedMs`**：由 `go()` 打点计算本次连续锁定时长，`lockedMs >
+   18s` 且非后台/暂停即触发 L1 强解，避免额外再等一轮同签名计时。
+7. **设置页诊断入口不进岛屿网格**：设置页侧栏格位固定（y3 开发/y4 音量/y5 画面/
+   y6 键位/y7 返回），为避免影响角色推箱寻路与键盘焦点组，入口做成 `SettingsPage`
+   活跃期间挂在 `document.body` 右下角的低调固定按钮「故障诊断」，`onDepart`/`dispose`
+   自动摘除；点开独立弹窗（复用自定义 `keymap.back` 关闭，不硬编码 Esc）。
+
+### 12.2 已落地清单（第一期）
+
+- `src/health/`：`events.ts`（零依赖事件总线）、`types.ts`、`checks.ts`（纯函数不变量
+  自检）、`resume.ts`（`sessionStorage` resume 意图与 L3/关卡双重限频熔断账本）、
+  `blackbox.ts`（console.error/warn 与按键摘要环形缓冲、`parallel:health-log` 最近 10 条
+  留证持久化）、`orchestrator.ts`（500ms 调度、L1→L2→L3 升级冷却与熔断、报告组装）。
+- `src/recovery/`：`report.ts`（报告构建、按优先级+最终硬上限裁剪、GitHub Issue
+  预填链接长度封顶、下载/剪贴板/外部浏览器打开）、`lifeboat.ts`（独立内联 DOM 救生
+  面板、三档恢复 + 三项报告操作、输入隔离、长按 Esc 2.5s / Ctrl(Cmd)+Shift+F12 / 三指
+  长按 2s 手势）、`diagnostics-panel.ts`（设置页诊断弹窗，支持单独导出某次历史自愈时的
+  关卡棋盘快照）。
+- 底层加固：`world.ts`（`animationLoop` 总 `try/catch` 与连续 5 次停调度、帧回调连续
+  3 次失败熔断、心跳计数与 `kickAnimationLoop`）、`store.ts`（`saveData` 不抛异常、
+  `parallel:saves:backup` 轮换、`parallel:saves:corrupt` 备份并从 backup 恢复）。
+- 接线与元信息：`vite.config.ts` 注入 `__APP_VERSION__` 与 `__GIT_SHA__`；
+  `main.ts` 接入自检启动、手动手势、启动恢复（跳过开场直接回原关卡并自动关目标卡）、
+  `main().catch` 静态救生兜底；Web 非 Tauri 环境救生面板自动隐藏「完全退出程序」并
+  给出关闭标签页提示（原生 `plugin:app|exit` 退出在 Tauri 桌面/Android 下提供）。
+
+### 12.3 验证结果
+
+- `tsc --noEmit`、`vitest`（**588 个通过**，新增 `checks` / `resume` / `orchestrator` /
+  `report` / `store-save-safety` 共 5 组单测）与 `vite build` 全部通过。
+- 干净 Vite（`--force`）+ 全新 Chrome profile 端到端故障注入实测全部通过：
+  - 注入孤儿 `.guide-overlay` → 约 1s 内自动清除并写入 `health-log`（L1）；
+  - 模拟 `transitioning` 卡死 25s 且黑场盖满 + layer 隐藏 → 自动 L1 强解落定原场景、
+    解锁、黑场归零；
+  - 长按 Esc 2.5s 打开救生面板 → 场景收不到按键（0 次）；点「重新加载游戏」→ 跳过
+    开场动画约 **442ms** 直接回到主菜单；
+  - 写入 level `resume-intent` 后重载 → 约 **551ms** 直接落到 `/1-1.json` 且目标卡自动关闭；
+  - 破坏 `parallel:saves` JSON → 自动备份坏串到 `corrupt` 键并从 backup 恢复非空存档；
+  - `manager.rebuildCurrentLevelForRecovery()`（L2）→ 原地重建当前关卡、`locked=false`、
+    目标卡关闭、世界未暂停；
+  - `Ctrl+Shift+F12` 打开救生面板后点「尝试返回主菜单」→ 面板关闭、世界解除暂停、
+    直接落回主菜单；
+  - 设置页「故障诊断」按钮挂载/点击打开弹窗/按自定义 back 键关闭全部正常，关闭后
+    设置场景与入口按钮保持完好。
+
+### 12.4 尚未实施（留待第二期）
+
+- Rust 端：`tauri-plugin-log` 在 release 启用与日志轮转、自愈事件写原生日志、
+  原生写诊断文件到系统下载目录命令、桌面原生「重启进程」按钮。
+- 启动异常横幅：主菜单被动展示「上次曾异常中断」（目前留证已持久化在
+  `parallel:health-log` 与设置页可见，自动恢复均保持安静不打扰）。
+- 原生物理按键长按 Esc 在个别引导层已被引导消费的边界行为保持现状（Esc 本来就是
+  引导 skipKeys，松开后再长按即可触发救生）。

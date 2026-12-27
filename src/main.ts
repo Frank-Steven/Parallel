@@ -18,6 +18,14 @@ import { installUiScale } from "./ui/scale";
 import { SETTINGS_CHANGED, loadSettings } from "./ui/store";
 import { canApplyAtStartup, setFullscreen } from "./ui/fullscreen";
 import { initStatusBarAndSafeArea } from "./ui/status-bar";
+import { collectibleFlow } from "./ui/collectible-flow";
+import { guide } from "./ui/guide";
+import { installBlackbox } from "./health/blackbox";
+import { HealthOrchestrator } from "./health/orchestrator";
+import { consumeResumeIntent, markBootStart, writeResumeIntent } from "./health/resume";
+import type { KeyValueStore } from "./health/resume";
+import { installEmergencyGestures, openLifeboat } from "./recovery/lifeboat";
+import { buildDiagnosticReport } from "./recovery/report";
 import { MainMenuPage } from "./ui/pages/main-menu";
 import { SettingsPage } from "./ui/pages/settings";
 import { SavesPage } from "./ui/pages/saves";
@@ -36,6 +44,7 @@ import "./ui/ui.css";
  * #level:/1-1.json 直达关卡（经同一套转场进入）。
  */
 async function main(): Promise<void> {
+  installBlackbox();
   // 游戏窗口不提供系统右键菜单（画布与控件都没有上下文操作）
   window.addEventListener("contextmenu", (event) => event.preventDefault());
   // 关卡清单（章节/流程顺序）先就位，选关页与进度链都依赖它
@@ -59,6 +68,125 @@ async function main(): Promise<void> {
   manager.register(new SettingsPage(stage, manager));
   manager.register(new SavesPage(stage, manager));
   manager.register(new LevelSelectPage(stage, manager));
+
+  // ---------- 运行时健康系统（自检自愈 + 手动救生 + 诊断留证） ----------
+  const healthStore: KeyValueStore = (() => {
+    const mem = new Map<string, string>();
+    try {
+      sessionStorage.getItem("x");
+      return sessionStorage;
+    } catch {
+      return { getItem: (k) => mem.get(k) ?? null, setItem: (k, v) => void mem.set(k, v) };
+    }
+  })();
+  const uncleanBoot = markBootStart(healthStore, Date.now());
+  let health: HealthOrchestrator | null = null;
+  const isLifeboatOpenSafe = () => document.body?.dataset.lifeboatActive === "1";
+
+  const openManagedLifeboat = (reason: string, getReportJson: () => string) => {
+    world.setPaused(true);
+    openLifeboat({
+      reason,
+      getReportJson,
+      onOpen: () => {
+        guide.dismissForSceneChange();
+        guide.reconcile();
+      },
+      onSoftRecover: () => {
+        const ok = manager.recoverToMenu();
+        if (ok) world.setPaused(false);
+        return ok;
+      },
+      onReload: () => {
+        writeResumeIntent(healthStore, { kind: "menu", ts: Date.now() });
+        location.reload();
+      },
+      onClose: () => {
+        if (!manager.locked()) world.setPaused(false);
+      },
+    });
+  };
+
+  health = new HealthOrchestrator({
+    collectInput: () => {
+      const loop = world.healthLoopSnapshot();
+      const mgr = manager.healthSnapshot();
+      const view = world.cameraViewSnapshot();
+      const viewFinite =
+        Number.isFinite(view.cx) && Number.isFinite(view.cy) && Number.isFinite(view.h) && view.h > 0;
+      const scene = manager.currentScene();
+      const isLevel = scene instanceof LevelPage;
+      const ls = isLevel ? scene.healthSnapshot() : null;
+      return {
+        now: performance.now(),
+        foreground: typeof document === "undefined" || !document.hidden,
+        worldPaused: loop.paused,
+        lifeboatOpen: isLifeboatOpenSafe(),
+        loopBeat: loop.beat,
+        loopErrorStreak: loop.errorStreak,
+        blackout: loop.blackout,
+        viewFinite,
+        manager: mgr,
+        lastKeyEventAt: -1,
+        flow: collectibleFlow.healthSnapshot(),
+        guide: guide.healthSnapshot(),
+        tiling: { actual: world.isTiling(), expected: ls ? ls.tilingExpected : null },
+        level: ls
+          ? {
+              levelUrl: ls.levelUrl,
+              queueLength: ls.queueLength,
+              playing: ls.playing,
+              poemActive: ls.poemActive,
+              clearShown: ls.clearShown,
+            }
+          : null,
+      };
+    },
+    levelStateJson: () => {
+      const s = manager.currentScene();
+      return s instanceof LevelPage ? s.stateJson() : undefined;
+    },
+    sceneSummary: () => {
+      const s = manager.currentScene();
+      const base: Record<string, unknown> = { sceneName: s?.name ?? null, isTiling: world.isTiling() };
+      if (s instanceof LevelPage) {
+        base.levelUrl = s.levelUrl;
+        const h = s.healthSnapshot();
+        base.introOpen = h.introOpen;
+        base.poemActive = h.poemActive;
+        base.clearShown = h.clearShown;
+      }
+      base.flowOpen = collectibleFlow.isOpen();
+      return base;
+    },
+    l1: {
+      kickLoop: () => world.kickAnimationLoop(),
+      forceSettleTransition: () => manager.forceSettleTransition(),
+      reconcileGuide: () => guide.reconcile(),
+      reconcileFlow: () => collectibleFlow.reconcile(),
+      recoverCamera: () => world.recoverCameraView(),
+      clearHeldKeys: () => manager.clearHeldKeys(),
+      clearBlackout: () => world.blackout.forceClear(),
+      clearMoveQueue: () => {
+        const s = manager.currentScene();
+        if (s instanceof LevelPage) s.clearQueueForRecovery();
+      },
+      collapseTiling: () => {
+        if (world.isTiling()) world.setViewportRequests(null);
+      },
+    },
+    l2: { rebuildCurrentLevel: () => manager.rebuildCurrentLevelForRecovery() },
+    recoverToMenu: () => manager.recoverToMenu(),
+    reloadPage: () => location.reload(),
+    toast: (text) => manager.toast(text, "info"),
+    openLifeboat: openManagedLifeboat,
+    sessionStore: healthStore,
+  });
+  health.start();
+  installEmergencyGestures((reason) => {
+    if (health) health.triggerManualLifeboat(reason);
+    else openManagedLifeboat(reason, () => JSON.stringify(buildDiagnosticReport({ trigger: reason })));
+  });
 
   // 「摸鱼观察员」：仅在无弹窗的可游走菜单上、用户完全无操作时连续计时满 20s（阈值常量见 idle-watcher.ts）
   new IdleWatcherTimer({
@@ -184,21 +312,47 @@ async function main(): Promise<void> {
     }
   }
 
+  // L3 热重载或手动重载后的现场恢复（有效期 30s；上次启动未完成则不回自动跳关防死循环）
+  const resumeIntent = consumeResumeIntent(healthStore, Date.now());
+  if (resumeIntent && !uncleanBoot) {
+    manager.start("menu");
+    if (resumeIntent.kind === "level" && resumeIntent.url) {
+      void manager.enterLevelImmediateForRecovery(resumeIntent.url).finally(() => HealthOrchestrator.markBootOk(healthStore));
+      return;
+    }
+    if (resumeIntent.kind === "levels") {
+      manager.landNamedImmediate("levels");
+    }
+    HealthOrchestrator.markBootOk(healthStore);
+    return;
+  }
+
   const hash = location.hash.slice(1);
   if (hash.startsWith("level:")) {
     manager.start("menu");
     void manager.startLevel(hash.slice("level:".length));
+    HealthOrchestrator.markBootOk(healthStore);
     return;
   }
   const start = hash === "load" ? "saves" : hash;
   if (start === "settings" || start === "saves" || start === "levels") {
     // 开发深链：直达对应界面（启动直落，无转场、无开场动画）
     manager.start(start);
+    HealthOrchestrator.markBootOk(healthStore);
     return;
   }
   // 正常启动：开场动画（黑屏睁眼 → 黄角色亮相 → 拉远右走），随后套用
   // 转场后半段流程进入主菜单（见 ui/opening.ts）
   playOpening(stage, manager);
+  // 主流程启动路由已同步完成：标记启动完成（只有启动代码自身抛异常未走到这里才留下 booting=true）
+  HealthOrchestrator.markBootOk(healthStore);
 }
 
-void main();
+void main().catch((error) => {
+  console.error("[Parallel] 启动过程异常，进入救生面板", error);
+  openLifeboat({
+    reason: "startup-failure",
+    getReportJson: () => JSON.stringify(buildDiagnosticReport({ trigger: "startup-failure" })),
+    onReload: () => location.reload(),
+  });
+});

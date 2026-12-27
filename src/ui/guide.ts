@@ -529,6 +529,7 @@ export class GuideManager {
   };
 
   private routeKeyEvent(event: KeyboardEvent): boolean {
+    if (typeof document !== "undefined" && document.body?.dataset.lifeboatActive === "1") return false; // 救生面板独占键盘
     if (event.metaKey || event.ctrlKey) return false; // 放行浏览器/系统快捷键
     if (!this.keyDecisions) this.keyDecisions = new WeakMap();
     const prev = this.keyDecisions.get(event);
@@ -554,6 +555,7 @@ export class GuideManager {
   }
 
   private onPendingPointer = (event: Event): void => {
+    if (typeof document !== "undefined" && document.body?.dataset.lifeboatActive === "1") return;
     if (typeof Element !== "undefined" && event.target instanceof Element && event.target.closest(".vpad")) return;
     // 叠层刚在 pointerdown 收起进入淡出时，放行该手势的 mousedown/mouseup/click 尾段，避免吃掉刚触发的穿透点击
     if (event.type !== "pointerdown" && this.current !== null) return;
@@ -1560,6 +1562,41 @@ export class GuideManager {
 
   isActive(): boolean {
     return this.current !== null && !this.current.isFading();
+  }
+
+  /** 引导健康快照：文档中不属于当前叠层实例的 .guide-overlay 视为孤儿残留。 */
+  healthSnapshot(): { active: boolean; currentKey: string | null; domOverlayCount: number; orphanOverlayCount: number } {
+    if (typeof document === "undefined") return { active: false, currentKey: null, domOverlayCount: 0, orphanOverlayCount: 0 };
+    const orphans = this.findOrphanOverlays();
+    return {
+      active: this.isActive(),
+      currentKey: this.currentItem?.key ?? null,
+      domOverlayCount: document.querySelectorAll(".guide-overlay").length,
+      orphanOverlayCount: orphans.length,
+    };
+  }
+
+  /** 状态↔DOM 对账：清除孤儿/重复引导叠层节点，修复 current 引用了已脱离文档叠层的悬挂状态。
+   *  返回清理的异常项数。 */
+  reconcile(): number {
+    if (typeof document === "undefined") return 0;
+    let fixed = 0;
+    if (this.current && !this.current.rootElement.isConnected) {
+      this.current = null;
+      this.currentItem = null;
+      fixed++;
+      this.scheduleDrain(160);
+    }
+    for (const el of this.findOrphanOverlays()) {
+      el.remove();
+      fixed++;
+    }
+    return fixed;
+  }
+
+  private findOrphanOverlays(): HTMLElement[] {
+    const valid = this.current ? this.current.rootElement : null;
+    return [...document.querySelectorAll<HTMLElement>(".guide-overlay")].filter((el) => el !== valid);
   }
 
   /** 引导系统对自动流程（库内自动已读/盖章、阅读页自动滚动等）的挂起判定：正显示引导，或有立即可弹引导在队。 */

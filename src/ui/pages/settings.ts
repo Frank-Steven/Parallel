@@ -23,6 +23,7 @@ import { TextBlock } from "../blocks/text";
 import { resetAllGuides } from "../guide";
 import { awardAchievement } from "../achievements";
 import { audio } from "../../audio";
+import { openDiagnosticsPanel } from "../../recovery/diagnostics-panel";
 import { guide } from "../guide";
 import type { MusicKey } from "../../audio/music";
 
@@ -514,7 +515,35 @@ export class SettingsPage extends Page {
     ];
   }
 
+  private healthEntryBtn: HTMLButtonElement | null = null;
+
+  private mountHealthEntry(): void {
+    if (this.healthEntryBtn) return;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.textContent = "故障诊断";
+    btn.title = "查看自动运行状态与导出诊断报告";
+    btn.setAttribute("data-health-entry", "1");
+    btn.style.cssText =
+      "position:fixed;right:14px;bottom:14px;z-index:60;padding:7px 12px;font-size:12px;font-family:inherit;" +
+      "background:#161c2e;color:#9aa8c7;border:1px solid #2a3052;border-radius:0;cursor:pointer;opacity:0.85;";
+    btn.addEventListener("click", () => openDiagnosticsPanel());
+    document.body.appendChild(btn);
+    this.healthEntryBtn = btn;
+  }
+
+  private unmountHealthEntry(): void {
+    this.healthEntryBtn?.remove();
+    this.healthEntryBtn = null;
+  }
+
+  override dispose(): void {
+    this.unmountHealthEntry();
+    super.dispose();
+  }
+
   onArrive(): void {
+    this.mountHealthEntry();
     this.switchBlock.refresh();
     this.gameboySwitch.refresh();
     this.kbIndex = null;
@@ -530,6 +559,7 @@ export class SettingsPage extends Page {
   }
 
   onDepart(): void {
+    this.unmountHealthEntry();
     guide.dismissForSceneChange();
     // 离开设置页：恢复 gameboy 模式（键位子页的暂停仅限本页），开发面板彻底收起
     if (this.devWrap) this.devWrap.style.display = "none";

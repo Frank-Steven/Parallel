@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { emitHealthEvent, errorText } from "../health/events";
 import {
   DIRECTION_DELTAS,
   IDENTITY_ORIENTATION,
@@ -601,10 +602,24 @@ export class WorldRenderer {
   private paused = false;
   private disposed = false;
   private lastRenderWallMs = 0;
+  private loopBeat = 0;
+  private loopErrorStreak = 0;
   private readonly animationLoop = (): void => {
-    this.animate(false);
+    this.loopBeat++;
+    try {
+      this.animate(false);
+      this.loopErrorStreak = 0;
+    } catch (error) {
+      this.loopErrorStreak++;
+      console.error("[WorldRenderer] 主渲染帧异常（已拦截，渲染循环保持调度）", error);
+      emitHealthEvent({ kind: "loop-error", ...errorText(error), count: this.loopErrorStreak });
+      if (this.loopErrorStreak >= 5) {
+        // 连续异常说明当前画面逻辑持续损坏，停掉 three 调度防报错风暴，交给 health 编排器做 L2/L3 恢复
+        this.renderer.setAnimationLoop(null);
+      }
+    }
   };
-  private readonly frameListeners = new Set<() => void>();
+  private readonly frameListeners = new Map<() => void, { failures: number; tripped: boolean }>();
   private container: HTMLElement;
   private readonly worldOpts: WorldRendererOptions;
   /** 近帧间隔滑窗（毫秒）：估算 p95 判断负载是否超预算 */
@@ -1969,7 +1984,30 @@ export class WorldRenderer {
 
   /** 每帧渲染后回调（界面层用它让 DOM 与镜头严格同步）。 */
   addFrameListener(callback: () => void): void {
-    this.frameListeners.add(callback);
+    if (!this.frameListeners.has(callback)) this.frameListeners.set(callback, { failures: 0, tripped: false });
+  }
+
+  /** 主相机当前内部视野（有限性检查用）。 */
+  cameraViewSnapshot(): { cx: number; cy: number; h: number } {
+    return this.rig.primary.viewSnapshot();
+  }
+
+  /** 主相机视野 NaN 恢复（先清定向视野再以追踪目标立即重建）：返回是否执行了恢复。 */
+  recoverCameraView(): boolean {
+    return this.rig.primary.recoverFiniteView(this.aspect());
+  }
+
+  /** 主循环健康快照（自检心跳与异常计数用）。 */
+  healthLoopSnapshot(): { beat: number; errorStreak: number; paused: boolean; blackout: number } {
+    return { beat: this.loopBeat, errorStreak: this.loopErrorStreak, paused: this.paused, blackout: this.blackout.value() };
+  }
+
+  /** 主循环心跳停滞/停排后的 L1 重启尝试（保留游戏主动暂停状态，不强行解除暂停）。 */
+  kickAnimationLoop(): void {
+    if (this.disposed || this.paused) return;
+    this.loopErrorStreak = 0;
+    this.renderer.setAnimationLoop(null);
+    this.renderer.setAnimationLoop(this.animationLoop);
   }
 
   removeFrameListener(callback: () => void): void {
@@ -3510,12 +3548,19 @@ export class WorldRenderer {
       }
       this.rig.render(this.renderer, this.scene, w, h);
     }
-    for (const callback of this.frameListeners) {
-      // 单个监听器出错不能炸掉整个渲染循环（setAnimationLoop 的异常会每帧复发）
+    for (const [callback, state] of this.frameListeners) {
+      if (state.tripped) continue;
+      // 单次异常隔离；同一监听器连续失败 3 次则熔断（防带半截状态每帧续跑污染游戏），交由 health 编排器升级处理
       try {
         callback();
+        state.failures = 0;
       } catch (error) {
-        console.error("[WorldRenderer] 帧回调异常（已隔离，渲染循环继续）", error);
+        state.failures++;
+        console.error("[WorldRenderer] 帧回调异常（已隔离）", error);
+        if (state.failures >= 3) {
+          state.tripped = true;
+          emitHealthEvent({ kind: "listener-circuit", ...errorText(error), count: state.failures });
+        }
       }
     }
     // 录制缓存：帧尾扣减强制重录额度（帧首已按它置位 recordAllMaps）

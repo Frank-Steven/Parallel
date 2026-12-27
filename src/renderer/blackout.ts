@@ -35,6 +35,14 @@ export class Blackout {
     return this.opacity;
   }
 
+  /** 立即彻底撤掉黑场并丢弃未完成的渐变回调（自愈/救生即时落地用，不触发旧转场回调）。 */
+  forceClear(): void {
+    this.opacity = 0;
+    this.target = 0;
+    this.mat.opacity = 0;
+    this.onSettled = null;
+  }
+
   /** 立即彻底黑（从黑场中抵达的入场起点）。 */
   now(): void {
     this.opacity = 1;

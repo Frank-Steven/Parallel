@@ -52,6 +52,25 @@ export class Camera {
   private view = { cx: 0, cy: 0, h: 8 };
   private target: TrackTarget = () => ({ minX: 0, minY: 0, maxX: 10, maxY: 10 });
   /** 定向取景（非 null 时取代追踪矩形）：多视角平铺由 SlotPlan 逐帧驱动 */
+  /** 当前内部视野快照（含有限性自检用）。 */
+  viewSnapshot(): { cx: number; cy: number; h: number } {
+    return { ...this.view };
+  }
+
+  /** 视野含 NaN/Infinity 时清掉定向模式并立即用追踪目标重建视野（Camera.update 累加一旦 NaN 会自锁）。
+   *  返回是否执行了恢复。 */
+  recoverFiniteView(aspect: number): boolean {
+    const v = this.view;
+    if (Number.isFinite(v.cx) && Number.isFinite(v.cy) && Number.isFinite(v.h) && v.h > 0) return false;
+    this.directed = null;
+    const fitted = this.fit(this.target(), aspect);
+    this.view =
+      Number.isFinite(fitted.cx) && Number.isFinite(fitted.cy) && Number.isFinite(fitted.h) && fitted.h > 0
+        ? fitted
+        : { cx: 0, cy: 0, h: 10 };
+    return true;
+  }
+
   private directed: { cx: number; cy: number; h: number } | null = null;
 
   /** 更换追踪目标；immediate 立即就位（启动直落用，画面尚未呈现）。 */

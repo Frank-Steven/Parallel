@@ -171,7 +171,10 @@ interface SavesData {
 }
 
 const SETTINGS_KEY = "parallel:settings";
+import { emitHealthEvent } from "../health/events";
 const SAVES_KEY = "parallel:saves";
+const SAVES_BACKUP_KEY = "parallel:saves:backup";
+const SAVES_CORRUPT_KEY = "parallel:saves:corrupt";
 /** 旧版单存档（仅迁移用） */
 const PROGRESS_KEY = "parallel:progress";
 
@@ -402,25 +405,53 @@ function normalizeSlots(raw: unknown, fromVersion: number): (SaveSlot | null)[] 
   });
 }
 
+function parseSavesText(rawText: string | null): SavesData | null {
+  if (!rawText) return null;
+  const raw = JSON.parse(rawText) as Partial<SavesData> | null;
+  if (!raw || !Array.isArray(raw.slots)) return null;
+  const active =
+    typeof raw.active === "number" && raw.active >= 0 && raw.active < SAVE_SLOT_COUNT
+      ? raw.active
+      : null;
+  const fromVersion = typeof raw.v === "number" ? raw.v : 1;
+  return {
+    v: SAVES_VERSION,
+    active,
+    slots: normalizeSlots(raw.slots, fromVersion),
+  };
+}
+
 function loadData(): SavesData {
+  let primaryCorrupt = false;
+  let fromVersionMismatch = false;
   try {
-    const raw = JSON.parse(localStorage.getItem(SAVES_KEY) ?? "null") as Partial<SavesData> | null;
-    if (raw && Array.isArray(raw.slots)) {
-      const active =
-        typeof raw.active === "number" && raw.active >= 0 && raw.active < SAVE_SLOT_COUNT
-          ? raw.active
-          : null;
-      const fromVersion = typeof raw.v === "number" ? raw.v : 1;
-      const data: SavesData = {
-        v: SAVES_VERSION,
-        active,
-        slots: normalizeSlots(raw.slots, fromVersion),
-      };
-      if (fromVersion !== SAVES_VERSION) saveData(data);
+    const rawText = localStorage.getItem(SAVES_KEY);
+    const rawParsed = rawText ? (JSON.parse(rawText) as { v?: unknown }) : null;
+    fromVersionMismatch = Boolean(rawParsed && typeof rawParsed.v === "number" && rawParsed.v !== SAVES_VERSION);
+    const data = parseSavesText(rawText);
+    if (data) {
+      if (fromVersionMismatch) saveData(data);
       return data;
     }
+    if (rawText !== null) primaryCorrupt = true;
   } catch {
-    /* 数据损坏按无存档处理 */
+    primaryCorrupt = true;
+  }
+  if (primaryCorrupt) {
+    // 损坏原串先备份到独立键再尝试恢复，绝不直接覆盖抹掉证据与可恢复数据
+    try {
+      const rawText = localStorage.getItem(SAVES_KEY);
+      if (rawText) localStorage.setItem(SAVES_CORRUPT_KEY, rawText);
+    } catch { /* 配额不足时尽力而为 */ }
+    emitHealthEvent({ kind: "save-corrupt", message: "主存档解析失败，已备份原串并尝试从上次正常备份恢复" });
+    try {
+      const backupData = parseSavesText(localStorage.getItem(SAVES_BACKUP_KEY));
+      if (backupData) {
+        try { localStorage.setItem(SAVES_KEY, JSON.stringify(backupData)); } catch { /* 忽略回写失败 */ }
+        emitHealthEvent({ kind: "save-restored-from-backup", message: "已从备份恢复存档" });
+        return backupData;
+      }
+    } catch { /* 备份亦不可用时走默认 */ }
   }
   // 旧版单进度迁移到 1 号槽
   try {
@@ -437,8 +468,23 @@ function loadData(): SavesData {
   return { v: SAVES_VERSION, active: null, slots: normalizeSlots(null, SAVES_VERSION) };
 }
 
-function saveData(data: SavesData): void {
-  localStorage.setItem(SAVES_KEY, JSON.stringify(data));
+/** 写入存档（写前轮换上一份到 backup 键；任何异常只上报不抛出，绝不打断通关/盖章流程）。 */
+function saveData(data: SavesData): boolean {
+  try {
+    const serialized = JSON.stringify(data);
+    const prev = localStorage.getItem(SAVES_KEY);
+    if (prev && prev !== serialized) {
+      try { localStorage.setItem(SAVES_BACKUP_KEY, prev); } catch { /* 备份写失败不阻塞主写 */ }
+    }
+    localStorage.setItem(SAVES_KEY, serialized);
+    return true;
+  } catch (error) {
+    emitHealthEvent({
+      kind: "save-write-error",
+      message: error instanceof Error ? error.message : String(error),
+    });
+    return false;
+  }
 }
 
 function emitCollectiblesChanged(): void {

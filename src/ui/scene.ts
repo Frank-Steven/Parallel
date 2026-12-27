@@ -117,6 +117,8 @@ export class SceneManager {
   private readonly scenes = new Map<string, Scene>();
   private current: Scene | null = null;
   private transitioning = false;
+  private transitionStartedAt = 0;
+  private pendingTarget: Scene | null = null;
   /** 转场代际：过期转场遗留的轮询（waitOpen）据此识别并丢弃——否则持续
    *  拖拽窗口导致镜头长期不就位时，旧轮询会在下一场景里迟发 onReveal */
   private transitionSeq = 0;
@@ -142,6 +144,7 @@ export class SceneManager {
     this.root.className = "menu-ui";
     container.appendChild(this.root);
     window.addEventListener("keydown", (event) => {
+      if (document.body?.dataset.lifeboatActive === "1") return; // 救生面板独占键盘
       // 引导优先裁决（含虚拟按键派发的 isTrusted=false 合成键与引导弹出间隙）；已消费则不再进场景
       if (guide.handleSceneKeydown(event)) return;
       // 游戏接管一切 DOM 键盘操作（滚动/焦点跳转等默认行为一律拦截；
@@ -176,6 +179,154 @@ export class SceneManager {
 
   locked(): boolean {
     return this.transitioning;
+  }
+
+  /** 转场健康快照（自检判断转场卡死用）。 */
+  healthSnapshot(): {
+    transitioning: boolean;
+    lockedMs: number;
+    sceneName: string | null;
+    targetName: string | null;
+    heldKeyCount: number;
+  } {
+    return {
+      transitioning: this.transitioning,
+      lockedMs: this.transitioning ? Math.max(0, performance.now() - this.transitionStartedAt) : 0,
+      sceneName: this.current?.name ?? null,
+      targetName: this.pendingTarget?.name ?? null,
+      heldKeyCount: this.heldKeys.size,
+    };
+  }
+
+  clearHeldKeys(): void {
+    this.heldKeys.clear();
+    this.staleKeys.clear();
+  }
+
+  /**
+   * 无转场、无黑场、无走位的即时落地（恢复/重载回现场专用）：
+   * 递增 transitionSeq 让旧转场所有迟到的 await 续体直接失效早退，随后把目标场景按 start() 语义直接落到舞台。
+   * 内部任何单步异常都只记录不抛出，且必定保证 transitioning=false 与布局解冻。
+   */
+  instantLand(target: Scene): void {
+    ++this.transitionSeq;
+    this.transitioning = false;
+    this.pendingTarget = null;
+    this.clearHeldKeys();
+
+    const others = [...this.scenes.values()];
+    for (const other of others) {
+      if (other === target) continue;
+      other.layer.classList.add("hidden");
+      if (other.ephemeral) this.unregister(other);
+    }
+    if (!this.scenes.has(target.name)) this.register(target);
+
+    const world = this.stage.world;
+    try {
+      this.stage.cancelInteraction();
+      this.stage.clearJobs();
+      world.setLayoutFrozen(false);
+      world.blackout.forceClear();
+      this.stage.setBounds(target.bounds());
+      this.stage.clearWalls();
+      this.stage.placeCharacters(target.characters());
+      world.setBackground(target.background ?? "starfield");
+      if (!target.gameplay) world.setContentInset(0);
+      world.setTerrains(target.terrains());
+      world.rig.primary.direct(null);
+      world.rig.primary.motion = { ...DEFAULT_MOTION };
+      world.rig.primary.padding = target.cameraPadding?.() ?? 1;
+      world.setCameraTarget(primaryTarget(target), true);
+      this.stage.setTraveling(false);
+      this.stage.setSpeedScale(1);
+      this.stage.setCharsActive(!target.gameplay);
+      target.onSwapIn(this.stage);
+      this.stage.setNoWander(target.noWanderCells?.() ?? []);
+      this.stage.setStaticWalls(target.solidCells());
+    } catch (error) {
+      console.error("[SceneManager] instantLand 舞台装配部分失败（继续落定场景）", error);
+    }
+    this.current = target;
+    this.transitioning = false;
+    target.layer.classList.remove("hidden");
+    try {
+      world.blackout.forceClear();
+      target.onReveal?.(this.stage);
+    } catch (error) {
+      console.error("[SceneManager] instantLand onReveal 异常", error);
+    }
+    try {
+      target.onArrive();
+    } catch (error) {
+      console.error("[SceneManager] instantLand onArrive 异常", error);
+    }
+    try {
+      audio.playMusic(target.music ?? null);
+      world.renderNow();
+    } catch {
+      /* 音频/补帧非关键路径 */
+    }
+  }
+
+  /** 自愈 L1：转场卡死强解，直接落定到转场目标场景（无目标则回当前场景）并撤黑场。 */
+  forceSettleTransition(): boolean {
+    const target = this.pendingTarget ?? this.current;
+    if (!target) {
+      this.transitioning = false;
+      this.stage.world.setLayoutFrozen(false);
+      this.stage.world.blackout.forceClear();
+      return false;
+    }
+    this.instantLand(target);
+    return true;
+  }
+
+  /** 救生/自愈回主菜单：关掉可能卡死的阅读/弹窗流程与引导，直接落到主菜单场景。 */
+  recoverToMenu(): boolean {
+    collectibleFlow.dispose();
+    guide.dismissForSceneChange();
+    guide.reconcile();
+    const menu = this.scenes.get("menu");
+    if (!menu) return false;
+    this.instantLand(menu);
+    return true;
+  }
+
+  /** 自愈 L2：原地重建当前关卡场景并直接落到可操作状态（自动关闭目标卡）。 */
+  async rebuildCurrentLevelForRecovery(): Promise<boolean> {
+    const cur = this.current as (Scene & { levelUrl?: string; closeIntroForRecovery?: () => void }) | null;
+    const url = cur?.levelUrl;
+    if (!url || !cur) return false;
+    collectibleFlow.dispose();
+    try {
+      const level = await loadLevel(url);
+      const fresh = this.createLevelScene(level, url, this.stage, this);
+      this.instantLand(fresh);
+      (fresh as Scene & { closeIntroForRecovery?: () => void }).closeIntroForRecovery?.();
+      return true;
+    } catch (error) {
+      console.error("[SceneManager] L2 本关重建失败，改回主菜单", error);
+      this.recoverToMenu();
+      return false;
+    }
+  }
+
+  /** 重载后恢复现场：直接进入指定关卡（跳过进关前阅读打断与开场目标卡），失败时回主菜单。 */
+  async enterLevelImmediateForRecovery(url: string): Promise<boolean> {
+    const normalized = url.startsWith("/") ? url : `/${url}`;
+    collectibleFlow.dispose();
+    try {
+      const level = await loadLevel(normalized);
+      const fresh = this.createLevelScene(level, normalized, this.stage, this);
+      this.instantLand(fresh);
+      (fresh as Scene & { closeIntroForRecovery?: () => void }).closeIntroForRecovery?.();
+      return true;
+    } catch (error) {
+      console.error("[SceneManager] 重载恢复进关失败，回主菜单", error);
+      this.recoverToMenu();
+      return false;
+    }
   }
 
   isActive(scene: Scene): boolean {
@@ -257,6 +408,8 @@ export class SceneManager {
     if (!scene.gameplay) audio.play("transitionOut", { cooldown: 0.2 });
     const from = this.current;
     this.transitioning = true;
+    this.transitionStartedAt = performance.now();
+    this.pendingTarget = scene;
     const seq = ++this.transitionSeq;
     // 转场开始：当前按住的键全部标记陈旧——其自动重复不得在新场景触发动作
     for (const key of this.heldKeys) this.staleKeys.add(key);
@@ -323,6 +476,7 @@ export class SceneManager {
     try {
       // 一、旧场景物体消失：黑场盖满（旧岛撤下不可见）
       await this.blackoutTo(1);
+      if (seq !== this.transitionSeq) return;
       // 二~五：换岛重锚、编制落地、布局匹配、走位开始（见 swapScene）
       this.swapScene(scene, views);
       // 黑场盖满期间预编译新场景与合成层着色器，摊平揭示首帧编译尖峰
@@ -332,12 +486,15 @@ export class SceneManager {
       // 五、走位收束（两阶段）：先等退场角色全部走出画面，新角色才放行
       // 入场（先退后进，不并发）；留任走位与退场同场进行，不收它限制
       await this.exitsDone();
+      if (seq !== this.transitionSeq) return;
       this.releaseEntrances(scene, views);
       await this.stageIdle();
+      if (seq !== this.transitionSeq) return;
       // 六、最后一步：统一落位进目标多地图的网格位置（揭示前最后一次位置
       // 变化；目标网格与公共网格的残余对齐误差由这一步吸收）
       this.stage.completeFinalSteps();
       await this.stageIdle();
+      if (seq !== this.transitionSeq) return;
       // 七、新场景淡入：镜头转向新岛取景——变焦拉远揭示新岛（运镜），
       // 黑场同步淡出，二者并行、不做额外等待
       this.revealScene(scene);
@@ -363,6 +520,7 @@ export class SceneManager {
           })
         : (scene.onReveal?.(this.stage), Promise.resolve(true));
       await revealDone;
+      if (seq !== this.transitionSeq) return;
       // 进场亮相：新角色已随揭示就位，停留片刻再恢复交互
       if (plan.entrances.length > 0) await this.delay(ENTRANCE_REVEAL_MS);
       // 收尾：实心格恢复设防（转场全程无墙——走位/绕行不受新岛地形阻挡）
@@ -373,7 +531,8 @@ export class SceneManager {
       scene.onArrive();
       this.current = scene;
       this.transitioning = false;
-      if (from?.ephemeral) this.unregister(from);
+      this.pendingTarget = null;
+      if (from?.ephemeral && from !== scene) this.unregister(from);
       // 开平铺（平铺场景）完成后转场才算收尾——此后转场期间积压的 resize
       // 一次性重排，槽位平滑滑动到新布局（解冻在 finally 中统一执行）
       await opened;
@@ -382,6 +541,7 @@ export class SceneManager {
       // 转场异常兜底解锁：绝不能让 transitioning 永久为 true 把游戏锁死在黑场/旧页
       if (seq === this.transitionSeq) {
         this.transitioning = false;
+        this.pendingTarget = null;
         this.stage.setTraveling(false);
         this.stage.setSpeedScale(1);
         this.stage.setCharsActive(!this.current?.gameplay);
@@ -533,6 +693,15 @@ export class SceneManager {
     });
   }
 
+
+  /** 无转场直接落到常驻场景（重载恢复现场用）。 */
+  landNamedImmediate(name: string): boolean {
+    const scene = this.scenes.get(name);
+    if (!scene) return false;
+    collectibleFlow.dispose();
+    this.instantLand(scene);
+    return true;
+  }
 
   /** 按名字切换（常驻场景）。 */
   goTo(name: string): void {

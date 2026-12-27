@@ -931,6 +931,44 @@ export class LevelPage extends Page {
   }
 
   /** 黑场盖满后换入关卡岛：实体换为关卡实体，传送带按出口定向，目标圆环按绑定角色分段。 */
+  /** 关卡 URL（健康自检与恢复用公开只读视图）。 */
+  get levelUrl(): string {
+    return this.url;
+  }
+
+  /** 自愈 L1 清掉卡住的待执行操作队列。 */
+  clearQueueForRecovery(): void {
+    this.queue = [];
+  }
+
+  /** 恢复落地专用：静默关掉入场目标卡且不重新触发引导链。 */
+  closeIntroForRecovery(): void {
+    if (this.introEl) this.closeIntro(false);
+  }
+
+  /** 健康快照（供运行时自检采集轻量现场信息）。 */
+  healthSnapshot(): {
+    levelUrl: string;
+    introOpen: boolean;
+    poemActive: boolean;
+    clearShown: boolean;
+    hudFade: number;
+    queueLength: number;
+    playing: boolean;
+    tilingExpected: boolean | null;
+  } {
+    return {
+      levelUrl: this.url,
+      introOpen: this.introEl !== null,
+      poemActive: this.poem !== null,
+      clearShown: this.clearShown,
+      hudFade: this.hudFade,
+      queueLength: this.queue.length,
+      playing: this.playing,
+      tilingExpected: this.poem ? false : null,
+    };
+  }
+
   onSwapIn(stage: Stage): void {
     this.initialCollectibleIds = this.collectibleIdSet();
     this.focusMap = this.initialFocusMap();
