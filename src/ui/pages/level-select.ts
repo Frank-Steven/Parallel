@@ -11,10 +11,11 @@ import type { Stage } from "../stage";
 import { levelDisplayLabel, levelIndex, levelUrl } from "../levels";
 import { prefetchLevel } from "../level-prewarm";
 import {
+  COLLECTIBLES_CHANGED,
   activeSlot,
+  clearFreshCollectibles,
   keyName,
   loadSettings,
-  markChapterCollectibleSeen,
   markCollectiblesRead,
   markCollectiblesStamped,
   markLastCollectible,
@@ -31,7 +32,8 @@ import type { ButtonColorScheme } from "../blocks/button";
 import { ButtonGroup } from "../blocks/group";
 import { TextBlock } from "../blocks/text";
 import { CollectibleModal } from "../collectible";
-import { hasUnreadCollectibleLamp, isFullCollectionStamped } from "../collectible-data";
+import { collectibleFlow } from "../collectible-flow";
+import { hasUnreadCollectibleLamp, isFullCollectionStamped, isNonRequiredCollectibleId } from "../collectible-data";
 import { awardAchievement } from "../achievements";
 import { EndPoem } from "../end-poem";
 import { guide } from "../guide";
@@ -124,9 +126,14 @@ export class LevelSelectPage extends Page {
   /** 被动自动弹窗关窗后用于「点新解锁章节切换」引导的下一章下标 */
   private nextGuideIndex: number | null = null;
   /** 到达选关页时要执行的被动自动弹窗指令（只由显式来源写入一次；手动点「收藏品」不入队） */
-  private pendingAutoOpen: { chapterIndex: number; nextGuideIndex?: number } | null = null;
+  private pendingAutoOpen: {
+    chapterIndex: number;
+    nextGuideIndex?: number;
+    mode?: "chapter" | "library";
+  } | null = null;
   /** 不自动弹窗的回选关请求落点章节（仅落选关章节不弹收藏窗） */
   private returnChapterIndex: number | null = null;
+  private returnNextGuideIndex: number | null = null;
 
   constructor(stage: Stage, manager: SceneManager) {
     super(stage, manager, "levels");
@@ -204,6 +211,17 @@ export class LevelSelectPage extends Page {
       group: this.buttonGroup,
       action: () => this.openCollectible(this.chapter),
     });
+    // 库存/已读变化即同步按钮未读白灯（如页面停留不动时解锁「摸鱼观察员」等新卡直接入库的场景）
+    window.addEventListener(
+      COLLECTIBLES_CHANGED,
+      () => {
+        this.collectibleButton.setUnreadLamp(this.hasUnreadLamp());
+        if (this.active() && !this.collectible && !collectibleFlow.isOpen()) {
+          this.maybeNotifyButtonLampGuide();
+        }
+      },
+      { signal: this.abort.signal },
+    );
 
     this.addHint(() => {
       const km = loadSettings().keymap;
@@ -266,17 +284,36 @@ export class LevelSelectPage extends Page {
   }
 
   private switchChapter(i: number): void {
-    if (
-      i === this.chapter ||
-      !levelIndex().chapters[i] ||
-      !isChapterUnlocked(levelIndex().chapters, i, this.clearedList())
-    )
+    if (!levelIndex().chapters[i] || !isChapterUnlocked(levelIndex().chapters, i, this.clearedList())) {
       return;
-    audio.play("chapter", { cooldown: 0.08 });
-    this.chapter = i;
-    this.refreshContent();
+    }
+    if (i !== this.chapter) {
+      audio.play("chapter", { cooldown: 0.08 });
+      this.chapter = i;
+      this.refreshContent();
+      this.prefetchCurrentChapterLow();
+    }
+    // 首次点击章节按钮进入章节：触发本章必须收藏品页（收集完成后留选关）
+    if (this.maybeOpenChapterReveal(i)) return;
     this.maybeNotifyChapter2ChallengeGuide();
-    this.prefetchCurrentChapterLow();
+  }
+
+  /** 首次入章揭示：有未展示过的本章必须收藏品且当前无弹窗时弹出获得新收藏品流程。 */
+  private maybeOpenChapterReveal(chapterIndex: number, onDone?: () => void): boolean {
+    if (this.collectible || collectibleFlow.isOpen()) return false;
+    const ch = levelIndex().chapters[chapterIndex];
+    const slot = activeSlot()?.slot;
+    if (!ch || !slot || (slot.collectibleSeen ?? []).includes(ch.id)) return false;
+    return collectibleFlow.openChapterReveal(chapterIndex, () => {
+      this.refreshContent();
+      onDone?.();
+      if (this.active() && !this.collectible && !collectibleFlow.isOpen()) {
+        guide.notifyLevelSelectReady(() =>
+          Boolean(this.active() && !this.collectible && !collectibleFlow.isOpen()),
+        );
+        this.maybeNotifyChapter2ChallengeGuide();
+      }
+    });
   }
 
   private prefetchMainSlot(i: number, priority = 9): void {
@@ -298,14 +335,15 @@ export class LevelSelectPage extends Page {
     const url = this.mainUrl(i);
     if (!url || !this.mainSlotUnlocked(i)) return;
     prefetchLevel(url, 14);
-    this.later(() => void this.manager.startLevel(url), NAV_DELAY_MS);
+    // 本章必须品未初章细读时由 SceneManager.startLevel 先弹读卡，读完留选关页本章不代跳进关
+    void this.manager.startLevel(url);
   }
 
   private clickChallenge(i: number): void {
     const url = this.challengeUrl(i);
     if (!url || !this.challengeSlotUnlocked(i)) return;
     prefetchLevel(url, 14);
-    this.later(() => void this.manager.startLevel(url), NAV_DELAY_MS);
+    void this.manager.startLevel(url);
   }
 
   /** 刷新章节标题、进度文字与各槽按钮（空槽或未解锁槽禁用不可点）。 */
@@ -340,6 +378,15 @@ export class LevelSelectPage extends Page {
       button.refresh();
     });
     this.collectibleButton.setUnreadLamp(this.hasUnreadLamp());
+    this.maybeNotifyButtonLampGuide();
+  }
+
+  /** 选关页「收藏品」按钮冒未读白灯时挂一次引导（库窗或阅读/盖印窗开着时不弹）。 */
+  private maybeNotifyButtonLampGuide(): void {
+    if (this.collectible || collectibleFlow.isOpen()) return;
+    guide.notifyCollectibleButtonLamp(() =>
+      Boolean(this.active() && !this.collectible && !collectibleFlow.isOpen() && this.hasUnreadLamp()),
+    );
   }
 
   private hasUnreadLamp(): boolean {
@@ -352,13 +399,15 @@ export class LevelSelectPage extends Page {
       readIds: slot?.readCollectibles ?? [],
       stampedIds: slot?.stampedCollectibles ?? [],
       achievements: slot?.achievements ?? [],
+      acquiredIds: slot?.acquiredCollectibles ?? [],
+      chapterSeenIds: slot?.collectibleSeen ?? [],
       names: levelIndex().names,
     });
   }
 
   /** 第二章主线清章后提示挑战关已开放（不强制进入）：只在当前正在看第二章且弹窗未开时挂出 */
   private maybeNotifyChapter2ChallengeGuide(): void {
-    if (this.collectible) return;
+    if (this.collectible || collectibleFlow.isOpen()) return;
     const chapters = levelIndex().chapters;
     const found = chapters.findIndex((c) => c.id === "2");
     const ch2Idx = found >= 0 ? found : Math.min(1, chapters.length - 1);
@@ -368,6 +417,7 @@ export class LevelSelectPage extends Page {
       Boolean(
         this.active() &&
           !this.collectible &&
+          !collectibleFlow.isOpen() &&
           this.chapter === ch2Idx &&
           isChapterMainlineCleared(chapters[ch2Idx], this.clearedList()),
       ),
@@ -378,12 +428,17 @@ export class LevelSelectPage extends Page {
   private consumePendingAutoOpen(): void {
     const req = this.pendingAutoOpen;
     this.pendingAutoOpen = null;
-    if (!req || this.collectible) return;
+    if (!req || this.collectible || collectibleFlow.isOpen()) return;
     const chapters = levelIndex().chapters;
     this.postModalChapter = null;
     this.nextGuideIndex = null;
     if (!chapters[req.chapterIndex]) return;
-    markChapterCollectibleSeen(chapters[req.chapterIndex].id);
+    if (req.mode === "chapter") {
+      this.chapter = req.chapterIndex;
+      this.refreshContent();
+      this.maybeOpenChapterReveal(req.chapterIndex);
+      return;
+    }
     this.chapter = req.chapterIndex;
     this.postModalChapter = req.chapterIndex;
     this.nextGuideIndex = req.nextGuideIndex ?? null;
@@ -392,7 +447,7 @@ export class LevelSelectPage extends Page {
   }
 
   private openCollectible(chapterIndex: number, passive = false): void {
-    if (this.collectible) return;
+    if (this.collectible || collectibleFlow.isOpen()) return;
     const chapters = levelIndex().chapters;
     const closeTarget = this.postModalChapter;
     this.postModalChapter = null;
@@ -407,6 +462,10 @@ export class LevelSelectPage extends Page {
       initialChapterIndex: chapterIndex,
       passive,
       acquiredIds: slot?.acquiredCollectibles ?? [],
+      freshIds: passive
+        ? (slot?.freshCollectibleIds ?? []).filter(isNonRequiredCollectibleId)
+        : (slot?.freshCollectibleIds ?? []),
+      onConsumeFresh: () => clearFreshCollectibles(),
       lastExitId: slot?.lastCollectibleId ?? null,
       readIds: slot?.readCollectibles ?? [],
       stampedIds: slot?.stampedCollectibles ?? [],
@@ -431,7 +490,9 @@ export class LevelSelectPage extends Page {
           this.syncKbdMode();
         }
         this.refreshContent();
-        guide.notifyLevelSelectReady(() => this.active() && !this.collectible);
+        guide.notifyLevelSelectReady(() =>
+          this.active() && !this.collectible && !collectibleFlow.isOpen(),
+        );
         this.maybeNotifyChapter2ChallengeGuide();
         if (nextGuideIdx !== null && chapters[nextGuideIdx]) {
           const ch = chapters[nextGuideIdx];
@@ -439,6 +500,7 @@ export class LevelSelectPage extends Page {
             Boolean(
               this.active() &&
                 !this.collectible &&
+                !collectibleFlow.isOpen() &&
                 isChapterUnlocked(chapters, nextGuideIdx, this.clearedList()),
             ),
           );
@@ -446,7 +508,7 @@ export class LevelSelectPage extends Page {
       },
     });
     // 弹窗背板下的原选关页仍可见（非离屏）：主世界渲染与舞台游走逻辑都保持实时运行、同步更新
-    guide.notifyCollectiblePanelOpen(() => this.collectible !== null);
+    guide.notifyCollectiblePanelOpen(() => this.collectible !== null && !collectibleFlow.isOpen());
   }
 
   selectChapter(index: number): void {
@@ -456,19 +518,20 @@ export class LevelSelectPage extends Page {
     }
   }
 
-  /** 新游戏建档首次进入游戏：到达选关后被动弹出收藏品页（定位到首章卡并阅读盖章） */
+  /** 新游戏建档首次进入游戏：到达选关后弹出第 1 章必须收藏品「获得新收藏品」页组 */
   requestNewGameReveal(): void {
-    this.pendingAutoOpen = { chapterIndex: 0 };
+    this.pendingAutoOpen = { chapterIndex: 0, mode: "chapter" };
   }
 
-  /** 退出关卡回选关的被动自动弹窗：定位最近获得的收藏品（无则上次退出时的卡） */
+  /** 退出关卡回选关的被动自动弹窗（本次有新入库时）：按库进入焦点规则打开库 */
   requestPassiveExit(chapterIndex: number, nextGuideIndex?: number): void {
-    this.pendingAutoOpen = { chapterIndex, nextGuideIndex };
+    this.pendingAutoOpen = { chapterIndex, nextGuideIndex, mode: "library" };
   }
 
   /** 退出关卡回选关但本次无新收藏品：只把选关页落到指定章，不弹收藏品窗 */
-  requestReturnChapter(chapterIndex: number): void {
+  requestReturnChapter(chapterIndex: number, nextGuideIndex?: number): void {
     this.returnChapterIndex = chapterIndex;
+    this.returnNextGuideIndex = nextGuideIndex ?? null;
   }
 
   layout(): void {
@@ -544,16 +607,34 @@ export class LevelSelectPage extends Page {
     this.kbContext = 0;
     this.syncKbdMode();
     this.kbContexts = [this.kbButtonList().map((button) => button.kbItem())];
+    this.finishArrivalFlows();
+  }
+
+  private finishArrivalFlows(): void {
     this.consumePendingAutoOpen();
     this.returnChapterIndex = null;
-    guide.notifyLevelSelectReady(() => this.active() && !this.collectible);
-    this.maybeNotifyChapter2ChallengeGuide();
+    const nextIdx = this.returnNextGuideIndex;
+    this.returnNextGuideIndex = null;
+    if (!this.collectible && !collectibleFlow.isOpen()) {
+      if (nextIdx !== null && levelIndex().chapters[nextIdx]) {
+        const ch = levelIndex().chapters[nextIdx];
+        guide.notifyNextChapterGuide(ch.id, ch.title, () =>
+          Boolean(this.active() && !this.collectible && !collectibleFlow.isOpen() && isChapterUnlocked(levelIndex().chapters, nextIdx, this.clearedList())),
+        );
+      }
+      guide.notifyLevelSelectReady(() =>
+        Boolean(this.active() && !this.collectible && !collectibleFlow.isOpen()),
+      );
+      this.maybeNotifyChapter2ChallengeGuide();
+      this.maybeNotifyButtonLampGuide();
+    }
     this.prefetchCurrentChapterLow();
   }
 
   onDepart(): void {
     this.pendingAutoOpen = null;
     this.returnChapterIndex = null;
+    this.returnNextGuideIndex = null;
     this.postModalChapter = null;
     this.nextGuideIndex = null;
     this.collectible?.dispose();
@@ -764,6 +845,10 @@ export class LevelSelectPage extends Page {
       const back = loadSettings().keymap.back;
       if (event.key.toLowerCase() === back.toLowerCase()) this.poem.skip();
       else this.poem.toggleSpeed();
+      return;
+    }
+    if (collectibleFlow.isOpen()) {
+      event.preventDefault();
       return;
     }
     if (this.collectible) {

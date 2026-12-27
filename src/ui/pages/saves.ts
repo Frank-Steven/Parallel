@@ -180,6 +180,7 @@ export class SavesPage extends Page {
     this.kbIndex = null;
     this.syncKbdMode();
     this.kbContexts = [[...this.slotButtons, this.deleteButton, this.backButton].map((button) => button.kbItem())];
+    guide.notifySavesOverview(() => this.active());
     guide.notifySavesArrive(() => this.active(), () => this.pickingNewGame);
   }
 

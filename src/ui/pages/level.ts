@@ -8,8 +8,9 @@ import { GameState } from "../../core/state";
 import type { MovementResult } from "../../core/state";
 import { gameStateJson } from "../../core/state-json";
 import { audio } from "../../audio";
-import { listCollectibles } from "../collectible-data";
-import { isChapterUnlocked } from "../progression";
+import { isChapterMainlineCleared, isChapterUnlocked } from "../progression";
+import { collectibleFlow } from "../collectible-flow";
+import { collectibleCatalog, isNonRequiredCollectibleId, selectStampPassIds } from "../collectible-data";
 import { showCollectibleToast } from "../collectible-toast";
 import { guide } from "../guide";
 import type { LevelSelectPage } from "./level-select";
@@ -325,15 +326,16 @@ export class LevelPage extends Page {
   private keepLoopInPoem = false;
   /** 真循环未通关：锁定移动，只允许撤销/重置/返回 */
   private loopLocked = false;
-  /** 进关卡时的已入册收藏品 id 集合：退出回选关仅在本次新获得收藏品时被动弹窗 */
+  /** 进关卡时的非必须品已收集集合：回选关仅在本次新获得非必须品时被动弹列表库窗 */
   private initialCollectibleIds: Set<string> | null = null;
   /** 已弹出通关浮层（真循环在播放前就可能立即结算；防止重复） */
   private clearShown = false;
+  private clearOverlayPresenting = false;
   /** 正在离开本关（通关连跳/返回选关）：丢弃尚未触发的逐帧播放 */
   private leaving = false;
   /** 箱子配色（onSwapIn 时按实体重算；HUD 与入场弹窗的条件图标共用） */
   private boxColors = new Map<string, number>();
-  /** 进入关卡的通关条件弹窗（打开中为非 null；按任意键/点击关闭） */
+  /** 进入关卡的通关条件弹窗（打开中为非 null；按确认键默认空格关闭，点 HUD 非缩略图区重开） */
   private introEl: HTMLElement | null = null;
   /** 弹窗面板（transform 缩放目标）与设计空间自然尺寸（测量缓存，关闭即失效） */
   private introPanel: HTMLElement | null = null;
@@ -395,6 +397,8 @@ export class LevelPage extends Page {
     // 黑场掩护下淡入（onSwapIn 时置回 1），不等角色进场走完；
     // transition 在 CSS 基础规则上（只有 opacity——顶缘同帧就位，见 ui.css）
     hud.style.opacity = "0";
+    hud.style.pointerEvents = "auto";
+    hud.addEventListener("click", (event) => this.onHudClickForIntro(event), { signal: this.abort.signal });
     this.hud = hud;
     this.layer.append(hud);
     // 有通关条件的关卡会先走入场条件弹窗：弹窗出现前不显示缩略卡，
@@ -1559,22 +1563,11 @@ export class LevelPage extends Page {
     return key;
   }
 
+  /** 当前已收集的非必须品 id 集合（用于进出关卡前后对比是否获得了新非必须品）。 */
   private collectibleIdSet(): Set<string> {
-    try {
-      const chapters = levelIndex().chapters;
-      const cleared = activeSlot()?.slot.cleared ?? [];
-      return new Set(
-        listCollectibles({
-          chapters,
-          isChapterUnlocked: (i) => isChapterUnlocked(chapters, i, cleared),
-          cleared,
-          achievements: activeSlot()?.slot.achievements ?? [],
-          names: levelIndex().names,
-        }).map((it) => it.id),
-      );
-    } catch {
-      return new Set<string>();
-    }
+    return new Set(
+      (activeSlot()?.slot.acquiredCollectibles ?? []).filter(isNonRequiredCollectibleId),
+    );
   }
 
   /**
@@ -1816,16 +1809,14 @@ export class LevelPage extends Page {
     this.applyDeviceState(this.state, true);
     this.syncConveyor(this.state);
     this.openIntro();
-    if (!this.introEl) this.notifyMoveGuide();
+    if (!this.introEl) this.notifyEntryGuides();
     const next = nextLevel(this.url);
     if (next) prefetchLevel(next, 3);
   }
 
   /**
-   * 进入关卡的通关条件弹窗：半透明遮罩 + 居中面板（与 HUD 同组图形、更大
-   *  的图标），淡入呈现；按任意键或点击屏幕任意处关闭——关闭的那次按键
-   *  被消费，不触发关卡操作。弹窗让开虚拟按键带（见 ui.css 的 gameboy 态
-   *  覆盖），尺寸随全局 UI 比例尺与可用区变化（窗口 resize 即时适配）。
+   * 进入关卡的通关条件弹窗：半透明遮罩 + 居中面板，淡入呈现；只按确认键（默认空格）关闭，
+   * 其余按键与点击弹窗本身都被消费不穿透、不误关。关闭后可点击 HUD 区（不含缩略图区）重新弹出。
    */
   private openIntro(): void {
     if (this.level.conditions.length === 0 || this.introEl) return;
@@ -1857,17 +1848,10 @@ export class LevelPage extends Page {
     panel.appendChild(conds);
     const hint = document.createElement("div");
     hint.className = "level-intro-hint";
-    hint.textContent = "按任意键继续";
+    const km = loadSettings().keymap;
+    hint.replaceChildren("按 ", kbd(keyName(km.confirm)), " 关闭");
     panel.appendChild(hint);
     overlay.appendChild(panel);
-    // 点击屏幕任意处关闭：遮罩没盖住虚拟按键带，点击要全局监听
-    window.addEventListener(
-      "click",
-      () => {
-        if (this.manager.isActive(this)) this.closeIntro();
-      },
-      { signal: this.abort.signal },
-    );
     this.layer.appendChild(overlay);
     // 弹窗期间隐藏 HUD（关闭后恢复），避免与面板里的同款条件图标重复抢视线
     this.hud.style.opacity = "0";
@@ -1878,12 +1862,18 @@ export class LevelPage extends Page {
     this.introEl = overlay;
     this.introPanel = panel;
     this.introDesign = null;
+    // 关卡目标页提示：告诉玩家以后新要素加入时先看这里（全局确认一次）
+    guide.notifyLevelGoalGuide(
+      () => Boolean(this.active() && this.introEl !== null && !this.leaving && !this.poem),
+      () => { if (this.introEl) this.closeIntro(); },
+    );
   }
 
   /** 关闭入场弹窗（淡出后移除；关闭即恢复操作，不等淡出结束）。 */
   private closeIntro(): void {
     const el = this.introEl;
     if (!el) return;
+    guide.notifyLevelGoalClosed();
     this.introEl = null;
     this.introPanel = null;
     this.introDesign = null;
@@ -1897,17 +1887,29 @@ export class LevelPage extends Page {
       this.introRemoveTimer = null;
       el.remove();
     }, 300);
-    this.notifyMoveGuide();
+    guide.notifyHudReopenGuide(() => this.active() && !this.introEl && !this.clearShown && !this.poem && !this.leaving);
+    this.notifyEntryGuides();
   }
 
-  private notifyMoveGuide(): void {
+  /** 点击 HUD 区（排除缩略图条槽与缩略卡命中点）重新弹出通关目标弹窗。 */
+  private onHudClickForIntro(event: MouseEvent): void {
+    if (!this.manager.isActive(this) || this.introEl || this.leaving || this.poem || this.clearShown) return;
+    if (collectibleFlow.isOpen() || this.thumbOverlayMode !== "none") return;
+    if (document.getElementById("overlay")?.classList.contains("show")) return;
+    const target = event.target;
+    if (target instanceof Element && target.closest(".level-strip")) return;
+    if (this.stage.world.thumbnailCardAt(event.clientX, event.clientY)) return;
+    event.preventDefault();
+    this.openIntro();
+  }
+
+  /** 关卡画面引导链：先整体介绍关卡画面（level-overview），原地接续移动、撤销、重置教学。 */
+  private notifyEntryGuides(): void {
     const km = loadSettings().keymap;
     const moveKeys = [km.up, km.left, km.down, km.right].map((k) => k.toLowerCase());
-    guide.notifyMoveGuide(
-      () => this.active() && !this.introEl && !this.clearShown && !this.poem && !this.leaving,
-      () => this.moveGuideTargetRect(),
-      moveKeys,
-    );
+    const canShow = () => this.active() && !this.introEl && !this.clearShown && !this.poem && !this.leaving;
+    guide.notifyLevelOverviewGuide(canShow);
+    guide.notifyMoveGuide(canShow, () => this.moveGuideTargetRect(), moveKeys);
   }
 
   /** 所有玩家所在格（图内 ±0.5 角点投影成屏幕矩形）的屏幕并集，作移动引导镂空。 */
@@ -1937,6 +1939,16 @@ export class LevelPage extends Page {
 
   onDepart(): void {
     guide.dismissForSceneChange();
+    if (this.introEl) {
+      this.introEl.remove();
+      this.introEl = null;
+      this.introPanel = null;
+      this.introDesign = null;
+    }
+    if (this.introRemoveTimer !== null) {
+      window.clearTimeout(this.introRemoveTimer);
+      this.introRemoveTimer = null;
+    }
     this.playToken++;
     this.queue = [];
     this.leaving = true;
@@ -2080,6 +2092,10 @@ export class LevelPage extends Page {
 
   onKey(event: KeyboardEvent): void {
     if (!this.manager.isActive(this)) return;
+    if (collectibleFlow.isOpen()) {
+      event.preventDefault();
+      return;
+    }
     // 缩略卡放大预览：按任意键缩回（消费该键，不触发移动/撤销/返回等关卡操作）
     if (this.thumbOverlayMode !== "none") {
       event.preventDefault();
@@ -2095,10 +2111,11 @@ export class LevelPage extends Page {
       else this.poem.toggleSpeed();
       return;
     }
-    // 入场弹窗打开中：任意键关闭弹窗（消费该键，不触发关卡操作）
+    // 入场/通关条件弹窗打开中：按确认键（默认空格）关闭；其余按键只消费不穿透、不关弹窗
     if (this.introEl) {
       event.preventDefault();
-      this.closeIntro();
+      const km = loadSettings().keymap;
+      if (!event.repeat && event.key.toLowerCase() === km.confirm.toLowerCase()) this.closeIntro();
       return;
     }
     // 通关结算：连续通关（有下一关连跳）时按确认键继续、退出键回选关；返回选关型结算按任意键都返回选关。
@@ -2317,40 +2334,14 @@ export class LevelPage extends Page {
     // 跨章（或已是最后一关）都返回选关页
     const firstClear = !(activeSlot()?.slot.cleared.includes(this.url) ?? false);
     const next = nextLevel(this.url);
-    // 结算前快照已有特殊事件收藏（主线关卡与特殊挑战均可挂特殊事件），结算后对新解锁者弹 toast
-    const specialBefore = new Set<string>();
-    try {
-      const chapters = levelIndex().chapters;
-      const clearedBefore = activeSlot()?.slot.cleared ?? [];
-      for (const it of listCollectibles({
-        chapters,
-        isChapterUnlocked: (i) => isChapterUnlocked(chapters, i, clearedBefore),
-        cleared: clearedBefore,
-        names: levelIndex().names,
-      })) {
-        if (it.kind === "special") specialBefore.add(it.id);
-      }
-    } catch {
-      /* 清单未就绪时跳过特殊收藏差集 */
-    }
+    // 收集与盖印分开：先快照关前已收集集合，再写入通关进度（章节必须品自动收集、非教程特殊卡达成即收集）。
+    const slotBefore = activeSlot()?.slot;
+    const preCollected = new Set(slotBefore?.acquiredCollectibles ?? []);
     recordLevelCleared(this.url, next);
-    try {
-      const chapters = levelIndex().chapters;
-      const clearedAfter = activeSlot()?.slot.cleared ?? [];
-      const unlockedSpecials = listCollectibles({
-        chapters,
-        isChapterUnlocked: (i) => isChapterUnlocked(chapters, i, clearedAfter),
-        cleared: clearedAfter,
-        names: levelIndex().names,
-      }).filter((it) => it.kind === "special" && !specialBefore.has(it.id));
-      unlockedSpecials.forEach((item, idx) => {
-        window.setTimeout(() => {
-          showCollectibleToast(`解锁特殊事件收藏 · 《${item.title}》`, "collectible");
-        }, 220 + idx * 260);
-      });
-    } catch {
-      /* toast 展示失败不影响通关流程 */
-    }
+    // 连跳去向必须在盖印窗之前确定：否则打开盖印窗提前 return 会把本关首次连跳错退成「返回选关」
+    this.clearedNext = firstClear && next && sameChapter(this.url, next) ? next : null;
+    if (this.clearedNext) prefetchLevel(this.clearedNext, 14);
+    if (next && next !== this.clearedNext) prefetchLevel(next, 10);
     try {
       const chapters = levelIndex().chapters;
       const clearedAfter = new Set(activeSlot()?.slot.cleared ?? []);
@@ -2366,9 +2357,59 @@ export class LevelPage extends Page {
     } catch {
       /* 成就判定异常不影响通关流程 */
     }
-    this.clearedNext = firstClear && next && sameChapter(this.url, next) ? next : null;
-    if (this.clearedNext) prefetchLevel(this.clearedNext, 14);
-    if (next && next !== this.clearedNext) prefetchLevel(next, 10);
+    try {
+      const chapters = levelIndex().chapters;
+      const slotAfter = activeSlot()?.slot;
+      const clearedSet = new Set(slotAfter?.cleared ?? []);
+      const achievementsSet = new Set(slotAfter?.achievements ?? []);
+      const stampedSet = new Set(slotAfter?.stampedCollectibles ?? []);
+      const catalog = collectibleCatalog({
+        chapters,
+        isChapterUnlocked: () => true,
+        cleared: slotAfter?.cleared ?? [],
+        names: levelIndex().names,
+        stampedIds: [...stampedSet],
+        achievements: [...achievementsSet],
+      });
+      // 1) 新获得的非必须特殊卡：只弹 toast（成就 toast 由 awardAchievements 弹），不弹阅读窗、不弹列表库窗，绝不打断盖印阅读
+      const newSpecialIds = new Set(
+        (slotAfter?.acquiredCollectibles ?? []).filter(
+          (id) => !preCollected.has(id) && id.startsWith("special:") && isNonRequiredCollectibleId(id),
+        ),
+      );
+      catalog
+        .filter((it) => newSpecialIds.has(it.id))
+        .forEach((item, idx) => {
+          window.setTimeout(() => {
+            showCollectibleToast(`新收藏已入库 · 《${item.title}》`, "collectible");
+          }, 220 + idx * 260);
+        });
+      // 2) 主线卡（本章主线全通且未盖）本次走盖印窗一张张点过；非必须特殊卡已自动盖章、成就在库内处理，不弹阅读窗
+      const stampIds = selectStampPassIds(
+        catalog,
+        slotAfter?.acquiredCollectibles ?? [],
+        stampedSet,
+        (it) => {
+          const ch = chapters[it.chapterIndex];
+          return {
+            chapterMainlineCleared: ch ? isChapterMainlineCleared(ch, clearedSet) : false,
+            clearedSet,
+            achievementsSet,
+          };
+        },
+      );
+      if (stampIds.length > 0) {
+        if (collectibleFlow.openStampPass(stampIds, { onDone: () => this.presentClearOverlay() })) return;
+      }
+    } catch {
+      /* 收藏盖章流程异常不影响通关结算 */
+    }
+    this.presentClearOverlay();
+  }
+
+  private presentClearOverlay(): void {
+    if (this.leaving || !this.clearShown || this.clearOverlayPresenting) return;
+    this.clearOverlayPresenting = true;
     const stats = document.getElementById("overlay-stats");
     if (stats) stats.textContent = `${this.steps} 步 · ${this.undos} 次撤销`;
     const hint = document.getElementById("overlay-hint");
@@ -2386,14 +2427,12 @@ export class LevelPage extends Page {
         hint.textContent = "点击或按任意键返回选关";
       }
     }
-    // 浮层延迟 0.5s 出现：给「条件达成」的瞬间留一拍呼吸，不糊脸；
-    // 期间撤销/重置（clearShown 复位）或离场则不再出现
     this.later(() => {
       if (this.leaving || !this.clearShown) return;
       const overlay = document.getElementById("overlay")!;
       overlay.classList.add("show");
       guide.notifyLevelClearGuide(
-        () => this.active() && this.clearShown && !this.leaving && !this.poem,
+        () => this.active() && this.clearShown && !this.leaving && !this.poem && !collectibleFlow.isOpen(),
         () => {
           let minX = Infinity;
           let minY = Infinity;
@@ -2581,6 +2620,7 @@ export class LevelPage extends Page {
     const wasClearPending =
       this.clearShown && !document.getElementById("overlay")?.classList.contains("show");
     this.clearShown = false;
+    this.clearOverlayPresenting = false;
     const previous = this.history.pop();
     if (!previous) return;
     resetFlawlessStreak();
@@ -2614,6 +2654,7 @@ export class LevelPage extends Page {
     this.solvedLoop = null;
     this.loopLocked = false;
     this.clearShown = false;
+    this.clearOverlayPresenting = false;
     this.achTracker.onReset();
     resetFlawlessStreak();
     audio.play("reset", { cooldown: 0.1 });
@@ -2730,7 +2771,7 @@ export class LevelPage extends Page {
     if (gainedNew) {
       levelsScene?.requestPassiveExit(homeIdx, nextIdx);
     } else {
-      levelsScene?.requestReturnChapter(homeIdx);
+      levelsScene?.requestReturnChapter(homeIdx, nextIdx);
     }
     this.manager.goTo("levels");
   }

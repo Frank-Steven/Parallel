@@ -2,6 +2,7 @@ import { WorldRenderer } from "./renderer/world";
 import { audio } from "./audio";
 import { Stage } from "./ui/stage";
 import { awardAchievement } from "./ui/achievements";
+import { IdleWatcherTimer } from "./ui/idle-watcher";
 import { SceneManager } from "./ui/scene";
 import { loadLevelIndex } from "./ui/levels";
 import {
@@ -48,7 +49,6 @@ async function main(): Promise<void> {
   const stage = new Stage(world);
   stage.setHooks({
     onTease: () => awardAchievement("stage-tease"),
-    onIdleWander: () => awardAchievement("idle-watcher"),
   });
   const manager = new SceneManager(
     container,
@@ -60,9 +60,30 @@ async function main(): Promise<void> {
   manager.register(new SavesPage(stage, manager));
   manager.register(new LevelSelectPage(stage, manager));
 
+  // 「摸鱼观察员」：仅在无弹窗的可游走菜单上、用户完全无操作时连续计时满 20s（阈值常量见 idle-watcher.ts）
+  new IdleWatcherTimer({
+    canCount: () => {
+      const scene = manager.currentScene();
+      if (!scene || scene.gameplay || manager.locked() || document.hidden) return false;
+      if (!stage.isWanderCapable()) return false;
+      if (
+        document.querySelector(
+          ".collectible-modal, .confirm-modal, .guide-overlay, .level-intro",
+        )
+      ) {
+        return false;
+      }
+      return !document.getElementById("overlay")?.classList.contains("show");
+    },
+    onTrigger: () => {
+      awardAchievement("idle-watcher");
+    },
+  }).start();
+
   // dev 调试函数：在控制台调用 getStateJson() 返回当前游戏状态的序列化 JSON
   // （可直接作为关卡 JSON 回读，与 solver --state / levelStateJson 格式一致）
   if (import.meta.env.DEV) {
+    window.__sceneManager = manager;
     window.getStateJson = () => {
       const scene = manager.currentScene();
       if (!(scene instanceof LevelPage)) {

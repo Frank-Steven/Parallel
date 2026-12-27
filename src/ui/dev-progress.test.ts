@@ -134,23 +134,97 @@ describe("dev 调整通关进度：全槽同步与收藏品状态调和", () => 
   });
 });
 
-describe("获得顺序与上次退出卡片持久化", () => {
-  it("通关新关卡把新入册主线/特殊卡按顺序追加到 acquiredCollectibles；markLastCollectible 持久化", async () => {
+describe("章节必须品经阅读器揭示后入库与非必须品达成即收集", () => {
+  it("已揭示章必须品补齐且不盖章不记已读；未揭示新章必须品不提前进库存；非教程特殊卡通关即收集", async () => {
     storage.set(
       "parallel:saves",
       JSON.stringify({ v: 3, active: 0, slots: [{ current: "/1-1.json", unlocked: ["/1-1.json"], cleared: [], updatedAt: 10 }, null, null] }),
     );
     const store = await freshStore();
-    store.recordLevelCleared("/1-1.json", "/1-2.json");
-    store.recordLevelCleared("/1-2.json", "/2-1.json");
-    // 1-1、1-2 全通（第 1 章主线全通解锁第 2 章）→ main:2 在第二次通关时入册
-    const slot = store.loadSaves()[0]!;
-    // 建档已存在的 main:1 不重复追加；两次通关新增的卡按获得先后排列
-    expect(slot.acquiredCollectibles).toEqual(["special:1-1.json", "main:2"]);
+    const dataMod = await import("./collectible-data");
+    const req1 = dataMod.chapterRequiredItemIds("1");
+    const req2 = dataMod.chapterRequiredItemIds("2");
 
-    store.markLastCollectible("special:1-1.json");
-    expect(store.loadSaves()[0]!.lastCollectibleId).toBe("special:1-1.json");
-    store.recordLevelStarted("/1-3.json");
-    expect(store.loadSaves()[0]!.lastCollectibleId).toBe("special:1-1.json");
+    // 旧档无 collectibleSeen：尚未初章揭示的必须品不自动塞进库存
+    const s0 = store.loadSaves()[0]!;
+    for (const id of req1) expect(s0.acquiredCollectibles).not.toContain(id);
+
+    // 初章阅读器完成（记 collectibleSeen）后，必须品补齐入库且不盖章不记已读
+    store.markChapterCollectibleSeen("1");
+    const s1 = store.loadSaves()[0]!;
+    for (const id of req1) expect(s1.acquiredCollectibles).toContain(id);
+    expect(s1.stampedCollectibles ?? []).toEqual([]);
+    expect(s1.readCollectibles ?? []).toEqual([]);
+
+    const r1 = store.recordLevelCleared("/1-1.json", "/1-2.json");
+    expect(r1.newIds).toContain("special:1-1.json"); // 1-1 非教程特殊卡通关即收集
+    let slot = store.loadSaves()[0]!;
+    expect(slot.acquiredCollectibles).toContain("special:1-1.json");
+    expect(slot.readCollectibles ?? []).not.toContain("special:1-1.json"); // 入库时未读，白灯提示；库中查看时才已读
+    expect(slot.stampedCollectibles ?? []).toContain("special:1-1.json"); // 非必须卡自动盖章
+
+    store.recordLevelCleared("/1-2.json", "/2-1.json");
+    slot = store.loadSaves()[0]!;
+    // 第 2 章虽已解锁，但未跑过阅读器前必须品不提前出现在库列表库存里
+    for (const id of req2) expect(slot.acquiredCollectibles).not.toContain(id);
+
+    // 阅读器扫描完成逐张入库 + 记章揭示后，第 2 章必须品全部在库存中
+    store.addCollectiblesToInventory(req2);
+    store.markChapterCollectibleSeen("2");
+    slot = store.loadSaves()[0]!;
+    for (const id of req2) expect(slot.acquiredCollectibles).toContain(id);
+    expect(slot.stampedCollectibles ?? []).toEqual(["special:1-1.json"]); // 非必须特殊卡自动盖章，主线卡仍等盖印窗
+    expect(slot.stampedCollectibles ?? []).not.toContain("main:1");
+
+    store.markLastCollectible("main:2");
+    expect(store.loadSaves()[0]!.lastCollectibleId).toBe("main:2");
+  });
+
+  it("dev 进度回退会同步剔除已重新锁住章节的必须品，避免库中错位残留", async () => {
+    storage.set(
+      "parallel:saves",
+      JSON.stringify({ v: 3, active: 0, slots: [{ current: "/1-1.json", unlocked: ["/1-1.json"], cleared: [], updatedAt: 10 }, null, null] }),
+    );
+    const store = await freshStore();
+    store.devSetCleared(["/1-1.json", "/1-2.json"]);
+    expect(store.loadSaves()[0]!.acquiredCollectibles).toContain("main:2");
+    store.devSetCleared(["/1-1.json"]);
+    expect(store.loadSaves()[0]!.acquiredCollectibles).not.toContain("main:2");
+    expect(store.loadSaves()[0]!.acquiredCollectibles).toContain("main:1");
+  });
+});
+
+describe("收集、已读、盖章三轴持久化互不写入", () => {
+  it("新档初始库存为空；addCollectiblesToInventory 只写 acquired/fresh；markRead/markStamped 各写各轴", async () => {
+    const store = await freshStore();
+    store.startNewGame(0, "/1-1.json");
+    expect(store.activeSlot()!.slot.acquiredCollectibles).toEqual([]);
+    store.addCollectiblesToInventory(["main:1", "special:1-4.json"]);
+    store.addCollectiblesToInventory(["main:1"]); // 幂等去重
+    const s0 = store.activeSlot()!.slot;
+    const req1Len = s0.acquiredCollectibles!.length;
+    expect(req1Len).toBe(2);
+    expect(s0.freshCollectibleIds).toEqual(["main:1", "special:1-4.json"]);
+    expect(s0.readCollectibles).toEqual([]);
+    expect(s0.stampedCollectibles).toEqual([]);
+
+    store.markCollectiblesRead(["main:1"]);
+    let s = store.activeSlot()!.slot;
+    expect(s.readCollectibles).toEqual(["main:1"]);
+    expect(s.acquiredCollectibles!.length).toBe(req1Len);
+    expect(s.stampedCollectibles).toEqual([]);
+
+    // 给未读的 special:2-c2 直接写盖章也不反向补已读
+    store.markCollectiblesStamped(["special:2-c2.json"]);
+    s = store.activeSlot()!.slot;
+    expect(s.stampedCollectibles).toEqual(["special:2-c2.json"]);
+    expect(s.readCollectibles).toEqual(["main:1"]);
+    expect(s.acquiredCollectibles!.length).toBe(req1Len);
+
+    store.recordLevelCleared("/1-1.json", "/1-2.json");
+    s = store.activeSlot()!.slot;
+    expect(s.acquiredCollectibles).toContain("special:1-1.json");
+    expect(s.readCollectibles).toEqual(["main:1"]); // 非必须品通关入库仍未读，不被盖章反向补已读
+    expect(s.stampedCollectibles).toEqual(["special:2-c2.json", "special:1-1.json"]);
   });
 });

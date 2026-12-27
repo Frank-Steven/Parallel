@@ -2,7 +2,7 @@ import type { ChapterInfo } from "./levels";
 import { keyName, loadSettings } from "./store";
 import { kbd } from "./page";
 import { gameboySuspended, setGameboySuspended } from "./gameboy";
-import { listCollectibles, chapterShortTitle, resolvePassiveItemIndex, canStampCollectible, isStampIndicatorEarned, isCollectibleLampOn } from "./collectible-data";
+import { listCollectibles, chapterShortTitle, resolveLibraryEntryIndex, canStampCollectible, isStampIndicatorOn, isCollectibleLampOn } from "./collectible-data";
 import { isChapterMainlineCleared } from "./progression";
 import type { CollectibleItem } from "./collectible-data";
 import { CollectibleDemo } from "./collectible-demo";
@@ -28,9 +28,13 @@ export interface CollectibleModalOptions {
   initialChapterIndex: number;
   /** 被动自动弹窗：初始定位最近获得的收藏品（无则上次退出时的卡）；手动打开定位本章主线卡 */
   passive?: boolean;
-  /** 按获得先后排列的卡片 id 记录（被动定位用） */
+  /** 正式入库库存 id 列表（库只展示库存中的卡片） */
   acquiredIds?: readonly string[];
-  /** 上次关闭弹窗时展示的卡片 id（被动定位回退） */
+  /** 自上次打开库以来新入库的卡片 id（进入焦点优先取列表中最靠上的新入库卡） */
+  freshIds?: readonly string[];
+  /** 库消费掉 freshIds 后回调（外部清空持久化 freshCollectibleIds） */
+  onConsumeFresh?: () => void;
+  /** 上次关闭弹窗时展示的卡片 id（无新入库时进入焦点回退） */
   lastExitId?: string | null;
   /** 已读卡片 id（未读白灯依据，与印章集合独立：未盖印主线卡也可已读） */
   readIds?: Iterable<string>;
@@ -52,8 +56,7 @@ const PANEL_W = 1100;
 const PANEL_H = 680;
 /** 关闭缩放回弹淡出动画时长（与 CSS closing 过渡匹配） */
 const CLOSE_ANIM_MS = 230;
-/** 自动展示卡片的阅读停留：先看清未读白灯，再转为已读触发落印 */
-const AUTO_READ_DELAY_MS = 650;
+const READ_TICK_MS = 100;
 /** 落印蓄力到砸下的间隔（与 stamp-drop-flat 动效衔接） */
 const STAMP_DROP_DELAY_MS = 460;
 
@@ -67,10 +70,12 @@ export class CollectibleModal {
   private readonly panelEl: HTMLDivElement;
   private readonly listEl: HTMLDivElement;
   private readonly headerSubEl: HTMLSpanElement;
+  private readonly unreadCountEl: HTMLSpanElement;
   private readonly hintEl: HTMLSpanElement;
   private readonly closeBtn: HTMLButtonElement;
   private readonly textTitleEl: HTMLDivElement;
   private readonly textBodyEl: HTMLDivElement;
+  private readonly stampBoxEl: HTMLDivElement;
   private readonly stampSealEl: HTMLDivElement;
   private readonly stampCaptionEl: HTMLDivElement;
   private readonly stageBoxEl: HTMLDivElement;
@@ -88,6 +93,8 @@ export class CollectibleModal {
   private openRafId: number | null = null;
   private readonly readSet: Set<string>;
   private readonly stampedSet: Set<string>;
+  private readonly clearedSet: Set<string>;
+  private readonly achievementsSet: Set<string>;
   private readTimer: number | null = null;
   private stampTimer: number | null = null;
   private readonly prevGameboySuspended: boolean;
@@ -97,6 +104,8 @@ export class CollectibleModal {
     setGameboySuspended(true);
     this.readSet = new Set(opts.readIds ?? []);
     this.stampedSet = new Set(opts.stampedIds ?? []);
+    this.clearedSet = new Set(opts.cleared ?? []);
+    this.achievementsSet = new Set(opts.achievements ?? []);
     this.items = this.computeItems();
 
     this.root = document.createElement("div");
@@ -114,9 +123,11 @@ export class CollectibleModal {
     const title = document.createElement("span");
     title.className = "collectible-title";
     title.textContent = "收藏品";
+    this.unreadCountEl = document.createElement("span");
+    this.unreadCountEl.className = "collectible-unread-count";
     this.headerSubEl = document.createElement("span");
     this.headerSubEl.className = "collectible-header-sub";
-    leftTitle.append(title, this.headerSubEl);
+    leftTitle.append(title, this.unreadCountEl, this.headerSubEl);
 
     const rightHeader = document.createElement("div");
     rightHeader.className = "collectible-header-right";
@@ -157,6 +168,7 @@ export class CollectibleModal {
 
     const stampBox = document.createElement("div");
     stampBox.className = "collectible-stamp-box";
+    this.stampBoxEl = stampBox;
     this.stampSealEl = document.createElement("div");
     this.stampSealEl.className = "collectible-stamp-seal";
     this.stampCaptionEl = document.createElement("div");
@@ -171,19 +183,14 @@ export class CollectibleModal {
     this.root.appendChild(this.panelEl);
     parent.appendChild(this.root);
 
-    if (opts.passive) {
-      this.selectedIndex = resolvePassiveItemIndex(
-        this.items,
-        opts.acquiredIds ?? [],
-        opts.lastExitId,
-        opts.initialChapterIndex,
-      );
-    } else {
-      const idx = this.items.findIndex(
-        (it) => it.kind === "main" && it.chapterIndex === opts.initialChapterIndex,
-      );
-      this.selectedIndex = idx >= 0 ? idx : 0;
-    }
+    // 进入焦点统一规则：有新入库卡 → 列表中最靠上的新入库卡；否则上次退出时的卡；再退本章主线/首项
+    this.selectedIndex = resolveLibraryEntryIndex(
+      this.items,
+      opts.freshIds ?? [],
+      opts.lastExitId,
+      opts.initialChapterIndex,
+    );
+    this.opts.onConsumeFresh?.();
 
     this.layout();
     this.renderList();
@@ -193,9 +200,7 @@ export class CollectibleModal {
     window.addEventListener("resize", this.onResize);
     this.openWithAnimation();
 
-    // 初始定位的卡若需要推进阅读/盖章，先短暂展示当前状态再自动完成（被动弹新卡自然落印）
-    if (this.items[this.selectedIndex]) this.scheduleInitialProgress();
-
+    this.readTimer = window.setInterval(() => this.tickReading(), READ_TICK_MS);
   }
 
   private computeItems(): CollectibleItem[] {
@@ -206,6 +211,7 @@ export class CollectibleModal {
       stampedIds: [...this.stampedSet],
       names: this.opts.names,
       achievements: this.opts.achievements,
+      acquiredIds: this.opts.acquiredIds,
       keymap: loadSettings().keymap,
     });
   }
@@ -231,17 +237,25 @@ export class CollectibleModal {
     });
   }
 
-  private scheduleInitialProgress(): void {
-    if (this.readTimer !== null) window.clearTimeout(this.readTimer);
-    this.readTimer = window.setTimeout(() => {
-      this.readTimer = null;
-      if (this.closed || this.closing) return;
-      this.viewCurrentCard(true);
-    }, AUTO_READ_DELAY_MS);
+  /** 库内幂等补齐已读与盖章（列表不再判断动画播完/滚动到底）；引导期间由引导系统挂起自动流程。 */
+  private tickReading(): void {
+    if (this.closed || this.closing || guide.isAutoFlowSuspended()) return;
+    const item = this.items[this.selectedIndex];
+    if (!item) return;
+    if (!this.readSet.has(item.id)) this.markSelectedRead();
+    if (!this.stampedSet.has(item.id)) this.tryStampSelected(true);
   }
 
   private renderList(): void {
     this.listEl.textContent = "";
+    let unreadCount = 0;
+    for (const item of this.items) {
+      if (isCollectibleLampOn(this.readSet.has(item.id))) unreadCount++;
+    }
+    const dot = document.createElement("span");
+    dot.className = "collectible-unread-count-dot";
+    this.unreadCountEl.classList.toggle("zero", unreadCount === 0);
+    this.unreadCountEl.replaceChildren(dot, document.createTextNode(`未读 ${unreadCount}`));
     this.items.forEach((item, index) => {
       const btn = document.createElement("button");
       btn.type = "button";
@@ -256,8 +270,8 @@ export class CollectibleModal {
 
       const isRead = this.readSet.has(item.id);
       const isStamped = this.stampedSet.has(item.id);
-      const lampOn = isCollectibleLampOn(isStamped, isRead, item.kind, this.isChapterClearedFor(item));
-      const indicatorEarned = isStampIndicatorEarned(isStamped, item.kind, this.isChapterClearedFor(item));
+      const lampOn = isCollectibleLampOn(isRead);
+      const indicatorEarned = isStampIndicatorOn(isStamped);
       const unread = document.createElement("span");
       unread.className = `collectible-item-unread${lampOn ? " on" : ""}`;
       unread.title = "未读";
@@ -394,7 +408,7 @@ export class CollectibleModal {
     const short = chapter ? chapterShortTitle(chapter) : item.chapterId;
     this.headerSubEl.textContent =
       item.kind === "achievement"
-        ? "成就章"
+        ? "成就"
         : `${short} · ${item.kind === "main" ? "主线" : "特殊事件"}`;
     this.textTitleEl.textContent = item.title;
     this.renderSegments(item);
@@ -408,6 +422,9 @@ export class CollectibleModal {
     this.stampSealEl.classList.toggle("achievement", item.kind === "achievement");
     this.stampSealEl.textContent = earned ? item.stampText : "未印";
     this.stampCaptionEl.textContent = earned ? "已盖印" : "未盖印";
+    const stampable = !earned && this.canStampItem(item);
+    this.stampBoxEl.classList.toggle("stampable", stampable);
+    this.stampBoxEl.title = stampable ? "满足盖章条件 · 点击盖章" : earned ? "已盖印" : "未满足盖章条件";
 
     if (forceDemo || this.demoItemId !== item.id) {
       this.mountDemo(item.id, collectibleDemo(item));
@@ -552,19 +569,22 @@ export class CollectibleModal {
   }
 
   private selectIndex(index: number): void {
-    if (this.readTimer !== null) {
-      window.clearTimeout(this.readTimer);
-      this.readTimer = null;
-    }
     if (index !== this.selectedIndex) this.lastSelectDelta = index - this.selectedIndex;
     this.selectedIndex = index;
-    const item = this.items[index];
     this.applySelection(false);
+    this.tickReading();
     this.renderList();
-    if (item) this.viewCurrentCard(true);
     audio.play("hover", { cooldown: 0.04 });
     this.scrollListToSelected();
     this.updateFooter();
+  }
+
+  private canStampItem(item: CollectibleItem): boolean {
+    return canStampCollectible(item, {
+      chapterMainlineCleared: this.isChapterClearedFor(item),
+      clearedSet: this.clearedSet,
+      achievementsSet: this.achievementsSet,
+    });
   }
 
   private isChapterClearedFor(item: CollectibleItem): boolean {
@@ -594,29 +614,36 @@ export class CollectibleModal {
     this.listEl.scrollTop = next;
   }
 
-  /**
-   * 阅读当前展示卡：未读先转已读（白灯灭并持久化 readCollectibles）；若满足盖章条件且未盖印则落印。
-   * 主线卡未清章时只记已读、不盖章（保持已读未盖印状态）。
-   */
-  private viewCurrentCard(animate: boolean): void {
+  /** 已读动作：只写已读集合 readCollectibles，不动盖章或收集状态。 */
+  private markSelectedRead(): void {
     const item = this.items[this.selectedIndex];
-    if (!item || this.closed) return;
+    if (!item || this.closed || this.closing) return;
     const id = item.id;
     if (!this.readSet.has(id)) {
       this.readSet.add(id);
       this.opts.onReadItems?.([id]);
-    }
-    if (!this.stampedSet.has(id) && canStampCollectible(item.kind, this.isChapterClearedFor(item))) {
-      this.stampedSet.add(id);
-      item.stampEarned = true;
-      this.opts.onStampItems?.([id]);
       this.renderList();
-      if (animate && !this.closing) {
-        this.playStampDrop(item);
-        return;
-      }
     }
+  }
+
+  /** 独立盖章动作：只检查盖章条件并写盖章集合，绝不改已读集合。 */
+  private tryStampSelected(animate: boolean): void {
+    const item = this.items[this.selectedIndex];
+    if (!item || this.closed || this.closing) return;
+    const id = item.id;
+    if (this.stampedSet.has(id) || !this.canStampItem(item)) return;
+    this.stampedSet.add(id);
+    item.stampEarned = true;
+    this.opts.onStampItems?.([id]);
     this.renderList();
+    if (animate && !this.closing) {
+      this.playStampDrop(item);
+      return;
+    }
+    this.stampSealEl.classList.remove("stamping", "armed");
+    this.stampSealEl.classList.add("earned");
+    this.stampSealEl.textContent = item.stampText;
+    this.stampCaptionEl.textContent = "已盖印";
   }
 
   private playStampDrop(item: CollectibleItem): void {
@@ -637,6 +664,7 @@ export class CollectibleModal {
       this.stampSealEl.textContent = item.stampText;
       this.stampCaptionEl.textContent = "已盖印";
       audio.play("stamp", { cooldown: 0 });
+      guide.notifyStampDrop(() => !this.closed && !this.closing);
       if (item.kind === "main") {
         const ch = this.opts.chapters[item.chapterIndex];
         const short = ch ? chapterShortTitle(ch) : item.title;
@@ -652,7 +680,6 @@ export class CollectibleModal {
   /** 关闭动画：反向缩大并淡出，过渡结束后移除 DOM 并触发一次 onClosed（关闭中吞键防穿透）。 */
   close(): void {
     if (this.closed || this.closing) return;
-    this.viewCurrentCard(false);
     this.closing = true;
     if (this.openRafId !== null) {
       window.cancelAnimationFrame(this.openRafId);
@@ -661,7 +688,7 @@ export class CollectibleModal {
     const current = this.items[this.selectedIndex];
     this.clearStampTimers();
     if (this.readTimer !== null) {
-      window.clearTimeout(this.readTimer);
+      window.clearInterval(this.readTimer);
       this.readTimer = null;
     }
     const lastId = current?.id;
@@ -700,7 +727,7 @@ export class CollectibleModal {
     }
     this.clearStampTimers();
     if (this.readTimer !== null) {
-      window.clearTimeout(this.readTimer);
+      window.clearInterval(this.readTimer);
       this.readTimer = null;
     }
     window.removeEventListener("resize", this.onResize);

@@ -405,6 +405,7 @@ body {
    滑动，缩略卡由矩形补间。opacity 过渡在此（内联只切 opacity 值） */
 .level-hud {
   position: absolute;
+  cursor: pointer;
   /* 顶缘距离按全局 UI 比例尺缩放（18px = 比例尺 1 时的值，见 ui/scale.ts） */
   top: calc(18px * var(--ui-scale, 1));
   left: 0;
@@ -431,6 +432,7 @@ body {
   flex: none;
   pointer-events: none;
   background: transparent;
+  cursor: default;
 }
 
 /* 宽屏固定条区：宽度不随卡片数量变化，标题位置稳定 */
@@ -1990,3 +1992,98 @@ body {
   background: #e0655a;
   color: #171b2e;
 }
+
+/* 获得新收藏品单组翻页弹窗：复用库面板骨架，去掉左侧列表，导航按钮固定同尺寸 */
+.acquisition-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 95000;
+}
+.acquisition-header-right {
+  gap: 16px;
+}
+.acquisition-body {
+  flex: 1;
+  min-height: 0;
+}
+.acquisition-body .collectible-right {
+  width: 100%;
+}
+.acquire-nav {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.acquire-nav-btn {
+  width: 156px;
+  height: 48px;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: #2e3a63;
+  color: #e8ecff;
+  font-family: inherit;
+  font-size: 17px;
+  letter-spacing: 0.12em;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background 0.14s ease, opacity 0.14s ease;
+}
+.acquire-nav-btn:hover:not(:disabled) {
+  background: #3c4b7d;
+}
+.acquire-nav-btn:disabled {
+  background: #232c48;
+  color: #7d88ab;
+  cursor: default;
+  opacity: 0.72;
+}
+.acquire-status-caption {
+  text-align: center;
+  line-height: 1.5;
+  padding: 0 8px;
+}
+.acquire-link {
+  color: #8fd6e8;
+  text-decoration: none;
+  margin-right: 18px;
+  font-size: 14px;
+  border-bottom: 1px solid rgba(143, 214, 232, 0.4);
+}
+.collectible-unread-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 14px;
+  color: #d6dcf5;
+  background: #263052;
+  padding: 4px 10px;
+  letter-spacing: 0.06em;
+  flex-shrink: 0;
+}
+.collectible-unread-count-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 0 8px rgba(255, 255, 255, 0.85);
+}
+.collectible-unread-count.zero {
+  color: #8b95b8;
+  background: #202844;
+}
+.collectible-unread-count.zero .collectible-unread-count-dot {
+  opacity: 0.25;
+  box-shadow: none;
+}
+
+/* 获得新收藏品页落印蓄力态（与库 armed 对齐：尚未砸下的深色亮框印面） */
+.collectible-stamp-seal.armed {
+  background: #3c4b7d;
+  color: #e8ecff;
+}
+

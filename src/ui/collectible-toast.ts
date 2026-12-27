@@ -36,7 +36,7 @@ function scheduleFade(rec: ToastRecord, delayHideMs: number): void {
 
 /**
  * 钉住当前（及钉住期间新产生的）收藏 toast：暂停自动淡出消失，让引导能在镂空里展示。
- * 返回解钉函数（幂等，带 30s 自释放兜底）；全部解钉后给存活 toast 延长 2.5s 再淡出。
+ * 返回解钉函数（幂等，带 9s 自释放兜底防止 toast 与引导镂空长期停在原地）；全部解钉后存活 toast 立即开始淡出。
  */
 export function pinCollectibleToasts(): () => void {
   pins++;
@@ -50,14 +50,14 @@ export function pinCollectibleToasts(): () => void {
     }
   }
   let released = false;
-  const safety = window.setTimeout(() => release(), 30000);
+  const safety = window.setTimeout(() => release(), 9000);
   const release = () => {
     if (released) return;
     released = true;
     window.clearTimeout(safety);
     pins = Math.max(0, pins - 1);
     if (pins === 0) {
-      for (const rec of records) scheduleFade(rec, 2500);
+      for (const rec of records) scheduleFade(rec, 0);
     }
   };
   return release;
@@ -70,6 +70,7 @@ export function pinCollectibleToasts(): () => void {
 export function showCollectibleToast(
   title: string,
   kind: "collectible" | "stamp" | "achievement" = "collectible",
+  opts?: { forceToastGuide?: boolean },
 ): void {
   if (typeof document === "undefined") return;
   if (!stackEl || !stackEl.isConnected) {
@@ -97,5 +98,5 @@ export function showCollectibleToast(
   window.setTimeout(() => item.classList.add("show"), 20);
   if (pins === 0) scheduleFade(rec, 3300);
 
-  guide.notifyCollectibleToast(pinCollectibleToasts);
+  guide.notifyCollectibleToast(pinCollectibleToasts, opts?.forceToastGuide ?? false);
 }

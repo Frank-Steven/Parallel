@@ -23,6 +23,7 @@ import { TextBlock } from "../blocks/text";
 import { resetAllGuides } from "../guide";
 import { awardAchievement } from "../achievements";
 import { audio } from "../../audio";
+import { guide } from "../guide";
 import type { MusicKey } from "../../audio/music";
 
 /**
@@ -518,6 +519,7 @@ export class SettingsPage extends Page {
     this.gameboySwitch.refresh();
     this.kbIndex = null;
     this.refreshKb();
+    guide.notifySettingsOverview(() => this.active());
   }
 
   /** 键盘导航起点：忘记高亮位置后回到当前页面对应的侧栏按钮（而不是永远第一个）。 */
@@ -528,6 +530,7 @@ export class SettingsPage extends Page {
   }
 
   onDepart(): void {
+    guide.dismissForSceneChange();
     // 离开设置页：恢复 gameboy 模式（键位子页的暂停仅限本页），开发面板彻底收起
     if (this.devWrap) this.devWrap.style.display = "none";
     setGameboySuspended(false);

@@ -687,6 +687,19 @@ export class Stage {
     }
   }
 
+  /** 舞台是否处于可自主游走状态（非关卡停摆、非转场走位、无待交互/挤压/推箱动作）。 */
+  isWanderCapable(): boolean {
+    return (
+      this.charsActive &&
+      !this.traveling &&
+      this.characters.length > 0 &&
+      this.pendingInteraction === null &&
+      !this.squeezing &&
+      this.pendingEffect === null &&
+      !this.characters.some((c) => c.pushSteps.length > 0)
+    );
+  }
+
   /** 关卡内由游戏规则驱动角色：舞台角色逻辑停摆/恢复（游走、交互）。 */
   setCharsActive(active: boolean): void {
     this.charsActive = active;

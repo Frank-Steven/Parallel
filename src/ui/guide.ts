@@ -29,6 +29,15 @@ export const GUIDE_IDS = [
   "unread-collectible",
   "next-chapter-select",
   "chapter2-challenge",
+  "acquire-flow",
+  "level-goal",
+  "collectible-btn-lamp",
+  "menu-overview",
+  "saves-overview",
+  "settings-overview",
+  "level-overview",
+  "stamp-drop",
+  "hud-reopen",
 ] as const;
 export type GuideId = (typeof GUIDE_IDS)[number];
 
@@ -72,7 +81,10 @@ export function resetAllGuides(): void {
   } catch {
     /* 忽略存储异常 */
   }
+  activeGuideManager?.resetRuntime();
 }
+
+let activeGuideManager: GuideManager | null = null;
 
 interface QueuedGuide {
   /** 队列去重键（分块导览各段用独立 key，可同组共存排队） */
@@ -150,33 +162,31 @@ function confirmKeys(km: Keymap): string[] {
 /** 新手引导文案表（所有按键提示统一引用 KeyAction，实时跟随设置键位并用 `.kbd` 小框呈现） */
 export const GUIDE_COPY = {
   collectibleTour: [
-    ["左侧是已解锁的收藏列表。暖金格为主线，紫格为特殊事件；亮着小白灯的是未读卡片，右侧小格标示印章是否已盖。点击任意一张即可切换。"],
-    ["上方是本章的实时演示，循环展示这一章的新机关如何运转，看一眼便能摸清门道。"],
-    ["下方记录着这一章的同行札记与玩法注解。内容较长时，用鼠标滚轮上下翻阅。"],
-    ["右侧是同行印章。通关本章全部主线，便会落下一枚朱红章印；特殊事件则对应紫罗兰「特别」印。"],
+    ["这是一册慢慢攒起来的收藏。去过的地方、撞见的巧思，都收在这里面。"],
+    ["左边这一列排着已经收进来的卡片，点哪张就看哪张。"],
   ] as readonly (readonly GuideToken[])[],
   collectibleTourFootnote: (step: number, total: number): readonly GuideToken[] => [
-    "点击高亮区域或按",
+    "点高亮处或按",
     k("confirm"),
     `继续（${step}/${total}）· 按`,
     k("back"),
-    "暂时跳过",
+    "跳过",
   ],
   newGameMenu: {
     text: ["从这里出发。点击「新游戏」建立第一份进度，按下一个方向，让两道微光同行。"] as readonly GuideToken[],
-    footnote: ["点击高亮的「新游戏」继续 · 按", k("back"), "暂时跳过"] as readonly GuideToken[],
+    footnote: ["点「新游戏」或按", k("confirm"), "直接进去 · 按", k("back"), "暂时跳过"] as readonly GuideToken[],
   },
   newGameSave: {
     text: ["选一个槽位安放这份新旅程。三个槽位的进度与收藏互不干扰，每一步都会自动保存。"] as readonly GuideToken[],
-    footnote: ["点击高亮槽位建档 · 按", k("back"), "暂时跳过"] as readonly GuideToken[],
+    footnote: ["点高亮槽位或按", k("confirm"), "建档 · 按", k("back"), "暂时跳过"] as readonly GuideToken[],
   },
   collectibleClose: {
-    text: ["读完之后，点击右上角的 ✕，或按", k("back"), "/", k("confirm"), "，就能合上收藏回到选关。"] as readonly GuideToken[],
-    footnote: ["点击高亮的 ✕，或按", k("back"), "/", k("confirm"), "关闭"] as readonly GuideToken[],
+    text: ["想合上册子时点右上角的叉。现在先点一下，把这段小提示收起来就好。"] as readonly GuideToken[],
+    footnote: ["点击或按", k("back"), k("confirm"), "只收起这段提示"] as readonly GuideToken[],
   },
   unreadCollectible: {
-    text: ["亮着小白灯的是新解锁的未读卡片。点击它，或按", k("up"), k("down"), "选中读上一眼，小灯便会安静熄灭。"] as readonly GuideToken[],
-    footnote: ["点击高亮的未读卡片，或按", k("up"), k("down"), "选中 · 按", k("back"), "暂时跳过"] as readonly GuideToken[],
+    text: ["带小白点的是还没读完的卡，慢慢读完它，白点就熄了。"] as readonly GuideToken[],
+    footnote: ["点高亮卡或按", k("confirm"), "选中它 · 按", k("back"), "跳过"] as readonly GuideToken[],
   },
   collectibleToast: {
     text: ["解锁新收藏或盖下印章时，上方会浮出一条轻提示，片刻后自动隐去。随时可以在选关页点「收藏品」细看。"] as readonly GuideToken[],
@@ -199,8 +209,12 @@ export const GUIDE_COPY = {
     ] as readonly GuideToken[],
   },
   levelSelect: {
-    text: ["挑一关出发吧。暖金格是主线，紫色 ★ 是挑战，左侧可切换章节，亮起的格子都能直接进入。"] as readonly GuideToken[],
-    footnote: ["点击高亮关卡进入 · 按", k("back"), "暂时跳过"] as readonly GuideToken[],
+    text: ["每一章要走到哪里，都先在这座岛上挑。亮起来的格子是现在能去的地方，左边那列用来换章节看看。"] as readonly GuideToken[],
+    footnote: ["点一下或按", k("confirm"), "继续 · 按", k("back"), "跳过"] as readonly GuideToken[],
+  },
+  levelSelectStart: {
+    text: ["先从这里出发：点一下「1-1」，走进第一间屋子。"] as readonly GuideToken[],
+    footnote: ["点击高亮的 1-1 或按", k("confirm"), "继续 · 按", k("back"), "跳过"] as readonly GuideToken[],
   },
   move: {
     text: [
@@ -229,18 +243,86 @@ export const GUIDE_COPY = {
     ] as readonly GuideToken[],
     footnote: ["按", k("reset"), "重置本关 · 按", k("back"), "暂时跳过"] as readonly GuideToken[],
   },
+  acquireOverview: {
+    text: ["新收进来的重要记录会先在这里一页页打开，带你慢慢看完。"] as readonly GuideToken[],
+    footnote: ["点一下或按", k("confirm"), "继续"] as readonly GuideToken[],
+  },
+  acquireStage: {
+    text: ["上面这小方窗会动：这一页记下的事，在里面重新演一遍。"] as readonly GuideToken[],
+    footnote: ["点高亮处或按", k("confirm"), "接着往下看"] as readonly GuideToken[],
+  },
+  acquireText: {
+    text: ["这里写着旅途里的故事，还有几行把玩法说透的注解。"] as readonly GuideToken[],
+    footnote: ["文字长了会自己往下滚，也可以用滚轮翻"] as readonly GuideToken[],
+  },
+  acquireNav: {
+    text: ["右上角用来前后翻页。没读完时按钮写着「扫描中」，读完了就能点「下一个」。"] as readonly GuideToken[],
+    footnote: ["一路翻到最后一页点「收集」，这组记录就收进册子了"] as readonly GuideToken[],
+  },
+  acquireRead: {
+    text: ["现在把这一页读了吧：上面演一遍，这里也读到底。"] as readonly GuideToken[],
+    footnote: ["读完后点一下或按", k("confirm"), "继续"] as readonly GuideToken[],
+  },
+  acquireNext: {
+    text: ["读完了！「扫描中」已经变成「下一个」。"] as readonly GuideToken[],
+    footnote: ["点它或按", k("confirm"), "直接跳到下一页"] as readonly GuideToken[],
+  },
+  stampDrop: {
+    text: ["印章落下来了，这张卡正式盖印。以后翻到这一页，都能看到它。"] as readonly GuideToken[],
+    footnote: ["点一下或按", k("confirm"), "继续"] as readonly GuideToken[],
+  },
+  collectibleButtonLamp: {
+    text: ["这里的白点亮着，说明收藏里有没读完的卡。点它去看看。"] as readonly GuideToken[],
+    footnote: ["点高亮按钮或按", k("confirm"), "打开收藏页 · 按", k("back"), "跳过"] as readonly GuideToken[],
+  },
+  menuOverview: {
+    text: ["这里是整段旅程的起点。想接着上次的脚印往前走，就点「继续」；想从头来，就去开一份新游戏。"] as readonly GuideToken[],
+    footnote: ["点一下任意处或按", k("confirm"), "继续"] as readonly GuideToken[],
+  },
+  savesOverview: {
+    text: ["三段旅程各住一个格子，谁也不打扰谁。想接着哪一段，就点亮哪一个。"] as readonly GuideToken[],
+    footnote: ["点一下这里或按", k("confirm"), "继续"] as readonly GuideToken[],
+  },
+  settingsOverview: [
+    {
+      text: ["这里调的是声音、画面和按键的习惯。想换哪一类，点左边那排标签。"],
+      footnote: ["点高亮处或按", k("confirm"), "看看这里的控件怎么用"],
+    },
+    {
+      text: ["这里的滑条是一排小踏板加一只箱子：点想要的那一格，角色会把箱子推过去。"],
+      footnote: ["焦点停在滑条上时，按左右键也能一格一格推"],
+    },
+    {
+      text: ["开关是一只小铡刀，角色挤它一下就会翻转，不是随手打勾的小方框。"],
+      footnote: ["侧栏和按钮也是交给小角色走过去按的"],
+    },
+    {
+      text: ["改键位时先点那一行，等它说「按键…」后按下新键；不想改了就再点它一下。"],
+      footnote: ["这些改动会自己记住，不用另外保存"],
+    },
+  ] as readonly { text: readonly GuideToken[]; footnote: readonly GuideToken[] }[],
+  levelGoal: {
+    text: ["这里是关卡目标。以后有新要素加进来时，先看这里确认条件。"] as readonly GuideToken[],
+    footnote: ["点击或按", k("confirm"), "直接关闭目标页"] as readonly GuideToken[],
+  },
+  hudReopen: {
+    text: ["忘了目标也没关系：点上方关卡名和条件这一带，随时能重新打开。"] as readonly GuideToken[],
+    footnote: ["点高亮处直接打开目标页，或按", k("confirm"), "代点"] as readonly GuideToken[],
+  },
+  levelOverview: {
+    text: ["这就是关卡里的画面了。接下来靠你指挥角色走动，把目标一个一个达成。"] as readonly GuideToken[],
+    footnote: ["点一下或按", k("confirm"), "继续"] as readonly GuideToken[],
+  },
   levelClear: {
     text: ["漂亮，这一步走成了。同章主线会直接续往下一关，跨章或终关会回到选关页；想补挑战 ★ 或回看收藏，随时可以折返。"] as readonly GuideToken[],
     footnote: ["点击或按", k("confirm"), "/", k("back"), "收起提示，再按一次继续"] as readonly GuideToken[],
   },
 } as const;
 
-/** 收藏品页分区域导览的四个镂空步骤（左侧列表 + 右侧演示/文案/印章） */
+/** 库列表窗只介绍列表窗专属元素（左侧列表）；动画/文案/印章等共通元素由阅读窗引导介绍过，这里不重复 */
 const COLLECTIBLE_TOUR_STEPS: { selector: string; tokens: readonly GuideToken[] }[] = [
-  { selector: ".collectible-list", tokens: GUIDE_COPY.collectibleTour[0] },
-  { selector: ".collectible-stage", tokens: GUIDE_COPY.collectibleTour[1] },
-  { selector: ".collectible-text-box", tokens: GUIDE_COPY.collectibleTour[2] },
-  { selector: ".collectible-stamp-box", tokens: GUIDE_COPY.collectibleTour[3] },
+  { selector: ".collectible-panel", tokens: GUIDE_COPY.collectibleTour[0] },
+  { selector: ".collectible-list", tokens: GUIDE_COPY.collectibleTour[1] },
 ];
 
 function isShownInDom(el: HTMLElement | null): el is HTMLElement {
@@ -265,8 +347,65 @@ function findInModal(selector: string): HTMLElement | null {
   return isShownInDom(el) ? el : null;
 }
 
+function findCollectibleButtonWithLamp(): HTMLButtonElement | null {
+  if (typeof document === "undefined") return null;
+  const btn = findByDataBtnId("open-collectible");
+  if (!btn || !isShownInDom(btn)) return null;
+  return btn.querySelector(".collectible-btn-lamp.on") !== null ? btn : null;
+}
+
+function hudInfoUnionRect(): Box | null {
+  if (typeof document === "undefined") return null;
+  const els = [...document.querySelectorAll<HTMLElement>(".level-hud .level-name, .level-hud .level-conds")].filter(isShownInDom);
+  if (els.length === 0) return null;
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const el of els) {
+    const r = el.getBoundingClientRect();
+    minX = Math.min(minX, r.left); minY = Math.min(minY, r.top);
+    maxX = Math.max(maxX, r.right); maxY = Math.max(maxY, r.bottom);
+  }
+  return { x: minX, y: minY, width: Math.max(1, maxX - minX), height: Math.max(1, maxY - minY) };
+}
+
+function findHudNameEl(): HTMLElement | null {
+  if (typeof document === "undefined") return null;
+  const el = document.querySelector<HTMLElement>(".level-hud .level-name") ?? document.querySelector<HTMLElement>(".level-hud .level-conds");
+  return el && isShownInDom(el) ? el : null;
+}
+
+function findLevelGoalPanel(): HTMLElement | null {
+  if (typeof document === "undefined") return null;
+  const el = document.querySelector<HTMLElement>(".level-intro.visible .level-intro-panel");
+  return el && el.isConnected ? el : null;
+}
+
+function findAcquireNextBtn(): HTMLButtonElement | null {
+  if (typeof document === "undefined") return null;
+  const btn = document.querySelector<HTMLButtonElement>(".acquisition-modal:not(.closing) .acquire-next-btn");
+  return btn && btn.isConnected ? btn : null;
+}
+
+function findOpenStampBox(): HTMLElement | null {
+  if (typeof document === "undefined") return null;
+  const boxes = [...document.querySelectorAll<HTMLElement>(".collectible-modal:not(.closing) .collectible-stamp-box")];
+  return boxes.find((el) => isShownInDom(el)) ?? null;
+}
+
+function findAcquireSelector(selector: string): HTMLElement | null {
+  if (typeof document === "undefined") return null;
+  const el = document.querySelector<HTMLElement>(`.acquisition-modal:not(.closing) ${selector}`);
+  return el && el.isConnected ? el : null;
+}
+
+function findAcquireTextBox(): HTMLElement | null {
+  return findAcquireSelector(".collectible-text-box");
+}
+
 function toastUnionRect(): Box | null {
-  const els = [...document.querySelectorAll<HTMLElement>(".collectible-toast")].filter(isShownInDom);
+  // 只把已亮起且未在淡出（.show 且无 .hide）的 toast 算入镂空范围，避免镂空框住透明残影或停在旧位置
+  const els = [...document.querySelectorAll<HTMLElement>(".collectible-toast")].filter(
+    (el) => isShownInDom(el) && el.classList.contains("show") && !el.classList.contains("hide"),
+  );
   if (els.length === 0) return null;
   let minX = Infinity;
   let minY = Infinity;
@@ -315,6 +454,187 @@ export class GuideManager {
   private readonly queue: QueuedGuide[] = [];
   private timer: number | null = null;
   private awaitingNewGameSlot = false;
+  private holdCount = 0;
+  private holdAllowGroup: string | null = null;
+  private holdAllowGroups: readonly string[] | null = null;
+
+  constructor() {
+    activeGuideManager = this;
+    // 常驻「引导弹出间隙」输入护盾：有立即可弹的排队引导但叠层尚未接管输入时（含动画结束→引导弹出、前导淡出→后续入队引导），
+    // 在捕获阶段拦截按键与鼠标点击，避免玩家在间隙里误关目标弹窗、移动菜单光标或触发底层按钮。
+    if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+      window.addEventListener("keydown", this.onPendingInputKey, true);
+      for (const type of ["pointerdown", "mousedown", "mouseup", "click", "dblclick", "contextmenu"]) {
+        window.addEventListener(type, this.onPendingPointer, true);
+      }
+    }
+  }
+
+  private shouldBlockPendingInput(): boolean {
+    if (this.current && !this.current.isFading()) return false; // 叠层本身正接管输入
+    const m = this.holdMatcher();
+    if (m === null) return false;
+    for (const it of this.queue) {
+      if (m && !m(it)) continue;
+      if (it.confirmId && hasSeenGuide(it.confirmId)) continue;
+      try {
+        if (it.canShow()) return true;
+      } catch {
+        /* canShow 读取 DOM 异常时忽略该项 */
+      }
+    }
+    return false;
+  }
+
+  private onPendingInputKey = (event: KeyboardEvent): void => {
+    if (event.metaKey || event.ctrlKey) return; // 放行系统快捷键
+    if (!event.isTrusted || !this.shouldBlockPendingInput()) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  };
+
+  private onPendingPointer = (event: Event): void => {
+    if (typeof Element !== "undefined" && event.target instanceof Element && event.target.closest(".vpad")) return;
+    // 叠层刚在 pointerdown 收起进入淡出时，放行该手势的 mousedown/mouseup/click 尾段，避免吃掉刚触发的穿透点击
+    if (event.type !== "pointerdown" && this.current !== null) return;
+    if (!this.shouldBlockPendingInput()) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  };
+
+  /** 清空内存中尚未播的队列与当前叠层（开发「清空教程」同步调用；不动弹窗挂起计数）。 */
+  resetRuntime(): void {
+    this.disposeCurrentSilently();
+    if (this.timer !== null) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+    for (const item of this.queue) item.onDrop?.();
+    this.queue.length = 0;
+  }
+
+  /** 挂起新引导弹出（引用计数）：allowGroup 指定的 chainGroup（单个或多个）放行，其余排队暂存。 */
+  holdGuides(allowGroup: string | readonly string[] | null = null): void {
+    this.holdCount = (this.holdCount ?? 0) + 1;
+    const list =
+      allowGroup === null ? null : typeof allowGroup === "string" ? [allowGroup] : [...allowGroup];
+    this.holdAllowGroups = list;
+    this.holdAllowGroup = list && list.length > 0 ? list[0] : null;
+    // 若当前正展示非放行组的引导：放回队列首部稍后继续，不记确认、不丢队列项
+    if (this.current && this.currentItem && !this.isChainGroupHeld(this.currentItem.chainGroup)) {
+      const item = this.currentItem;
+      const cur = this.current;
+      this.current = null;
+      this.currentItem = null;
+      this.queue.unshift(item);
+      cur.dispose();
+    }
+  }
+
+  /** 解除一次挂起，归零后清空放行组并重新调度队列。 */
+  releaseGuides(): void {
+    this.holdCount = Math.max(0, (this.holdCount ?? 0) - 1);
+    if (this.holdCount === 0) {
+      this.holdAllowGroup = null;
+      this.holdAllowGroups = null;
+      this.scheduleDrain(160);
+    }
+  }
+
+  private allowedChainGroups(): readonly string[] | null {
+    if (this.holdAllowGroups !== undefined && this.holdAllowGroups !== null) return this.holdAllowGroups;
+    return this.holdAllowGroup ? [this.holdAllowGroup] : null;
+  }
+
+  private isChainGroupHeld(chainGroup: string | undefined): boolean {
+    if ((this.holdCount ?? 0) === 0) return true;
+    const list = this.allowedChainGroups();
+    if (!list) return false;
+    return chainGroup !== undefined && list.includes(chainGroup);
+  }
+
+  /** 主菜单整体介绍（新界面先整体后局部：排在「新游戏」局部引导之前，原地链式接续） */
+  notifyMenuOverview(canShow: () => boolean): void {
+    if (hasSeenGuide("menu-overview")) return;
+    this.enqueue({
+      key: "menu-overview",
+      id: "menu-overview",
+      confirmId: "menu-overview",
+      chainGroup: "menu-overview",
+      chainable: true,
+      canShow: () => canShow() && !hasSeenGuide("menu-overview"),
+      buildOptions: () => {
+        const km = loadSettings().keymap;
+        return {
+          shape: { kind: "none" },
+          text: renderGuideTokens(GUIDE_COPY.menuOverview.text, km),
+          footnote: renderGuideTokens(GUIDE_COPY.menuOverview.footnote, km),
+          holeClick: { block: true, dismiss: true },
+          maskClick: { block: true, dismiss: true },
+          advanceKeys: confirmKeys(km),
+          skipKeys: backKeys(km),
+          dismissOnAnyKey: false,
+          placement: "center",
+        };
+      },
+    });
+  }
+
+  /** 存档槽页整体介绍（可与随后的选槽引导原地链式接续） */
+  notifySavesOverview(canShow: () => boolean): void {
+    if (hasSeenGuide("saves-overview")) return;
+    this.enqueue({
+      key: "saves-overview",
+      id: "saves-overview",
+      confirmId: "saves-overview",
+      chainGroup: "saves-overview",
+      chainable: true,
+      canShow: () => canShow() && !hasSeenGuide("saves-overview"),
+      buildOptions: () => {
+        const km = loadSettings().keymap;
+        return {
+          shape: { kind: "none" },
+          text: renderGuideTokens(GUIDE_COPY.savesOverview.text, km),
+          footnote: renderGuideTokens(GUIDE_COPY.savesOverview.footnote, km),
+          holeClick: { block: true, dismiss: true },
+          maskClick: { block: true, dismiss: true },
+          advanceKeys: confirmKeys(km),
+          skipKeys: backKeys(km),
+          dismissOnAnyKey: false,
+          placement: "center",
+        };
+      },
+    });
+  }
+
+  /** 设置页整体介绍 + 特别介绍非典型控件（踏板箱滑条 / 铡刀开关 / 键位捕获），四段原地链式接续 */
+  notifySettingsOverview(canShow: () => boolean): void {
+    if (hasSeenGuide("settings-overview")) return;
+    GUIDE_COPY.settingsOverview.forEach((copy, i, arr) => {
+      this.enqueue({
+        key: `settings-overview-${i}`,
+        id: "settings-overview",
+        chainGroup: "settings-overview",
+        chainable: true,
+        confirmId: i === arr.length - 1 ? "settings-overview" : undefined,
+        canShow: () => canShow() && !hasSeenGuide("settings-overview"),
+        buildOptions: () => {
+          const km = loadSettings().keymap;
+          return {
+            shape: { kind: "none" },
+            text: renderGuideTokens(copy.text, km),
+            footnote: renderGuideTokens(copy.footnote, km),
+            holeClick: { block: true, dismiss: true },
+            maskClick: { block: true, dismiss: true },
+            advanceKeys: confirmKeys(km),
+            skipKeys: backKeys(km),
+            dismissOnAnyKey: false,
+            placement: "center",
+          };
+        },
+      });
+    });
+  }
 
   /** 1. 引导创建新游戏存档（主菜单新游戏按钮 → 存档页空槽位；点击槽位建档才算确认一次） */
   notifyMenuArrive(canShow: () => boolean, hasAnySave: boolean): void {
@@ -323,6 +643,7 @@ export class GuideManager {
     this.enqueue({
       key: "new-game-menu",
       id: "new-game-save",
+      chainable: false,
       canShow: () => canShow() && !hasSeenGuide("new-game-save") && !this.awaitingNewGameSlot,
       buildOptions: () => {
         const km = loadSettings().keymap;
@@ -337,6 +658,8 @@ export class GuideManager {
           footnote: renderGuideTokens(GUIDE_COPY.newGameMenu.footnote, km),
           holeClick: { block: false, dismiss: true },
           maskClick: { block: true, dismiss: false },
+          advanceKeys: confirmKeys(km),
+          advanceTarget: () => findByDataBtnId("menu:new"),
           dismissOnAnyKey: false,
           skipKeys: backKeys(km),
           placement: "auto",
@@ -353,22 +676,23 @@ export class GuideManager {
       this.awaitingNewGameSlot = false;
       return;
     }
+    const findSlotTarget = (): HTMLButtonElement | null => {
+      const slots = [...document.querySelectorAll<HTMLButtonElement>('[data-btn-id^="slot:"]')].filter(
+        (el) => isShownInDom(el) && !el.disabled,
+      );
+      return (
+        slots.find((b) => b.textContent.includes("空存档")) ?? findByDataBtnId("slot:0") ?? slots[0] ?? null
+      );
+    };
     this.enqueue({
       key: "new-game-slot",
       id: "new-game-save",
       confirmId: "new-game-save",
+      chainable: false,
       canShow: () => canShow() && isPickingNewGame() && !hasSeenGuide("new-game-save"),
       buildOptions: () => {
         this.awaitingNewGameSlot = false;
         const km = loadSettings().keymap;
-        const findSlotTarget = (): HTMLButtonElement | null => {
-          const slots = [...document.querySelectorAll<HTMLButtonElement>('[data-btn-id^="slot:"]')].filter(
-            (el) => isShownInDom(el) && !el.disabled,
-          );
-          return (
-            slots.find((b) => b.textContent.includes("空存档")) ?? findByDataBtnId("slot:0") ?? slots[0] ?? null
-          );
-        };
         const target = findSlotTarget();
         return {
           shape:
@@ -383,6 +707,8 @@ export class GuideManager {
           footnote: renderGuideTokens(GUIDE_COPY.newGameSave.footnote, km),
           holeClick: { block: false, dismiss: true },
           maskClick: { block: true, dismiss: false },
+          advanceKeys: confirmKeys(km),
+          advanceTarget: findSlotTarget,
           dismissOnAnyKey: false,
           skipKeys: backKeys(km),
           placement: "auto",
@@ -405,10 +731,11 @@ export class GuideManager {
         this.enqueue({
           key: `collectible-tour-${i}`,
           id: "collectible-panel",
+          chainable: true,
           // 四段导览全部点完最后一段才算确认 collectible-panel；中途按 back 跳过不记确认
           confirmId: i === COLLECTIBLE_TOUR_STEPS.length - 1 ? "collectible-panel" : undefined,
           chainGroup: "collectible-modal",
-          canShow: () => canShow() && !hasSeenGuide("collectible-panel"),
+          canShow: () => canShow() && !hasSeenGuide("collectible-panel") && findInModal(step.selector) !== null,
           buildOptions: () => {
             const km = loadSettings().keymap;
             const targetEl = findInModal(step.selector);
@@ -447,7 +774,7 @@ export class GuideManager {
 
   private buildCloseGuideOptions(): GuideOverlayOptions {
     const km = loadSettings().keymap;
-    const passKeys = confirmKeys(km).concat(backKeys(km));
+    const closeKeys = [...new Set(confirmKeys(km).concat(backKeys(km)))];
     const closeEl = findInModal(".collectible-close-btn");
     return {
       shape: closeEl
@@ -459,9 +786,10 @@ export class GuideManager {
       },
       text: renderGuideTokens(GUIDE_COPY.collectibleClose.text, km),
       footnote: renderGuideTokens(GUIDE_COPY.collectibleClose.footnote, km),
-      holeClick: { block: false, dismiss: true },
+      // 破坏性引导：点击与按键都不穿透，只关闭引导本身（不会顺手把收藏页关掉）
+      holeClick: { block: true, dismiss: true },
       maskClick: { block: true, dismiss: false },
-      passThroughKeys: [...new Set(passKeys)],
+      advanceKeys: closeKeys,
       dismissOnAnyKey: false,
       placement: "auto",
     };
@@ -492,7 +820,6 @@ export class GuideManager {
       canShow: () => canShow() && !hasSeenGuide("unread-collectible") && findUnreadRow() !== null,
       buildOptions: () => {
         const km = loadSettings().keymap;
-        const selKeys = [...new Set([km.up.toLowerCase(), km.down.toLowerCase()])];
         return {
           shape: {
             kind: "rect",
@@ -507,7 +834,8 @@ export class GuideManager {
           footnote: renderGuideTokens(GUIDE_COPY.unreadCollectible.footnote, km),
           holeClick: { block: false, dismiss: true },
           maskClick: { block: true, dismiss: false },
-          passThroughKeys: selKeys,
+          advanceKeys: confirmKeys(km),
+          advanceTarget: () => findUnreadRow(),
           dismissOnAnyKey: false,
           skipKeys: backKeys(km),
           placement: "right",
@@ -529,11 +857,15 @@ export class GuideManager {
     }
   }
 
-  /** 收藏 toast 引导：引导排队/显示期间钉住 toast，原实例接续其他引导时 onDispose 自动释放 pin */
-  notifyCollectibleToast(acquirePin: () => () => void): void {
+  /** 收藏 toast 引导：引导排队/显示期间钉住 toast，原实例接续其他引导时 onDispose 自动释放 pin；force 用于整批收集关窗场景放行。 */
+  notifyCollectibleToast(acquirePin: () => () => void, force = false): void {
     if (hasSeenGuide("collectible-toast")) return;
-    // 收藏品弹窗内落印/解锁的 toast 不再触发 toast 引导（避免刚关掉弹窗内引导又弹 toast 引导）；弹窗外关卡 toast 照常
-    if (document.querySelector(".collectible-modal")) return;
+    // 一般收藏品弹窗内落印/解锁的 toast 不触发 toast 引导；force（如阅读页点「收集」整批入库）放行
+    if (!force && document.querySelector(".collectible-modal")) return;
+    // 同批后续错峰 toast：已有引导在播或在队时直接复用其 pin（pins>0 已钉住新 toast），不重复入队挪位导致被后续入队引导插队
+    if (this.currentItem?.key === "collectible-toast" || this.queue.some((q) => q.key === "collectible-toast")) {
+      return;
+    }
     const releasePin = acquirePin();
     let pinDone = false;
     const releaseOnce = () => {
@@ -546,7 +878,11 @@ export class GuideManager {
       id: "collectible-toast",
       confirmId: "collectible-toast",
       canShow: () =>
-        !hasSeenGuide("collectible-toast") && !document.querySelector(".collectible-modal") && toastUnionRect() !== null,
+        !hasSeenGuide("collectible-toast") &&
+        (force
+          ? !document.querySelector(".collectible-modal:not(.closing)")
+          : !document.querySelector(".collectible-modal")) &&
+        toastUnionRect() !== null,
       onDrop: releaseOnce,
       buildOptions: () => {
         const km = loadSettings().keymap;
@@ -571,7 +907,7 @@ export class GuideManager {
           placement: "bottom",
         };
       },
-    });
+    }, true); // 置顶入队：优先于关窗后入队的选关页整体介绍，随后可原地链入选关引导
   }
 
   /** 点新解锁章节切换引导 */
@@ -642,42 +978,65 @@ export class GuideManager {
     });
   }
 
-  /** 3. 引导选关 */
+  /** 3. 引导选关：先整体介绍选关页，再原地链到 1-1 按钮引导玩家点击进入（点击镂空穿透触发真实按钮）。 */
   notifyLevelSelectReady(canShow: () => boolean): void {
     if (hasSeenGuide("level-select")) return;
+    const find11 = (): HTMLButtonElement | null => {
+      const btn = findByDataBtnId("main:0");
+      return btn && !btn.disabled ? btn : null;
+    };
     this.enqueue({
       key: "level-select",
       id: "level-select",
-      confirmId: "level-select",
+      chainGroup: "level-select",
+      chainable: true,
       canShow: () => canShow() && !hasSeenGuide("level-select"),
       buildOptions: () => {
         const km = loadSettings().keymap;
-        const findLevelTarget = (): HTMLButtonElement | null => {
-          const candidates = [
-            ...document.querySelectorAll<HTMLButtonElement>('[data-btn-id^="main:"]'),
-          ].filter((b) => isShownInDom(b) && !b.disabled);
-          return candidates[0] ?? findByDataBtnId("open-collectible");
-        };
-        const target = findLevelTarget();
         return {
-          shape: target && isShownInDom(target) ? { kind: "rect", rect: rectOf(target), padding: 8 } : { kind: "none" },
-          getShape: () => {
-            const t = findLevelTarget();
-            return t && isShownInDom(t) ? { kind: "rect", rect: rectOf(t), padding: 8 } : { kind: "none" };
-          },
+          shape: { kind: "none" },
           text: renderGuideTokens(GUIDE_COPY.levelSelect.text, km),
           footnote: renderGuideTokens(GUIDE_COPY.levelSelect.footnote, km),
+          holeClick: { block: true, dismiss: true },
+          maskClick: { block: true, dismiss: true },
+          advanceKeys: confirmKeys(km),
+          skipKeys: backKeys(km),
+          dismissOnAnyKey: false,
+          placement: "center",
+        };
+      },
+    });
+    this.enqueue({
+      key: "level-select-11",
+      id: "level-select",
+      chainGroup: "level-select",
+      chainable: false,
+      confirmId: "level-select",
+      canShow: () => canShow() && !hasSeenGuide("level-select") && find11() !== null,
+      buildOptions: () => {
+        const km = loadSettings().keymap;
+        const btn = find11();
+        return {
+          shape: btn ? { kind: "rect", rect: rectOf(btn), padding: 8 } : { kind: "none" },
+          getShape: () => {
+            const b = find11();
+            return b && isShownInDom(b) ? { kind: "rect", rect: rectOf(b), padding: 8 } : { kind: "none" };
+          },
+          text: renderGuideTokens(GUIDE_COPY.levelSelectStart.text, km),
+          footnote: renderGuideTokens(GUIDE_COPY.levelSelectStart.footnote, km),
+          // 点镂空穿透点击 1-1 按钮并确认引导；点遮罩只轻脉冲提示不关闭，Esc 可跳过
           holeClick: { block: false, dismiss: true },
           maskClick: { block: true, dismiss: false },
-          dismissOnAnyKey: false,
+          advanceKeys: confirmKeys(km),
+          advanceTarget: () => find11(),
           skipKeys: backKeys(km),
+          dismissOnAnyKey: false,
           placement: "auto",
         };
       },
     });
   }
 
-  /** 4. 引导控制角色移动 */
   notifyMoveGuide(
     canShow: () => boolean,
     targetRect: () => Box | null,
@@ -792,17 +1151,340 @@ export class GuideManager {
     });
   }
 
-  /** 页面换出/转场离开时立即收起当前叠层（已显示的已记 seen，不再重复）。 */
+  /**
+   * 「获得新收藏品」页组的两步引导：先讲扫描/自动滚动与非必须品直读，再引导点击「下一个/收集」按钮。
+   * 与获得弹窗同生命周期（chainGroup = "acquire-flow"），只被确认一次；按钮尺寸/位置变化经 getShape 跟随。
+   */
+  /** 选关页「收藏品」按钮冒未读白灯时的引导：点按钮穿透打开收藏页并确认一次；其他按键只收起不确认。 */
+  notifyCollectibleButtonLamp(canShow: () => boolean): void {
+    if (hasSeenGuide("collectible-btn-lamp")) return;
+    this.enqueue({
+      key: "collectible-btn-lamp",
+      id: "collectible-btn-lamp",
+      confirmId: "collectible-btn-lamp",
+      chainGroup: "collectible-btn-lamp",
+      chainable: false,
+      canShow: () => canShow() && !hasSeenGuide("collectible-btn-lamp") && findCollectibleButtonWithLamp() !== null,
+      buildOptions: () => {
+        const km = loadSettings().keymap;
+        const btn = findCollectibleButtonWithLamp();
+        return {
+          shape: btn && isShownInDom(btn) ? { kind: "rect", rect: rectOf(btn), padding: 8 } : { kind: "none" },
+          getShape: () => {
+            const b = findCollectibleButtonWithLamp();
+            return b && isShownInDom(b) ? { kind: "rect", rect: rectOf(b), padding: 8 } : { kind: "none" };
+          },
+          text: renderGuideTokens(GUIDE_COPY.collectibleButtonLamp.text, km),
+          footnote: renderGuideTokens(GUIDE_COPY.collectibleButtonLamp.footnote, km),
+          holeClick: { block: false, dismiss: true },
+          maskClick: { block: true, dismiss: false },
+          advanceKeys: confirmKeys(km),
+          advanceTarget: () => findByDataBtnId("open-collectible"),
+          dismissOnAnyKey: false,
+          skipKeys: backKeys(km),
+          placement: "auto",
+        };
+      },
+    });
+  }
+
+  /** 进关后的关卡画面整体介绍：排在 move 链首（同 chainGroup "move-actions"），确认后原地接续移动/撤销/重置教学。 */
+  notifyLevelOverviewGuide(canShow: () => boolean): void {
+    if (hasSeenGuide("level-overview")) return;
+    this.enqueue({
+      key: "level-overview",
+      id: "level-overview",
+      confirmId: "level-overview",
+      chainGroup: "move-actions",
+      chainable: true,
+      canShow: () => canShow() && !hasSeenGuide("level-overview"),
+      buildOptions: () => {
+        const km = loadSettings().keymap;
+        return {
+          shape: { kind: "none" },
+          text: renderGuideTokens(GUIDE_COPY.levelOverview.text, km),
+          footnote: renderGuideTokens(GUIDE_COPY.levelOverview.footnote, km),
+          holeClick: { block: true, dismiss: true },
+          maskClick: { block: true, dismiss: true },
+          advanceKeys: confirmKeys(km),
+          skipKeys: backKeys(km),
+          dismissOnAnyKey: false,
+          placement: "center",
+        };
+      },
+    });
+  }
+
+  /** 关卡目标弹窗引导：短文案强调新要素先看这里；点击或按确认键确认引导的同时直接关闭目标弹窗，其余键吞掉不误关。 */
+  notifyLevelGoalGuide(canShow: () => boolean, onCloseGoal?: () => void): void {
+    if (hasSeenGuide("level-goal")) return;
+    this.enqueue({
+      key: "level-goal-guide",
+      id: "level-goal",
+      confirmId: "level-goal",
+      chainGroup: "level-goal",
+      chainable: false,
+      confirmReasons: ["target", "mask", "advance"],
+      canShow: () => canShow() && !hasSeenGuide("level-goal") && findLevelGoalPanel() !== null,
+      buildOptions: () => {
+        const el = findLevelGoalPanel();
+        const km = loadSettings().keymap;
+        return {
+          shape: el ? { kind: "rect", rect: rectOf(el), padding: 8 } : { kind: "none" },
+          getShape: () => {
+            const cur = findLevelGoalPanel();
+            return cur ? { kind: "rect", rect: rectOf(cur), padding: 8 } : { kind: "none" };
+          },
+          text: renderGuideTokens(GUIDE_COPY.levelGoal.text, km),
+          footnote: renderGuideTokens(GUIDE_COPY.levelGoal.footnote, km),
+          holeClick: { block: true, dismiss: true, onClick: () => onCloseGoal?.() },
+          maskClick: { block: true, dismiss: true, onClick: () => onCloseGoal?.() },
+          advanceKeys: confirmKeys(km),
+          onAdvance: () => {
+            this.current?.dismiss("target");
+            onCloseGoal?.();
+          },
+          skipKeys: backKeys(km),
+          dismissOnAnyKey: false,
+          placement: "bottom",
+        };
+      },
+    });
+  }
+
+  /** 首次关闭通关提示后的「点击 HUD 重新打开目标页」引导：点镂空穿透点击 HUD（或按确认键代点）直接重新弹出目标页。 */
+  notifyHudReopenGuide(canShow: () => boolean): void {
+    if (hasSeenGuide("hud-reopen")) return;
+    this.enqueue({
+      key: "hud-reopen",
+      id: "hud-reopen",
+      confirmId: "hud-reopen",
+      chainGroup: "hud-reopen",
+      chainable: false,
+      canShow: () => canShow() && !hasSeenGuide("hud-reopen") && hudInfoUnionRect() !== null,
+      buildOptions: () => {
+        const km = loadSettings().keymap;
+        const r = hudInfoUnionRect();
+        return {
+          shape: r ? { kind: "rect", rect: r, padding: 8 } : { kind: "none" },
+          getShape: () => {
+            const cur = hudInfoUnionRect();
+            return cur ? { kind: "rect", rect: cur, padding: 8 } : { kind: "none" };
+          },
+          text: renderGuideTokens(GUIDE_COPY.hudReopen.text, km),
+          footnote: renderGuideTokens(GUIDE_COPY.hudReopen.footnote, km),
+          holeClick: { block: false, dismiss: true },
+          maskClick: { block: true, dismiss: false },
+          advanceKeys: confirmKeys(km),
+          advanceTarget: () => findHudNameEl(),
+          skipKeys: backKeys(km),
+          dismissOnAnyKey: false,
+          placement: "bottom",
+        };
+      },
+    });
+  }
+
+  /** 目标弹窗提前关闭时静默收掉本组未播/正在播的引导（不记确认）。 */
+  notifyLevelGoalClosed(): void {
+    for (let i = this.queue.length - 1; i >= 0; i--) {
+      if (this.queue[i].chainGroup !== "level-goal") continue;
+      this.queue[i].onDrop?.();
+      this.queue.splice(i, 1);
+    }
+    if (this.currentItem?.chainGroup === "level-goal") {
+      this.disposeCurrentSilently();
+    }
+    this.scheduleDrain(180);
+  }
+
+  /** 阅读页引导：整体介绍→元素介绍→带读（期间卡锁为未读/扫描中，带读结束才记已读并让按钮变「下一个」）→点「下一个」直接翻页并确认。 */
+  notifyAcquireFlow(canShow: () => boolean, onReadStepDone?: () => void): void {
+    if (hasSeenGuide("acquire-flow")) return;
+    const chainGroup = "acquire-flow";
+    const steps: {
+      key: string;
+      copy: { text: readonly GuideToken[]; footnote: readonly GuideToken[] };
+      findEl: () => HTMLElement | null;
+      overview?: boolean;
+    }[] = [
+      { key: "acquire-flow-overview", copy: GUIDE_COPY.acquireOverview, findEl: () => findAcquireSelector(".collectible-panel"), overview: true },
+      { key: "acquire-flow-stage", copy: GUIDE_COPY.acquireStage, findEl: () => findAcquireSelector(".collectible-stage") },
+      { key: "acquire-flow-text", copy: GUIDE_COPY.acquireText, findEl: findAcquireTextBox },
+      { key: "acquire-flow-nav", copy: GUIDE_COPY.acquireNav, findEl: findAcquireNextBtn },
+    ];
+    steps.forEach((step) => {
+      this.enqueue({
+        key: step.key,
+        id: "acquire-flow",
+        chainGroup,
+        chainable: true,
+        canShow: () => canShow() && !hasSeenGuide("acquire-flow") && step.findEl() !== null,
+        buildOptions: () => {
+          const km = loadSettings().keymap;
+          const el = step.findEl();
+          return {
+            shape: step.overview || !el ? { kind: "none" } : { kind: "rect", rect: rectOf(el), padding: 6 },
+            getShape: step.overview
+              ? undefined
+              : () => {
+                  const cur = step.findEl();
+                  return cur ? { kind: "rect", rect: rectOf(cur), padding: 6 } : { kind: "none" };
+                },
+            text: renderGuideTokens(step.copy.text, km),
+            footnote: renderGuideTokens(step.copy.footnote, km),
+            holeClick: { block: true, dismiss: true },
+            maskClick: { block: true, dismiss: true },
+            advanceKeys: confirmKeys(km),
+            skipKeys: backKeys(km),
+            dismissOnAnyKey: false,
+            placement: step.overview ? "center" : "bottom",
+          };
+        },
+      });
+    });
+
+    // 阅读关键内容步：文案区高亮提示玩家读这一页；此步结束时回调 onReadStepDone 才把卡标为已读并解锁「下一个」
+    this.enqueue({
+      key: "acquire-flow-read",
+      id: "acquire-flow",
+      chainGroup,
+      chainable: true,
+      onDone: () => onReadStepDone?.(),
+      onDrop: () => onReadStepDone?.(),
+      canShow: () => canShow() && !hasSeenGuide("acquire-flow") && findAcquireTextBox() !== null,
+      buildOptions: () => {
+        const km = loadSettings().keymap;
+        const el = findAcquireTextBox();
+        return {
+          shape: el ? { kind: "rect", rect: rectOf(el), padding: 6 } : { kind: "none" },
+          getShape: () => {
+            const cur = findAcquireTextBox();
+            return cur ? { kind: "rect", rect: rectOf(cur), padding: 6 } : { kind: "none" };
+          },
+          text: renderGuideTokens(GUIDE_COPY.acquireRead.text, km),
+          footnote: renderGuideTokens(GUIDE_COPY.acquireRead.footnote, km),
+          holeClick: { block: true, dismiss: true },
+          maskClick: { block: true, dismiss: true },
+          advanceKeys: confirmKeys(km),
+          skipKeys: backKeys(km),
+          dismissOnAnyKey: false,
+          placement: "bottom",
+        };
+      },
+    });
+
+    // 翻页引导步：指向刚由「扫描中」变为「下一个」的按钮；点镂空穿透点击真实按钮（或按确认键代点）直接跳下一页并确认一次
+    this.enqueue({
+      key: "acquire-flow-next",
+      id: "acquire-flow",
+      chainGroup,
+      chainable: false,
+      confirmId: "acquire-flow",
+      canShow: () => canShow() && !hasSeenGuide("acquire-flow") && findAcquireNextBtn() !== null,
+      buildOptions: () => {
+        const km = loadSettings().keymap;
+        const el = findAcquireNextBtn();
+        return {
+          shape: el ? { kind: "rect", rect: rectOf(el), padding: 8 } : { kind: "none" },
+          getShape: () => {
+            const cur = findAcquireNextBtn();
+            return cur ? { kind: "rect", rect: rectOf(cur), padding: 8 } : { kind: "none" };
+          },
+          text: renderGuideTokens(GUIDE_COPY.acquireNext.text, km),
+          footnote: renderGuideTokens(GUIDE_COPY.acquireNext.footnote, km),
+          holeClick: { block: false, dismiss: true },
+          maskClick: { block: true, dismiss: false },
+          advanceKeys: confirmKeys(km),
+          advanceTarget: findAcquireNextBtn,
+          skipKeys: backKeys(km),
+          dismissOnAnyKey: false,
+          placement: "bottom",
+        };
+      },
+    });
+  }
+
+  /** 盖章真正落下的那一刻弹出（全局只确认一次）：高亮印章区，简短说明盖章含义。 */
+  notifyStampDrop(canShow: () => boolean): void {
+    if (hasSeenGuide("stamp-drop")) return;
+    this.enqueue({
+      key: "stamp-drop-guide",
+      id: "stamp-drop",
+      confirmId: "stamp-drop",
+      chainGroup: "stamp-drop",
+      chainable: false,
+      confirmReasons: ["target", "mask", "advance"],
+      canShow: () => canShow() && !hasSeenGuide("stamp-drop") && findOpenStampBox() !== null,
+      buildOptions: () => {
+        const km = loadSettings().keymap;
+        const el = findOpenStampBox();
+        return {
+          shape: el ? { kind: "rect", rect: rectOf(el), padding: 8 } : { kind: "none" },
+          getShape: () => {
+            const cur = findOpenStampBox();
+            return cur ? { kind: "rect", rect: rectOf(cur), padding: 8 } : { kind: "none" };
+          },
+          text: renderGuideTokens(GUIDE_COPY.stampDrop.text, km),
+          footnote: renderGuideTokens(GUIDE_COPY.stampDrop.footnote, km),
+          holeClick: { block: true, dismiss: true },
+          maskClick: { block: true, dismiss: true },
+          advanceKeys: confirmKeys(km),
+          skipKeys: backKeys(km),
+          dismissOnAnyKey: false,
+          placement: "auto",
+        };
+      },
+    });
+  }
+
+  /** 获得新收藏品弹窗关闭时清掉本组未播/正在播的引导（不把静默收起记为确认）。 */
+  notifyAcquireFlowClosed(): void {
+    for (let i = this.queue.length - 1; i >= 0; i--) {
+      if (this.queue[i].chainGroup !== "acquire-flow") continue;
+      this.queue[i].onDrop?.();
+      this.queue.splice(i, 1);
+    }
+    if (this.currentItem?.chainGroup === "acquire-flow") {
+      this.disposeCurrentSilently();
+    }
+    this.scheduleDrain(180);
+  }
+
+  /** 页面换出/转场离开时收起当前叠层；若正有弹窗挂起引导，保留该放行组自己的引导不被误清。 */
   dismissForSceneChange(): void {
-    this.disposeCurrentSilently();
+    const held =
+      (this.holdCount ?? 0) > 0 ? (this.allowedChainGroups() ?? []).slice() : [];
+    if (!(this.currentItem?.chainGroup && held.includes(this.currentItem.chainGroup))) {
+      this.disposeCurrentSilently();
+    }
     if (this.timer !== null) window.clearTimeout(this.timer);
     this.timer = null;
-    for (const item of this.queue) item.onDrop?.();
-    this.queue.length = 0;
+    for (let i = this.queue.length - 1; i >= 0; i--) {
+      const cg = this.queue[i].chainGroup;
+      if (cg && held.includes(cg)) continue;
+      this.queue[i].onDrop?.();
+      this.queue.splice(i, 1);
+    }
+    if (held.length > 0) this.scheduleDrain(160);
   }
 
   isActive(): boolean {
-    return this.current !== null;
+    return this.current !== null && !this.current.isFading();
+  }
+
+  /** 引导系统对自动流程（库内自动已读/盖章、阅读页自动滚动等）的挂起判定：正显示引导，或有立即可弹引导在队。 */
+  isAutoFlowSuspended(): boolean {
+    if (this.current && !this.current.isFading()) return true;
+    if (this.queue.length === 0) return false;
+    const m = this.holdMatcher();
+    if (m === null) return false;
+    return this.queue.some((it) => (m ? m(it) : true));
+  }
+
+  /** 主动以指定原因关闭当前正在展示的引导（会走 onTryDismiss / 确认判定，供穿透型引导按需收起）。 */
+  dismissActive(reason: GuideDismissReason = "target"): void {
+    this.current?.dismiss(reason);
   }
 
   private disposeCurrentSilently(): void {
@@ -815,15 +1497,19 @@ export class GuideManager {
   }
 
   /** 取出下一个立即可播且尚未确认的队列项（前置条件失效或已确认的项触发其 onDrop 并丢弃）。 */
-  private takeNextReady(): QueuedGuide | null {
-    while (this.queue.length > 0) {
-      const item = this.queue.shift()!;
+  private takeNextReady(match?: (item: QueuedGuide) => boolean): QueuedGuide | null {
+    for (let i = 0; i < this.queue.length; i++) {
+      const item = this.queue[i];
+      if (match && !match(item)) continue;
+      this.queue.splice(i, 1);
       if (item.confirmId && hasSeenGuide(item.confirmId)) {
         item.onDrop?.();
+        i--;
         continue;
       }
       if (!item.canShow()) {
         item.onDrop?.();
+        i--;
         continue;
       }
       return item;
@@ -879,7 +1565,8 @@ export class GuideManager {
       return false;
     }
     if (isGuideConfirmReason(reason, item.confirmReasons)) {
-      const next = this.takeNextReady();
+      const m = this.holdMatcher();
+      const next = m === null ? null : this.takeNextReady(m);
       if (!next) return false;
       this.finishItem(item, reason);
       this.currentItem = next;
@@ -898,7 +1585,7 @@ export class GuideManager {
     return false;
   }
 
-  private enqueue(item: QueuedGuide): void {
+  private enqueue(item: QueuedGuide, toFront = false): void {
     // 正在展示的同一引导不重复入队（释放本次已获取的资源如 toast pin）
     if (this.currentItem?.key === item.key) {
       item.onDrop?.();
@@ -909,8 +1596,9 @@ export class GuideManager {
       this.queue[idx].onDrop?.();
       this.queue.splice(idx, 1);
     }
-    this.queue.push(item);
-    this.scheduleDrain(380);
+    if (toFront) this.queue.unshift(item);
+    else this.queue.push(item);
+    this.scheduleDrain(toFront ? 180 : 380);
   }
 
   private scheduleDrain(delayMs = 320): void {
@@ -921,9 +1609,20 @@ export class GuideManager {
     }, delayMs);
   }
 
+  /** 当前挂起状态下允许取出的队列项过滤条件：undefined = 不限制；null = 全部挂起不可取；函数 = 仅放行组可播。 */
+  private holdMatcher(): ((item: QueuedGuide) => boolean) | null | undefined {
+    const holds = this.holdCount ?? 0;
+    if (holds === 0) return undefined;
+    const list = this.allowedChainGroups();
+    if (!list || list.length === 0) return null;
+    return (it) => it.chainGroup !== undefined && list.includes(it.chainGroup);
+  }
+
   private drain(): void {
     if (this.current) return;
-    const item = this.takeNextReady();
+    const m = this.holdMatcher();
+    if (m === null) return;
+    const item = this.takeNextReady(m);
     if (!item) return;
     let overlay: GuideOverlay;
     overlay = new GuideOverlay(this.wrapOptions(item, () => overlay, item.buildOptions()));

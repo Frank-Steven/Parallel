@@ -1040,6 +1040,14 @@ export class CollectibleDemo {
     this.applyDeviceState(state, true);
   }
 
+  /** 立即重开一轮剧本播放（供 loop=false 首遍完成后继续循环播放；不改动 paused 标志）。 */
+  restart(): void {
+    if (this.disposed) return;
+    this.completed = false;
+    this.reset();
+    if (!this.paused) this.world.setPaused(false);
+  }
+
   private reset(): void {
     this.clearLater();
     this.dive = null;

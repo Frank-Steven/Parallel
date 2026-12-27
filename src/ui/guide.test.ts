@@ -103,8 +103,9 @@ describe("新手引导全局只被确认一次记录", () => {
     expect(isGuideConfirmReason("pass", custom)).toBe(false);
   });
 
-  it("十二个引导 id 独立记录、跨读取持久，且只用同一个全局 localStorage 键", () => {
-    expect(GUIDE_IDS).toHaveLength(12);
+  it("二十一个引导 id 独立记录、跨读取持久，且只用同一个全局 localStorage 键", () => {
+    expect(GUIDE_IDS).toHaveLength(21);
+    expect(GUIDE_COPY.levelSelect.text.join("")).not.toContain("挑战");
     for (const id of GUIDE_IDS) expect(hasSeenGuide(id)).toBe(false);
     markGuideSeen("new-game-save");
     markGuideSeen("move");
@@ -154,6 +155,33 @@ describe("新手引导全局只被确认一次记录", () => {
       GUIDE_COPY.reset.footnote,
       GUIDE_COPY.levelClear.text,
       GUIDE_COPY.levelClear.footnote,
+      GUIDE_COPY.acquireStage.text,
+      GUIDE_COPY.acquireStage.footnote,
+      GUIDE_COPY.acquireText.text,
+      GUIDE_COPY.acquireText.footnote,
+      GUIDE_COPY.acquireOverview.text,
+      GUIDE_COPY.acquireOverview.footnote,
+      GUIDE_COPY.acquireNav.text,
+      GUIDE_COPY.acquireNav.footnote,
+      GUIDE_COPY.acquireRead.text,
+      GUIDE_COPY.acquireRead.footnote,
+      GUIDE_COPY.acquireNext.text,
+      GUIDE_COPY.acquireNext.footnote,
+      GUIDE_COPY.stampDrop.text,
+      GUIDE_COPY.stampDrop.footnote,
+      GUIDE_COPY.levelOverview.text,
+      GUIDE_COPY.levelOverview.footnote,
+      GUIDE_COPY.levelGoal.text,
+      GUIDE_COPY.levelGoal.footnote,
+      GUIDE_COPY.hudReopen.text,
+      GUIDE_COPY.hudReopen.footnote,
+      GUIDE_COPY.collectibleButtonLamp.text,
+      GUIDE_COPY.collectibleButtonLamp.footnote,
+      GUIDE_COPY.menuOverview.text,
+      GUIDE_COPY.menuOverview.footnote,
+      GUIDE_COPY.savesOverview.text,
+      GUIDE_COPY.savesOverview.footnote,
+      ...GUIDE_COPY.settingsOverview.flatMap((s) => [s.text, s.footnote]),
     ];
     for (const tokens of allTokenLists) {
       const plain = tokens.filter((t): t is string => typeof t === "string").join("");
@@ -202,7 +230,7 @@ describe("新手引导全局只被确认一次记录", () => {
       Object.assign(gm, { current: null, enqueue: (item: (typeof captured)[number]) => captured.push(item) });
       const internals = gm as unknown as {
         notifyLevelClearGuide: (canShow: () => boolean, rect: () => { x: number; y: number; width: number; height: number }) => void;
-        buildCloseGuideOptions: () => { passThroughKeys?: string[] };
+        buildCloseGuideOptions: () => { passThroughKeys?: string[]; advanceKeys?: string[]; holeClick?: { block: boolean; dismiss?: boolean } };
       };
       internals.notifyLevelClearGuide(() => true, () => ({ x: 0, y: 0, width: 100, height: 40 }));
       const clearOpts = captured[captured.length - 1].buildOptions();
@@ -210,7 +238,9 @@ describe("新手引导全局只被确认一次记录", () => {
       expect(clearOpts.skipKeys).not.toContain(" ");
 
       const closeOpts = internals.buildCloseGuideOptions();
-      expect(closeOpts.passThroughKeys?.sort()).toEqual(["backspace", "enter"]);
+      expect(closeOpts.passThroughKeys).toBeUndefined();
+      expect(closeOpts.advanceKeys?.sort()).toEqual(["backspace", "enter"]);
+      expect(closeOpts.holeClick).toMatchObject({ block: true, dismiss: true });
     } finally {
       vi.stubGlobal("document", undefined);
     }
@@ -297,5 +327,345 @@ describe("引导接续/跳过/落库一致性回归", () => {
     expect(slotItem.canShow()).toBe(true);
     picking = false; // 玩家在排程窗口内按返回取消选槽
     expect(slotItem.canShow()).toBe(false);
+  });
+});
+
+describe("获得新收藏品流程引导与分组挂起", () => {
+  it("holdGuides(allowGroup) 把非放行组当前引导放回队列且不记确认，takeNextReady 按组取项", () => {
+    const itemA = { key: "menu-a", chainGroup: "menu", canShow: () => true, buildOptions: () => ({}) };
+    const itemB = { key: "acq-0", chainGroup: "acquire-flow", canShow: () => true, buildOptions: () => ({}) };
+    const gm = Object.create(GuideManager.prototype) as GuideManager;
+    const fakeOverlay = { dispose: vi.fn() };
+    Object.assign(gm, {
+      queue: [],
+      current: fakeOverlay,
+      currentItem: itemA,
+      timer: null,
+      holdCount: 0,
+      holdAllowGroup: null,
+      scheduleDrain: () => {},
+    });
+    (gm as any).holdGuides("acquire-flow");
+    const internals = gm as unknown as { takeNextReady: (m?: (q: unknown) => boolean) => unknown };
+    const queueRef = (gm as unknown as { queue: unknown[] }).queue;
+    queueRef.push(itemB);
+    expect(queueRef[0]).toBe(itemA);
+    expect((gm as unknown as { current: unknown }).current).toBeNull();
+    expect(fakeOverlay.dispose).toHaveBeenCalledTimes(1);
+
+    const pickedAcq = internals.takeNextReady((q: unknown) => (q as { chainGroup: string }).chainGroup === "acquire-flow");
+    expect(pickedAcq).toBe(itemB);
+    // 非放行组 itemA 仍留在队列中未被丢弃
+    expect(queueRef).toEqual([itemA]);
+    const pickedRest = internals.takeNextReady();
+    expect(pickedRest).toBe(itemA);
+    expect(hasSeenGuide("acquire-flow")).toBe(false);
+  });
+
+  it("notifyAcquireFlow 入队整体介绍→元素介绍→带读→「下一个」6 段链，带读结束解锁已读、末步点击直接翻页并确认", () => {
+    resetAllGuides();
+    const gm = Object.create(GuideManager.prototype) as GuideManager;
+    const queue: any[] = [];
+    const onReadDone = vi.fn();
+    Object.assign(gm, {
+      current: null,
+      currentItem: null,
+      queue,
+      timer: null,
+      enqueue: (item: any) => queue.push(item),
+    });
+    (gm as any).notifyAcquireFlow(() => true, onReadDone);
+    expect(queue.map((q: any) => q.key)).toEqual([
+      "acquire-flow-overview",
+      "acquire-flow-stage",
+      "acquire-flow-text",
+      "acquire-flow-nav",
+      "acquire-flow-read",
+      "acquire-flow-next",
+    ]);
+    for (const q of queue) expect(q.chainGroup).toBe("acquire-flow");
+    for (let i = 0; i < 4; i++) expect(queue[i].chainable).toBe(true);
+    expect(queue[4].chainable).toBe(true);
+    expect(queue[5].chainable).toBe(false);
+    for (let i = 0; i < 5; i++) expect(queue[i].confirmId).toBeUndefined();
+    expect(queue[5].confirmId).toBe("acquire-flow");
+    expect(queue[0].canShow()).toBe(false);
+
+    queue[4].onDone();
+    expect(onReadDone).toHaveBeenCalledTimes(1);
+
+    vi.stubGlobal("document", {
+      querySelector: () => null,
+      createElement: (tag: string) => ({ tagName: tag.toUpperCase(), className: "", textContent: "" }),
+    });
+    try {
+      const km = DEFAULT_KEYMAP;
+      const overview = queue[0].buildOptions();
+      expect(overview.shape).toEqual({ kind: "none" });
+      expect(overview.placement).toBe("center");
+      expect(overview.advanceKeys).toEqual([km.confirm.toLowerCase()]);
+
+      const nav = queue[3].buildOptions();
+      expect(nav.holeClick).toMatchObject({ block: true, dismiss: true });
+
+      const readStep = queue[4].buildOptions();
+      expect(readStep.holeClick).toMatchObject({ block: true, dismiss: true });
+      expect(readStep.maskClick).toMatchObject({ block: true, dismiss: true });
+      expect(readStep.advanceKeys).toEqual([DEFAULT_KEYMAP.confirm.toLowerCase()]);
+      expect(readStep.passThroughKeys).toBeUndefined();
+
+      const nextStep = queue[5].buildOptions();
+      expect(nextStep.holeClick).toMatchObject({ block: false, dismiss: true });
+      expect(nextStep.advanceKeys).toEqual([DEFAULT_KEYMAP.confirm.toLowerCase()]);
+      expect(typeof nextStep.advanceTarget).toBe("function");
+      expect(GUIDE_COPY.acquireNext.text.join("")).toContain("扫描中");
+      expect(GUIDE_COPY.acquireNext.text.join("")).toContain("下一个");
+    } finally {
+      vi.stubGlobal("document", undefined);
+    }
+  });
+
+  it("阅读引导分步推进：带读步不确认整条链，末步「下一个」才确认 acquire-flow；盖章说明挂在 stamp-drop 组并支持多组挂起放行", () => {
+    resetAllGuides();
+    const gm = Object.create(GuideManager.prototype) as GuideManager;
+    Object.assign(gm, { current: null, currentItem: null, queue: [], timer: null, holdCount: 0, holdAllowGroup: null, holdAllowGroups: null, scheduleDrain: () => {} });
+    (gm as any).enqueue = (item: any) => (gm as any).queue.push(item);
+    (gm as any).notifyAcquireFlow(() => true);
+    const last = (gm as any).queue.at(-1);
+    const readStep = (gm as any).queue.at(-2);
+    expect(last.key).toBe("acquire-flow-next");
+    expect(last.confirmId).toBe("acquire-flow");
+    expect(readStep.key).toBe("acquire-flow-read");
+    expect(readStep.confirmId).toBeUndefined();
+    expect(GUIDE_COPY.acquireNext.footnote.join("")).toContain("直接跳到下一页");
+
+    (gm as any).queue.length = 0;
+    (gm as any).current = null;
+    (gm as any).currentItem = null;
+    (gm as any).enqueue = (item: any) => (gm as any).queue.push(item);
+    (gm as any).notifyStampDrop(() => true);
+    expect((gm as any).queue.length).toBe(1);
+    expect((gm as any).queue[0].id).toBe("stamp-drop");
+    expect((gm as any).queue[0].confirmId).toBe("stamp-drop");
+    expect((gm as any).queue[0].chainGroup).toBe("stamp-drop");
+    expect((gm as any).queue[0].canShow()).toBe(false);
+
+    (gm as any).holdGuides(["acquire-flow", "stamp-drop"]);
+    const m = (gm as any).holdMatcher();
+    expect(m({ chainGroup: "acquire-flow" })).toBe(true);
+    expect(m({ chainGroup: "stamp-drop" })).toBe(true);
+    expect(m({ chainGroup: "level-goal" })).toBe(false);
+    (gm as any).releaseGuides();
+    expect((gm as any).holdCount).toBe(0);
+  });
+
+  it("选关页先整体介绍再原地链到 1-1 按钮：1-1 步点击镂空穿透进关并记确认一次", () => {
+    resetAllGuides();
+    const gm = Object.create(GuideManager.prototype) as GuideManager;
+    const queue: any[] = [];
+    Object.assign(gm, { current: null, currentItem: null, queue, timer: null, enqueue: (item: any) => queue.push(item) });
+    (gm as any).notifyLevelSelectReady(() => true);
+    expect(queue.map((q: any) => q.key)).toEqual(["level-select", "level-select-11"]);
+    expect(queue[0].chainable).toBe(true);
+    expect(queue[0].confirmId).toBeUndefined();
+    expect(queue[1].chainable).toBe(false);
+    expect(queue[1].confirmId).toBe("level-select");
+    for (const q of queue) expect(q.chainGroup).toBe("level-select");
+
+    const fakeBtn = { disabled: false, isConnected: true, getBoundingClientRect: () => ({ x: 100, y: 100, width: 200, height: 50 }) };
+    vi.stubGlobal("document", {
+      querySelectorAll: (sel: string) => (sel.includes("main:0") ? [fakeBtn] : []),
+      querySelector: () => null,
+      createElement: (tag: string) => ({ tagName: tag.toUpperCase(), className: "", textContent: "" }),
+    });
+    vi.stubGlobal("getComputedStyle", () => ({ visibility: "visible" }));
+    try {
+      expect(queue[1].canShow()).toBe(true);
+      const opts = queue[1].buildOptions();
+      expect(opts.holeClick).toMatchObject({ block: false, dismiss: true });
+      expect(opts.maskClick).toMatchObject({ block: true, dismiss: false });
+      expect(opts.advanceKeys).toEqual([DEFAULT_KEYMAP.confirm.toLowerCase()]);
+    } finally {
+      vi.stubGlobal("document", undefined);
+      vi.stubGlobal("getComputedStyle", undefined);
+    }
+  });
+
+  it("isAutoFlowSuspended：展示中引导或未挂起待弹队列时挂起自动流程，仅被挂起的他组引导不误伤阅读页自动流程", () => {
+    const gm = Object.create(GuideManager.prototype) as GuideManager;
+    Object.assign(gm, { current: null, currentItem: null, queue: [], holdCount: 0, holdAllowGroup: null, holdAllowGroups: null });
+    expect(gm.isAutoFlowSuspended()).toBe(false);
+    (gm as any).holdGuides("acquire-flow");
+    (gm as any).queue.push({ chainGroup: "level-select" });
+    expect(gm.isAutoFlowSuspended()).toBe(false); // 只有被 hold 住的选关引导，阅读页自动流程照常
+    (gm as any).queue.push({ chainGroup: "acquire-flow" });
+    expect(gm.isAutoFlowSuspended()).toBe(true); // 有可立即弹出的阅读组引导
+    (gm as any).queue.length = 0;
+    (gm as any).current = { isFading: () => false };
+    expect(gm.isAutoFlowSuspended()).toBe(true);
+    (gm as any).current = { isFading: () => true };
+    expect(gm.isAutoFlowSuspended()).toBe(false); // 淡出期间恢复自动流程
+  });
+
+  it("notifyLevelOverviewGuide 与移动教学同组（move-actions）以便进关整体介绍后原地链入移动教学", () => {
+    resetAllGuides();
+    const gm = Object.create(GuideManager.prototype) as GuideManager;
+    const queue: any[] = [];
+    Object.assign(gm, {
+      current: null,
+      currentItem: null,
+      queue,
+      timer: null,
+      enqueue: (item: any) => queue.push(item),
+    });
+    (gm as any).notifyLevelOverviewGuide(() => true);
+    expect(queue.length).toBe(1);
+    expect(queue[0].id).toBe("level-overview");
+    expect(queue[0].confirmId).toBe("level-overview");
+    expect(queue[0].chainGroup).toBe("move-actions");
+    expect(queue[0].chainable).toBe(true);
+  });
+
+  it("关卡目标页引导吞首次点击/普通键不穿透不误确认，确认键/点击收起才计入确认一次", () => {
+    resetAllGuides();
+    const gm = Object.create(GuideManager.prototype) as GuideManager;
+    const queue: any[] = [];
+    Object.assign(gm, {
+      current: null,
+      currentItem: null,
+      queue,
+      timer: null,
+      enqueue: (item: any) => queue.push(item),
+    });
+    (gm as any).notifyLevelGoalGuide(() => true);
+    expect(queue.length).toBe(1);
+    expect(queue[0].confirmId).toBe("level-goal");
+    expect(queue[0].canShow()).toBe(false); // 页面无目标面板时不出现
+
+    vi.stubGlobal("document", {
+      querySelector: () => null,
+      createElement: (tag: string) => ({ tagName: tag.toUpperCase(), className: "", textContent: "" }),
+    });
+    try {
+      const opts = queue[0].buildOptions();
+      expect(opts.holeClick).toMatchObject({ block: true, dismiss: true });
+      expect(opts.maskClick).toMatchObject({ block: true, dismiss: true });
+      expect(opts.passThroughKeys).toBeUndefined();
+      expect(opts.dismissOnAnyKey).toBe(false);
+      expect(opts.advanceKeys).toEqual([DEFAULT_KEYMAP.confirm.toLowerCase()]);
+      expect(opts.skipKeys).toContain(DEFAULT_KEYMAP.back.toLowerCase());
+      expect(queue[0].confirmReasons).not.toContain("key");
+      // 确认引导即直接关闭目标弹窗（点击 onClick 与键盘 onAdvance 都触发关闭回调）
+      const closeGoal = vi.fn();
+      const dismissSpy = vi.fn();
+      (gm as any).current = { dismiss: dismissSpy };
+      (gm as any).notifyLevelGoalGuide(() => true, closeGoal);
+      const closeOpts = queue[1].buildOptions();
+      closeOpts.holeClick.onClick();
+      expect(closeGoal).toHaveBeenCalledTimes(1);
+      closeOpts.onAdvance();
+      expect(closeGoal).toHaveBeenCalledTimes(2);
+      expect(dismissSpy).toHaveBeenCalledWith("target");
+
+      // HUD 重开引导：镂空穿透、确认键代点、confirmId = hud-reopen
+      (gm as any).notifyHudReopenGuide(() => true);
+      expect(queue[2].confirmId).toBe("hud-reopen");
+      // 目标页文案提到以后有新要素时先看这里，且文案简短
+      const plain = GUIDE_COPY.levelGoal.text.join("");
+      expect(plain).toContain("新要素");
+      expect(plain.length).toBeLessThan(40);
+    } finally {
+      vi.stubGlobal("document", undefined);
+    }
+  });
+
+  it("阅读窗与库文案连续引导用原地链式接续（onTryDismiss 返回 true 且 updateOptions 原地换配置，不淡出）", () => {
+    const s0 = { key: "s0", chainGroup: "acquire-flow", confirmId: undefined, canShow: () => true, buildOptions: () => ({ text: "第一段" }) };
+    const s1 = { key: "s1", chainGroup: "acquire-flow", confirmId: "acquire-flow", canShow: () => true, buildOptions: () => ({ text: "第二段" }) };
+    const gm = Object.create(GuideManager.prototype) as GuideManager;
+    Object.assign(gm, {
+      queue: [s1],
+      current: { updateOptions: vi.fn() },
+      currentItem: s0,
+      holdCount: 0,
+      holdAllowGroup: null,
+    });
+    const overlay = (gm as unknown as { current: unknown }).current as { updateOptions: ReturnType<typeof vi.fn> };
+    const internals = gm as unknown as { handleTryChain: (ov: unknown, item: unknown, reason: string) => boolean };
+    const chained = internals.handleTryChain(overlay, s0, "target");
+    expect(chained).toBe(true); // true = GuideOverlay.updateOptions 原地接续，不走 fadeOut
+    expect(overlay.updateOptions).toHaveBeenCalledTimes(1);
+    expect((gm as unknown as { currentItem: unknown }).currentItem).toBe(s1);
+  });
+
+  it("选关收藏品按钮白灯引导仅在按钮与 .collectible-btn-lamp.on 同时存在时可显示", () => {
+    resetAllGuides();
+    const gm = Object.create(GuideManager.prototype) as GuideManager;
+    const queue: any[] = [];
+    Object.assign(gm, { current: null, currentItem: null, queue, timer: null, enqueue: (it: any) => queue.push(it) });
+    (gm as any).notifyCollectibleButtonLamp(() => true);
+    expect(queue.length).toBe(1);
+    expect(queue[0].confirmId).toBe("collectible-btn-lamp");
+    const lampEl = {};
+    const btnWithLamp = {
+      isConnected: true,
+      getBoundingClientRect: () => ({ left: 10, top: 10, width: 120, height: 40, right: 130, bottom: 50 }),
+      querySelector: (sel: string) => (sel === ".collectible-btn-lamp.on" ? lampEl : null),
+    };
+    let hasBtn = false;
+    let hasLamp = false;
+    vi.stubGlobal("document", {
+      querySelectorAll: () => (hasBtn ? [btnWithLamp] : []),
+      querySelector: () => null,
+      createElement: (tag: string) => ({ tagName: tag.toUpperCase(), className: "", textContent: "" }),
+    });
+    vi.stubGlobal("getComputedStyle", () => ({ visibility: "visible" }));
+    try {
+      expect(queue[0].canShow()).toBe(false); // 无按钮
+      hasBtn = true;
+      btnWithLamp.querySelector = () => (hasLamp ? lampEl : null);
+      expect(queue[0].canShow()).toBe(false); // 有按钮但无白灯
+      hasLamp = true;
+      expect(queue[0].canShow()).toBe(true); // 按钮 + 白灯同时在
+      const opts = queue[0].buildOptions();
+      expect(opts.holeClick).toMatchObject({ block: false, dismiss: true });
+    } finally {
+      vi.stubGlobal("document", undefined);
+      vi.stubGlobal("getComputedStyle", undefined);
+    }
+  });
+
+  it("列表窗导览先整体再列表（不重复动画/文案/印章区局部介绍），印章文案说明自动盖章而非点击", () => {
+    const gm = Object.create(GuideManager.prototype) as GuideManager;
+    const queue: any[] = [];
+    Object.assign(gm, {
+      current: null,
+      currentItem: null,
+      queue,
+      timer: null,
+      holdCount: 0,
+      holdAllowGroup: null,
+      enqueue: (it: any) => queue.push(it),
+      disposeCurrentSilently: () => {},
+    });
+    vi.stubGlobal("document", {
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      createElement: (tag: string) => ({ tagName: tag.toUpperCase(), className: "", textContent: "", appendChild: () => {} }),
+    });
+    try {
+      (gm as any).notifyCollectiblePanelOpen(() => true);
+      const tourItems = queue.filter((q) => q.key.startsWith("collectible-tour-"));
+      expect(tourItems.length).toBe(2); // 整体介绍 + 左侧列表两段（不含动画/文案/印章区的重复局部介绍）
+      // 印章文案自动盖章、无点印章引导
+      expect(GUIDE_COPY.stampDrop.text.join("")).toContain("印章落下来了");
+      expect(GUIDE_COPY.stampDrop.text.join("")).not.toContain("点它盖");
+      expect(GUIDE_COPY.collectibleTour[0].join("")).toContain("收藏");
+      expect(GUIDE_COPY.collectibleTour[1].join("")).toContain("左边");
+      // 阅读窗文案先介绍动画区是什么、后邀请看内容（不命令式开头）
+      expect(GUIDE_COPY.acquireStage.text[0]).toMatch(/^(上面|这块|这里)/);
+    } finally {
+      vi.stubGlobal("document", undefined);
+    }
   });
 });

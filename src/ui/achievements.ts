@@ -1,4 +1,4 @@
-/** 成就解锁、全局成就 toast 派发与跨关累计进度辅助。 */
+/** 成就解锁、成就 toast 提示与跨关累计进度辅助（非必须品：解锁即满足收集/盖章条件，只弹 toast 不弹窗）。 */
 
 import { ACHIEVEMENT_BY_ID, type AchievementId } from "./achievements-defs";
 import { showCollectibleToast } from "./collectible-toast";
@@ -6,18 +6,14 @@ import { unlockAchievements, updateAchievementProgress } from "./store";
 
 export * from "./achievements-defs";
 
-function toLevelUrl(fileOrUrl: string): string {
-  return fileOrUrl.startsWith("/") ? fileOrUrl : `/${fileOrUrl}`;
-}
-
-/** 批量解锁成就并为新解锁项依次弹出翡翠色成就 toast（多条时错峰展示）。 */
+/** 批量解锁成就（幂等写入 achievements 与已收集库存，不写已读/盖章），为新解锁项错峰弹 toast（只弹 toast）。 */
 export function awardAchievements(ids: readonly AchievementId[]): AchievementId[] {
   if (ids.length === 0) return [];
   const unlocked = unlockAchievements(ids) as AchievementId[];
   unlocked.forEach((id, idx) => {
     const def = ACHIEVEMENT_BY_ID[id];
     if (!def) return;
-    const fire = () => showCollectibleToast(`解锁成就章 · 《${def.title}》`, "achievement");
+    const fire = () => showCollectibleToast(`解锁成就 · 《${def.title}》`, "achievement");
     if (idx === 0 || typeof window === "undefined") {
       fire();
     } else {
@@ -27,7 +23,7 @@ export function awardAchievements(ids: readonly AchievementId[]): AchievementId[
   return unlocked;
 }
 
-/** 解锁单枚成就；若为首次解锁则弹出成就 toast 并返回 true。 */
+/** 解锁单枚成就；若为首次解锁则写入并弹一个成就 toast，返回 true。 */
 export function awardAchievement(id: AchievementId): boolean {
   return awardAchievements([id]).length > 0;
 }
@@ -92,4 +88,8 @@ export function recordFlawlessClear(
     toAward.push("ten-chapters-flawless");
   }
   return awardAchievements(toAward);
+}
+
+function toLevelUrl(fileOrUrl: string): string {
+  return fileOrUrl.startsWith("/") ? fileOrUrl : `/${fileOrUrl}`;
 }

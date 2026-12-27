@@ -14,6 +14,9 @@ import { audio } from "../audio";
 import type { MusicKey } from "../audio/music";
 import type { CharacterSpec } from "./character";
 import { recordLevelStarted } from "./store";
+import { levelIndex, levelUrl } from "./levels";
+import { collectibleFlow } from "./collectible-flow";
+import type { LevelSelectPage } from "./pages/level-select";
 
 /**
  * 场景与场景管理器：主菜单/设置/存档/关卡都是「场景」——一座岛（字符画
@@ -544,11 +547,34 @@ export class SceneManager {
     return this.scenes.get(name) as T | undefined;
   }
 
-  /** 加载并进入关卡（临时场景，与菜单切换同一套转场）。 */
+  /** 标准进入关卡：若本章必须品尚未初章细读（含主菜单「继续」、中断了上次阅读重进）先走读卡流程，读完统一回选关页对应章节，不直接进关；已细读过才直接进关。 */
   async startLevel(url: string): Promise<void> {
     if (this.transitioning) return;
-    // 旧存档可能存的是不带斜杠的文件名：统一补成 URL 形式（清单匹配依赖它）
     const normalized = url.startsWith("/") ? url : `/${url}`;
+    if (collectibleFlow.openBeforeLevelEntry(normalized, () => this.landOnLevelSelectAfterReading(normalized))) {
+      return;
+    }
+    await this.startLevelNow(normalized);
+  }
+
+  /** 读卡流程结束统一回选关页并落在目标关卡所在章节（玩家自行点关进入，不代跳进第一关）。 */
+  private landOnLevelSelectAfterReading(normalized: string): void {
+    const chapters = levelIndex().chapters;
+    const chIdx = chapters.findIndex((ch) =>
+      [...ch.levels, ...(ch.challenges ?? [])].some((f) => levelUrl(f) === normalized),
+    );
+    const levelsScene = this.sceneNamed<LevelSelectPage>("levels");
+    if (this.current?.name === "levels" && levelsScene) {
+      if (chIdx >= 0) levelsScene.selectChapter(chIdx);
+      return;
+    }
+    if (levelsScene && chIdx >= 0) levelsScene.requestReturnChapter(chIdx);
+    this.goTo("levels");
+  }
+
+  /** 加载并进入关卡（临时场景，与菜单切换同一套转场）。 */
+  private async startLevelNow(normalized: string): Promise<void> {
+    if (this.transitioning) return;
     recordLevelStarted(normalized);
     let level;
     try {

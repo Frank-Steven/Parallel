@@ -15,7 +15,7 @@ import {
   listCollectibles,
   resolvePassiveItemIndex,
   canStampCollectible,
-  isStampIndicatorEarned,
+  isStampIndicatorOn,
   hasUnreadCollectibleLamp,
   isCollectibleLampOn,
 } from "./collectible-data";
@@ -276,29 +276,35 @@ describe("被动弹窗初始定位：最近获得 → 上次退出 → 章节主
 });
 
 describe("盖章条件与将印未印状态", () => {
-  it("盖章条件：主线须本章清通，特殊卡始终可盖", () => {
-    expect(canStampCollectible("main", false)).toBe(false);
-    expect(canStampCollectible("main", true)).toBe(true);
-    expect(canStampCollectible("special", false)).toBe(true);
-    expect(canStampCollectible("special", true)).toBe(true);
+  it("盖章条件按具体卡独立判定：主线须本章清通，特殊卡须其绑定关卡通关（1-4 特殊卡未通 1-4 不可盖）", () => {
+    const baseCtx = { chapterMainlineCleared: false, clearedSet: new Set<string>() };
+    expect(canStampCollectible({ kind: "main", id: "main:1" }, baseCtx)).toBe(false);
+    expect(canStampCollectible({ kind: "main", id: "main:1" }, { ...baseCtx, chapterMainlineCleared: true })).toBe(true);
+    // 章节开始自动发放了 1-4 特殊卡，但 1-4 未通关 → 不满足盖章条件
+    expect(canStampCollectible({ kind: "special", id: "special:1-4.json" }, baseCtx)).toBe(false);
+    expect(
+      canStampCollectible(
+        { kind: "special", id: "special:1-4.json" },
+        { chapterMainlineCleared: false, clearedSet: new Set([levelUrl("1-4.json")]) },
+      ),
+    ).toBe(true);
+    // 非教程特殊卡与成就的收集条件就是盖章条件
+    expect(
+      canStampCollectible(
+        { kind: "special", id: "special:1-1.json" },
+        { chapterMainlineCleared: false, clearedSet: new Set([levelUrl("1-1.json")]) },
+      ),
+    ).toBe(true);
   });
 
-  it("指示灯与白灯独立推导：将印未印亮盖印灯+白灯；清章前已读保持白灯灭；清章后重亮白灯", () => {
-    // 主线未清章、未读：灯亮、指示灯暗（普通未读）
-    expect(isCollectibleLampOn(false, false, "main", false)).toBe(true);
-    expect(isStampIndicatorEarned(false, "main", false)).toBe(false);
-    // 主线未清章、已读：灯灭、指示灯暗（保持已读）
-    expect(isCollectibleLampOn(false, true, "main", false)).toBe(false);
-    expect(isStampIndicatorEarned(false, "main", false)).toBe(false);
-    // 主线清章后、即使之前已读过：白灯重新亮 + 指示灯盖印色（将印未印）
-    expect(isCollectibleLampOn(false, true, "main", true)).toBe(true);
-    expect(isStampIndicatorEarned(false, "main", true)).toBe(true);
-    // 未读特殊卡（可盖）：白灯亮 + 指示灯盖印色（将印未印）
-    expect(isCollectibleLampOn(false, false, "special", false)).toBe(true);
-    expect(isStampIndicatorEarned(false, "special", false)).toBe(true);
-    // 已盖印：白灯灭 + 指示灯盖印色
-    expect(isCollectibleLampOn(true, true, "main", true)).toBe(false);
-    expect(isStampIndicatorEarned(true, "main", true)).toBe(true);
+  it("未读白灯只看已读集合、盖印指示灯只看已盖章集合，盖章条件独立由 canStamp 表达", () => {
+    expect(isCollectibleLampOn(false)).toBe(true); // 未读 → 白灯亮
+    expect(isCollectibleLampOn(true)).toBe(false); // 已读 → 白灯灭（与是否盖章无关）
+    expect(isStampIndicatorOn(false)).toBe(false); // 未盖章 → 盖印方块暗（即便满足可盖条件也不冒充已盖）
+    expect(isStampIndicatorOn(true)).toBe(true); // 已盖章 → 盖印方块亮
+    expect(canStampCollectible({ kind: "main", id: "main:1" }, { chapterMainlineCleared: false, clearedSet: new Set() })).toBe(false);
+    expect(canStampCollectible({ kind: "main", id: "main:1" }, { chapterMainlineCleared: true, clearedSet: new Set() })).toBe(true);
+    expect(canStampCollectible({ kind: "special", id: "special:1-4.json" }, { chapterMainlineCleared: false, clearedSet: new Set() })).toBe(false);
   });
 });
 
@@ -452,10 +458,10 @@ describe("特殊事件收藏卡专属微缩剧本（全量覆盖与真实 GameSt
   });
 });
 
-describe("选关收藏品按钮白灯：与列表内白灯判定一致", () => {
+describe("选关收藏品按钮白灯：纯未读判定（与库标题未读数一致）", () => {
   const full1 = ["1-1.json", "1-2.json", "1-3.json", "1-4.json"].map(levelUrl);
 
-  it("未读主线卡在章未清通时亮灯、已读后灭灯；章清通后未盖印的已读卡（将印未印）仍亮灯直到盖印", () => {
+  it("有未读卡亮灯、全读后灭灯；清章后已读未盖章主线卡不亮未读灯而亮盖印指示灯", () => {
     const base = {
       chapters: manifest.chapters,
       isChapterUnlocked: (i: number) => isChapterUnlocked(manifest.chapters, i, []),
@@ -466,22 +472,22 @@ describe("选关收藏品按钮白灯：与列表内白灯判定一致", () => {
     expect(hasUnreadCollectibleLamp({ ...base, readIds: [] })).toBe(true);
     expect(hasUnreadCollectibleLamp({ ...base, readIds: ["main:1"] })).toBe(false);
 
-    // 章清通后：已读未盖印 → 将印未印仍亮灯；盖印后灭灯
     const clearedBase = {
       ...base,
       cleared: full1,
       isChapterUnlocked: (i: number) => isChapterUnlocked(manifest.chapters, i, full1),
     };
-    expect(hasUnreadCollectibleLamp({ ...clearedBase, readIds: ["main:1", "special:1-1.json"] })).toBe(true);
     const allItems = listCollectibles({ ...clearedBase, readIds: ["main:1"] });
-    // 全部卡都盖印后不再亮灯（把可见卡 id 全给 stampedIds）
     const allVisibleIds = allItems.map((it) => it.id);
-    expect(hasUnreadCollectibleLamp({ ...clearedBase, readIds: allVisibleIds, stampedIds: allVisibleIds })).toBe(false);
+    // 清章后可见卡全部已读但未盖印：未读白灯灭（已读），盖印指示灯仍暗（未盖章）
+    expect(hasUnreadCollectibleLamp({ ...clearedBase, readIds: allVisibleIds })).toBe(false);
+    expect(isStampIndicatorOn(false)).toBe(false);
+    expect(hasUnreadCollectibleLamp({ ...clearedBase, readIds: allVisibleIds })).toBe(false);
   });
 });
 
-describe("成就章未读灯与按钮白灯联动", () => {
-  it("通过 achievements 传入的非里程碑解锁成就章：未盖印时亮灯，盖印后灭灯", () => {
+describe("成就未读白灯与按钮白灯联动", () => {
+  it("成就未读时亮灯，已读（即便尚未落印）即灭灯，盖印指示灯保持盖印色", () => {
     const def = ACHIEVEMENTS.find((d) => !["end-poem", "all-levels-cleared", "full-collection"].includes(d.id))!;
     const itemId = achievementCollectibleId(def.id);
     const base = {
@@ -493,9 +499,7 @@ describe("成就章未读灯与按钮白灯联动", () => {
       names: manifest.names,
     };
     expect(hasUnreadCollectibleLamp({ ...base, readIds: [] })).toBe(true);
-    // 已读但未盖印（成就章可盖即盖）仍属未读/将印未印亮灯态
-    expect(hasUnreadCollectibleLamp({ ...base, readIds: [itemId] })).toBe(true);
-    // 盖下印章后白灯熄灭
+    expect(hasUnreadCollectibleLamp({ ...base, readIds: [itemId] })).toBe(false);
     expect(hasUnreadCollectibleLamp({ ...base, readIds: [itemId], stampedIds: [itemId] })).toBe(false);
   });
 });

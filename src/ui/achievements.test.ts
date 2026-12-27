@@ -139,7 +139,7 @@ describe("成就持久化、旧档迁移与触发逻辑", () => {
     );
   };
 
-  it("unlockAchievements 与 awardAchievement 幂等写入且同步登记到 acquiredCollectibles", () => {
+  it("unlockAchievements 幂等写入 achievements 并直接收集入库存，保持未读未盖章（库中查看时再直接已读盖章）", () => {
     seedSlot();
     expect(awardAchievement("wall-stubborn")).toBe(true);
     expect(awardAchievement("wall-stubborn")).toBe(false);
@@ -149,6 +149,8 @@ describe("成就持久化、旧档迁移与触发逻辑", () => {
     expect(slot.achievements).toEqual(["wall-stubborn", "total-silence"]);
     expect(slot.acquiredCollectibles).toContain("achievement:wall-stubborn");
     expect(slot.acquiredCollectibles).toContain("achievement:total-silence");
+    expect(slot.readCollectibles).not.toContain("achievement:wall-stubborn");
+    expect(slot.stampedCollectibles).not.toContain("achievement:wall-stubborn");
   });
 
   it("recordOracleVisit 在集齐 ε 与 ∞ 后解锁 both-oracles", () => {

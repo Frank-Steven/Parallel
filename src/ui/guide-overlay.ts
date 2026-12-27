@@ -177,11 +177,15 @@ export interface GuideOverlayOptions {
   /** 这些按键被拦截并调用 onAdvance（不关闭叠层，由回调决定下一步） */
   advanceKeys?: readonly string[];
   onAdvance?: () => void;
+  /** 按下 advanceKeys 时由引导劫持代点的目标元素：先按 target 原因收起/接续本层，再触发目标 click（代玩家点目标按钮） */
+  advanceTarget?: () => HTMLElement | null;
   /** 刻意跳过键：吞掉按键并关闭叠层（如 back 绑定键；不会误触底层返回/继续） */
   skipKeys?: readonly string[];
   /** 默认 false（不轻易跳过）：未指定的其余按键吞掉但不关闭叠层 */
   dismissOnAnyKey?: boolean;
   /** dispose 或 updateOptions 被替换时必定触发一次（用于释放 pin 等资源） */
+  /** block 镂空动作提前到 pointerdown 触发（用于下方是禁用 button、不派发 click 的场景），并吞掉本次手势后续 click 防穿透 */
+  blockOnPointerDown?: boolean;
   onDispose?: () => void;
   /** 交互关闭前的接续拦截：返回 true 表示调用方已在同一实例上 updateOptions 接续下一项（不淡出、不重新淡入） */
   onTryDismiss?: (reason: GuideDismissReason) => boolean;
@@ -213,11 +217,15 @@ export class GuideOverlay {
   private maskCfg: GuideZoneClick;
   private shape: GuideHoleSpec;
   private hole: NormalizedHole;
+  private lastPointerPos: { x: number; y: number; mouse: boolean } | null = null;
+  private lastHoleKind = "";
   private disposed = false;
   private fadingOut = false;
   private fadeOutTimer: number | null = null;
   private openRafId: number | null = null;
   private listenersAttached = false;
+  private tailShieldCleanup: (() => void) | null = null;
+  private tailShieldTimer: number | null = null;
   private rafId: number | null = null;
   private opts: GuideOverlayOptions;
   private vpadEl: HTMLElement | null = null;
@@ -253,10 +261,11 @@ export class GuideOverlay {
     this.maskRect = maskRect;
     const cutRect = document.createElementNS(SVG_NS, "rect");
     cutRect.setAttribute("fill", "black");
-    cutRect.setAttribute("display", "none");
+    cutRect.setAttribute("width", "0");
+    cutRect.setAttribute("height", "0");
     const cutCircle = document.createElementNS(SVG_NS, "circle");
     cutCircle.setAttribute("fill", "black");
-    cutCircle.setAttribute("display", "none");
+    cutCircle.setAttribute("r", "0");
     this.cutRect = cutRect;
     this.cutCircle = cutCircle;
     mask.append(maskRect, cutRect, cutCircle);
@@ -316,6 +325,11 @@ export class GuideOverlay {
     renderGuideContent(this.cardText, opts.text);
     this.cardFoot.style.display = renderGuideContent(this.cardFoot, opts.footnote) ? "" : "none";
     this.refresh();
+  }
+
+  /** 是否已进入淡出/销毁（淡出期间事件监听已摘除，不再拦截底层交互）。 */
+  isFading(): boolean {
+    return this.fadingOut || this.disposed;
   }
 
   setText(text: GuideContent, footnote?: GuideContent): void {
@@ -389,22 +403,31 @@ export class GuideOverlay {
 
     if (holeKey !== this.lastHoleKey) {
       this.lastHoleKey = holeKey;
+      // 不在 mask 内切换 display（GPU 合成器可能缓存旧遮罩纹理不重绘），统一用几何尺寸置零表示关闭镂空
       if (hole.kind === "rect") {
         this.cutRect.setAttribute("x", String(hx));
         this.cutRect.setAttribute("y", String(hy));
         this.cutRect.setAttribute("width", String(hw));
         this.cutRect.setAttribute("height", String(hh));
-        this.cutRect.setAttribute("display", "inline");
-        this.cutCircle.setAttribute("display", "none");
+        this.cutCircle.setAttribute("r", "0");
       } else if (hole.kind === "circle") {
         this.cutCircle.setAttribute("cx", String(r2(hole.cx)));
         this.cutCircle.setAttribute("cy", String(r2(hole.cy)));
         this.cutCircle.setAttribute("r", String(r2(hole.r)));
-        this.cutCircle.setAttribute("display", "inline");
-        this.cutRect.setAttribute("display", "none");
+        this.cutRect.setAttribute("width", "0");
+        this.cutRect.setAttribute("height", "0");
       } else {
-        this.cutRect.setAttribute("display", "none");
-        this.cutCircle.setAttribute("display", "none");
+        this.cutRect.setAttribute("width", "0");
+        this.cutRect.setAttribute("height", "0");
+        this.cutCircle.setAttribute("r", "0");
+      }
+
+      if (hole.kind !== this.lastHoleKind) {
+        this.lastHoleKind = hole.kind;
+        // 重挂 mask 引用强制浏览器失效并重建遮罩缓存（保证切换无镂空时旧镂空一定消失）
+        const ref = `url(#${this.mask.id})`;
+        this.fillRect.removeAttribute("mask");
+        this.fillRect.setAttribute("mask", ref);
       }
 
       if (hole.kind === "none") {
@@ -424,6 +447,27 @@ export class GuideOverlay {
       this.card.style.left = `${pos.left}px`;
       this.card.style.top = `${pos.top}px`;
     }
+    this.syncPointerEvents();
+  }
+
+  /**
+   * 鼠标位于屏蔽（不穿透）区域时让根层接管 pointer-events：从命中测试层面挡住底层按钮的 CSS :hover 与
+   * mouseenter 悬停高亮；进入穿透镂空或触摸操作时切回 none 让事件直达底层元素。
+   */
+  private syncPointerEvents(): void {
+    if (this.disposed || this.fadingOut) return;
+    const p = this.lastPointerPos;
+    let next = "none";
+    if (p && p.mouse) {
+      if (this.opts.getShape) {
+        this.shape = this.opts.getShape();
+        this.hole = normalizeHole(this.shape, window.innerWidth, window.innerHeight);
+      }
+      const zone = this.zoneAt(p.x, p.y);
+      const cfg = zone === "hole" ? this.holeCfg : this.maskCfg;
+      next = cfg.block ? "auto" : "none";
+    }
+    if (this.root.style.pointerEvents !== next) this.root.style.pointerEvents = next;
   }
 
   /** 引导显示期间把虚拟按键层抬到引导之上（不被遮罩压暗），销毁时恢复原层级 */
@@ -455,6 +499,10 @@ export class GuideOverlay {
 
   private onMouseEvent = (event: MouseEvent): void => {
     if (this.disposed || this.fadingOut) return;
+    if (event.type === "pointermove") {
+      const pe = event as PointerEvent;
+      this.lastPointerPos = { x: event.clientX, y: event.clientY, mouse: pe.pointerType !== "touch" };
+    }
     // 虚拟按键区域：引导完全不拦截、不当作遮罩关闭（配合 .vpad 层级抬升，按键原生收到事件）
     if (event.target instanceof Element && event.target.closest(".vpad")) return;
     const pe = event as PointerEvent;
@@ -470,7 +518,9 @@ export class GuideOverlay {
       // 屏蔽：整条鼠标事件链都不放行到下方元素；动作统一在 click 触发（防抬起时误触）
       event.preventDefault();
       event.stopImmediatePropagation();
-      if (event.type === "click") {
+      const actionType = this.opts.blockOnPointerDown ? "pointerdown" : "click";
+      if (event.type === actionType) {
+        if (actionType === "pointerdown") this.attachTailShield();
         if (!cfg.onClick && cfg.dismiss === false) {
           // 用户点了不该点的地方：高亮圈轻脉冲一下提示正确位置
           if (this.hole.kind !== "none") {
@@ -511,7 +561,11 @@ export class GuideOverlay {
     if (this.opts.advanceKeys?.includes(key)) {
       swallow();
       if (!event.repeat) {
-        if (this.opts.onAdvance) this.opts.onAdvance();
+        if (this.opts.advanceTarget) {
+          const target = this.opts.advanceTarget();
+          this.dismiss("target");
+          if (target && target.isConnected) target.click();
+        } else if (this.opts.onAdvance) this.opts.onAdvance();
         else this.dismiss("advance");
       }
       return;
@@ -530,10 +584,37 @@ export class GuideOverlay {
     if (!event.repeat && this.opts.dismissOnAnyKey !== false) this.dismiss("key");
   };
 
+  /** 临时尾段事件护盾：pointerdown 吞掉后仍监听 window 捕获，把本次手势的 pointerup/mouseup/click 全部吞掉不穿透到下方按钮 */
+  private attachTailShield(): void {
+    this.detachTailShield();
+    const shield = (e: Event) => {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (e.type === "click") cleanup();
+    };
+    const cleanup = () => {
+      if (this.tailShieldCleanup === cleanup) this.tailShieldCleanup = null;
+      if (this.tailShieldTimer !== null) window.clearTimeout(this.tailShieldTimer);
+      this.tailShieldTimer = null;
+      for (const t of ["pointerup", "mouseup", "click"] as const) {
+        window.removeEventListener(t, shield, true);
+      }
+    };
+    this.tailShieldCleanup = cleanup;
+    this.tailShieldTimer = window.setTimeout(cleanup, 280);
+    for (const t of ["pointerup", "mouseup", "click"] as const) {
+      window.addEventListener(t, shield, true);
+    }
+  }
+
+  private detachTailShield(): void {
+    this.tailShieldCleanup?.();
+  }
+
   private attachListeners(): void {
     if (this.listenersAttached) return;
     this.listenersAttached = true;
-    for (const type of ["pointerdown", "mousedown", "mouseup", "click"] as const) {
+    for (const type of ["pointerdown", "pointermove", "mousedown", "mouseup", "click"] as const) {
       window.addEventListener(type, this.onMouseEvent, true);
     }
     window.addEventListener("keydown", this.onKeyDown, true);
@@ -545,7 +626,7 @@ export class GuideOverlay {
   private detachListeners(): void {
     if (!this.listenersAttached) return;
     this.listenersAttached = false;
-    for (const type of ["pointerdown", "mousedown", "mouseup", "click"] as const) {
+    for (const type of ["pointerdown", "pointermove", "mousedown", "mouseup", "click"] as const) {
       window.removeEventListener(type, this.onMouseEvent, true);
     }
     window.removeEventListener("keydown", this.onKeyDown, true);
@@ -565,6 +646,7 @@ export class GuideOverlay {
     if (this.opts.onTryDismiss?.(reason)) return;
     // 淡出期间先摘掉事件监听：不挡穿透点击的后续 mousedown/click，也不拦截后续按键
     this.fadingOut = true;
+    this.root.style.pointerEvents = "none";
     if (this.rafId !== null) {
       window.cancelAnimationFrame(this.rafId);
       this.rafId = null;
@@ -598,6 +680,7 @@ export class GuideOverlay {
       this.openRafId = null;
     }
     this.detachListeners();
+    this.detachTailShield();
     this.opts.onDispose?.();
     if (this.vpadEl) {
       this.vpadEl.style.zIndex = this.vpadPrevZIndex;
@@ -605,6 +688,7 @@ export class GuideOverlay {
     }
     if (this.rafId !== null) window.cancelAnimationFrame(this.rafId);
     this.rafId = null;
+    this.root.style.display = "none";
     this.root.remove();
   }
 }
