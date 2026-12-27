@@ -17,7 +17,7 @@
     },
     {
       "id": "EX-2",
-      "title": "拓展章 EX-2 · 魔方",
+      "title": "拓展章 EX-2 · 重匣",
       "levels": [
         "ex2-1.json",
         "ex2-2.json",
@@ -42,13 +42,13 @@
     "ex1-7.json": "连响",
     "ex1-8.json": "止水",
     "ex1-9.json": "截带",
-    "ex2-1.json": "拧方",
+    "ex2-1.json": "环套",
     "ex2-2.json": "凌空",
     "ex2-3.json": "刹停",
     "ex2-4.json": "断桥",
     "ex2-5.json": "难捉",
     "ex2-6.json": "偏序",
-    "ex2-7.json": "魔方",
+    "ex2-7.json": "旋环",
     "ex2-8.json": "焚桥",
     "ex2-9.json": "寸土",
     "ex2-10.json": "天枢"
