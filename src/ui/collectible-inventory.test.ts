@@ -292,3 +292,13 @@ describe("结算盖印过卡窗只过必须品（主线卡与必须特殊卡；�
     for (const id of req2) expect(r2.acquired).toContain(id);
   });
 });
+
+describe("终末之诗成就卡盖章条件对齐", () => {
+  it("canStampCollectible 对 achievement:end-poem 在 10-3 已通（或成就集合含它）时可盖", async () => {
+    const { canStampCollectible, END_POEM_COLLECTIBLE_ID } = await import("./collectible-data");
+    const item = { kind: "achievement", id: END_POEM_COLLECTIBLE_ID } as const;
+    expect(canStampCollectible(item, { chapterMainlineCleared: false, clearedSet: new Set(), achievementsSet: new Set() })).toBe(false);
+    expect(canStampCollectible(item, { chapterMainlineCleared: false, clearedSet: new Set(["/10-3.json"]), achievementsSet: new Set() })).toBe(true);
+    expect(canStampCollectible(item, { chapterMainlineCleared: false, clearedSet: new Set(), achievementsSet: new Set(["end-poem"]) })).toBe(true);
+  });
+});

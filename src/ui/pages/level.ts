@@ -1364,6 +1364,8 @@ export class LevelPage extends Page {
    * 离开（out）时槽立即按正常逻辑换图（叠加层缩回观测窗）。
    */
   private updateTiling(state: GameState, previous?: GameState, animate = false): void {
+    // 终末之诗期间镜头与取景完全由 EndPoem 直渲驱动，禁止任何残留计时器/回调把平铺重新打开
+    if (this.poem) return;
     // 主/缩略交接：先按 previous 的焦点/状态记下旧划分，再在焦点更新后算新划分
     const oldFocus = this.focusMap;
     const oldMainSet = new Set(
@@ -1619,9 +1621,9 @@ export class LevelPage extends Page {
     if (!this.dive) return;
     this.dive = null;
     this.crossingDive = false;
-    // 页面已离场（转场中）：变焦登记随页面作废——不得驱动共享世界
-    // （updateTiling 会把旧关卡的槽位请求重新塞进布局器，干扰进行中的转场）
-    if (this.leaving) return;
+    // 页面已离场（转场中）或已进入终末之诗：变焦登记作废——不得驱动共享世界或重开平铺
+    // （updateTiling 会把旧关卡的槽位请求重新塞进布局器，干扰进行中的转场或终末之诗直渲镜头）
+    if (this.leaving || this.poem) return;
     this.updateTiling(this.state);
     // 动量循环播放链可能仍在进行：锁只释放到它结束
     this.playing = this.chaining;

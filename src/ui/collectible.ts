@@ -670,9 +670,9 @@ export class CollectibleModal {
         const short = ch ? chapterShortTitle(ch) : item.title;
         showCollectibleToast(`《${short}》同行印章已盖下`, "stamp");
       } else if (item.kind === "achievement") {
-        showCollectibleToast(`成就印章已盖下 · ${item.title}`, "stamp");
+        showCollectibleToast(`成就印章已盖下 · ${item.title}`, "stamp-achievement");
       } else {
-        showCollectibleToast(`特别印章已盖下 · ${item.title}`, "stamp");
+        showCollectibleToast(`特别印章已盖下 · ${item.title}`, "stamp-special");
       }
     }, STAMP_DROP_DELAY_MS);
   }

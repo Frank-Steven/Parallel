@@ -590,6 +590,8 @@ export function canStampCollectible(
   if (item.kind === "main") return ctx.chapterMainlineCleared;
   if (item.kind === "special") return ctx.clearedSet.has(levelUrl(item.id.slice("special:".length)));
   const achId = item.id.startsWith("achievement:") ? item.id.slice("achievement:".length) : item.id;
+  // 终末之诗成就卡兼容 10-3 已通直接达成盖章条件（避免库存已补入但 achievements 集合未含时的未盖卡死）
+  if (achId === "end-poem" && ctx.clearedSet.has(levelUrl("10-3.json"))) return true;
   return ctx.achievementsSet ? ctx.achievementsSet.has(achId) : true;
 }
 

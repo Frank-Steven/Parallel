@@ -78,10 +78,6 @@ const GLANCE_SPAN = 1.6; // 间隔的随机部分
 // WebView 上会产生明显模糊；掉 1x 门槛放到持续低于 25fps（EMA > 40ms），
 // 回升门槛放宽到 24ms（1x 下约 40fps 即升回 2x），避免 Retina 屏长期卡死在 1x 模糊态
 const PIXEL_RATIO_CAP = 2;
-const PIXEL_RATIO_STEPS = [2, 1];
-const FRAME_BUDGET_MS = 40; // 帧耗 EMA 持续超过（<25fps）→ 降一档
-const FRAME_HEADROOM_MS = 24; // 帧耗 EMA 持续低于（1x 下 >40fps 有余量）→ 升一档
-const ADJUST_INTERVAL_S = 2.5; // 两次调整的最小间隔（秒）
 /** 默认地图录制纹理每格最大像素数上限（高于屏幕需求靠 mipmap 三线性缩小保证锐利无走样） */
 const DEFAULT_RECORDER_MAX_TEXEL = 512;
 /** 录制每格像素数向上取整步长：纹理像素数恒不低于屏幕需求且避免连续缩放抖动反复重建 */
@@ -610,10 +606,7 @@ export class WorldRenderer {
   };
   private readonly frameListeners = new Set<() => void>();
   private container: HTMLElement;
-  private pixelRatioIndex: number;
   private readonly worldOpts: WorldRendererOptions;
-  private frameMsEma = 16;
-  private sinceAdjust = 0;
   /** 近帧间隔滑窗（毫秒）：估算 p95 判断负载是否超预算 */
   private readonly frameMsWindow: number[] = [];
   private frameSeq = 0;
@@ -645,9 +638,6 @@ export class WorldRenderer {
     // 双 GPU 设备（集显/独显）上请求高性能 GPU：本作的负载（多路离屏录制 +
     // 高分屏 MSAA）值得独占GPU调度，浏览器仍可按策略忽略
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
-    const cap = Math.min(window.devicePixelRatio, PIXEL_RATIO_CAP);
-    this.pixelRatioIndex = PIXEL_RATIO_STEPS.findIndex((r) => r <= cap);
-    if (this.pixelRatioIndex < 0) this.pixelRatioIndex = PIXEL_RATIO_STEPS.length - 1;
     this.renderer.setPixelRatio(this.effectivePixelRatio());
     container.appendChild(this.renderer.domElement);
 
@@ -3052,12 +3042,13 @@ export class WorldRenderer {
 
   // ---------- 渲染循环 ----------
 
+  /** 画布像素比固定取原生 devicePixelRatio（上限 PIXEL_RATIO_CAP）——不再因瞬时掉帧降到 1x 导致关卡整体发糊。 */
   private effectivePixelRatio(): number {
     if (this.worldOpts.pixelRatioProvider) {
       const pr = this.worldOpts.pixelRatioProvider();
       if (Number.isFinite(pr) && pr > 0) return pr;
     }
-    return PIXEL_RATIO_STEPS[this.pixelRatioIndex];
+    return Math.min(window.devicePixelRatio || 1, PIXEL_RATIO_CAP);
   }
 
   /** 应用当前像素比档位（setSize 让画布缓冲随之重建）。 */
@@ -3077,28 +3068,6 @@ export class WorldRenderer {
     this.recordThrottled = p95 > 22;
   }
 
-  /** 帧耗 EMA 驱动像素比降档/回升：慢则降、富余则升，间隔受限防抖。 */
-  private adaptPixelRatio(rawDt: number): void {
-    this.frameMsEma = this.frameMsEma * 0.94 + Math.min(rawDt, 0.1) * 1000 * 0.06;
-    this.sinceAdjust += rawDt;
-    if (this.sinceAdjust < ADJUST_INTERVAL_S) return;
-    if (this.frameMsEma > FRAME_BUDGET_MS && this.pixelRatioIndex < PIXEL_RATIO_STEPS.length - 1) {
-      this.pixelRatioIndex++;
-      this.applyPixelRatio();
-      this.sinceAdjust = 0;
-      this.frameMsEma = 16;
-    } else if (
-      this.frameMsEma < FRAME_HEADROOM_MS &&
-      this.pixelRatioIndex > 0 &&
-      PIXEL_RATIO_STEPS[this.pixelRatioIndex - 1] <= Math.min(window.devicePixelRatio, PIXEL_RATIO_CAP)
-    ) {
-      this.pixelRatioIndex--;
-      this.applyPixelRatio();
-      this.sinceAdjust = 0;
-      this.frameMsEma = 16;
-    }
-  }
-
   private animate(force: boolean): void {
     if (this.disposed) return;
     const maxFps = this.worldOpts.maxFps ?? 60;
@@ -3112,12 +3081,9 @@ export class WorldRenderer {
     this.trackFrameBudget(rawDt);
     const dt = Math.min(rawDt, 0.05);
     const now = this.clock.elapsedTime;
-    if (this.worldOpts.pixelRatioProvider) {
-      const pr = this.effectivePixelRatio();
-      if (Math.abs(pr - this.renderer.getPixelRatio()) > 0.01) this.applyPixelRatio();
-    } else {
-      this.adaptPixelRatio(rawDt);
-    }
+    // 原生像素比或自定义 provider 变化（如跨显示器拖动）时同步刷新画布缓冲
+    const targetPr = this.effectivePixelRatio();
+    if (Math.abs(targetPr - this.renderer.getPixelRatio()) > 0.01) this.applyPixelRatio();
     const canvas = this.renderer.domElement;
     const w = canvas.width / this.renderer.getPixelRatio();
     const h = canvas.height / this.renderer.getPixelRatio();

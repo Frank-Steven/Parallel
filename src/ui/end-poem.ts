@@ -17,6 +17,7 @@ import {
   buildPoemScrollTimeline,
   cameraCyForScreenY,
   poemViewHeightAt,
+  screenYForWorldY,
 } from "./poem-timeline";
 import type { PoemScrollTimeline } from "./poem-timeline";
 import { EndPoemAtmosphere } from "./end-poem-atmosphere";
@@ -557,6 +558,7 @@ export class EndPoem {
       if (!phaseGuarded && this.textGone()) {
         this.phase = "hold";
         this.holdUntilT = this.T + HOLD_MS;
+        this.updateHint();
       }
     } else {
       this.positionText();
@@ -573,6 +575,10 @@ export class EndPoem {
 
   /** 任意键/点击：常速 ↔ 加速（实时同步加速滚动与当前播放中的嵌入式演示）。 */
   toggleSpeed(): void {
+    if (this.phase === "hold") {
+      this.finish();
+      return;
+    }
     if (this.phase !== "scroll") return;
     this.touchedPlayback = true;
     this.speed = this.speed === 1 ? FAST_FORWARD : 1;
@@ -580,10 +586,14 @@ export class EndPoem {
     this.updateHint();
   }
 
-  /** 快进：滚动中跳到收尾起点（「（一起）/醒来。」到达中心 + 谢幕站位）；
-   *  收尾中跳到其余文字全部退出屏幕，短暂停留后收场。 */
+  /** 跳过（全程仅一次）：等同原先连续两次跳过——诗行一次性全部滚出屏幕顶缘，
+   *  固定收尾块（「（一起）」到献词）屏幕居中短暂停留后收场。 */
   skip(): void {
-    if (!this.view) return;
+    if (!this.view || this.phase === "done") return;
+    if (this.phase === "hold") {
+      this.finish();
+      return;
+    }
     this.touchedPlayback = true;
     this.disposeActiveDemo();
     this.choreo.reset();
@@ -594,30 +604,32 @@ export class EndPoem {
     this.stage.setSpeedScale(1);
 
     const world = this.stage.world;
-    const cell = this.cellPx();
     const area = world.effectiveArea();
     if (this.phase === "scroll") {
       for (const slot of this.vignettes) slot.played = true;
-      if (this.timeline) {
-        this.T = this.timeline.scrollEndMs;
-        this.view.cy = this.timeline.outroCy;
-      }
+      // 镜头同步落到诗尾取景（地图已完全移出屏幕顶缘），避免停留/收场时仍看到地图在原位缩放或上移
       this.view.h = POEM_VIEW_H;
+      const outroCy = this.timeline
+        ? this.timeline.outroCy
+        : this.cyForTargetTopScreen(area.y + area.h / 2 - (this.pinHeadTop + this.pinTailBottom) / 2);
+      this.view.cy = outroCy;
       world.rig.primary.direct(this.view, true);
       this.startOutro();
       this.enterChars(true, "curtain");
-      this.positionText();
-      return;
     }
-    if (this.phase === "outro") {
-      const topScreen = world.worldToScreen({ x: 0, y: this.textTopY }).y;
-      const dyPx = topScreen - this.outroScrollPx + this.el.offsetHeight - area.y + cell;
-      if (dyPx > 0) this.outroScrollPx += dyPx;
-      this.T = this.tOutroStart + (this.outroScrollPx / Math.max(SCROLL_SPEED * cell, 1e-3)) * 1000;
-      this.positionText();
-      this.phase = "hold";
-      this.holdUntilT = this.T + SKIP_HOLD_MS;
-    }
+
+    // 此时必处于 outro：直接把纯 DOM 收尾位移推到文本列底缘越过屏幕顶缘，随后转入短暂停留
+    this.metricsKey = "";
+    this.positionText();
+    const cell = this.cellPx();
+    const baseTop = this.textBaseScreenY();
+    const heightPx = this.elHeight || this.el.offsetHeight;
+    this.outroScrollPx = Math.max(this.outroScrollPx, baseTop + heightPx - area.y + cell * 2);
+    this.T = this.tOutroStart + (this.outroScrollPx / Math.max(SCROLL_SPEED * cell, 1e-3)) * 1000;
+    this.positionText();
+    this.phase = "hold";
+    this.holdUntilT = this.T + SKIP_HOLD_MS;
+    this.updateHint();
   }
 
   dispose(): void {
@@ -724,7 +736,7 @@ export class EndPoem {
     const world = this.stage.world;
     const area = world.effectiveArea();
     const cell = this.cellPx();
-    const topScreen = world.worldToScreen({ x: 0, y: this.textTopY }).y - this.outroScrollPx;
+    const topScreen = this.textBaseScreenY() - this.outroScrollPx;
     const unmountTop = Math.min(area.y, 0) - 60;
     const mountBottom = area.y + area.h + 100;
     const activeDwell = this.phase === "scroll" ? this.activeDwellSlot() : null;
@@ -911,7 +923,7 @@ export class EndPoem {
     const world = this.stage.world;
     const area = world.effectiveArea();
     const centerScreenY = area.y + area.h * 0.55;
-    const topScreen = world.worldToScreen({ x: 0, y: this.textTopY }).y;
+    const topScreen = this.textBaseScreenY();
     const passed = (key: keyof typeof CHOREO_ANCHORS): boolean => {
       const y = this.choreoAnchorTops[key];
       return y !== undefined && topScreen + y <= centerScreenY;
@@ -946,16 +958,18 @@ export class EndPoem {
     const world = this.stage.world;
     const area = world.effectiveArea();
     const cell = this.cellPx();
-    if (this.resizeAnchorPending) {
+    if (this.resizeAnchorPending && this.view) {
       this.resizeAnchorPending = false;
       this.metricsKey = "";
       if (this.lastTopScreen !== null) {
-        // 保持上一帧文本根在屏幕上的位置不变（只改世界锚点 textTopY，不动滚动镜头进度）
+        // 保持上一帧文本根在屏幕上的位置不变（只改世界锚点 textTopY，不动滚动镜头进度；闭式逆投影不依赖相机矩阵刷新时机）
+        const rect = world.canvas.getBoundingClientRect();
         const targetWorldScreenY = this.lastTopScreen + this.outroScrollPx;
-        this.textTopY = world.screenToWorld({ x: 0, y: targetWorldScreenY }).y;
+        const u = (targetWorldScreenY - rect.top) / Math.max(rect.height, 1e-4) - 0.5;
+        this.textTopY = this.view.cy + 2 * this.view.h * u;
       }
     }
-    const topScreen = world.worldToScreen({ x: 0, y: this.textTopY }).y - this.outroScrollPx;
+    const topScreen = this.textBaseScreenY() - this.outroScrollPx;
     this.lastTopScreen = topScreen;
     this.el.style.transform = `translate3d(0, ${topScreen}px, 0)`;
 
@@ -1014,6 +1028,15 @@ export class EndPoem {
     }
   }
 
+  /** 诗列根（未加 outro 滚动偏移）的屏幕 client Y：按当前定向视野 view 闭式计算，与 cyForTargetTopScreen 精确互逆。 */
+  private textBaseScreenY(): number {
+    const world = this.stage.world;
+    const view = this.view;
+    const rect = world.canvas.getBoundingClientRect();
+    if (!view) return world.worldToScreen({ x: 0, y: this.textTopY }).y;
+    return screenYForWorldY(this.textTopY, view.cy, view.h, rect.top, rect.height);
+  }
+
   /** 当前格宽（px/格）：屏幕纵向两点反投影的差值换算（framing 自适应）。 */
   private cellPx(): number {
     const world = this.stage.world;
@@ -1032,7 +1055,7 @@ export class EndPoem {
     if (!this.togetherEl || !this.pinTail()) return false;
     const world = this.stage.world;
     const area = world.effectiveArea();
-    const topScreen = world.worldToScreen({ x: 0, y: this.textTopY }).y - this.outroScrollPx;
+    const topScreen = this.textBaseScreenY() - this.outroScrollPx;
     const mid = topScreen + (this.pinHeadTop + this.pinTailBottom) / 2;
     return mid <= area.y + area.h / 2;
   }
@@ -1041,7 +1064,7 @@ export class EndPoem {
   private textGone(): boolean {
     const world = this.stage.world;
     const area = world.effectiveArea();
-    const topScreen = world.worldToScreen({ x: 0, y: this.textTopY }).y - this.outroScrollPx;
+    const topScreen = this.textBaseScreenY() - this.outroScrollPx;
     return topScreen + this.elHeight < area.y;
   }
 
@@ -1058,17 +1081,19 @@ export class EndPoem {
     for (const id of this.chars) this.stage.haltChar(id);
     this.stage.setCharsActive(false);
     const tail = this.pinTail();
-    let node: HTMLElement | null = this.togetherEl;
-    let first = true;
-    while (node) {
-      const copy = node.cloneNode(true) as HTMLElement;
-      copy.style.opacity = "1";
-      if (first) copy.style.marginTop = "0";
-      first = false;
-      this.pin.appendChild(copy);
-      node.style.visibility = "hidden";
-      if (node === tail) break;
-      node = node.nextElementSibling as HTMLElement | null;
+    if (!this.pin.firstChild) {
+      let node: HTMLElement | null = this.togetherEl;
+      let first = true;
+      while (node) {
+        const copy = node.cloneNode(true) as HTMLElement;
+        copy.style.opacity = "1";
+        if (first) copy.style.marginTop = "0";
+        first = false;
+        this.pin.appendChild(copy);
+        node.style.visibility = "hidden";
+        if (node === tail) break;
+        node = node.nextElementSibling as HTMLElement | null;
+      }
     }
     this.metricsKey = "";
     this.positionText();
@@ -1121,6 +1146,10 @@ export class EndPoem {
   }
 
   private updateHint(): void {
+    if (this.phase === "hold" || this.phase === "done") {
+      this.hint.textContent = "";
+      return;
+    }
     const back = keyName(loadSettings().keymap.back);
     this.hint.textContent = `按任意键${this.speed === 1 ? "加速" : "恢复"} · ${back} 跳过`;
   }

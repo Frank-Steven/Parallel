@@ -359,6 +359,10 @@ function normalizeSlots(raw: unknown, fromVersion: number): (SaveSlot | null)[] 
     const clearedNorm = Array.isArray(slot.cleared)
       ? slot.cleared.map((u) => migrateLevelUrl(u, fromVersion))
       : [];
+    // 10-3 已通即已解锁终末之诗成就：对齐 achievements 数组（否则库存补进了 achievement:end-poem 却判不可盖章）
+    if (clearedNorm.includes(levelUrl("10-3.json")) && !achievements.includes("end-poem")) {
+      achievements.push("end-poem");
+    }
     // 读取归一化时一次性对齐库存：已解锁章节必须品补齐入库（不盖章、不改已读），已达成非必须旧档漏记一并保留
     let acquiredList = acquiredNorm.list;
     try {

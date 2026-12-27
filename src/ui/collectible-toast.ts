@@ -67,7 +67,7 @@ export function pinCollectibleToasts(): () => void {
  */
 export function showCollectibleToast(
   title: string,
-  kind: "collectible" | "stamp" | "achievement" = "collectible",
+  kind: "collectible" | "stamp" | "stamp-special" | "stamp-achievement" | "achievement" = "collectible",
   opts?: { forceToastGuide?: boolean },
 ): void {
   if (typeof document === "undefined") return;

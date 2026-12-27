@@ -1808,7 +1808,13 @@ body {
   overflow-wrap: break-word;
 }
 .collectible-toast.stamp .collectible-toast-mark {
-  background: #d45a4f;
+  background: #c85248;
+}
+.collectible-toast.stamp-special .collectible-toast-mark {
+  background: #8e6fe8;
+}
+.collectible-toast.stamp-achievement .collectible-toast-mark {
+  background: #2fb88b;
 }
 .collectible-toast.achievement .collectible-toast-mark {
   background: #4fd1a5;

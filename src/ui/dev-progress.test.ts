@@ -228,3 +228,22 @@ describe("收集、已读、盖章三轴持久化互不写入", () => {
     expect(s.stampedCollectibles).toEqual(["special:2-c2.json"]);
   });
 });
+
+describe("10-3 通关旧档终末之诗成就归一化", () => {
+  it("cleared 含 /10-3.json 但 achievements 缺 end-poem 的旧档读取时补齐成就、库存与可盖章状态", async () => {
+    storage.set(
+      "parallel:saves",
+      JSON.stringify({ v: 3, active: 0, slots: [{ current: "/10-3.json", unlocked: ["/10-3.json"], cleared: ["/10-3.json"], achievements: [], updatedAt: 10 }, null, null] }),
+    );
+    const store = await freshStore();
+    const slot = store.loadSaves()[0]!;
+    expect(slot.achievements).toContain("end-poem");
+    expect(slot.acquiredCollectibles).toContain("achievement:end-poem");
+    const dataMod = await import("./collectible-data");
+    expect(dataMod.canStampCollectible({ kind: "achievement", id: "achievement:end-poem" }, {
+      chapterMainlineCleared: true,
+      clearedSet: new Set(slot.cleared),
+      achievementsSet: new Set(slot.achievements),
+    })).toBe(true);
+  });
+});
