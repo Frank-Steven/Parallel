@@ -7,7 +7,7 @@ import { ACHIEVEMENT_DEMOS } from "./collectible-special-demos";
 import { LevelAchievementTracker } from "./level-achievements";
 import type { ChapterInfo } from "./levels";
 
-const { East: E, West: W } = Direction;
+const { North: N, South: S, East: E, West: W } = Direction;
 
 const SIMPLE_ROOM = {
   maps: [{ id: "m", tiles: ["WWWWW", "W...W", "W...W", "W...W", "WWWWW"] }],
@@ -96,6 +96,61 @@ describe("LevelAchievementTracker 纯逻辑状态机", () => {
     expect(runDemo("triple-cut").has("triple-cut")).toBe(true);
     expect(runDemo("door-escape").has("door-escape")).toBe(true);
     expect(runDemo("portal-dizzy").has("portal-dizzy")).toBe(true);
+    expect(runDemo("conveyor-brake").has("conveyor-brake")).toBe(true);
+  });
+
+  it("conveyor-brake 仅在垂直动量抵消并放行另一条传送带时触发，普通让路或单带抵消不误触", () => {
+    // 1. 从北侧向下推抵消绿箱 M，同样触发以静制动
+    const fromNorth = GameState.fromLevel(
+      parseLevel({
+        maps: [{ id: "m", tiles: ["WWWWWWW", "W.....W", "W.....W", "W.....W", "WWWWWWW"] }],
+        objects: [
+          { type: "conveyor", id: "cL", map: "m", position: { x: 1, y: 2 }, entrance: "north", exit: "east" },
+          { type: "conveyor", id: "cT", map: "m", position: { x: 3, y: 1 }, entrance: "north", exit: "south" },
+          { type: "box", id: "X", map: "m", position: { x: 1, y: 2 } },
+          { type: "box", id: "M", map: "m", position: { x: 2, y: 2 } },
+          { type: "player", id: "B", map: "m", position: { x: 3, y: 1 } },
+          { type: "player", id: "A", map: "m", position: { x: 2, y: 1 } },
+        ],
+        conditions: [],
+      }),
+    );
+    const tracker = new LevelAchievementTracker();
+    const resDown = fromNorth.applyMovement(S);
+    expect(resDown.states.length).toBeGreaterThan(0);
+    expect(tracker.onMove(S, fromNorth, resDown.states, 1)).toContain("conveyor-brake");
+
+    // 2. 仅让开挡在传送带出口前的路（无垂直动量抵消），不触发
+    const simpleUnblock = GameState.fromLevel(
+      parseLevel({
+        maps: [{ id: "m", tiles: ["WWWWWWW", "W.....W", "W.....W", "W.....W", "WWWWWWW"] }],
+        objects: [
+          { type: "conveyor", id: "cT", map: "m", position: { x: 3, y: 1 }, entrance: "north", exit: "south" },
+          { type: "box", id: "B", map: "m", position: { x: 3, y: 1 } },
+          { type: "player", id: "A", map: "m", position: { x: 3, y: 2 } },
+        ],
+        conditions: [],
+      }),
+    );
+    const resUnblock = simpleUnblock.applyMovement(W);
+    expect(resUnblock.states.length).toBeGreaterThan(0);
+    expect(tracker.onMove(W, simpleUnblock, resUnblock.states, 2)).not.toContain("conveyor-brake");
+
+    // 3. 单条传送带被墙挡住时侧面抵消箱子（没有另一条传送带脱困），不触发
+    const singleConveyor = GameState.fromLevel(
+      parseLevel({
+        maps: [{ id: "m", tiles: ["WWWWW", "W...W", "W..WW", "W...W", "WWWWW"] }],
+        objects: [
+          { type: "conveyor", id: "cL", map: "m", position: { x: 1, y: 2 }, entrance: "north", exit: "east" },
+          { type: "box", id: "X", map: "m", position: { x: 1, y: 2 } },
+          { type: "box", id: "M", map: "m", position: { x: 2, y: 2 } },
+          { type: "player", id: "A", map: "m", position: { x: 2, y: 3 } },
+        ],
+        conditions: [],
+      }),
+    );
+    const resSingle = singleConveyor.applyMovement(N);
+    expect(tracker.onMove(N, singleConveyor, resSingle.states, 3)).not.toContain("conveyor-brake");
   });
 
   it("onClear 正确判定 250 步、无悔、最优步数、破晓阁楼与终末之诗", () => {

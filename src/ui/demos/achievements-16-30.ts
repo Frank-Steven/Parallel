@@ -496,4 +496,22 @@ export const ACHIEVEMENT_DEMOS_16_30: Readonly<Record<string, ChapterDemoSpec>> 
     },
     moves: [E, S, S],
   },
+
+  // 32. 以静制动：两条传送带争夺同一空位僵持，A 从侧面推箱抵消其横向动量，放另一条传送带上的 B 先行脱困
+  "conveyor-brake": {
+    caption: "以静制动 · 侧面抵消箱子的传送带动量，放另一条轨道先出僵局",
+    data: {
+      maps: [{ id: "m", tiles: OPEN7x5 }],
+      objects: [
+        { type: "conveyor", id: "cL", map: "m", position: { x: 1, y: 2 }, entrance: "north", exit: "east" },
+        { type: "conveyor", id: "cT", map: "m", position: { x: 3, y: 1 }, entrance: "north", exit: "south" },
+        { type: "box", id: "X", map: "m", position: { x: 1, y: 2 } },
+        { type: "box", id: "M", map: "m", position: { x: 2, y: 2 } },
+        { type: "player", id: "B", map: "m", position: { x: 3, y: 1 } },
+        { type: "player", id: "A", map: "m", position: { x: 1, y: 3 } },
+      ],
+      conditions: [],
+    },
+    moves: [E, N],
+  },
 };

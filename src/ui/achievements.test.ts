@@ -30,11 +30,11 @@ const manifest = JSON.parse(readFileSync(join(ROOT, "levels/index.json"), "utf8"
   names: Record<string, string>;
 };
 
-describe("31 枚成就章定义与专属微缩剧本校验", () => {
-  it("共有 31 枚成就且 ID 唯一，全部配齐中文标题、2 字印章、文案与专属微缩剧本", () => {
-    expect(ACHIEVEMENTS.length).toBe(31);
+describe("32 枚成就章定义与专属微缩剧本校验", () => {
+  it("共有 32 枚成就且 ID 唯一，全部配齐中文标题、2 字印章、文案与专属微缩剧本", () => {
+    expect(ACHIEVEMENTS.length).toBe(32);
     const ids = ACHIEVEMENTS.map((a) => a.id);
-    expect(new Set(ids).size).toBe(31);
+    expect(new Set(ids).size).toBe(32);
     expect(Object.keys(ACHIEVEMENT_DEMOS).sort()).toEqual([...ids].sort());
 
     for (const def of ACHIEVEMENTS) {
@@ -52,7 +52,7 @@ describe("31 枚成就章定义与专属微缩剧本校验", () => {
     }
   });
 
-  it("全部 31 套成就微缩剧本均通过 parseLevel 且逐步执行产生真实状态变化", () => {
+  it("全部 32 套成就微缩剧本均通过 parseLevel 且逐步执行产生真实状态变化", () => {
     for (const [id, demo] of Object.entries(ACHIEVEMENT_DEMOS)) {
       const level = parseLevel(demo.data);
       let state = GameState.fromLevel(level);
@@ -231,7 +231,7 @@ describe("成就持久化、旧档迁移与触发逻辑", () => {
       "achievement:all-levels-cleared",
     ]);
 
-    // 全部主线 + 全部特殊事件 + 其余全部 30 枚成就章均盖印后才派生藏册圆满
+    // 全部主线 + 全部特殊事件 + 其余全部 31 枚成就章均盖印后才派生藏册圆满
     const allOtherAchievements = ACHIEVEMENTS.filter((a) => a.id !== "full-collection").map((a) =>
       achievementCollectibleId(a.id),
     );
