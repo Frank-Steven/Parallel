@@ -580,8 +580,9 @@ export class SceneManager {
     try {
       level = await loadLevel(normalized);
     } catch (error) {
-      console.error(error);
-      this.toast("关卡加载失败", "denied");
+      console.error(`[startLevel] 加载关卡失败 ${normalized}`, error);
+      const detail = error instanceof Error ? error.message : String(error);
+      this.toast(import.meta.env.DEV ? `关卡加载失败：${detail}` : "关卡加载失败", "denied");
       return;
     }
     this.go(this.createLevelScene(level, normalized, this.stage, this));

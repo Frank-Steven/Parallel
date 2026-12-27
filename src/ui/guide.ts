@@ -37,12 +37,33 @@ export const GUIDE_IDS = [
   "settings-overview",
   "level-overview",
   "stamp-drop",
+  "reader-stamp",
   "hud-reopen",
 ] as const;
 export type GuideId = (typeof GUIDE_IDS)[number];
 
 const STORAGE_KEY = "parallel:guides-seen";
+const STAMP_LIST_TRIGGERED_KEY = "parallel:stamp-list-guide-triggered";
+let listStampGuideTriggeredFallback = false;
 let memoryFallback = new Set<string>();
+
+function isListStampGuideTriggered(): boolean {
+  if (listStampGuideTriggeredFallback || hasSeenGuide("stamp-drop")) return true;
+  try {
+    return localStorage.getItem(STAMP_LIST_TRIGGERED_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function markListStampGuideTriggered(): void {
+  listStampGuideTriggeredFallback = true;
+  try {
+    localStorage.setItem(STAMP_LIST_TRIGGERED_KEY, "1");
+  } catch {
+    /* 无存储权限时用内存兜底 */
+  }
+}
 
 export function loadSeenGuides(): Set<string> {
   try {
@@ -81,6 +102,12 @@ export function resetAllGuides(): void {
   } catch {
     /* 忽略存储异常 */
   }
+  listStampGuideTriggeredFallback = false;
+  try {
+    localStorage.removeItem(STAMP_LIST_TRIGGERED_KEY);
+  } catch {
+    /* 忽略存储异常 */
+  }
   activeGuideManager?.resetRuntime();
 }
 
@@ -105,6 +132,8 @@ interface QueuedGuide {
   buildOptions: () => GuideOverlayOptions;
   /** 从未播被丢弃时的清理回调（如释放 toast pin） */
   onDrop?: () => void;
+  /** 真正弹出到屏幕（或原地链入）展示时调用（如记录某类引导已触发过） */
+  onShow?: () => void;
   /** 本项结束（正常关闭或被原地接续替换）时调用一次 */
   onDone?: (reason: GuideDismissReason) => void;
   /** 内部幂等标记：finishItem 只执行一次 */
@@ -1405,24 +1434,35 @@ export class GuideManager {
     });
   }
 
-  /** 盖章真正落下的那一刻弹出（全局只确认一次）：高亮印章区，简短说明盖章含义。 */
-  notifyStampDrop(canShow: () => boolean): void {
-    if (hasSeenGuide("stamp-drop")) return;
+  /** 盖章落印砸下那一刻弹出的盖章说明引导：分列表（stamp-drop）与读卡页（reader-stamp）两条独立 ID。
+   *  若列表盖章引导已先触发展示过（或已被确认过），读卡页的盖章引导不再触发。 */
+  notifyStampDrop(canShow: () => boolean, source: "library" | "reader" = "library"): void {
+    const isReader = source === "reader";
+    const confirmId: GuideId = isReader ? "reader-stamp" : "stamp-drop";
+    if (hasSeenGuide(confirmId)) return;
+    if (isReader && isListStampGuideTriggered()) return;
+    const findBox = (): HTMLElement | null =>
+      isReader ? findAcquireSelector(".collectible-stamp-box") : findOpenStampBox();
     this.enqueue({
-      key: "stamp-drop-guide",
-      id: "stamp-drop",
-      confirmId: "stamp-drop",
-      chainGroup: "stamp-drop",
+      key: isReader ? "reader-stamp-guide" : "stamp-drop-guide",
+      id: confirmId,
+      confirmId,
+      chainGroup: isReader ? "reader-stamp" : "stamp-drop",
       chainable: false,
       confirmReasons: ["target", "mask", "advance"],
-      canShow: () => canShow() && !hasSeenGuide("stamp-drop") && findOpenStampBox() !== null,
+      canShow: () =>
+        canShow() &&
+        !hasSeenGuide(confirmId) &&
+        (!isReader || !isListStampGuideTriggered()) &&
+        findBox() !== null,
+      ...(isReader ? {} : { onShow: markListStampGuideTriggered }),
       buildOptions: () => {
         const km = loadSettings().keymap;
-        const el = findOpenStampBox();
+        const el = findBox();
         return {
           shape: el ? { kind: "rect", rect: rectOf(el), padding: 8 } : { kind: "none" },
           getShape: () => {
-            const cur = findOpenStampBox();
+            const cur = findBox();
             return cur ? { kind: "rect", rect: rectOf(cur), padding: 8 } : { kind: "none" };
           },
           text: renderGuideTokens(GUIDE_COPY.stampDrop.text, km),
@@ -1441,11 +1481,12 @@ export class GuideManager {
   /** 获得新收藏品弹窗关闭时清掉本组未播/正在播的引导（不把静默收起记为确认）。 */
   notifyAcquireFlowClosed(): void {
     for (let i = this.queue.length - 1; i >= 0; i--) {
-      if (this.queue[i].chainGroup !== "acquire-flow") continue;
+      const cg = this.queue[i].chainGroup;
+      if (cg !== "acquire-flow" && cg !== "reader-stamp") continue;
       this.queue[i].onDrop?.();
       this.queue.splice(i, 1);
     }
-    if (this.currentItem?.chainGroup === "acquire-flow") {
+    if (this.currentItem?.chainGroup === "acquire-flow" || this.currentItem?.chainGroup === "reader-stamp") {
       this.disposeCurrentSilently();
     }
     this.scheduleDrain(180);
@@ -1571,6 +1612,7 @@ export class GuideManager {
       this.finishItem(item, reason);
       this.currentItem = next;
       overlay.updateOptions(this.wrapOptions(next, () => overlay, next.buildOptions()));
+      next.onShow?.();
       return true;
     }
     // 非确认跳过（如 back 键 skipKeys）：同 chainGroup 的后续本次一并略过，但不写确认记录，下次触发还会出现
@@ -1628,6 +1670,7 @@ export class GuideManager {
     overlay = new GuideOverlay(this.wrapOptions(item, () => overlay, item.buildOptions()));
     this.current = overlay;
     this.currentItem = item;
+    item.onShow?.();
   }
 }
 

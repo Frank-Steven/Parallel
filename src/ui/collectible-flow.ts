@@ -93,9 +93,9 @@ export class CollectibleFlow {
     });
   }
 
-  /** 主线卡盖印过卡窗（mode="stamp"，无扫描中，一张张点过并落印；非必须卡与成就不进翻页窗）。 */
+  /** 必须收藏品（主线 + 必须特殊卡）盖印过卡窗（mode="stamp"，无扫描中，一张张点过并播落印动画；非必须卡与成就不进翻页窗）。 */
   openStampPass(ids: readonly string[], options: ReaderOpenOptions = {}): boolean {
-    const items = this.resolveItems(ids).filter((it) => it.kind === "main");
+    const items = this.resolveItems(ids).filter((it) => it.required);
     if (items.length === 0) return false;
     this.openOrEnqueue(items, "stamp", options);
     return true;
@@ -130,7 +130,7 @@ export class CollectibleFlow {
   private launch(job: FlowJob): void {
     this.activeJob = job;
     this.modalMode = job.mode;
-    guide.holdGuides(job.mode === "read" ? ["acquire-flow", "stamp-drop"] : ["stamp-drop"]);
+    guide.holdGuides(job.mode === "read" ? ["acquire-flow", "reader-stamp"] : ["reader-stamp"]);
     this.guideHeld = true;
     try {
       let instance: CollectibleAcquireModal | null = null;

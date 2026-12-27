@@ -228,13 +228,28 @@ export function loadLevel(url: string): Promise<LevelData> {
     return hit;
   }
   const p = (async () => {
-    // url 的带斜杠形式（"/1-1.json"）是存档/清单用的标识符；实际请求用相对路径，
-    // 让 web 版可以从任意子路径伺服（Tauri 与 dev server 下行为不变）
-    const response = await fetch(key.startsWith("/") ? key.slice(1) : key);
-    if (!response.ok) {
-      throw new Error(`无法加载关卡 ${key}: ${response.status}`);
+    // url 的带斜杠形式（"/1-1.json"）是存档/清单用的标识符；候选请求地址依次尝试相对文档基座与站点根路径，
+    // 兼容子路径伺服、自定义协议下相对 URL 解析异常，以及静态服务器把错误路径回退成 index.html（200 但非 JSON）的情况
+    const rel = key.startsWith("/") ? key.slice(1) : key;
+    const rootPath = key.startsWith("/") ? key : `/${key}`;
+    const candidates = /^(https?|tauri):/.test(key)
+      ? [key]
+      : [...new Set([rel, rootPath])];
+    let lastError: unknown = null;
+    for (const src of candidates) {
+      try {
+        const response = await fetch(src);
+        if (!response.ok) {
+          lastError = new Error(`无法加载关卡 ${key}: HTTP ${response.status} (${src})`);
+          continue;
+        }
+        const data = await response.json();
+        return parseLevel(data);
+      } catch (err) {
+        lastError = err instanceof Error ? new Error(`无法加载关卡 ${key} (${src}): ${err.message}`) : new Error(`无法加载关卡 ${key}`);
+      }
     }
-    return parseLevel(await response.json());
+    throw lastError instanceof Error ? lastError : new Error(`无法加载关卡 ${key}`);
   })();
   levelCache.set(key, p);
   while (levelCache.size > LEVEL_CACHE_MAX) {

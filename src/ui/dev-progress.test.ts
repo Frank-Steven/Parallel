@@ -161,7 +161,7 @@ describe("章节必须品经阅读器揭示后入库与非必须品达成即收�
     let slot = store.loadSaves()[0]!;
     expect(slot.acquiredCollectibles).toContain("special:1-1.json");
     expect(slot.readCollectibles ?? []).not.toContain("special:1-1.json"); // 入库时未读，白灯提示；库中查看时才已读
-    expect(slot.stampedCollectibles ?? []).toContain("special:1-1.json"); // 非必须卡自动盖章
+    expect(slot.stampedCollectibles ?? []).not.toContain("special:1-1.json"); // 非必须卡入库时未盖章，进库查看播落印动画时才盖
 
     store.recordLevelCleared("/1-2.json", "/2-1.json");
     slot = store.loadSaves()[0]!;
@@ -173,7 +173,7 @@ describe("章节必须品经阅读器揭示后入库与非必须品达成即收�
     store.markChapterCollectibleSeen("2");
     slot = store.loadSaves()[0]!;
     for (const id of req2) expect(slot.acquiredCollectibles).toContain(id);
-    expect(slot.stampedCollectibles ?? []).toEqual(["special:1-1.json"]); // 非必须特殊卡自动盖章，主线卡仍等盖印窗
+    expect(slot.stampedCollectibles ?? []).toEqual([]); // 清 1-4 非必须特殊卡不自动盖章；主线卡仍等盖印窗
     expect(slot.stampedCollectibles ?? []).not.toContain("main:1");
 
     store.markLastCollectible("main:2");
@@ -225,6 +225,6 @@ describe("收集、已读、盖章三轴持久化互不写入", () => {
     s = store.activeSlot()!.slot;
     expect(s.acquiredCollectibles).toContain("special:1-1.json");
     expect(s.readCollectibles).toEqual(["main:1"]); // 非必须品通关入库仍未读，不被盖章反向补已读
-    expect(s.stampedCollectibles).toEqual(["special:2-c2.json", "special:1-1.json"]);
+    expect(s.stampedCollectibles).toEqual(["special:2-c2.json"]);
   });
 });

@@ -315,7 +315,7 @@ export class CollectibleAcquireModal {
         this.statusSealEl.textContent = item.stampText;
         this.statusCaptionEl.textContent = "已盖印";
         audio.play("stamp", { cooldown: 0 });
-        guide.notifyStampDrop(() => !this.closed && !this.closing);
+        guide.notifyStampDrop(() => !this.closed && !this.closing, "reader");
       }, STAMP_DROP_DELAY_MS);
     }, Math.max(0, leadDelayMs));
   }

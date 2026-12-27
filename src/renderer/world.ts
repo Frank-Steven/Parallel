@@ -504,6 +504,8 @@ export class WorldRenderer {
    *  四边形本身在 sync 时换算成屏幕 px 补间） */
   private thumbnailPlans: readonly ThumbnailPlan[] = [];
   private readonly thumbnailQuads = new Map<string, ThumbnailQuad>();
+  /** 缩略卡整体不透明度倍率（0–1，供关卡 HUD 与缩略图同步淡入淡出） */
+  private thumbnailFade = 1;
   /** 放大预览叠加层列表：切换时旧实例收回、新实例同时放大，可有短暂两个并存 */
   private thumbnailOverlays: ThumbnailOverlay[] = [];
   private thumbnailOverlayBackdrop: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial> | null = null;
@@ -1067,6 +1069,16 @@ export class WorldRenderer {
   /** 顶部缩略条：LevelPage 传入当前卡片（归一化屏幕矩形；空数组/ null 隐藏）。 */
   setThumbnailPlans(plans: readonly ThumbnailPlan[] | null): void {
     this.thumbnailPlans = plans ? [...plans] : [];
+  }
+
+  /** 设置缩略卡整体不透明度倍率（0 时不显示也不混入画面，1 为正常显示）。 */
+  setThumbnailFade(value: number): void {
+    this.thumbnailFade = Math.max(0, Math.min(1, value));
+  }
+
+  /** 渲染层当前持有的缩略卡计划条数（供调用方在 setTerrains/endTiling 清场后自检并重发）。 */
+  thumbnailPlanCount(): number {
+    return this.thumbnailPlans.length;
   }
 
   /** 某图缩略卡当前呈现的归一化矩形（补间中的实际屏幕位置；无卡时 undefined）。
@@ -4076,7 +4088,7 @@ export class WorldRenderer {
         };
         this.thumbnailQuads.set(plan.mapId, quad);
       }
-      const visible = plan.visible !== false;
+      const visible = plan.visible !== false && this.thumbnailFade > 0.004;
       const wasVisible = quad.visible;
       quad.visible = visible;
       quad.target = { ...target };
@@ -4103,6 +4115,8 @@ export class WorldRenderer {
       quad.frame.position.set(cx, cy, 0.04);
       quad.frame.scale.set(pxW + THUMBNAIL_BORDER * 2, pxH + THUMBNAIL_BORDER * 2, 1);
       quad.frame.material.color.copy(this.thumbnailFrameColor(plan.mapId, plan.tint));
+      quad.frame.material.opacity = 0.85 * this.thumbnailFade;
+      quad.map.material.opacity = this.thumbnailFade;
       quad.map.visible = rec !== undefined;
       if (rec) {
         quad.map.position.set(cx, cy, 0.05);

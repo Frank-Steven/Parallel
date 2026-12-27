@@ -529,10 +529,9 @@ export function recordLevelCleared(url: string, next: string | null): { newIds: 
   const prevAcquired = slot?.acquiredCollectibles ?? [];
   const cleared = new Set(slot?.cleared ?? []);
   cleared.add(url);
-  // 非教程特殊卡在对应关卡通关时直接收集（自动盖章、不弹阅读窗），但保持未读：白灯提示去库中查看后熄灭。
+  // 非教程特殊卡在对应关卡通关时直接收集入库，保持未读未盖章（不静默预盖：进库查看播落印动画时才盖章）。
   let acquired = prevAcquired;
   let fresh = slot?.freshCollectibleIds ?? [];
-  let stampedList = [...(slot?.stampedCollectibles ?? [])];
   try {
     const chapters = levelIndex().chapters;
     const reconciled = reconcileInventoryIds(chapters, cleared, slot?.achievements ?? [], acquired, {
@@ -548,7 +547,6 @@ export function recordLevelCleared(url: string, next: string | null): { newIds: 
         acquired = [...acquired, nonReqId];
         if (!fresh.includes(nonReqId)) fresh.push(nonReqId);
       }
-      if (!stampedList.includes(nonReqId)) stampedList.push(nonReqId);
     }
   } catch {
     /* 清单未就绪等异常不影响主进度写入 */
@@ -560,7 +558,6 @@ export function recordLevelCleared(url: string, next: string | null): { newIds: 
     cleared: [...cleared],
     acquiredCollectibles: acquired,
     freshCollectibleIds: fresh,
-    stampedCollectibles: stampedList,
     updatedAt: Date.now(),
   };
   data.active = index;

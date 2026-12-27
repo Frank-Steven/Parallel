@@ -241,7 +241,7 @@ export class LevelPage extends Page {
     timer: number;
     longTriggered: boolean;
   } | null = null;
-  /** 缩略卡放大预览模式：none 无；pin 点击弹出（任意键缩回）；hold 长按按住放大（松手缩回） */
+  /** 缩略卡放大预览模式：none 无；pin 常驻放大视图（与通关文字视图同属查看类，确认/退出关闭、左右切换）；hold 长按按住放大（松手缩回） */
   private thumbOverlayMode: "none" | "pin" | "hold" = "none";
   private thumbOverlayMap: string | null = null;
   /** 进行中的钻箱变焦（docs/multiview-parabox.md 7.3/7.8）：hold 时槽留在来源图
@@ -397,13 +397,14 @@ export class LevelPage extends Page {
     // 黑场掩护下淡入（onSwapIn 时置回 1），不等角色进场走完；
     // transition 在 CSS 基础规则上（只有 opacity——顶缘同帧就位，见 ui.css）
     hud.style.opacity = "0";
+    // HUD 淡入淡出由本页 hudFade 逐帧精确驱动（与渲染层缩略卡透明度共用同一曲线），关闭 CSS 过渡防滞后
+    hud.style.transition = "none";
     hud.style.pointerEvents = "auto";
     hud.addEventListener("click", (event) => this.onHudClickForIntro(event), { signal: this.abort.signal });
     this.hud = hud;
     this.layer.append(hud);
-    // 有通关条件的关卡会先走入场条件弹窗：弹窗出现前不显示缩略卡，
-    // 条不占宽度（标题居中），顶部保留带仍按最终条位预留
-    this.thumbnailsHidden = level.conditions.length > 0;
+    // 通关提示弹窗作为查看视图覆盖在中间，不再收起 HUD 或缩略条
+    this.thumbnailsHidden = false;
     this.refreshViewLayout();
 
     this.addHint(() => [
@@ -416,6 +417,8 @@ export class LevelPage extends Page {
       " 撤销 · ",
       kbd(keyName(keymap.reset)),
       " 重置 · ",
+      kbd(keyName(keymap.confirm)),
+      " 目标 · ",
       kbd(keyName(keymap.back)),
       " 选关",
     ]);
@@ -568,6 +571,7 @@ export class LevelPage extends Page {
       }
     }
     this.updateThumbnailPlans();
+    this.ensureHudFadeInStarted();
     if (this.thumbOverlayMode !== "none" && this.thumbOverlayMap) {
       const mapId = this.thumbOverlayMap;
       if (this.thumbnailsHidden || this.leaving || !this.thumbs.includes(mapId)) {
@@ -787,8 +791,11 @@ export class LevelPage extends Page {
    * 正在主区交接（还有主槽）的图先隐藏，等主槽退出后卡片出现。
    */
   private updateThumbnailPlans(): void {
+    // 除签名外同时校验渲染层实际持有的计划条数：setTerrains/endTiling/clearThumbnails 会在渲染层内部清空
+    // thumbnailPlans 而页面签名未变，只比签名会导致清场后缩略卡迟迟（或一直）不补发
+    const worldPlanCount = this.stage.world.thumbnailPlanCount();
     if (this.thumbnailsHidden || this.thumbs.length === 0) {
-      if (this.thumbPlanSignature !== "") {
+      if (this.thumbPlanSignature !== "" || worldPlanCount !== 0) {
         this.thumbPlanSignature = "";
         this.stage.world.setThumbnailPlans(null);
       }
@@ -804,7 +811,7 @@ export class LevelPage extends Page {
       visible: !this.stage.world.hasViewportSlot(mapId),
     }));
     const signature = JSON.stringify(plans);
-    if (signature === this.thumbPlanSignature) return;
+    if (signature === this.thumbPlanSignature && worldPlanCount === plans.length) return;
     this.thumbPlanSignature = signature;
     this.stage.world.setThumbnailPlans(plans);
   }
@@ -1078,11 +1085,11 @@ export class LevelPage extends Page {
     this.applyDeviceState(this.state, true);
     // HUD 随揭示就位（黑场掩护下淡入，不等角色进场走完——否则揭示后长时间没有关卡名）
     this.renderConds();
-    this.hud.style.opacity = "1";
-    // 有条件的关卡先不显示缩略条：标题保持居中，卡片等入场弹窗关闭后再出现
-    this.thumbnailsHidden = this.level.conditions.length > 0;
+    // HUD 与缩略图起始均为 0，等 onReveal 平铺开张后由统一曲线同时淡入
+    this.applyHudFade(0);
+    // 入场通关提示弹窗期间同样保持 HUD 与缩略条显示
+    this.thumbnailsHidden = false;
     this.thumbPlanSignature = "";
-    if (this.thumbnailsHidden) this.stage.world.setThumbnailPlans(null);
     this.refreshViewLayout(true);
     this.stage.world.setContentInset(this.topInset);
   }
@@ -1799,6 +1806,8 @@ export class LevelPage extends Page {
    *  地图亮出时已排在最终位置，无亮出后再重排的跳变）。 */
   onReveal(): void {
     this.updateTiling(this.state);
+    this.layout();
+    this.ensureHudFadeInStarted();
   }
 
   /** 亮起后：角色位置同步回舞台（走位终点即出生点），朝向/镜像就位。 */
@@ -1808,6 +1817,7 @@ export class LevelPage extends Page {
     // 平铺成员就位后刷新机关与实体可见性（录制/投影已接管呈现）
     this.applyDeviceState(this.state, true);
     this.syncConveyor(this.state);
+    this.ensureHudFadeInStarted();
     this.openIntro();
     if (!this.introEl) this.notifyEntryGuides();
     const next = nextLevel(this.url);
@@ -1815,8 +1825,8 @@ export class LevelPage extends Page {
   }
 
   /**
-   * 进入关卡的通关条件弹窗：半透明遮罩 + 居中面板，淡入呈现；只按确认键（默认空格）关闭，
-   * 其余按键与点击弹窗本身都被消费不穿透、不误关。关闭后可点击 HUD 区（不含缩略图区）重新弹出。
+   * 进入关卡的通关条件弹窗（文字版查看视图）：按确认键（默认空格）关闭/打开，打开期间左/右与缩略图放大视图循环切换，
+   * 退出键只关闭视图不退关；关闭后可点击 HUD 区（不含缩略图区）重新弹出或切到该视图。
    */
   private openIntro(): void {
     if (this.level.conditions.length === 0 || this.introEl) return;
@@ -1849,13 +1859,11 @@ export class LevelPage extends Page {
     const hint = document.createElement("div");
     hint.className = "level-intro-hint";
     const km = loadSettings().keymap;
-    hint.replaceChildren("按 ", kbd(keyName(km.confirm)), " 关闭");
+    hint.replaceChildren("按 ", kbd(keyName(km.confirm)), " 关闭 · ", kbd(keyName(km.left)), kbd(keyName(km.right)), " 切换视图");
     panel.appendChild(hint);
     overlay.appendChild(panel);
     this.layer.appendChild(overlay);
-    // 弹窗期间隐藏 HUD（关闭后恢复），避免与面板里的同款条件图标重复抢视线
-    this.hud.style.opacity = "0";
-    this.setThumbnailsHidden(true);
+    // 放大通关提示时保持 HUD 可见（透明度由统一 hudFade 控制器持有，此处不改写）
     // 淡入：先以透明态挂载，强制重排后放开（transition 从 0 补间）
     void overlay.offsetWidth;
     overlay.classList.add("visible");
@@ -1870,15 +1878,14 @@ export class LevelPage extends Page {
   }
 
   /** 关闭入场弹窗（淡出后移除；关闭即恢复操作，不等淡出结束）。 */
-  private closeIntro(): void {
+  private closeIntro(withGuides = true): void {
     const el = this.introEl;
     if (!el) return;
     guide.notifyLevelGoalClosed();
     this.introEl = null;
     this.introPanel = null;
     this.introDesign = null;
-    // 弹窗关闭后恢复 HUD
-    this.hud.style.opacity = "1";
+    // 弹窗关闭后保持缩略图条可见（HUD 透明度由统一 hudFade 控制器持有）
     this.setThumbnailsHidden(false);
     el.classList.remove("visible");
     el.style.pointerEvents = "none";
@@ -1887,20 +1894,69 @@ export class LevelPage extends Page {
       this.introRemoveTimer = null;
       el.remove();
     }, 300);
+    if (!withGuides) return; // 在同一类查看视图内部切换时不重复触发引导链
     guide.notifyHudReopenGuide(() => this.active() && !this.introEl && !this.clearShown && !this.poem && !this.leaving);
     this.notifyEntryGuides();
+  }
+
+  /** 查看视图是否打开：放大文字通关提示（introEl）或缩略图放大视图（thumbOverlayMode 非 none）。 */
+  private inspectViewOpen(): boolean {
+    return Boolean(this.introEl) || (this.thumbOverlayMode != null && this.thumbOverlayMode !== "none");
+  }
+
+  /** 本类查看视图的键列表：["goal"（文字版通关提示）, ...各缩略图 mapId] */
+  private inspectViewKeys(): string[] {
+    const keys: string[] = [];
+    if (this.level.conditions.length > 0) keys.push("goal");
+    for (const mapId of this.thumbs) if (!keys.includes(mapId)) keys.push(mapId);
+    return keys;
+  }
+
+  /** 打开查看类中指定视图（goal = 通关条件文字视图；其余为对应地图缩略图放大视图）。 */
+  private openInspectView(key: string): void {
+    if (key === "goal") {
+      if (this.level.conditions.length === 0) return;
+      if (this.thumbOverlayMode !== "none") this.closeThumbOverlay();
+      if (!this.introEl) this.openIntro();
+      return;
+    }
+    if (!this.thumbs.includes(key)) return;
+    if (this.introEl) this.closeIntro(false);
+    if (this.thumbnailsHidden) this.setThumbnailsHidden(false);
+    this.openThumbOverlay(key, "pin");
+  }
+
+  /** 在游戏中按确认打开默认查看视图（优先文字版通关提示，无通关条件则首张三视图/缩略图）。 */
+  private openDefaultInspectView(): void {
+    const keys = this.inspectViewKeys();
+    if (keys.length > 0) this.openInspectView(keys[0]);
+  }
+
+  /** 查看视图打开时按左/右在该类各视图间循环切换。 */
+  private cycleInspectView(delta: number): void {
+    const keys = this.inspectViewKeys();
+    if (keys.length <= 1) return;
+    const cur = this.introEl ? "goal" : (this.thumbOverlayMap ?? "");
+    const idx = keys.indexOf(cur);
+    const next = keys[(idx < 0 ? 0 : idx + delta + keys.length) % keys.length];
+    this.openInspectView(next);
+  }
+
+  private closeAllInspectViews(withGuides = true): void {
+    if (this.thumbOverlayMode !== "none") this.closeThumbOverlay();
+    if (this.introEl) this.closeIntro(withGuides);
   }
 
   /** 点击 HUD 区（排除缩略图条槽与缩略卡命中点）重新弹出通关目标弹窗。 */
   private onHudClickForIntro(event: MouseEvent): void {
     if (!this.manager.isActive(this) || this.introEl || this.leaving || this.poem || this.clearShown) return;
-    if (collectibleFlow.isOpen() || this.thumbOverlayMode !== "none") return;
+    if (collectibleFlow.isOpen() || this.thumbOverlayMode === "hold") return;
     if (document.getElementById("overlay")?.classList.contains("show")) return;
     const target = event.target;
     if (target instanceof Element && target.closest(".level-strip")) return;
     if (this.stage.world.thumbnailCardAt(event.clientX, event.clientY)) return;
     event.preventDefault();
-    this.openIntro();
+    this.openInspectView("goal");
   }
 
   /** 关卡画面引导链：先整体介绍关卡画面（level-overview），原地接续移动、撤销、重置教学。 */
@@ -1940,12 +1996,19 @@ export class LevelPage extends Page {
   onDepart(): void {
     guide.dismissForSceneChange();
     if (this.introEl) {
-      this.introEl.remove();
+      // 通关提示面板随关卡层一起淡出后移除，不瞬时消失
+      const el = this.introEl;
+      el.classList.remove("visible");
+      el.style.pointerEvents = "none";
       this.introEl = null;
       this.introPanel = null;
       this.introDesign = null;
-    }
-    if (this.introRemoveTimer !== null) {
+      if (this.introRemoveTimer !== null) window.clearTimeout(this.introRemoveTimer);
+      this.introRemoveTimer = window.setTimeout(() => {
+        this.introRemoveTimer = null;
+        el.remove();
+      }, 320);
+    } else if (this.introRemoveTimer !== null) {
       window.clearTimeout(this.introRemoveTimer);
       this.introRemoveTimer = null;
     }
@@ -1959,8 +2022,8 @@ export class LevelPage extends Page {
     this.loopLocked = false;
     this.clearShown = false;
     audio.setConveyor(false);
-    this.setThumbnailsHidden(true);
-    this.hud.style.opacity = "0";
+    // 退出关卡：HUD 文字与缩略图同时同步淡出（不立即硬切缩略图计划）
+    this.startHudFade(0, 320);
     // 平铺保持渲染到黑场盖满（地图排列在转场期间不变）；退回直渲由
     // WorldRenderer.setTerrains 在黑场掩护下完成（docs/multiview-parabox.md 6.6）
     document.getElementById("overlay")!.classList.remove("show");
@@ -1968,6 +2031,58 @@ export class LevelPage extends Page {
     for (const object of this.level.objects) {
       if (object.type === "player") this.stage.world.setEntityVisible(object.id, true);
     }
+  }
+
+  private hudFade = 1;
+  private hudFadeRafId: number | null = null;
+  private hudFadeAnim: { from: number; to: number; startAt: number; durationMs: number } | null = null;
+
+  /** 同时把同一不透明度写到 HUD 文字（DOM）与缩略卡（WebGL composite）上。 */
+  private applyHudFade(value: number): void {
+    const v = Math.max(0, Math.min(1, value));
+    this.hudFade = v;
+    this.hud.style.opacity = String(v);
+    this.stage.world.setThumbnailFade(v);
+  }
+
+  /** 平滑启动 HUD 与缩略图的同步淡入/淡出（smoothstep 曲线，rAF 逐帧驱动）。 */
+  /** 只有在缩略卡真正可渲染（平铺已开张）时才启动统一淡入，避免 HUD 先淡入而缩略图在平铺开后满亮突现。 */
+  private ensureHudFadeInStarted(): void {
+    if (this.poem || this.leaving || this.hudFade > 0 || this.hudFadeAnim) return;
+    if (this.thumbs.length > 0 && !this.stage.world.isTiling()) return;
+    this.startHudFade(1, 380);
+  }
+
+  private startHudFade(to: number, durationMs: number): void {
+    this.stopHudFadeLoop();
+    this.hudFadeAnim = { from: this.hudFade, to, startAt: performance.now(), durationMs };
+    const step = () => {
+      const anim = this.hudFadeAnim;
+      if (!anim) return;
+      const t = anim.durationMs <= 0 ? 1 : Math.min(1, (performance.now() - anim.startAt) / anim.durationMs);
+      const eased = t * t * (3 - 2 * t);
+      this.applyHudFade(anim.from + (anim.to - anim.from) * eased);
+      if (t < 1) {
+        this.hudFadeRafId = window.requestAnimationFrame(step);
+      } else {
+        this.hudFadeRafId = null;
+        this.hudFadeAnim = null;
+      }
+    };
+    this.hudFadeRafId = window.requestAnimationFrame(step);
+  }
+
+  private stopHudFadeLoop(): void {
+    if (this.hudFadeRafId !== null) {
+      window.cancelAnimationFrame(this.hudFadeRafId);
+      this.hudFadeRafId = null;
+    }
+    this.hudFadeAnim = null;
+  }
+
+  override dispose(): void {
+    this.stopHudFadeLoop();
+    super.dispose();
   }
 
   private playerPositions(): Map<string, Vec2> {
@@ -2096,12 +2211,6 @@ export class LevelPage extends Page {
       event.preventDefault();
       return;
     }
-    // 缩略卡放大预览：按任意键缩回（消费该键，不触发移动/撤销/返回等关卡操作）
-    if (this.thumbOverlayMode !== "none") {
-      event.preventDefault();
-      this.closeThumbOverlay();
-      return;
-    }
     // 终末之诗：任意键切换常速/加速，选关键快进到诗尾（消费该键）
     if (this.poem) {
       event.preventDefault();
@@ -2111,11 +2220,24 @@ export class LevelPage extends Page {
       else this.poem.toggleSpeed();
       return;
     }
-    // 入场/通关条件弹窗打开中：按确认键（默认空格）关闭；其余按键只消费不穿透、不关弹窗
-    if (this.introEl) {
+    // 统一查看类视图（放大文字通关提示 + 缩略图放大视图）：确认开关、左右切换视图、退出只关视图不退出关卡，其余键吞掉
+    if (this.inspectViewOpen()) {
       event.preventDefault();
+      if (event.repeat) return;
       const km = loadSettings().keymap;
-      if (!event.repeat && event.key.toLowerCase() === km.confirm.toLowerCase()) this.closeIntro();
+      const key = event.key.toLowerCase();
+      if (key === km.back.toLowerCase()) {
+        this.closeAllInspectViews(true);
+        return;
+      }
+      if (key === km.confirm.toLowerCase()) {
+        this.closeAllInspectViews(true);
+        return;
+      }
+      if (key === km.left.toLowerCase() || key === km.right.toLowerCase()) {
+        this.cycleInspectView(key === km.left.toLowerCase() ? -1 : 1);
+        return;
+      }
       return;
     }
     // 通关结算：连续通关（有下一关连跳）时按确认键继续、退出键回选关；返回选关型结算按任意键都返回选关。
@@ -2150,6 +2272,13 @@ export class LevelPage extends Page {
     }
     if (is("back")) {
       this.exit();
+      return;
+    }
+    // 未打开查看视图时按「确认」打开文字版通关提示/缩略图放大视图
+    if (is("confirm")) {
+      event.preventDefault();
+      if (event.repeat) return;
+      this.openDefaultInspectView();
       return;
     }
     // 真循环未通关或已通关等待结算浮层：不再接受任何移动键，只能撤销/重置/返回
@@ -2384,7 +2513,7 @@ export class LevelPage extends Page {
             showCollectibleToast(`新收藏已入库 · 《${item.title}》`, "collectible");
           }, 220 + idx * 260);
         });
-      // 2) 主线卡（本章主线全通且未盖）本次走盖印窗一张张点过；非必须特殊卡已自动盖章、成就在库内处理，不弹阅读窗
+      // 2) 必须品（本章主线卡全通后可盖、必须特殊卡如 1-4 对应关卡通关后可盖）走盖印窗一张张点过落印；非必须品不弹阅读窗
       const stampIds = selectStampPassIds(
         catalog,
         slotAfter?.acquiredCollectibles ?? [],
@@ -2710,7 +2839,8 @@ export class LevelPage extends Page {
     }
     this.clearShown = false;
     document.getElementById("overlay")!.classList.remove("show");
-    this.hud.style.opacity = "0";
+    this.stopHudFadeLoop();
+    this.applyHudFade(0);
     this.setHintsVisible(false);
     // 终末之诗的曲目：第 1 章（p003，暖、克制——结局与开篇同曲，见 audio/music.ts）
     audio.playMusic("p003");

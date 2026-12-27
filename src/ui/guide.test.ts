@@ -103,8 +103,8 @@ describe("新手引导全局只被确认一次记录", () => {
     expect(isGuideConfirmReason("pass", custom)).toBe(false);
   });
 
-  it("二十一个引导 id 独立记录、跨读取持久，且只用同一个全局 localStorage 键", () => {
-    expect(GUIDE_IDS).toHaveLength(21);
+  it("二十二个引导 id 独立记录、跨读取持久，且只用同一个全局 localStorage 键", () => {
+    expect(GUIDE_IDS).toHaveLength(22);
     expect(GUIDE_COPY.levelSelect.text.join("")).not.toContain("挑战");
     for (const id of GUIDE_IDS) expect(hasSeenGuide(id)).toBe(false);
     markGuideSeen("new-game-save");
@@ -666,6 +666,55 @@ describe("获得新收藏品流程引导与分组挂起", () => {
       expect(GUIDE_COPY.acquireStage.text[0]).toMatch(/^(上面|这块|这里)/);
     } finally {
       vi.stubGlobal("document", undefined);
+    }
+  });
+});
+
+describe("列表与读卡页盖章引导的触发优先级", () => {
+  it("列表 stamp-drop 真正展示过（onShow）后，读卡页 reader-stamp 不再触发；清空教程重置后可再触发", () => {
+    resetAllGuides();
+    const fakeBox = { isConnected: true, getBoundingClientRect: () => ({ left: 10, top: 10, width: 80, height: 80 }), classList: { contains: () => true } };
+    vi.stubGlobal("document", {
+      querySelectorAll: () => [fakeBox],
+      querySelector: () => fakeBox,
+      createElement: () => ({ tagName: "DIV", className: "", textContent: "", style: {}, classList: { add: () => {}, toggle: () => {} }, setAttribute: () => {} }),
+    });
+    vi.stubGlobal("getComputedStyle", () => ({ visibility: "visible" }));
+    try {
+      const makeGm = () => {
+        const gm = Object.create(GuideManager.prototype) as GuideManager;
+        Object.assign(gm, { current: null, currentItem: null, queue: [], timer: null, holdCount: 0, holdAllowGroup: null, scheduleDrain: () => {}, enqueue: (item: any) => (gm as any).queue.push(item) });
+        return gm;
+      };
+      const gmReaderBefore = makeGm();
+      (gmReaderBefore as any).notifyStampDrop(() => true, "reader");
+      expect((gmReaderBefore as any).queue[0].id).toBe("reader-stamp");
+      expect((gmReaderBefore as any).queue[0].canShow()).toBe(true);
+
+      // 列表引导入队但尚未 onShow 展示时，还不算触发
+      const gmLib = makeGm();
+      (gmLib as any).notifyStampDrop(() => true, "library");
+      const libItem = (gmLib as any).queue[0];
+      expect(libItem.id).toBe("stamp-drop");
+      (gmReaderBefore as any).queue.length = 0;
+      (gmReaderBefore as any).notifyStampDrop(() => true, "reader");
+      expect((gmReaderBefore as any).queue[0].canShow()).toBe(true);
+
+      // 列表引导真正 onShow 展示后：读卡页 reader-stamp 不再入队（即使列表那次未点确认）
+      libItem.onShow();
+      const gmReaderAfter = makeGm();
+      (gmReaderAfter as any).notifyStampDrop(() => true, "reader");
+      expect((gmReaderAfter as any).queue.length).toBe(0);
+
+      // 清空教程重置后，读卡页引导可再次触发
+      resetAllGuides();
+      const gmReaderReset = makeGm();
+      (gmReaderReset as any).notifyStampDrop(() => true, "reader");
+      expect((gmReaderReset as any).queue.length).toBe(1);
+    } finally {
+      vi.stubGlobal("document", undefined);
+      vi.stubGlobal("getComputedStyle", undefined);
+      resetAllGuides();
     }
   });
 });

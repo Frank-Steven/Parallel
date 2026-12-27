@@ -593,7 +593,7 @@ export function canStampCollectible(
   return ctx.achievementsSet ? ctx.achievementsSet.has(achId) : true;
 }
 
-/** 结算盖印过卡候选：只收主线卡（非必须特殊卡达成即自动盖章、成就在库内处理，均不弹阅读/盖印窗）。 */
+/** 结算盖印过卡候选：只收必须品（主线卡与必须特殊卡，满足各自盖章条件且已入库未盖）；非必须卡与成就不弹过卡窗。 */
 export function selectStampPassIds(
   catalogItems: readonly CollectibleItem[],
   acquiredIds: Iterable<string>,
@@ -605,7 +605,7 @@ export function selectStampPassIds(
   return catalogItems
     .filter(
       (it) =>
-        it.kind === "main" &&
+        it.required &&
         acquired.has(it.id) &&
         !stamped.has(it.id) &&
         canStampCollectible(it, ctxFor(it)),

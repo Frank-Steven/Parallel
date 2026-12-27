@@ -36,7 +36,7 @@ function scheduleFade(rec: ToastRecord, delayHideMs: number): void {
 
 /**
  * 钉住当前（及钉住期间新产生的）收藏 toast：暂停自动淡出消失，让引导能在镂空里展示。
- * 返回解钉函数（幂等，带 9s 自释放兜底防止 toast 与引导镂空长期停在原地）；全部解钉后存活 toast 立即开始淡出。
+ * 不做定时自释放：toast 永久停留在屏幕上直到引导结束/跳过/清场触发解钉函数；全部解钉后存活 toast 立即开始淡出。
  */
 export function pinCollectibleToasts(): () => void {
   pins++;
@@ -50,11 +50,9 @@ export function pinCollectibleToasts(): () => void {
     }
   }
   let released = false;
-  const safety = window.setTimeout(() => release(), 9000);
   const release = () => {
     if (released) return;
     released = true;
-    window.clearTimeout(safety);
     pins = Math.max(0, pins - 1);
     if (pins === 0) {
       for (const rec of records) scheduleFade(rec, 0);

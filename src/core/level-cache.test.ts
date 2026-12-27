@@ -38,7 +38,8 @@ describe("loadLevel LRU Promise 缓存", () => {
     ok = true;
     const lvl = await loadLevel("/1-1.json");
     expect(lvl.maps[0].id).toBe("m");
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    // 首轮失败会在多候选地址各试一次（2 次请求）后从缓存清除，重试成功再 +1 次
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
   it("超过 12 条后按 LRU 淘汰最久未访问项", async () => {
@@ -54,5 +55,27 @@ describe("loadLevel LRU Promise 缓存", () => {
     await loadLevel("/1.json"); // 1 被驱逐需重拉
     await loadLevel("/0.json"); // 0 仍在缓存
     expect(fetchMock).toHaveBeenCalledTimes(14);
+  });
+});
+
+describe("loadLevel 多候选地址回退", () => {
+  it("首选相对地址 404 或返回 HTML 非 JSON 时自动回退根路径加载成功，且共享同一 Promise 缓存", async () => {
+    const { clearLevelCache } = await import("./level");
+    clearLevelCache();
+    const calls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (src: string) => {
+      calls.push(String(src));
+      if (String(src) === "9-9.json") return { ok: false, status: 404, json: async () => ({}) } as Response;
+      return { ok: true, status: 200, json: async () => ({ ...makePayload("fb"), maps: [{ id: "m-fallback", tiles: ["WWWWW", "W...W", "WWWWW"] }] }) } as Response;
+    }));
+    try {
+      const lv = await loadLevel("/9-9.json");
+      expect(lv.maps[0].id).toBe("m-fallback");
+      expect(calls).toEqual(["9-9.json", "/9-9.json"]);
+      await loadLevel("/9-9.json");
+      expect(calls.length).toBe(2); // 缓存命中不再请求
+    } finally {
+      clearLevelCache();
+    }
   });
 });

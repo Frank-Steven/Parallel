@@ -232,31 +232,38 @@ describe("选关页收藏品按钮白灯与新流程对齐", () => {
   });
 });
 
-describe("结算盖印过卡窗只过主线卡（非必须特殊卡与成就不弹阅读窗盖章）", () => {
-  it("1-1 非必须特殊卡不进盖印过卡候选；本章主线全通后主线卡进入过卡候选、盖过不重复", async () => {
+describe("结算盖印过卡窗只过必须品（主线卡与必须特殊卡；非必须品与成就不弹窗）", () => {
+  it("1-1 非必须卡与未清章主线不进；1-4 通关后必须特殊卡 special:1-4 进过卡候选；清章主线卡进候选、盖过不重复", async () => {
     const { selectStampPassIds, collectibleCatalog } = await import("./collectible-data");
     const chapters = [
       { id: "1", title: "第 1 章", levels: ["1-1.json", "1-2.json", "1-3.json", "1-4.json"], challenges: [] },
     ];
     const catalog = collectibleCatalog({ chapters, isChapterUnlocked: () => true, cleared: [], names: {} });
     const acquired = ["main:1", "special:1-4.json", "special:1-1.json"];
-    // 1-1 刚通：非必须 special:1-1 已自动盖章/不进盖印过卡窗，main:1 未清章也不进
+    // 1-1 刚通：非必须 special:1-1 不进盖印过卡窗，main:1 与 special:1-4 条件未达也不进
     const after11 = selectStampPassIds(catalog, acquired, [], () => ({
       chapterMainlineCleared: false,
       clearedSet: new Set(["/1-1.json"]),
       achievementsSet: new Set(),
     }));
     expect(after11).toEqual([]);
-    // 本章主线全通：main:1 进盖印窗，special 系列仍不进
+    // 1-4 刚通：必须特殊卡 special:1-4 条件达成进盖印过卡窗，非必须 special:1-1 不进
+    const after14 = selectStampPassIds(catalog, acquired, [], () => ({
+      chapterMainlineCleared: false,
+      clearedSet: new Set(["/1-1.json", "/1-4.json"]),
+      achievementsSet: new Set(),
+    }));
+    expect(after14).toEqual(["special:1-4.json"]);
+    // 本章主线全通：main:1 与 special:1-4 都进盖印窗
     const chDone = selectStampPassIds(catalog, acquired, [], () => ({
       chapterMainlineCleared: true,
       clearedSet: new Set(["/1-1.json", "/1-2.json", "/1-3.json", "/1-4.json"]),
       achievementsSet: new Set(),
     }));
-    expect(chDone).toEqual(["main:1"]);
-    const afterStamped = selectStampPassIds(catalog, acquired, ["main:1"], () => ({
+    expect(chDone).toEqual(["main:1", "special:1-4.json"]);
+    const afterStamped = selectStampPassIds(catalog, acquired, ["main:1", "special:1-4.json"], () => ({
       chapterMainlineCleared: true,
-      clearedSet: new Set(["/1-1.json", "/1-2.json"]),
+      clearedSet: new Set(["/1-1.json", "/1-2.json", "/1-4.json"]),
       achievementsSet: new Set(),
     }));
     expect(afterStamped).toEqual([]);
