@@ -17,6 +17,7 @@
 #include "search/search.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <charconv>
 #include <cmath>
@@ -29,6 +30,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <unordered_set>
 #include <vector>
 
@@ -3383,11 +3385,24 @@ namespace parallel {
                 std::string name;
                 LevelAnalysis analysis;
             };
-            std::vector<Entry> results;
-            results.reserve(files.size());
-            bool anyError = false;
+            std::vector<Entry> results(files.size());
+            std::atomic<bool> anyError{false};
 
-            for (const std::string &path : files) {
+            const size_t requestedWorkers =
+                options.threads > 0
+                    ? static_cast<size_t>(options.threads)
+                    : static_cast<size_t>(
+                          std::max(1u, std::thread::hardware_concurrency()));
+            const size_t workers =
+                files.size() > 1
+                    ? std::max<size_t>(
+                          1, std::min<size_t>(files.size(), requestedWorkers))
+                    : size_t{1};
+            // 批量并发时单关内部固定单线程，避免外层与内层线程嵌套过订阅
+            const int perLevelThreads = workers > 1 ? 1 : options.threads;
+
+            const auto analyzeIndex = [&](size_t idx) {
+                const std::string &path = files[idx];
                 const std::string name =
                     std::filesystem::path(path).filename().string();
                 LevelAnalysis analysis;
@@ -3397,7 +3412,7 @@ namespace parallel {
                     AnalyzeOptions aopt;
                     aopt.maxDepth = options.maxDepth;
                     aopt.maxStates = options.maxStates;
-                    aopt.threads = options.threads;
+                    aopt.threads = perLevelThreads;
                     aopt.timeoutSeconds = options.timeoutSeconds;
                     aopt.reverseDepth = options.reverseDepth;
                     aopt.ablate = options.ablate;
@@ -3417,9 +3432,49 @@ namespace parallel {
                     analysis.error = e.what();
                 }
                 if (!analysis.ok)
-                    anyError = true;
-                results.push_back(Entry{name, std::move(analysis)});
+                    anyError.store(true, std::memory_order_relaxed);
+                results[idx] = Entry{name, std::move(analysis)};
+            };
+
+            if (workers == 1) {
+                for (size_t i = 0; i < files.size(); ++i)
+                    analyzeIndex(i);
+            } else {
+                // 按文件体积降序派发，优先启动复杂大关以减少并行尾部拖尾
+                std::vector<std::pair<uintmax_t, size_t>> sized;
+                sized.reserve(files.size());
+                for (size_t i = 0; i < files.size(); ++i) {
+                    std::error_code ec;
+                    const uintmax_t sz =
+                        std::filesystem::file_size(files[i], ec);
+                    sized.emplace_back(ec ? 0 : sz, i);
+                }
+                std::stable_sort(sized.begin(), sized.end(),
+                                 [](const auto &a, const auto &b) {
+                                     return a.first > b.first;
+                                 });
+
+                std::atomic<size_t> nextWork{0};
+                const auto runWorker = [&]() {
+                    while (true) {
+                        const size_t pos =
+                            nextWork.fetch_add(1, std::memory_order_relaxed);
+                        if (pos >= sized.size())
+                            break;
+                        analyzeIndex(sized[pos].second);
+                    }
+                };
+
+                std::vector<std::thread> pool;
+                pool.reserve(workers - 1);
+                for (size_t w = 1; w < workers; ++w)
+                    pool.emplace_back(runWorker);
+                runWorker();
+                for (std::thread &th : pool)
+                    th.join();
             }
+
+            const bool hadError = anyError.load(std::memory_order_relaxed);
 
             if (options.json) {
                 if (results.size() == 1) {
@@ -3436,14 +3491,14 @@ namespace parallel {
                     }
                     std::cout << "\n]\n";
                 }
-                return anyError ? 2 : 0;
+                return hadError ? 2 : 0;
             }
 
             const bool color = useColor(options.color);
             if (results.size() == 1) {
                 printAnalyzeSingleText(results[0].name, results[0].analysis,
                                        options.ascii, color);
-                return anyError ? 2 : 0;
+                return hadError ? 2 : 0;
             }
 
             // 批量文本展示按自然章号排序，避免 10-1 排在 2-1 前面
@@ -3802,7 +3857,7 @@ namespace parallel {
                 std::cout << "\n";
                 rankTable.print(std::cout, options.ascii, color);
             }
-            return anyError ? 2 : 0;
+            return hadError ? 2 : 0;
         }
 
     } // namespace

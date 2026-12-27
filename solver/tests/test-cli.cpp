@@ -396,3 +396,56 @@ TEST(cli_analyze输出留白指数与无效赶路明细) {
     EXPECT_TRUE(ted.find("phaseShiftWalkSteps") != nullptr);
     EXPECT_TRUE(ted.find("maxUnisonRun") != nullptr);
 }
+
+TEST(cli_analyze批量多线程与单线程结果逐项一致) {
+    const std::vector<std::string> baseArgs = {
+        repoPath("levels/1-1.json"),  repoPath("levels/1-2.json"),
+        repoPath("levels/2-1.json"),  repoPath("levels/2-c1.json"),
+        repoPath("levels/5-1.json"),  repoPath("levels/9-1.json"),
+        "--analyze",                  "--simulate",
+        "--sim-runs",                 "32",
+        "--json",
+    };
+
+    std::vector<std::string> singleArgs = baseArgs;
+    singleArgs.push_back("--threads");
+    singleArgs.push_back("1");
+
+    std::vector<std::string> multiArgs = baseArgs;
+    multiArgs.push_back("--threads");
+    multiArgs.push_back("4");
+
+    const CliResult singleRes = invokeSolver(singleArgs);
+    const CliResult multiRes = invokeSolver(multiArgs);
+    EXPECT_EQ(singleRes.code, 0);
+    EXPECT_EQ(multiRes.code, 0);
+    EXPECT_TRUE(singleRes.err.empty());
+    EXPECT_TRUE(multiRes.err.empty());
+
+    const Json singleArr = parseJson(singleRes.out);
+    const Json multiArr = parseJson(multiRes.out);
+    EXPECT_EQ(singleArr.array.size(), size_t{6});
+    EXPECT_EQ(multiArr.array.size(), size_t{6});
+
+    for (size_t i = 0; i < singleArr.array.size(); ++i) {
+        const Json &a = singleArr.array[i];
+        const Json &b = multiArr.array[i];
+        EXPECT_EQ(a.at("level").string, b.at("level").string);
+        EXPECT_EQ(a.at("length").number, b.at("length").number);
+        EXPECT_EQ(a.at("bfsVisited").number, b.at("bfsVisited").number);
+        EXPECT_EQ(a.at("score").at("total").number,
+                  b.at("score").at("total").number);
+        EXPECT_EQ(a.at("misdirection").at("score").number,
+                  b.at("misdirection").at("score").number);
+        EXPECT_EQ(a.at("dag").at("solutions").number,
+                  b.at("dag").at("solutions").number);
+        EXPECT_EQ(a.at("space").at("whitespaceIndex").number,
+                  b.at("space").at("whitespaceIndex").number);
+        EXPECT_EQ(a.at("stateGraph").at("totalStates").number,
+                  b.at("stateGraph").at("totalStates").number);
+        EXPECT_EQ(a.at("playerExplore").at("expanded").number,
+                  b.at("playerExplore").at("expanded").number);
+        EXPECT_EQ(a.at("simulation").at("solvedRuns").number,
+                  b.at("simulation").at("solvedRuns").number);
+    }
+}

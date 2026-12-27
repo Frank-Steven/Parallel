@@ -1275,7 +1275,7 @@ namespace parallel {
             std::numeric_limits<uint32_t>::max() - 2;
         constexpr int kGraphDistInf = 1000000000;
 
-        /** 全可达状态图与反向最短距结果（供 P2 体检、玩家探索、逃课审计与误导分析共用） */
+        /** 全可达状态图与反向最短距结果（扁平开放寻址索引，零逐节点堆分配） */
         struct FullStateGraph {
             struct Node {
                 Key key;
@@ -1288,11 +1288,70 @@ namespace parallel {
             };
 
             bool complete = false;
+            int words = 1;
             std::vector<Node> nodes;
-            std::unordered_map<Key, uint32_t, KeyHash, KeyEq> keyToId;
+            std::vector<uint32_t> buckets;
+            size_t bucketCount = 0;
             std::vector<int> distToWin;
             std::vector<int> sccOf;
             std::vector<uint32_t> sccSize;
+
+            void initIndex(int wordCount, size_t initialBuckets = 1024) {
+                words = wordCount;
+                size_t cap = 64;
+                while (cap < initialBuckets)
+                    cap <<= 1;
+                buckets.assign(cap, kGraphNoEdge);
+                bucketCount = 0;
+            }
+
+            uint32_t findNode(const Key &key) const {
+                if (buckets.empty())
+                    return kGraphNoEdge;
+                const size_t mask = buckets.size() - 1;
+                size_t slot = static_cast<size_t>(hashKey(key, words)) & mask;
+                while (true) {
+                    const uint32_t id = buckets[slot];
+                    if (id == kGraphNoEdge)
+                        return kGraphNoEdge;
+                    if (keyEquals(nodes[id].key, key, words))
+                        return id;
+                    slot = (slot + 1) & mask;
+                }
+            }
+
+            void insertNode(const Key &key, uint32_t id) {
+                if ((bucketCount + 1) * 10 >= buckets.size() * 7)
+                    rehash(buckets.empty() ? 1024 : buckets.size() * 2);
+                const size_t mask = buckets.size() - 1;
+                size_t slot = static_cast<size_t>(hashKey(key, words)) & mask;
+                while (buckets[slot] != kGraphNoEdge)
+                    slot = (slot + 1) & mask;
+                buckets[slot] = id;
+                ++bucketCount;
+            }
+
+            void clearIndex() {
+                buckets.clear();
+                bucketCount = 0;
+            }
+
+        private:
+            void rehash(size_t newCap) {
+                std::vector<uint32_t> next(newCap, kGraphNoEdge);
+                const size_t mask = newCap - 1;
+                for (uint32_t id : buckets) {
+                    if (id == kGraphNoEdge)
+                        continue;
+                    size_t slot =
+                        static_cast<size_t>(hashKey(nodes[id].key, words)) &
+                        mask;
+                    while (next[slot] != kGraphNoEdge)
+                        slot = (slot + 1) & mask;
+                    next[slot] = id;
+                }
+                buckets = std::move(next);
+            }
         };
 
         int16_t clampPhi16(int v) {
@@ -1318,21 +1377,28 @@ namespace parallel {
             LevelAnalysis &out) {
             const int words = rules.layout.wordCount;
             FullStateGraph fg;
-            fg.keyToId = std::unordered_map<Key, uint32_t, KeyHash, KeyEq>(
-                64, KeyHash{words}, KeyEq{words});
 
             StateGraphAnalysis &sg = out.stateGraph;
             if (!options.analyzeStateGraph || options.maxStateGraphStates == 0)
                 return fg;
             sg.attempted = true;
 
+            const size_t cap = options.maxStateGraphStates;
+            // 正向 BFS 已开启死锁剪枝与箱子对称合并，其访问态数严格不大于完整状态图规模
+            if (out.optimalKnown && out.bfsVisited > cap) {
+                sg.truncated = true;
+                sg.complete = false;
+                sg.totalStates = cap;
+                return fg;
+            }
+
             constexpr Direction kDirs[4] = {Direction::North, Direction::East,
                                             Direction::South, Direction::West};
             TurnScratch scratch;
             scratch.trackLoopWin = rules.hasLoopCondition;
 
-            const size_t cap = options.maxStateGraphStates;
             fg.nodes.reserve(std::min<size_t>(cap, 4096));
+            fg.initIndex(words, 2048);
 
             const World root = World::initial(rules);
             const Key rootKey = packKey(rules, root);
@@ -1346,7 +1412,7 @@ namespace parallel {
                 0,
                 rootPhi,
                 rootWin});
-            fg.keyToId.emplace(rootKey, 0);
+            fg.insertNode(rootKey, 0);
 
             World cur = World::initial(rules);
             World next = World::initial(rules);
@@ -1408,9 +1474,9 @@ namespace parallel {
                     if (keyEquals(nk, fg.nodes[u].key, words))
                         continue;
 
-                    const auto it = fg.keyToId.find(nk);
-                    if (it != fg.keyToId.end()) {
-                        fg.nodes[u].out[d] = it->second;
+                    const uint32_t existing = fg.findNode(nk);
+                    if (existing != kGraphNoEdge) {
+                        fg.nodes[u].out[d] = existing;
                         fg.nodes[u].edgeAudit[d] = turnAuditMask;
                         continue;
                     }
@@ -1432,7 +1498,7 @@ namespace parallel {
                         nextDist,
                         nextPhi,
                         win});
-                    fg.keyToId.emplace(nk, vid);
+                    fg.insertNode(nk, vid);
                     fg.nodes[u].out[d] = vid;
                     fg.nodes[u].edgeAudit[d] = turnAuditMask;
                 }
@@ -1445,7 +1511,7 @@ namespace parallel {
                 sg.complete = false;
                 sg.totalStates = fg.nodes.size();
                 fg.nodes.clear();
-                fg.keyToId.clear();
+                fg.clearIndex();
                 return fg;
             }
 
@@ -1749,10 +1815,10 @@ namespace parallel {
                 std::vector<uint8_t> inOpt(static_cast<size_t>(sccCount), 0);
                 for (size_t t = 0; t + 1 < trace.states.size(); ++t) {
                     const Key tk = packKey(rules, trace.states[t]);
-                    const auto it = fg.keyToId.find(tk);
-                    if (it == fg.keyToId.end())
+                    const uint32_t id = fg.findNode(tk);
+                    if (id == kGraphNoEdge)
                         continue;
-                    const int c = sccOf[it->second];
+                    const int c = sccOf[id];
                     if (c >= 0 && inOpt[static_cast<size_t>(c)] == 0) {
                         inOpt[static_cast<size_t>(c)] = 1;
                         optSccs.push_back(c);
@@ -2691,6 +2757,7 @@ namespace parallel {
                 return lure;
             };
 
+            Solver probe(rules);
             for (size_t pi = 0; pi < probeLimit; ++pi) {
                 const OffPathBranch &c = candidates[pi];
                 bool provenDead = false;
@@ -2699,9 +2766,9 @@ namespace parallel {
                 if (c.nonWinLoop || c.deadHeur) {
                     provenDead = true;
                 } else if (fullGraph != nullptr && fullGraph->complete) {
-                    const auto it = fullGraph->keyToId.find(c.key);
-                    if (it != fullGraph->keyToId.end()) {
-                        const int dist = fullGraph->distToWin[it->second];
+                    const uint32_t id = fullGraph->findNode(c.key);
+                    if (id != kGraphNoEdge) {
+                        const int dist = fullGraph->distToWin[id];
                         if (dist == kGraphDistInf) {
                             provenDead = true;
                         } else {
@@ -2717,7 +2784,6 @@ namespace parallel {
                         }
                     }
                 } else {
-                    Solver probe(rules);
                     SearchOptions popt;
                     popt.maxDepth =
                         std::min(options.maxDepth, c.remaining + 8);
@@ -2889,7 +2955,6 @@ namespace parallel {
                     }
 
                     for (const ScanNode &nc : nearCandidates) {
-                        Solver probe(rules);
                         SearchOptions popt;
                         popt.maxDepth = 5;
                         popt.maxStates = 4000;
@@ -2993,7 +3058,9 @@ namespace parallel {
             }
         }
 
-        // 第一步：获取解路径（优先精确 BFS，超限时回退给定 witness）
+        // 第一步：获取最优解与骨架（中小关用一次 solveAll 同时求最短解与全解骨架，超限再回退主 BFS / witness）
+        AllSolutionsResult dagAll;
+        bool hasDagAll = false;
         if (options.forceGivenMoves) {
             if (options.givenMoves.empty()) {
                 out.error = "缺少待分析的移动序列";
@@ -3004,30 +3071,76 @@ namespace parallel {
             out.optimalKnown = false;
         } else {
             Solver solver(rules);
-            SearchOptions searchOpt;
-            searchOpt.maxDepth = options.maxDepth;
-            searchOpt.maxStates = options.maxStates;
-            searchOpt.threads = options.threads;
-            searchOpt.timeoutSeconds = options.timeoutSeconds;
+            bool solvedByDag = false;
+            bool provenUnsolvable = false;
 
-            const SearchResult sr = solver.solve(searchOpt);
-            out.bfsVisited = sr.visited;
-            out.bfsExpanded = sr.expanded;
-            out.solveSeconds = sr.seconds;
+            if (options.maxDagVisited > 0 && options.maxDagSolutions > 0) {
+                SearchOptions dagOpt;
+                dagOpt.maxDepth = options.maxDepth;
+                dagOpt.maxStates =
+                    std::min(options.maxStates, options.maxDagVisited);
+                dagOpt.threads = options.threads;
+                dagOpt.collectMode = CollectMode::Shortest;
+                dagOpt.maxSolutions = options.maxDagSolutions;
+                dagOpt.timeoutSeconds =
+                    options.timeoutSeconds > 0.0
+                        ? std::min(options.timeoutSeconds, 5.0)
+                        : 5.0;
 
-            if (sr.solved) {
-                out.source = "bfs";
-                out.optimalKnown = true;
-                out.moves = sr.moves;
-            } else if (!options.givenMoves.empty()) {
-                out.source = "witness";
-                out.optimalKnown = false;
-                out.moves = options.givenMoves;
-            } else {
-                out.error = sr.timedOut  ? "求解超时且未提供 witness"
-                            : sr.limited ? "达到状态/深度上限且未提供 witness"
-                                         : "关卡无解";
-                return out;
+                dagAll = solver.solveAll(dagOpt);
+                if (dagAll.solved && !dagAll.solutions.empty()) {
+                    solvedByDag = true;
+                    hasDagAll = true;
+                    out.source = "bfs";
+                    out.optimalKnown = true;
+                    out.moves = dagAll.solutions.front();
+                    out.bfsVisited = dagAll.visited;
+                    out.bfsExpanded = dagAll.expanded;
+                    out.solveSeconds = dagAll.seconds;
+                } else if (!dagAll.limited && !dagAll.timedOut &&
+                           !dagAll.cancelled) {
+                    provenUnsolvable = true;
+                    out.bfsVisited = dagAll.visited;
+                    out.bfsExpanded = dagAll.expanded;
+                    out.solveSeconds = dagAll.seconds;
+                }
+            }
+
+            if (!solvedByDag && provenUnsolvable) {
+                if (!options.givenMoves.empty()) {
+                    out.source = "witness";
+                    out.optimalKnown = false;
+                    out.moves = options.givenMoves;
+                } else {
+                    out.error = "关卡无解";
+                    return out;
+                }
+            } else if (!solvedByDag) {
+                SearchOptions searchOpt;
+                searchOpt.maxDepth = options.maxDepth;
+                searchOpt.maxStates = options.maxStates;
+                searchOpt.threads = options.threads;
+                searchOpt.timeoutSeconds = options.timeoutSeconds;
+
+                const SearchResult sr = solver.solve(searchOpt);
+                out.bfsVisited = sr.visited;
+                out.bfsExpanded = sr.expanded;
+                out.solveSeconds = sr.seconds;
+
+                if (sr.solved) {
+                    out.source = "bfs";
+                    out.optimalKnown = true;
+                    out.moves = sr.moves;
+                } else if (!options.givenMoves.empty()) {
+                    out.source = "witness";
+                    out.optimalKnown = false;
+                    out.moves = options.givenMoves;
+                } else {
+                    out.error = sr.timedOut  ? "求解超时且未提供 witness"
+                                : sr.limited ? "达到状态/深度上限且未提供 witness"
+                                             : "关卡无解";
+                    return out;
+                }
             }
         }
 
@@ -3065,23 +3178,10 @@ namespace parallel {
                 markWorldCells(f);
         }
 
-        // 第二步：枚举最优解骨架 DAG（仅 BFS 已解且状态量可控时）
+        // 第二步：构建最优解骨架 DAG（直接复用第一步的 solveAll 结果，避免二次 BFS）
         std::vector<std::unordered_set<Key, KeyHash, KeyEq>> dagLayers;
-        if (out.optimalKnown && out.bfsVisited <= options.maxDagVisited) {
-            Solver dagSolver(rules);
-            SearchOptions dagOpt;
-            dagOpt.maxDepth = out.length;
-            dagOpt.maxStates =
-                std::max<size_t>(out.bfsVisited * 2 + 10000, 100000);
-            dagOpt.threads = options.threads;
-            dagOpt.collectMode = CollectMode::Shortest;
-            dagOpt.maxSolutions = options.maxDagSolutions;
-            dagOpt.timeoutSeconds =
-                options.timeoutSeconds > 0.0
-                    ? std::min(options.timeoutSeconds, 5.0)
-                    : 5.0;
-
-            const AllSolutionsResult all = dagSolver.solveAll(dagOpt);
+        if (hasDagAll) {
+            const AllSolutionsResult &all = dagAll;
             if (all.solved && !all.solutions.empty()) {
                 out.dagKnown = true;
                 out.solutionCount = all.solutions.size();

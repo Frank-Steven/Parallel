@@ -2057,15 +2057,37 @@ namespace parallel {
             return result;
         }
 
+        constexpr uint32_t kNoParent = std::numeric_limits<uint32_t>::max();
+        struct ParentEdge {
+            uint32_t parent = 0;
+            uint32_t next = kNoParent;
+            int8_t move = 0;
+        };
         struct AllNode {
             Key key;
             uint16_t depth = 0;
             bool goal = false;
-            std::vector<std::pair<uint32_t, int8_t>> parents;
+            uint32_t firstParent = kNoParent;
+            uint32_t lastParent = kNoParent;
         };
         std::vector<AllNode> nodes;
         nodes.reserve(std::min(std::max<size_t>(options.maxStates, 1),
                                kNodeReserveCap));
+        std::vector<ParentEdge> parentEdges;
+        parentEdges.reserve(std::min(std::max<size_t>(options.maxStates, 1),
+                                     kNodeReserveCap));
+        const auto appendParent = [&](uint32_t child, uint32_t parent,
+                                      int8_t move) {
+            const uint32_t edgeIdx =
+                static_cast<uint32_t>(parentEdges.size());
+            parentEdges.push_back(ParentEdge{parent, kNoParent, move});
+            if (nodes[child].firstParent == kNoParent) {
+                nodes[child].firstParent = edgeIdx;
+            } else {
+                parentEdges[nodes[child].lastParent].next = edgeIdx;
+            }
+            nodes[child].lastParent = edgeIdx;
+        };
         const bool depthDedup = mode != CollectMode::Shortest;
         FlatIndexTable indexTable(1024);
 
@@ -2079,8 +2101,8 @@ namespace parallel {
             return hashEntry(nodes[nodeIdx].key, nodes[nodeIdx].depth);
         };
 
-        nodes.push_back(
-            AllNode{keyOf(startWorld, options.looped), 0, false, {}});
+        nodes.push_back(AllNode{keyOf(startWorld, options.looped), 0, false,
+                                kNoParent, kNoParent});
         indexTable.insert(hashAtNode(0), 0, hashAtNode);
 
         uint32_t head = 0;
@@ -2142,9 +2164,9 @@ namespace parallel {
                     }
                     const uint32_t child =
                         static_cast<uint32_t>(nodes.size());
-                    nodes.push_back(AllNode{key, childDepth, true, {}});
-                    nodes[child].parents.emplace_back(
-                        head, static_cast<int8_t>(direction));
+                    nodes.push_back(AllNode{key, childDepth, true, kNoParent,
+                                            kNoParent});
+                    appendParent(child, head, static_cast<int8_t>(direction));
                     if (mode == CollectMode::Shortest) {
                         if (goalDepth < 0)
                             goalDepth = childDepth;
@@ -2172,13 +2194,13 @@ namespace parallel {
                         break;
                     }
                     child = static_cast<uint32_t>(nodes.size());
-                    nodes.push_back(AllNode{key, childDepth, false, {}});
+                    nodes.push_back(AllNode{key, childDepth, false, kNoParent,
+                                            kNoParent});
                     indexTable.insert(h, child, hashAtNode);
                 } else if (!depthDedup && nodes[child].depth != childDepth) {
                     continue;
                 }
-                nodes[child].parents.emplace_back(
-                    head, static_cast<int8_t>(direction));
+                appendParent(child, head, static_cast<int8_t>(direction));
             }
             if (limited)
                 break;
@@ -2231,9 +2253,10 @@ namespace parallel {
                 result.solutions.push_back(std::move(moves));
                 return;
             }
-            for (const auto &[parent, move] : nodes[node].parents) {
-                path.push_back(move);
-                emit(parent);
+            for (uint32_t ei = nodes[node].firstParent; ei != kNoParent;
+                 ei = parentEdges[ei].next) {
+                path.push_back(parentEdges[ei].move);
+                emit(parentEdges[ei].parent);
                 path.pop_back();
                 if (result.truncated)
                     return;
