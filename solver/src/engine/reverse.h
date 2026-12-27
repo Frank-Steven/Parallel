@@ -16,6 +16,12 @@ namespace parallel {
     struct ReverseOptions {
         /** 候选状态回溯上限，防止高自由度空图组合爆炸 */
         size_t maxCandidates = 100000;
+        /** 是否恢复本回合被关门切掉的非父箱实体（entity-cut） */
+        bool includeEntityCut = true;
+        /** 单次切割帧最多同时恢复的被切实体数 */
+        int maxCutEntities = 2;
+        /** 多帧传送带与真循环的自主逆闭包最大帧深；0 表示仅单帧 */
+        int maxConveyorFrames = 32;
     };
 
     /** 单方向反图查询结果 */
@@ -34,7 +40,7 @@ namespace parallel {
 
     /**
      * 求目标世界状态在输入 `direction` 下的精确前驱集合
-     * @description 覆盖非切割、单帧态，与 `src/core/reverse.ts` 同构；采用静止闸门完备候选超集加正向 `runTurn` 验真。
+     * @description 支持非 map-cut 的全部转移（单帧、entity-cut 关门切割恢复、多帧传送带连动与真循环），与 `src/core/reverse.ts` 同构。
      */
     PredecessorResult predecessors(const RuleSet &rules, const World &target,
                                    bool targetLooped, Direction direction,

@@ -76,4 +76,18 @@ namespace parallel {
                        TurnScratch &scratch,
                        FrameObserver *observer = nullptr);
 
+    /**
+     * 在无玩家输入的情况下推进单帧自主演化（关门切割或传送带单步）
+     * @description 与 runTurn 第 1 帧之后的单轮迭代一致；若无切割且无传送带动量返回 false。
+     */
+    bool stepAutonomousFrame(const RuleSet &rules, World &world,
+                             TurnScratch &scratch);
+
+    /**
+     * 仅执行玩家输入 input 的第 0 帧（不含前置关门切割与后续自主帧）
+     * @description 若存在前置关门切割或无任何初动量返回 false。
+     */
+    bool stepPlayerFrame(const RuleSet &rules, World &world, Direction input,
+                         TurnScratch &scratch);
+
 } // namespace parallel

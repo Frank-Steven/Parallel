@@ -13,6 +13,7 @@ import type { Orientation } from "./direction";
 import {
   isClone,
   isConveyor,
+  isDoor,
   isKey,
   isKeyhole,
   isParabox,
@@ -22,15 +23,21 @@ import {
 import type { Entity } from "./entity";
 import {
   enterOrientation,
+  entryLanding,
   exitOrientation,
   exitStep,
   oracleSpawn,
   stepPortal,
 } from "./parabox";
-import { isParaboxLike } from "./queries";
+import { conveyorEntry, isParaboxLike } from "./queries";
 import { GameState } from "./state";
 import type { MovementResult } from "./state";
-import { hasRealCycle, stateHash } from "./turn";
+import {
+  hasRealCycle,
+  stateHash,
+  stepAutonomousFrame,
+  stepPlayerFrame,
+} from "./turn";
 
 const ALL_DIRECTIONS: readonly Direction[] = [
   Direction.North,
@@ -105,7 +112,6 @@ function isAdjacentMove(a: Cell, b: Cell): boolean {
  */
 export function diffFrame(from: GameState, to: GameState): FrameDiff {
   const entities: EntityTransition[] = [];
-  const seen = new Set<string>();
 
   for (const id of from.rules.order) {
     const before = from.entities.get(id);
@@ -121,7 +127,6 @@ export function diffFrame(from: GameState, to: GameState): FrameDiff {
     ) {
       continue;
     }
-    seen.add(id);
 
     if (before && !after) {
       entities.push({
@@ -226,6 +231,12 @@ export function reverseTurnFrames(
 export interface ReverseOptions {
   /** 候选回溯上限，防止极端高自由度空图组合爆炸；默认 100000 */
   maxCandidates?: number;
+  /** 是否恢复本回合被关门切掉的非父箱实体（entity-cut）；默认 true */
+  includeEntityCut?: boolean;
+  /** 单次切割帧最多同时恢复的被切实体数；默认 2 */
+  maxCutEntities?: number;
+  /** 多帧传送带与真循环的自主逆闭包最大帧深；0 表示仅单帧，默认 32 */
+  maxConveyorFrames?: number;
 }
 
 /** 单方向反图查询结果 */
@@ -245,6 +256,14 @@ export interface ReverseEdge {
 interface CandidateOrigin {
   readonly cell: Cell;
   readonly orientation: Orientation;
+  /** 可沿静态前向表抵达终态格的出发方向位掩码；原地停留为 0 */
+  readonly moveDirMask?: number;
+}
+
+interface ForwardHit {
+  readonly destKey: string;
+  readonly destCell: Cell;
+  readonly arriveDir: Direction;
 }
 
 interface DirectStepOrigin {
@@ -253,6 +272,12 @@ interface DirectStepOrigin {
   readonly moveDir: Direction;
   /** 落到目标格时的到达方向（经传送门时为出口法线，否则等于 `moveDir`） */
   readonly arriveDir: Direction;
+}
+
+interface ReverseBudget {
+  checked: number;
+  readonly maxCandidates: number;
+  truncated: boolean;
 }
 
 function orientKey(o: Orientation): string {
@@ -381,7 +406,6 @@ function reverseStepOrigins(
     if (!out.has(key)) out.set(key, { cell, orientation });
   };
 
-  // 真父箱列表（只有真 parabox 能作为地图出口的父箱）
   const trueParents: Entity[] = containers.filter(isParabox);
   const parentByCellKey = new Map<string, Entity[]>();
   for (const parent of trueParents) {
@@ -391,7 +415,6 @@ function reverseStepOrigins(
     else parentByCellKey.set(k, [parent]);
   }
 
-  // 递归展开离开父箱（含嵌套越界连续离开）
   const exitVisited = new Set<string>();
   const traceBoundaryExits = (
     parent: Entity,
@@ -411,7 +434,6 @@ function reverseStepOrigins(
 
     for (const edgeCell of boundaryFloorCells(state, innerMap, outwardDir)) {
       addOrigin(edgeCell, prevOrient);
-      // 嵌套越界：如果边缘格上停着另一个静止父箱，实体可能从其内部连出两层
       const nestedParents = parentByCellKey.get(cellKey(edgeCell));
       if (nestedParents) {
         for (const innerParent of nestedParents) {
@@ -421,12 +443,10 @@ function reverseStepOrigins(
     }
   };
 
-  // 1. 直接平地 / 传送门到达
   for (const direct of directPredecessorsOf(state, targetCell)) {
     addOrigin(direct.from, targetOrient);
   }
 
-  // 2. 经静止容器链（进箱 / 出箱 / 连锁进出 / 跨门进出 / 神谕）到达
   interface QueueNode {
     cell: Cell;
     orient: Orientation;
@@ -451,7 +471,6 @@ function reverseStepOrigins(
     const curMap = state.rules.maps.get(cur.cell.mapId);
     if (!curMap) continue;
 
-    // 2a. Oracle 落点（epsilon / infinity）
     if (curMap.oracle) {
       const kind = curMap.oracle.kind;
       const sourceMap = curMap.oracle.sourceMapId;
@@ -480,7 +499,6 @@ function reverseStepOrigins(
             }
           }
         } else {
-          // epsilon：沿任意静止容器入口触发循环落入神谕
           for (const box of containers) {
             const boxCell = entityCell(box);
             for (const ori of orients) {
@@ -495,7 +513,6 @@ function reverseStepOrigins(
       continue;
     }
 
-    // 2b. 从某容器外侧进入，落在当前格（当前格必须是目标图某条边的中心格）
     for (const innerSide of ALL_DIRECTIONS) {
       if (
         cur.reqArriveDir !== undefined &&
@@ -516,18 +533,15 @@ function reverseStepOrigins(
           : cur.orient;
         const boxCell = entityCell(box);
 
-        // (i) 直接平地或传送门迈入 boxCell
         for (const direct of directPredecessorsOf(state, boxCell)) {
           if (direct.arriveDir === outerMoveDir) {
             addOrigin(direct.from, prevOrient);
           }
         }
-        // (ii) 连锁进/出容器后恰好落在 boxCell 上并继续进入 box
         enqueue(boxCell, prevOrient, outerMoveDir);
       }
     }
 
-    // 2c. 从某个真父箱内部离开，落在 cur.cell（直接相邻或出箱直穿传送门）
     for (const parent of trueParents) {
       if (parent.id === selfEntityId) continue;
       for (const outerSide of ALL_DIRECTIONS) {
@@ -554,113 +568,449 @@ function reverseStepOrigins(
   return [...out.values()];
 }
 
-function hasVisibleConveyorAt(state: GameState, cell: Cell): boolean {
-  if (state.isMapCut(cell.mapId)) return false;
+function visibleConveyors(state: GameState): Entity[] {
+  const list: Entity[] = [];
   for (const entity of state.rules.staticEntities.values()) {
-    if (!isConveyor(entity)) continue;
-    if (
-      entity.mapId === cell.mapId &&
-      sameCell(entity.position, cell.position)
-    ) {
-      return true;
-    }
+    if (!isConveyor(entity) || state.isMapCut(entity.mapId)) continue;
+    list.push(entity);
   }
-  return false;
+  return list;
+}
+
+const DIR_BIT: Record<Direction, number> = {
+  [Direction.North]: 1,
+  [Direction.East]: 2,
+  [Direction.South]: 4,
+  [Direction.West]: 8,
+};
+
+function dirBit(dir: Direction): number {
+  return DIR_BIT[dir];
+}
+
+/** 计算每格上所有可见传送带的出口方向位掩码 */
+function buildConveyorExitMask(state: GameState): Map<string, number> {
+  const mask = new Map<string, number>();
+  for (const entity of state.rules.staticEntities.values()) {
+    if (!isConveyor(entity) || state.isMapCut(entity.mapId)) continue;
+    const k = cellKey(entityCell(entity));
+    mask.set(k, (mask.get(k) ?? 0) | dirBit(entity.exit));
+  }
+  return mask;
 }
 
 /**
- * 求状态 `state` 在玩家输入 `direction` 下的精确前驱集合
- * @description 覆盖非切割、单帧态，采用静止闸门完备候选超集加正向 `applyMovement` 验真，保证返回前驱的精确率与非切割单帧召回率均为 100%。
- * @param state - 目标终态
- * @param direction - 玩家输入方向
- * @param options - 反图查询选项
- * @returns 去重后的精确前驱列表与截断标记
+ * 静态闸门定理下的单步前向邻接表（按需缓存）
+ * @description 给定终态中所有静止容器位置，对任意 `(cell, dir)` 给出 `stepUnified`
+ * 可能到达的全部 `(destCell, arriveDir)`（平地、传送门、静止容器进出与神谕），
+ * 作为零误杀超集用于传送带定向射线与第 0 帧动量传播剪枝。
  */
-export function predecessors(
-  state: GameState,
-  direction: Direction,
-  options: ReverseOptions = {},
-): PredecessorResult {
-  const maxCandidates = options.maxCandidates ?? 100000;
-  const targetHash = stateHash(state);
-  const rules = state.rules;
+class StaticForwardTable {
+  private readonly containerByKey = new Map<string, Entity>();
+  private readonly cache = new Map<string, ForwardHit[]>();
 
-  // 收集当前可见的动态实体（顺序固定）
-  const dynList: Entity[] = [];
+  constructor(
+    private readonly state: GameState,
+    containers: readonly Entity[],
+  ) {
+    for (const box of containers) {
+      this.containerByKey.set(cellKey(entityCell(box)), box);
+    }
+  }
+
+  at(cell: Cell, dir: Direction): readonly ForwardHit[] {
+    const ck = `${cellKey(cell)}|${dir}`;
+    const cached = this.cache.get(ck);
+    if (cached) return cached;
+
+    const out: ForwardHit[] = [];
+    this.cache.set(ck, out);
+    if (!isUsableCell(this.state, cell)) return out;
+
+    const seenHit = new Set<string>();
+    const addHit = (dest: Cell, arriveDir: Direction) => {
+      if (!isUsableCell(this.state, dest)) return;
+      if (conveyorEntry(this.state, dest, arriveDir) === "blocked") return;
+      const destKey = cellKey(dest);
+      const hk = `${destKey}|${arriveDir}`;
+      if (seenHit.has(hk)) return;
+      seenHit.add(hk);
+      out.push({ destKey, destCell: dest, arriveDir });
+    };
+
+    const emitLandingOrContainer = (land: Cell, moveDir: Direction) => {
+      if (!isUsableCell(this.state, land)) return;
+      if (conveyorEntry(this.state, land, moveDir) === "blocked") return;
+      addHit(land, moveDir);
+      let curBox = this.containerByKey.get(cellKey(land));
+      if (!curBox) return;
+
+      const visited = new Set<string>();
+      let curDir = moveDir;
+      while (curBox) {
+        const vk = `${curBox.id}:${curDir}`;
+        if (visited.has(vk)) {
+          const oracleId = this.state.rules.oracleOf(curBox.mapId, "epsilon");
+          if (oracleId) {
+            addHit(
+              { mapId: oracleId, position: oracleSpawn("epsilon", curDir) },
+              curDir,
+            );
+          }
+          return;
+        }
+        visited.add(vk);
+        const innerDir = applyOrientation(curBox.orientation, curDir);
+        const nextLand = entryLanding(
+          this.state.rules,
+          this.state.cutMaps,
+          curBox,
+          curDir,
+        );
+        if (!nextLand) return;
+        if (conveyorEntry(this.state, nextLand, innerDir) === "blocked") return;
+        addHit(nextLand, innerDir);
+        curBox = this.containerByKey.get(cellKey(nextLand));
+        curDir = innerDir;
+      }
+    };
+
+    const st = stepPortal(this.state.rules, cell, dir);
+    if (st.viaPortal) {
+      emitLandingOrContainer(st.cell, st.direction);
+      return out;
+    }
+
+    const map = this.state.rules.maps.get(cell.mapId);
+    if (!map) return out;
+    const { x, y } = st.cell.position;
+    if (x < 0 || y < 0 || x >= map.width || y >= map.height) {
+      let curMapId = cell.mapId;
+      let outward = dir;
+      const oobSeen = new Set<string>();
+      while (true) {
+        const parentId = this.state.rules.parentOfMap(curMapId);
+        if (parentId === undefined) break;
+        const parent = this.state.statefulEntities().get(parentId);
+        if (
+          !parent ||
+          !isParabox(parent) ||
+          this.state.isMapCut(parent.mapId)
+        ) {
+          break;
+        }
+        const exit = exitStep(
+          this.state.rules,
+          this.state.cutMaps,
+          parent,
+          outward,
+        );
+        if (exit.kind === "blocked") break;
+        if (exit.kind === "out-of-bounds") {
+          const oobKey = `${curMapId}:${outward}`;
+          if (parent.mapId === curMapId || oobSeen.has(oobKey)) {
+            const oracleId = this.state.rules.oracleOf(curMapId, "infinity");
+            if (oracleId) {
+              addHit(
+                { mapId: oracleId, position: oracleSpawn("infinity", outward) },
+                outward,
+              );
+            }
+            break;
+          }
+          oobSeen.add(oobKey);
+          curMapId = exit.mapId;
+          outward = exit.direction;
+          continue;
+        }
+        emitLandingOrContainer(exit.landing, exit.landingDirection);
+        break;
+      }
+      return out;
+    }
+
+    emitLandingOrContainer(st.cell, dir);
+    return out;
+  }
+}
+
+/** 计算从 orig 沿哪些方向出发可在 fwd 中单步抵达 destKey */
+function moveDirMaskBetween(
+  fwd: StaticForwardTable,
+  orig: Cell,
+  destKey: string,
+  allowedDirs = 0x0f,
+): number {
+  let mask = 0;
+  for (const d of ALL_DIRECTIONS) {
+    const bit = dirBit(d);
+    if ((allowedDirs & bit) === 0) continue;
+    for (const h of fwd.at(orig, d)) {
+      if (h.destKey === destKey) {
+        mask |= bit;
+        break;
+      }
+    }
+  }
+  return mask;
+}
+
+/** 按当前静态前向表和占格映射传播 4 向动量位掩码至不动点 */
+function propagatePoweredDirs(
+  fwd: StaticForwardTable,
+  chosen: readonly CandidateOrigin[],
+  cellOwner: ReadonlyMap<string, number>,
+  poweredDir: number[],
+): void {
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (let j = 0; j < chosen.length; j++) {
+      const mask = poweredDir[j];
+      if (mask === 0) continue;
+      for (const d of ALL_DIRECTIONS) {
+        if ((mask & dirBit(d)) === 0) continue;
+        for (const h of fwd.at(chosen[j].cell, d)) {
+          const targetIdx = cellOwner.get(h.destKey);
+          if (targetIdx === undefined) continue;
+          const bit = dirBit(h.arriveDir);
+          if ((poweredDir[targetIdx] & bit) === 0) {
+            poweredDir[targetIdx] |= bit;
+            changed = true;
+          }
+        }
+      }
+    }
+  }
+}
+
+/** 收集本帧被有效动量推送触及的可见开关 */
+function collectActiveSwitches(
+  state: GameState,
+  fwd: StaticForwardTable,
+  chosen: readonly CandidateOrigin[],
+  poweredDir: readonly number[],
+  switchesByCell: ReadonlyMap<string, readonly Entity[]>,
+): Entity[] {
+  if (switchesByCell.size === 0) return [];
+  const seen = new Set<string>();
+  const active: Entity[] = [];
+  for (let j = 0; j < chosen.length; j++) {
+    const mask = poweredDir[j];
+    if (mask === 0) continue;
+    for (const d of ALL_DIRECTIONS) {
+      if ((mask & dirBit(d)) === 0) continue;
+      for (const h of fwd.at(chosen[j].cell, d)) {
+        const list = switchesByCell.get(h.destKey);
+        if (!list) continue;
+        for (const sw of list) {
+          if (!state.isMapCut(sw.mapId) && !seen.has(sw.id)) {
+            seen.add(sw.id);
+            active.push(sw);
+          }
+        }
+      }
+    }
+  }
+  return active;
+}
+
+/**
+ * 枚举可通过单次 `cutClosedDoors` 变成 `state` 的前驱（恢复 1..maxCutEntities 个非父箱被切实体）
+ */
+function autonomousCutPredecessors(
+  state: GameState,
+  maxCutEntities: number,
+  budget: ReverseBudget,
+): GameState[] {
+  if (maxCutEntities <= 0 || state.rules.dynamicTemplates.size === 0) return [];
+  const openDoors = state.openDoors();
+  const occupied = new Set<string>();
   for (const entity of state.statefulEntities().values()) {
     if (state.isMapCut(entity.mapId)) continue;
-    dynList.push(entity);
+    if (isKey(entity) && state.isKeyLatched(entity.id)) continue;
+    if (occupiesCell(entity)) occupied.add(cellKey(entityCell(entity)));
   }
-  const containers = visibleContainers(state);
 
-  // 钥匙 → 对应钥匙孔位置（用于允许锁存钥匙与其他占格实体同格）
+  const closedDoorCells: Cell[] = [];
+  for (const entity of state.rules.staticEntities.values()) {
+    if (!isDoor(entity) || state.isMapCut(entity.mapId)) continue;
+    if (openDoors.has(entity.id)) continue;
+    const cell = entityCell(entity);
+    if (!occupied.has(cellKey(cell))) closedDoorCells.push(cell);
+  }
+  if (closedDoorCells.length === 0) return [];
+
+  const deadNonParabox: Entity[] = [];
+  for (const [id, tpl] of state.rules.dynamicTemplates) {
+    if (state.statefulEntities().has(id)) continue;
+    if (isParabox(tpl)) continue;
+    deadNonParabox.push(tpl);
+  }
+  if (deadNonParabox.length === 0) return [];
+
+  const hasOrientedContainer = [...state.rules.dynamicTemplates.values()].some(
+    (e) =>
+      (isParabox(e) || isClone(e)) &&
+      (e.orientation.rotation !== 0 || e.orientation.mirrored),
+  );
+
+  const targetHash = stateHash(state);
+  const verified = new Map<string, GameState>();
+  const limit = Math.min(
+    maxCutEntities,
+    deadNonParabox.length,
+    closedDoorCells.length,
+  );
+  const usedDoors = new Set<number>();
+  const placed: { entity: Entity; cell: Cell; orient: Orientation }[] = [];
+
+  const testPlaced = () => {
+    if (budget.checked >= budget.maxCandidates) {
+      budget.truncated = true;
+      return;
+    }
+    budget.checked++;
+    const dynMap = new Map<string, Entity>(state.statefulEntities());
+    for (const p of placed) {
+      dynMap.set(p.entity.id, {
+        ...p.entity,
+        mapId: p.cell.mapId,
+        position: p.cell.position,
+        orientation: p.orient,
+      });
+    }
+    const cand = GameState.fromParts(
+      state.rules,
+      dynMap,
+      new Map(state.switchLatches()),
+      state.cutMaps,
+      false,
+    );
+    const next = stepAutonomousFrame(cand);
+    if (!next || stateHash(next) !== targetHash) return;
+    const ch = stateHash(cand);
+    if (!verified.has(ch)) verified.set(ch, cand);
+  };
+
+  const pick = (startIdx: number, remaining: number) => {
+    if (budget.truncated) return;
+    if (remaining === 0) {
+      testPlaced();
+      return;
+    }
+    for (let i = startIdx; i <= deadNonParabox.length - remaining; i++) {
+      const entity = deadNonParabox[i];
+      const orients =
+        entity.type === "player" && hasOrientedContainer
+          ? ALL_ORIENTATIONS
+          : [entity.orientation];
+      for (let d = 0; d < closedDoorCells.length; d++) {
+        if (usedDoors.has(d)) continue;
+        usedDoors.add(d);
+        for (const orient of orients) {
+          if (budget.truncated) break;
+          placed.push({ entity, cell: closedDoorCells[d], orient });
+          pick(i + 1, remaining - 1);
+          placed.pop();
+        }
+        usedDoors.delete(d);
+      }
+    }
+  };
+
+  for (let count = 1; count <= limit; count++) {
+    pick(0, count);
+  }
+
+  return [...verified.values()];
+}
+
+/**
+ * 枚举无玩家输入、仅由传送带驱动一步到达 `state` 的精确前驱
+ */
+function autonomousConveyorPredecessors(
+  state: GameState,
+  budget: ReverseBudget,
+): GameState[] {
+  const conveyors = visibleConveyors(state);
+  if (conveyors.length === 0) return [];
+
+  const rules = state.rules;
+  const targetHash = stateHash(state);
+  const dynList: Entity[] = [];
+  for (const entity of state.statefulEntities().values()) {
+    if (!state.isMapCut(entity.mapId)) dynList.push(entity);
+  }
+  if (dynList.length === 0) return [];
+
+  const containers = visibleContainers(state);
+  const fwd = new StaticForwardTable(state, containers);
+  const conveyorExitMask = buildConveyorExitMask(state);
+
+  // 沿全部可见传送带出口追踪定向射线（至多 dynList.length 跳），零误杀收敛候选边
+  const rayEmitMask = new Map<string, number>();
+  const rayDestReached = new Set<string>();
+  const minDist = new Map<string, number>();
+  const rayQueue: { cell: Cell; key: string; dir: Direction; dist: number }[] =
+    [];
+  const pushRay = (cell: Cell, dir: Direction, dist: number) => {
+    const k = cellKey(cell);
+    const dk = `${k}|${dir}`;
+    const prev = minDist.get(dk);
+    if (prev !== undefined && dist >= prev) return;
+    minDist.set(dk, dist);
+    rayQueue.push({ cell, key: k, dir, dist });
+  };
+  for (const cv of conveyors) {
+    if (!isConveyor(cv)) continue;
+    pushRay(entityCell(cv), cv.exit, 0);
+  }
+  for (let head = 0; head < rayQueue.length; head++) {
+    const node = rayQueue[head];
+    rayEmitMask.set(node.key, (rayEmitMask.get(node.key) ?? 0) | dirBit(node.dir));
+    if (node.dist >= dynList.length) continue;
+    for (const h of fwd.at(node.cell, node.dir)) {
+      rayDestReached.add(h.destKey);
+      if (node.dist + 1 < dynList.length) {
+        pushRay(h.destCell, h.arriveDir, node.dist + 1);
+      }
+    }
+  }
+
   const keyholeCellByKeyId = new Map<string, Cell>();
   for (const entity of rules.staticEntities.values()) {
     if (!isKeyhole(entity) || state.isMapCut(entity.mapId)) continue;
     keyholeCellByKeyId.set(entity.key, entityCell(entity));
   }
 
-  // 静态占格实体格集合（仅 switch / lamp 永远占格；door 开合动态不在此拦截）
   const permanentStaticBlocks = new Set<string>();
-  const visibleSwitches: Entity[] = [];
+  const switchesByCell = new Map<string, Entity[]>();
   for (const entity of rules.staticEntities.values()) {
     if (state.isMapCut(entity.mapId)) continue;
+    const ck = cellKey(entityCell(entity));
     if (isSwitch(entity)) {
-      visibleSwitches.push(entity);
-      permanentStaticBlocks.add(cellKey(entityCell(entity)));
+      const list = switchesByCell.get(ck);
+      if (list) list.push(entity);
+      else switchesByCell.set(ck, [entity]);
+      permanentStaticBlocks.add(ck);
     } else if (occupiesCell(entity) && entity.type !== "door") {
-      permanentStaticBlocks.add(cellKey(entityCell(entity)));
+      permanentStaticBlocks.add(ck);
     }
   }
 
-  // 预计算每个可见开关的 1 步反向可达格（用于判断哪些开关可能在本回合被挤压翻转）
-  const switchReach = visibleSwitches.map((sw) => {
-    const origins = reverseStepOrigins(
-      state,
-      entityCell(sw),
-      { rotation: 0, mirrored: false },
-      false,
-      containers,
-    );
-    const set = new Set<string>();
-    for (const o of origins) set.add(cellKey(o.cell));
-    return set;
-  });
-
-  // 缓存 cellKey → 1 步反向可达格（用于移动箱子的推手存在性剪枝）
-  const reachCache = new Map<string, Set<string>>();
-  const reachSetOf = (cell: Cell): Set<string> => {
-    const k = cellKey(cell);
-    let set = reachCache.get(k);
-    if (!set) {
-      set = new Set<string>();
-      for (const o of reverseStepOrigins(
-        state,
-        cell,
-        { rotation: 0, mirrored: false },
-        false,
-        containers,
-      )) {
-        set.add(cellKey(o.cell));
-      }
-      reachCache.set(k, set);
-    }
-    return set;
-  };
-
-  // 为每个动态实体构建候选 `(cell, orientation)` 列表（原地排第一）
   const candidatesByEntity: CandidateOrigin[][] = dynList.map((entity) => {
     const curCell = entityCell(entity);
+    const curKey = cellKey(curCell);
     const isPlayer = entity.type === "player";
     const list: CandidateOrigin[] = [
-      { cell: curCell, orientation: entity.orientation },
+      { cell: curCell, orientation: entity.orientation, moveDirMask: 0 },
     ];
-    const seen = new Set<string>([
-      isPlayer
-        ? `${cellKey(curCell)}|${orientKey(entity.orientation)}`
-        : cellKey(curCell),
-    ]);
+    if (!rayDestReached.has(curKey)) return list;
 
+    const seen = new Set<string>([
+      isPlayer ? `${curKey}|${orientKey(entity.orientation)}` : curKey,
+    ]);
     for (const origin of reverseStepOrigins(
       state,
       curCell,
@@ -671,21 +1021,17 @@ export function predecessors(
     )) {
       const ck = cellKey(origin.cell);
       if (permanentStaticBlocks.has(ck)) continue;
-      const dedup = isPlayer
-        ? `${ck}|${orientKey(origin.orientation)}`
-        : ck;
+      const allowed = rayEmitMask.get(ck) ?? 0;
+      if (allowed === 0) continue;
+      const moveMask = moveDirMaskBetween(fwd, origin.cell, curKey, allowed);
+      if (moveMask === 0) continue;
+      const dedup = isPlayer ? `${ck}|${orientKey(origin.orientation)}` : ck;
       if (seen.has(dedup)) continue;
       seen.add(dedup);
-      list.push(origin);
+      list.push({ ...origin, moveDirMask: moveMask });
     }
     return list;
   });
-
-  const chosen: CandidateOrigin[] = new Array(dynList.length);
-  const occupiedDynamic = new Set<string>();
-  const verified = new Map<string, GameState>();
-  let checkedCandidates = 0;
-  let truncated = false;
 
   const isLatchedKeyAt = (entity: Entity, cell: Cell): boolean => {
     if (!isKey(entity)) return false;
@@ -697,49 +1043,40 @@ export function predecessors(
     );
   };
 
+  const chosen: CandidateOrigin[] = new Array(dynList.length);
+  const chosenKeys: string[] = new Array(dynList.length);
+  const chosenLatched: boolean[] = new Array(dynList.length);
+  const cellOwner = new Map<string, number>();
+  const verified = new Map<string, GameState>();
+
   const verifyAssignment = () => {
-    // 强剪枝：所有发生位移、且起点不在传送带上的非玩家实体，起点后方必有另一动态实体充当推手
-    const dynCellKeys = new Set<string>();
+    const poweredDir = new Array<number>(dynList.length).fill(0);
+    let anyPowered = false;
     for (let i = 0; i < dynList.length; i++) {
-      dynCellKeys.add(cellKey(chosen[i].cell));
+      if (chosenLatched[i]) continue;
+      const cvMask = conveyorExitMask.get(chosenKeys[i]) ?? 0;
+      if (cvMask !== 0) {
+        poweredDir[i] = cvMask;
+        anyPowered = true;
+      }
     }
+    if (!anyPowered) return;
+
+    propagatePoweredDirs(fwd, chosen, cellOwner, poweredDir);
+
     for (let i = 0; i < dynList.length; i++) {
-      const entity = dynList[i];
-      if (entity.type === "player") continue;
-      const orig = chosen[i].cell;
-      if (
-        orig.mapId === entity.mapId &&
-        sameCell(orig.position, entity.position)
-      ) {
-        continue;
-      }
-      if (hasVisibleConveyorAt(state, orig)) continue;
-
-      const reach = reachSetOf(orig);
-      let supported = false;
-      for (let j = 0; j < dynList.length; j++) {
-        if (j === i) continue;
-        if (reach.has(cellKey(chosen[j].cell))) {
-          supported = true;
-          break;
-        }
-      }
-      if (!supported) return;
+      const need = chosen[i].moveDirMask ?? 0;
+      if (need !== 0 && (poweredDir[i] & need) === 0) return;
     }
 
-    // 找出本组合下可能被挤压的开关（只有附近存在动态实体的开关才需要枚举翻转）
-    const activeSwitchIndices: number[] = [];
-    for (let s = 0; s < visibleSwitches.length; s++) {
-      const reach = switchReach[s];
-      for (const ck of dynCellKeys) {
-        if (reach.has(ck)) {
-          activeSwitchIndices.push(s);
-          break;
-        }
-      }
-    }
+    const activeSwitches = collectActiveSwitches(
+      state,
+      fwd,
+      chosen,
+      poweredDir,
+      switchesByCell,
+    );
 
-    // 构造基础动态实体映射（保留被切图中的实体不变）
     const dynMap = new Map<string, Entity>(state.statefulEntities());
     for (let i = 0; i < dynList.length; i++) {
       const entity = dynList[i];
@@ -751,18 +1088,242 @@ export function predecessors(
       });
     }
 
-    const switchCombos = 1 << activeSwitchIndices.length;
+    const switchCombos = 1 << activeSwitches.length;
     for (let mask = 0; mask < switchCombos; mask++) {
-      if (checkedCandidates >= maxCandidates) {
-        truncated = true;
+      if (budget.checked >= budget.maxCandidates) {
+        budget.truncated = true;
         return;
       }
-      checkedCandidates++;
+      budget.checked++;
 
       const latches = new Map<string, boolean>(state.switchLatches());
-      for (let bit = 0; bit < activeSwitchIndices.length; bit++) {
+      for (let bit = 0; bit < activeSwitches.length; bit++) {
         if ((mask & (1 << bit)) === 0) continue;
-        const sw = visibleSwitches[activeSwitchIndices[bit]];
+        const sw = activeSwitches[bit];
+        latches.set(sw.id, !(latches.get(sw.id) ?? false));
+      }
+
+      const cand = GameState.fromParts(
+        rules,
+        dynMap,
+        latches,
+        state.cutMaps,
+        false,
+      );
+      const ch = stateHash(cand);
+      if (ch === targetHash) continue;
+      const next = stepAutonomousFrame(cand);
+      if (!next || stateHash(next) !== targetHash) continue;
+      if (!verified.has(ch)) verified.set(ch, cand);
+    }
+  };
+
+  const dfs = (index: number) => {
+    if (budget.truncated) return;
+    if (index === dynList.length) {
+      verifyAssignment();
+      return;
+    }
+    const entity = dynList[index];
+    for (const cand of candidatesByEntity[index]) {
+      if (budget.truncated) return;
+      const ck = cellKey(cand.cell);
+      const latched = isLatchedKeyAt(entity, cand.cell);
+      if (!latched && cellOwner.has(ck)) continue;
+      if (!latched) cellOwner.set(ck, index);
+      chosen[index] = cand;
+      chosenKeys[index] = ck;
+      chosenLatched[index] = latched;
+      dfs(index + 1);
+      if (!latched) cellOwner.delete(ck);
+    }
+  };
+
+  dfs(0);
+  return [...verified.values()];
+}
+
+/**
+ * 给定第 0 帧后到达的中间状态 `afterFrame0`，反推第 0 帧输入 `direction` 的候选前驱，
+ * 并用完整 `applyMovement(direction)` 精确验真最终状态等于 `(targetHash, targetLooped)`
+ */
+function searchFrame0Predecessors(
+  afterFrame0: GameState,
+  direction: Direction,
+  targetHash: string,
+  targetLooped: boolean,
+  seenIntermediate: ReadonlySet<string>,
+  useFrame0PreFilter: boolean,
+  triedCand: Set<string>,
+  verified: Map<string, GameState>,
+  budget: ReverseBudget,
+): void {
+  const rules = afterFrame0.rules;
+  const dynList: Entity[] = [];
+  for (const entity of afterFrame0.statefulEntities().values()) {
+    if (!afterFrame0.isMapCut(entity.mapId)) dynList.push(entity);
+  }
+  const containers = visibleContainers(afterFrame0);
+  const fwd = new StaticForwardTable(afterFrame0, containers);
+  const conveyorExitMask = buildConveyorExitMask(afterFrame0);
+
+  const keyholeCellByKeyId = new Map<string, Cell>();
+  for (const entity of rules.staticEntities.values()) {
+    if (!isKeyhole(entity) || afterFrame0.isMapCut(entity.mapId)) continue;
+    keyholeCellByKeyId.set(entity.key, entityCell(entity));
+  }
+
+  const permanentStaticBlocks = new Set<string>();
+  const switchesByCell = new Map<string, Entity[]>();
+  for (const entity of rules.staticEntities.values()) {
+    if (afterFrame0.isMapCut(entity.mapId)) continue;
+    const ck = cellKey(entityCell(entity));
+    if (isSwitch(entity)) {
+      const list = switchesByCell.get(ck);
+      if (list) list.push(entity);
+      else switchesByCell.set(ck, [entity]);
+      permanentStaticBlocks.add(ck);
+    } else if (occupiesCell(entity) && entity.type !== "door") {
+      permanentStaticBlocks.add(ck);
+    }
+  }
+
+  const isLatchedKeyAt = (entity: Entity, cell: Cell): boolean => {
+    if (!isKey(entity)) return false;
+    const kh = keyholeCellByKeyId.get(entity.id);
+    return (
+      kh !== undefined &&
+      kh.mapId === cell.mapId &&
+      sameCell(kh.position, cell.position)
+    );
+  };
+
+  const possibleCell = new Map<string, Cell>();
+  const cellEmitMask = new Map<string, number>();
+
+  const candidatesByEntity: CandidateOrigin[][] = dynList.map((entity) => {
+    const curCell = entityCell(entity);
+    const curKey = cellKey(curCell);
+    const isPlayer = entity.type === "player";
+    const list: CandidateOrigin[] = [
+      { cell: curCell, orientation: entity.orientation, moveDirMask: 0 },
+    ];
+    const seen = new Set<string>([
+      isPlayer ? `${curKey}|${orientKey(entity.orientation)}` : curKey,
+    ]);
+
+    for (const origin of reverseStepOrigins(
+      afterFrame0,
+      curCell,
+      entity.orientation,
+      isPlayer,
+      containers,
+      entity.id,
+    )) {
+      const ck = cellKey(origin.cell);
+      if (permanentStaticBlocks.has(ck)) continue;
+      const moveMask = moveDirMaskBetween(fwd, origin.cell, curKey);
+      if (moveMask === 0) continue;
+      const dedup = isPlayer ? `${ck}|${orientKey(origin.orientation)}` : ck;
+      if (seen.has(dedup)) continue;
+      seen.add(dedup);
+      list.push({ ...origin, moveDirMask: moveMask });
+    }
+
+    for (const cand of list) {
+      if (isLatchedKeyAt(entity, cand.cell)) continue;
+      const ck = cellKey(cand.cell);
+      possibleCell.set(ck, cand.cell);
+      let emit = cellEmitMask.get(ck) ?? 0;
+      if (isPlayer) {
+        emit |= dirBit(applyOrientation(cand.orientation, direction));
+      }
+      emit |= conveyorExitMask.get(ck) ?? 0;
+      if (emit !== 0) cellEmitMask.set(ck, emit);
+    }
+    return list;
+  });
+
+  // 预剪枝不动点：在全部候选格超集上传播玩家与传送带动量，剔除必无动力驱动的候选边
+  const propQueue: { cell: Cell; dir: Direction }[] = [];
+  for (const [ck, emit] of cellEmitMask) {
+    const cell = possibleCell.get(ck);
+    if (!cell) continue;
+    for (const d of ALL_DIRECTIONS) {
+      if ((emit & dirBit(d)) !== 0) propQueue.push({ cell, dir: d });
+    }
+  }
+  for (let head = 0; head < propQueue.length; head++) {
+    const { cell, dir } = propQueue[head];
+    for (const h of fwd.at(cell, dir)) {
+      if (!possibleCell.has(h.destKey)) continue;
+      const bit = dirBit(h.arriveDir);
+      const prev = cellEmitMask.get(h.destKey) ?? 0;
+      if ((prev & bit) === 0) {
+        cellEmitMask.set(h.destKey, prev | bit);
+        propQueue.push({ cell: h.destCell, dir: h.arriveDir });
+      }
+    }
+  }
+  for (let i = 0; i < candidatesByEntity.length; i++) {
+    candidatesByEntity[i] = candidatesByEntity[i].filter((cand) => {
+      const need = cand.moveDirMask ?? 0;
+      if (need === 0) return true;
+      const emit = cellEmitMask.get(cellKey(cand.cell)) ?? 0;
+      return (emit & need) !== 0;
+    });
+  }
+
+  const chosen: CandidateOrigin[] = new Array(dynList.length);
+  const chosenKeys: string[] = new Array(dynList.length);
+  const chosenLatched: boolean[] = new Array(dynList.length);
+  const cellOwner = new Map<string, number>();
+
+  const verifyAssignment = () => {
+    const poweredDir = new Array<number>(dynList.length).fill(0);
+    for (let i = 0; i < dynList.length; i++) {
+      if (chosenLatched[i]) continue;
+      const entity = dynList[i];
+      if (entity.type === "player") {
+        poweredDir[i] |= dirBit(
+          applyOrientation(chosen[i].orientation, direction),
+        );
+      }
+      poweredDir[i] |= conveyorExitMask.get(chosenKeys[i]) ?? 0;
+    }
+
+    propagatePoweredDirs(fwd, chosen, cellOwner, poweredDir);
+
+    for (let i = 0; i < dynList.length; i++) {
+      const need = chosen[i].moveDirMask ?? 0;
+      if (need !== 0 && (poweredDir[i] & need) === 0) return;
+    }
+
+    const activeSwitches = collectActiveSwitches(
+      afterFrame0,
+      fwd,
+      chosen,
+      poweredDir,
+      switchesByCell,
+    );
+
+    const dynMap = new Map<string, Entity>(afterFrame0.statefulEntities());
+    for (let i = 0; i < dynList.length; i++) {
+      const entity = dynList[i];
+      dynMap.set(entity.id, {
+        ...entity,
+        mapId: chosen[i].cell.mapId,
+        position: chosen[i].cell.position,
+        orientation: chosen[i].orientation,
+      });
+    }
+
+    const switchCombos = 1 << activeSwitches.length;
+    for (let mask = 0; mask < switchCombos; mask++) {
+      const latches = new Map<string, boolean>(afterFrame0.switchLatches());
+      for (let bit = 0; bit < activeSwitches.length; bit++) {
+        if ((mask & (1 << bit)) === 0) continue;
+        const sw = activeSwitches[bit];
         latches.set(sw.id, !(latches.get(sw.id) ?? false));
       }
 
@@ -770,16 +1331,30 @@ export function predecessors(
         rules,
         dynMap,
         latches,
-        state.cutMaps,
+        afterFrame0.cutMaps,
         false,
       );
+      const candHash = stateHash(candidate);
+      if (triedCand.has(candHash)) continue;
+      triedCand.add(candHash);
+
+      if (budget.checked >= budget.maxCandidates) {
+        budget.truncated = true;
+        return;
+      }
+      budget.checked++;
+
+      if (useFrame0PreFilter) {
+        const frame0 = stepPlayerFrame(candidate, direction);
+        if (!frame0 || !seenIntermediate.has(stateHash(frame0))) continue;
+      }
+
       const turn: MovementResult = candidate.applyMovement(direction);
       if (turn.states.length === 0) continue;
       const finalState = turn.states[turn.states.length - 1];
-      if (hasRealCycle(turn) !== state.looped) continue;
+      if (hasRealCycle(turn) !== targetLooped) continue;
       if (stateHash(finalState) !== targetHash) continue;
 
-      const candHash = stateHash(candidate);
       if (!verified.has(candHash)) {
         verified.set(candHash, candidate);
       }
@@ -787,30 +1362,156 @@ export function predecessors(
   };
 
   const dfs = (index: number) => {
-    if (truncated) return;
+    if (budget.truncated) return;
     if (index === dynList.length) {
       verifyAssignment();
       return;
     }
     const entity = dynList[index];
-    const list = candidatesByEntity[index];
-    for (const cand of list) {
-      if (truncated) return;
+    for (const cand of candidatesByEntity[index]) {
+      if (budget.truncated) return;
       const ck = cellKey(cand.cell);
-      const blocks = !isLatchedKeyAt(entity, cand.cell);
-      if (blocks && occupiedDynamic.has(ck)) continue;
-      if (blocks) occupiedDynamic.add(ck);
+      const latched = isLatchedKeyAt(entity, cand.cell);
+      if (!latched && cellOwner.has(ck)) continue;
+      if (!latched) cellOwner.set(ck, index);
       chosen[index] = cand;
+      chosenKeys[index] = ck;
+      chosenLatched[index] = latched;
       dfs(index + 1);
-      if (blocks) occupiedDynamic.delete(ck);
+      if (!latched) cellOwner.delete(ck);
     }
   };
 
   dfs(0);
+}
+
+/**
+ * 求状态 `state` 在玩家输入 `direction` 下的精确前驱集合
+ * @description
+ * 支持非 `map-cut` 的全部转移，包括单帧步进、单/多实体关门切割恢复（`entity-cut`）、
+ * 多帧传送带连动与真循环（`loop`）入口反推；所有结果均经正向 `applyMovement` 精确验真。
+ * @param state - 目标终态
+ * @param direction - 玩家输入方向
+ * @param options - 反图查询选项
+ * @returns 去重后的精确前驱列表与截断标记
+ */
+export function predecessors(
+  state: GameState,
+  direction: Direction,
+  options: ReverseOptions = {},
+): PredecessorResult {
+  const budget: ReverseBudget = {
+    checked: 0,
+    maxCandidates: options.maxCandidates ?? 100000,
+    truncated: false,
+  };
+  const includeEntityCut = options.includeEntityCut ?? true;
+  const maxCutEntities = options.maxCutEntities ?? 2;
+  const maxConveyorFrames = options.maxConveyorFrames ?? 32;
+  const maxIntermediateStates = 2048;
+
+  const targetHash = stateHash(state);
+  const targetLooped = state.looped;
+
+  // 第一阶段：从目标态反向做自主帧闭包（关门切割恢复与传送带单步逆推）
+  const baseFrame = GameState.fromParts(
+    state.rules,
+    new Map(state.statefulEntities()),
+    new Map(state.switchLatches()),
+    state.cutMaps,
+    false,
+  );
+  const intermediate: { state: GameState; depth: number }[] = [
+    { state: baseFrame, depth: 0 },
+  ];
+  const seenIntermediate = new Set<string>([stateHash(baseFrame)]);
+
+  const hasConveyors = visibleConveyors(baseFrame).length > 0;
+  const maxAutoDepth = Math.max(
+    hasConveyors ? maxConveyorFrames : 0,
+    includeEntityCut ? 2 : 0,
+  );
+
+  for (
+    let head = 0;
+    head < intermediate.length && !budget.truncated;
+    head++
+  ) {
+    const { state: cur, depth } = intermediate[head];
+    if (depth >= maxAutoDepth) continue;
+
+    if (includeEntityCut) {
+      for (const prev of autonomousCutPredecessors(cur, maxCutEntities, budget)) {
+        const h = stateHash(prev);
+        if (!seenIntermediate.has(h)) {
+          if (intermediate.length >= maxIntermediateStates) {
+            budget.truncated = true;
+            break;
+          }
+          seenIntermediate.add(h);
+          intermediate.push({ state: prev, depth: depth + 1 });
+        }
+      }
+    }
+
+    if (hasConveyors && depth < maxConveyorFrames && !budget.truncated) {
+      for (const prev of autonomousConveyorPredecessors(cur, budget)) {
+        const h = stateHash(prev);
+        if (!seenIntermediate.has(h)) {
+          if (intermediate.length >= maxIntermediateStates) {
+            budget.truncated = true;
+            break;
+          }
+          seenIntermediate.add(h);
+          intermediate.push({ state: prev, depth: depth + 1 });
+        }
+      }
+    }
+  }
+
+  // 第二阶段：对每个自主闭包中间态反推第 0 帧玩家输入，并用完整回合验真
+  const verified = new Map<string, GameState>();
+  const triedCand = new Set<string>();
+  const useFrame0PreFilter = intermediate.length > 1 || targetLooped;
+  for (const { state: afterFrame0 } of intermediate) {
+    if (budget.truncated) break;
+    searchFrame0Predecessors(
+      afterFrame0,
+      direction,
+      targetHash,
+      targetLooped,
+      seenIntermediate,
+      useFrame0PreFilter,
+      triedCand,
+      verified,
+      budget,
+    );
+  }
+
+  // 第三阶段：兼容极少数开局即停在关门格的合成态（第 0 帧移动前先发生关门切割）
+  if (includeEntityCut && !budget.truncated) {
+    const snapshot = [...verified.values()];
+    for (const pred of snapshot) {
+      if (budget.truncated) break;
+      for (const preCut of autonomousCutPredecessors(
+        pred,
+        maxCutEntities,
+        budget,
+      )) {
+        const turn = preCut.applyMovement(direction);
+        if (turn.states.length === 0) continue;
+        const finalState = turn.states[turn.states.length - 1];
+        if (hasRealCycle(turn) !== targetLooped) continue;
+        if (stateHash(finalState) !== targetHash) continue;
+        const h = stateHash(preCut);
+        if (!verified.has(h)) verified.set(h, preCut);
+      }
+    }
+  }
 
   return {
     predecessors: [...verified.values()],
-    truncated,
+    truncated: budget.truncated,
   };
 }
 

@@ -261,13 +261,13 @@ TEST(reverse_全67关witness完整轨迹精确率与召回率100) {
             World next = cur;
             const TurnResult turn = runTurn(rules, next, dir, scratch);
             EXPECT_TRUE(turn.frames > 0);
-            const bool noCut = next.cut == cur.cut && next.alive == cur.alive;
-            const bool singleFrame = turn.frames == 1 && !hasRealCycle(turn);
-            if (noCut && singleFrame) {
+            const bool noMapCut = next.cut == cur.cut;
+            if (noMapCut) {
+                const bool looped = hasRealCycle(turn);
                 const Key fromKey = packKey(rules, cur);
                 const Key toKey = packKey(rules, next);
                 const PredecessorResult res =
-                    predecessors(rules, next, false, dir, scratch);
+                    predecessors(rules, next, looped, dir, scratch);
                 if (res.truncated) {
                     std::cerr << "WITNESS TRUNCATED on " << levelName
                               << " step " << stepIdx << "\n";
@@ -278,7 +278,7 @@ TEST(reverse_全67关witness完整轨迹精确率与召回率100) {
                     World replay = pred;
                     const TurnResult rt = runTurn(rules, replay, dir, scratch);
                     EXPECT_TRUE(rt.frames > 0);
-                    EXPECT_FALSE(hasRealCycle(rt));
+                    EXPECT_EQ(hasRealCycle(rt), looped);
                     EXPECT_TRUE(
                         keyEquals(packKey(rules, replay), toKey, words));
                     if (keyEquals(packKey(rules, pred), fromKey, words))
@@ -287,6 +287,8 @@ TEST(reverse_全67关witness完整轨迹精确率与召回率100) {
                 if (!recalled) {
                     std::cerr << "WITNESS RECALL MISS on " << levelName
                               << " step " << stepIdx << " dir=" << ch
+                              << " frames=" << turn.frames
+                              << " looped=" << looped
                               << "\n  from=" << debugStateHash(rules, cur)
                               << "\n  to  =" << debugStateHash(rules, next)
                               << "\n";
@@ -301,8 +303,8 @@ TEST(reverse_全67关witness完整轨迹精确率与召回率100) {
     }
     EXPECT_EQ(levels, size_t{67});
     std::cout << "  witness-67 audit: " << checkedSteps
-              << " non-cut 1-frame steps verified, " << skippedSteps
-              << " cut/multi-frame steps skipped (Precision=100%, Recall=100%)\n";
+              << " non-map-cut steps verified (incl. entity-cut, multi-frame conveyor & loop), "
+              << skippedSteps << " map-cut steps skipped (Precision=100%, Recall=100%)\n";
 }
 
 TEST(reverse_出容器直穿传送门与旋转自含) {

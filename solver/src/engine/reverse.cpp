@@ -5,9 +5,9 @@
 #include "engine/momentum-chain.h"
 
 #include <algorithm>
-#include <array>
 #include <cstdint>
 #include <unordered_set>
+#include <vector>
 
 namespace parallel {
 
@@ -20,12 +20,25 @@ namespace parallel {
         struct CandidateOrigin {
             Cell cell;
             uint8_t orient = 0;
+            /** 可沿静态前向表抵达终态格的出发方向位掩码；原地停留为 0 */
+            uint8_t moveDirMask = 0;
+        };
+
+        struct ForwardHit {
+            int destCid = -1;
+            uint8_t arriveDir = 0;
         };
 
         struct DirectStepOrigin {
             Cell from;
             Direction moveDir = Direction::North;
             Direction arriveDir = Direction::North;
+        };
+
+        struct ReverseBudget {
+            size_t checked = 0;
+            size_t maxCandidates = 100000;
+            bool truncated = false;
         };
 
         struct KeyHash {
@@ -114,7 +127,7 @@ namespace parallel {
             }
         }
 
-        /** 计算真父箱从 outward 离开的落点（含出箱直穿传送门） */
+        /** 计算真父箱从 outerSide 离开的落点（含出箱直穿传送门） */
         bool parentExitLanding(const RuleSet &rules, const World &world,
                                int parentSlot, Direction outerSide,
                                Cell &landing, Direction &landingDir) {
@@ -202,7 +215,6 @@ namespace parallel {
                 }
             };
 
-            // 1. 直接平地 / 传送门到达
             std::vector<DirectStepOrigin> directBuf;
             collectDirectPredecessors(rules, world, targetCell, directBuf);
             for (const DirectStepOrigin &d : directBuf) {
@@ -212,7 +224,6 @@ namespace parallel {
             if (containers.empty())
                 return;
 
-            // 2. 经静止容器链与神谕到达
             struct QueueNode {
                 Cell cell;
                 uint8_t orient = 0;
@@ -246,7 +257,6 @@ namespace parallel {
                 const MapInfo &curMap =
                     rules.maps[static_cast<size_t>(cur.cell.map)];
 
-                // 2a. Oracle 落点（epsilon / infinity）
                 if (curMap.oracle) {
                     const int sourceMap = curMap.sourceMap;
                     for (Direction moveDir : kAllDirections) {
@@ -301,7 +311,6 @@ namespace parallel {
                     continue;
                 }
 
-                // 2b. 从某容器外侧进入，落在当前边中心格
                 for (Direction innerSide : kAllDirections) {
                     if (cur.reqArriveDir >= 0 &&
                         opposite(static_cast<Direction>(cur.reqArriveDir)) !=
@@ -341,7 +350,6 @@ namespace parallel {
                     }
                 }
 
-                // 2c. 从某真父箱内部离开，落在 cur.cell（含出箱直穿传送门）
                 for (int parentSlot : trueParents) {
                     if (parentSlot == selfSlot)
                         continue;
@@ -367,8 +375,993 @@ namespace parallel {
             }
         }
 
-        bool cellInSortedList(const std::vector<int> &sortedIds, int cid) {
-            return std::binary_search(sortedIds.begin(), sortedIds.end(), cid);
+        /**
+         * 静态闸门定理下的单步前向邻接表（按需缓存）
+         * @description 给定终态中所有静止容器位置，对任意 `(cid, dir)` 给出 `stepUnified`
+         * 可能到达的全部 `(destCid, arriveDir)`（平地、传送门、静止容器进出与神谕），
+         * 作为零误杀超集用于传送带定向射线与第 0 帧动量传播剪枝。
+         */
+        struct StaticForwardTable {
+            const RuleSet &rules;
+            const World &world;
+            std::vector<int> containerAtCell;
+            std::vector<uint8_t> computed;
+            std::vector<std::vector<ForwardHit>> edges;
+
+            StaticForwardTable(const RuleSet &r, const World &w,
+                               const std::vector<int> &containers)
+                : rules(r), world(w),
+                  containerAtCell(static_cast<size_t>(r.totalCells), -1),
+                  computed(static_cast<size_t>(r.totalCells) * 4, 0),
+                  edges(static_cast<size_t>(r.totalCells) * 4) {
+                for (int box : containers) {
+                    const int cid = r.cellId(w.cell[box]);
+                    if (cid >= 0)
+                        containerAtCell[static_cast<size_t>(cid)] = box;
+                }
+            }
+
+            const std::vector<ForwardHit> &at(int cid, Direction dir) {
+                const size_t slotIdx =
+                    static_cast<size_t>(cid) * 4 + static_cast<size_t>(dir);
+                if (computed[slotIdx])
+                    return edges[slotIdx];
+                computed[slotIdx] = 1;
+                auto &out = edges[slotIdx];
+
+                const Cell cell = rules.cellById[static_cast<size_t>(cid)];
+                if (!isUsableCell(rules, world, cell))
+                    return out;
+
+                const auto addHit = [&](const Cell &dest, Direction arriveDir) {
+                    if (!isUsableCell(rules, world, dest))
+                        return;
+                    if (conveyorEntry(rules, world, dest, arriveDir) ==
+                        ConveyorEntry::Blocked) {
+                        return;
+                    }
+                    const int dcid = rules.cellId(dest);
+                    if (dcid < 0)
+                        return;
+                    const uint8_t d = static_cast<uint8_t>(arriveDir);
+                    for (const ForwardHit &h : out) {
+                        if (h.destCid == dcid && h.arriveDir == d)
+                            return;
+                    }
+                    out.push_back(ForwardHit{dcid, d});
+                };
+
+                const auto emitLandingOrContainer = [&](const Cell &land,
+                                                        Direction moveDir) {
+                    if (!isUsableCell(rules, world, land))
+                        return;
+                    if (conveyorEntry(rules, world, land, moveDir) ==
+                        ConveyorEntry::Blocked) {
+                        return;
+                    }
+                    addHit(land, moveDir);
+                    const int lcid = rules.cellId(land);
+                    int curBox =
+                        lcid >= 0
+                            ? containerAtCell[static_cast<size_t>(lcid)]
+                            : -1;
+                    if (curBox < 0)
+                        return;
+
+                    uint8_t seen[kMaxEntities] = {};
+                    Direction curDir = moveDir;
+                    while (curBox >= 0) {
+                        const uint8_t bit = static_cast<uint8_t>(
+                            1u << static_cast<uint8_t>(curDir));
+                        if ((seen[curBox] & bit) != 0) {
+                            const int landMap = world.cell[curBox].map;
+                            const int oracleMap =
+                                landMap >= 0 ? rules.oracleOf(landMap, true)
+                                             : -1;
+                            if (oracleMap >= 0) {
+                                Cell sp = oracleSpawn(true, curDir);
+                                sp.map = static_cast<int16_t>(oracleMap);
+                                addHit(sp, curDir);
+                            }
+                            return;
+                        }
+                        seen[curBox] |= bit;
+                        const Direction innerDir =
+                            enterDirection(rules, curBox, curDir);
+                        Cell nextLand;
+                        if (!entryLanding(rules, world, curBox, curDir,
+                                          nextLand)) {
+                            return;
+                        }
+                        if (conveyorEntry(rules, world, nextLand, innerDir) ==
+                            ConveyorEntry::Blocked) {
+                            return;
+                        }
+                        addHit(nextLand, innerDir);
+                        const int ncid = rules.cellId(nextLand);
+                        curBox = ncid >= 0
+                                     ? containerAtCell[static_cast<size_t>(
+                                           ncid)]
+                                     : -1;
+                        curDir = innerDir;
+                    }
+                };
+
+                const PortalStep st = stepPortal(rules, cell, dir);
+                if (st.viaPortal) {
+                    emitLandingOrContainer(st.cell, st.direction);
+                    return out;
+                }
+
+                const MapInfo &map = rules.maps[static_cast<size_t>(cell.map)];
+                if (st.cell.x < 0 || st.cell.y < 0 || st.cell.x >= map.width ||
+                    st.cell.y >= map.height) {
+                    int curMap = cell.map;
+                    Direction outward = dir;
+                    uint8_t oobSeen[kMaxMaps] = {};
+                    while (true) {
+                        const int parent = rules.parentOfMap(curMap);
+                        if (parent < 0 || !world.visible(rules, parent))
+                            break;
+                        const EntityDef &pdef =
+                            rules.entities[static_cast<size_t>(parent)];
+                        if (!pdef.isParabox)
+                            break;
+                        const Direction outerSide =
+                            exitSide(rules, world, parent, outward);
+                        const PortalStep exitSt =
+                            stepPortal(rules, world.cell[parent], outerSide);
+                        if (exitSt.viaPortal) {
+                            emitLandingOrContainer(exitSt.cell,
+                                                   exitSt.direction);
+                            break;
+                        }
+                        const int pMap = world.cell[parent].map;
+                        const MapInfo &pm =
+                            rules.maps[static_cast<size_t>(pMap)];
+                        if (exitSt.cell.x < 0 || exitSt.cell.y < 0 ||
+                            exitSt.cell.x >= pm.width ||
+                            exitSt.cell.y >= pm.height) {
+                            const uint8_t bit = static_cast<uint8_t>(
+                                1u << static_cast<uint8_t>(outward));
+                            if (pMap == curMap ||
+                                (curMap < kMaxMaps &&
+                                 (oobSeen[curMap] & bit) != 0)) {
+                                const int oracleMap =
+                                    rules.oracleOf(curMap, false);
+                                if (oracleMap >= 0) {
+                                    Cell sp = oracleSpawn(false, outward);
+                                    sp.map = static_cast<int16_t>(oracleMap);
+                                    addHit(sp, outward);
+                                }
+                                break;
+                            }
+                            if (curMap < kMaxMaps)
+                                oobSeen[curMap] |= bit;
+                            curMap = pMap;
+                            outward = outerSide;
+                            continue;
+                        }
+                        emitLandingOrContainer(exitSt.cell, outerSide);
+                        break;
+                    }
+                    return out;
+                }
+
+                emitLandingOrContainer(st.cell, dir);
+                return out;
+            }
+        };
+
+        /** 计算每格上所有可见传送带的出口方向位掩码 */
+        std::vector<uint8_t> buildConveyorExitMask(const RuleSet &rules,
+                                                   const World &world) {
+            std::vector<uint8_t> mask(static_cast<size_t>(rules.totalCells), 0);
+            if (!rules.hasConveyors)
+                return mask;
+            for (int cvSlot : rules.conveyorSlots) {
+                if (!world.visible(rules, cvSlot))
+                    continue;
+                const int cid = rules.cellId(world.cell[cvSlot]);
+                if (cid >= 0) {
+                    const Direction exitDir =
+                        rules.entities[static_cast<size_t>(cvSlot)].exit;
+                    mask[static_cast<size_t>(cid)] |=
+                        static_cast<uint8_t>(1u << static_cast<uint8_t>(exitDir));
+                }
+            }
+            return mask;
+        }
+
+        /** 计算从 origCid 沿哪些方向出发可在 fwd 中单步抵达 destCid */
+        uint8_t moveDirMaskBetween(StaticForwardTable &fwd, int origCid,
+                                   int destCid, uint8_t allowedDirs = 0x0Fu) {
+            uint8_t mask = 0;
+            for (int d = 0; d < 4; ++d) {
+                const uint8_t bit = static_cast<uint8_t>(1u << d);
+                if ((allowedDirs & bit) == 0)
+                    continue;
+                for (const ForwardHit &h :
+                     fwd.at(origCid, static_cast<Direction>(d))) {
+                    if (h.destCid == destCid) {
+                        mask |= bit;
+                        break;
+                    }
+                }
+            }
+            return mask;
+        }
+
+        /** 按当前静态前向表和占格数组传播 4 向动量位掩码至不动点 */
+        void propagatePoweredDirs(StaticForwardTable &fwd, size_t dynCount,
+                                  const std::vector<int> &chosenCellId,
+                                  const std::vector<int16_t> &cellOwner,
+                                  uint8_t *poweredDir) {
+            bool changed = true;
+            while (changed) {
+                changed = false;
+                for (size_t j = 0; j < dynCount; ++j) {
+                    uint8_t mask = poweredDir[j];
+                    while (mask != 0) {
+                        const int d = __builtin_ctz(mask);
+                        mask &= static_cast<uint8_t>(mask - 1);
+                        for (const ForwardHit &h :
+                             fwd.at(chosenCellId[j],
+                                    static_cast<Direction>(d))) {
+                            const int targetIdx =
+                                cellOwner[static_cast<size_t>(h.destCid)];
+                            if (targetIdx >= 0) {
+                                const uint8_t bit =
+                                    static_cast<uint8_t>(1u << h.arriveDir);
+                                if ((poweredDir[targetIdx] & bit) == 0) {
+                                    poweredDir[targetIdx] |= bit;
+                                    changed = true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        /** 收集本帧被有效动量推送触及的可见开关槽位 */
+        int collectActiveSwitches(const RuleSet &rules, const World &world,
+                                  StaticForwardTable &fwd, size_t dynCount,
+                                  const std::vector<int> &chosenCellId,
+                                  const uint8_t *poweredDir, int *outSlots) {
+            if (!rules.hasSwitches)
+                return 0;
+            uint64_t hitMask = 0;
+            int count = 0;
+            for (size_t j = 0; j < dynCount; ++j) {
+                uint8_t mask = poweredDir[j];
+                while (mask != 0) {
+                    const int d = __builtin_ctz(mask);
+                    mask &= static_cast<uint8_t>(mask - 1);
+                    for (const ForwardHit &h :
+                         fwd.at(chosenCellId[j], static_cast<Direction>(d))) {
+                        const int sw =
+                            rules.switchAtCell[static_cast<size_t>(h.destCid)];
+                        if (sw == -1)
+                            continue;
+                        if (sw >= 0) {
+                            if (world.visible(rules, sw)) {
+                                const uint64_t bit =
+                                    uint64_t{1} << static_cast<uint64_t>(sw);
+                                if ((hitMask & bit) == 0) {
+                                    hitMask |= bit;
+                                    outSlots[count++] = sw;
+                                }
+                            }
+                        } else {
+                            const Cell &swCell =
+                                rules.cellById[static_cast<size_t>(h.destCid)];
+                            for (int slot : rules.switchSlots) {
+                                if (!world.visible(rules, slot))
+                                    continue;
+                                if (!(world.cell[slot] == swCell))
+                                    continue;
+                                const uint64_t bit =
+                                    uint64_t{1} << static_cast<uint64_t>(slot);
+                                if ((hitMask & bit) == 0) {
+                                    hitMask |= bit;
+                                    outSlots[count++] = slot;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return count;
+        }
+
+        /** 枚举可通过单次 cutClosedDoors 变成 target 的前驱（恢复 1..maxCutEntities 个非父箱被切实体） */
+        std::vector<World> autonomousCutPredecessors(const RuleSet &rules,
+                                                     const World &target,
+                                                     int maxCutEntities,
+                                                     TurnScratch &scratch,
+                                                     ReverseBudget &budget) {
+            std::vector<World> out;
+            if (!rules.hasDoors || maxCutEntities <= 0)
+                return out;
+
+            const uint64_t openDoors = target.openDoors(rules);
+            std::vector<uint8_t> occupied(
+                static_cast<size_t>(rules.totalCells), 0);
+            for (int slot : rules.dynamicSlots) {
+                if (!target.visible(rules, slot))
+                    continue;
+                if (!blocksCell(rules, target, slot))
+                    continue;
+                const int cid = rules.cellId(target.cell[slot]);
+                if (cid >= 0)
+                    occupied[static_cast<size_t>(cid)] = 1;
+            }
+
+            std::vector<Cell> closedDoorCells;
+            for (int doorSlot : rules.doorSlots) {
+                if (!target.visible(rules, doorSlot))
+                    continue;
+                if (((openDoors >> doorSlot) & 1) != 0)
+                    continue;
+                const Cell &c = target.cell[doorSlot];
+                const int cid = rules.cellId(c);
+                if (cid >= 0 && occupied[static_cast<size_t>(cid)] == 0)
+                    closedDoorCells.push_back(c);
+            }
+            if (closedDoorCells.empty())
+                return out;
+
+            std::vector<int> deadNonParabox;
+            bool hasOrientedContainer = false;
+            for (int slot : rules.dynamicSlots) {
+                const EntityDef &def = rules.entities[static_cast<size_t>(slot)];
+                if ((def.isParabox || def.isClone) &&
+                    def.orientation.index != 0) {
+                    hasOrientedContainer = true;
+                }
+                if (((target.alive >> slot) & 1) == 0 && !def.isParabox) {
+                    deadNonParabox.push_back(slot);
+                }
+            }
+            if (deadNonParabox.empty())
+                return out;
+
+            const Key targetKey = packKey(rules, target);
+            const int keyWords = rules.layout.wordCount;
+            std::unordered_set<Key, KeyHash> verifiedKeys(16,
+                                                          KeyHash{keyWords});
+            const int limit = std::min(
+                maxCutEntities,
+                static_cast<int>(
+                    std::min(deadNonParabox.size(), closedDoorCells.size())));
+
+            struct Placed {
+                int slot;
+                Cell cell;
+                uint8_t orient;
+            };
+            std::vector<Placed> placed;
+            std::vector<uint8_t> usedDoor(closedDoorCells.size(), 0);
+            World cand;
+            World sim;
+
+            const auto testPlaced = [&]() {
+                if (budget.checked >= budget.maxCandidates) {
+                    budget.truncated = true;
+                    return;
+                }
+                ++budget.checked;
+                copyWorld(rules, cand, target);
+                for (const Placed &p : placed) {
+                    cand.alive |= uint64_t{1} << static_cast<uint64_t>(p.slot);
+                    cand.cell[p.slot] = p.cell;
+                    cand.orient[p.slot] = p.orient;
+                }
+                if (rules.hasKeys)
+                    cand.syncLatchedKeys(rules);
+                copyWorld(rules, sim, cand);
+                if (!stepAutonomousFrame(rules, sim, scratch))
+                    return;
+                if (!keyEquals(packKey(rules, sim), targetKey, keyWords))
+                    return;
+                const Key ck = packKey(rules, cand);
+                if (verifiedKeys.insert(ck).second)
+                    out.push_back(cand);
+            };
+
+            const auto pick = [&](auto &&self, size_t startIdx,
+                                  int remaining) -> void {
+                if (budget.truncated)
+                    return;
+                if (remaining == 0) {
+                    testPlaced();
+                    return;
+                }
+                for (size_t i = startIdx;
+                     i + static_cast<size_t>(remaining) <=
+                     deadNonParabox.size();
+                     ++i) {
+                    const int slot = deadNonParabox[i];
+                    const EntityDef &def =
+                        rules.entities[static_cast<size_t>(slot)];
+                    const int oriCount =
+                        (def.isPlayer && hasOrientedContainer) ? 8 : 1;
+                    for (size_t d = 0; d < closedDoorCells.size(); ++d) {
+                        if (usedDoor[d] != 0)
+                            continue;
+                        usedDoor[d] = 1;
+                        for (int o = 0; o < oriCount; ++o) {
+                            if (budget.truncated)
+                                break;
+                            const uint8_t ori =
+                                oriCount == 8 ? static_cast<uint8_t>(o)
+                                              : def.orientation.index;
+                            placed.push_back(
+                                Placed{slot, closedDoorCells[d], ori});
+                            self(self, i + 1, remaining - 1);
+                            placed.pop_back();
+                        }
+                        usedDoor[d] = 0;
+                    }
+                }
+            };
+
+            for (int count = 1; count <= limit; ++count)
+                pick(pick, 0, count);
+            return out;
+        }
+
+        /** 枚举无玩家输入、仅由传送带驱动一步到达 target 的精确前驱 */
+        std::vector<World> autonomousConveyorPredecessors(
+            const RuleSet &rules, const World &target, TurnScratch &scratch,
+            ReverseBudget &budget) {
+            std::vector<World> out;
+            if (!rules.hasConveyors)
+                return out;
+
+            const std::vector<uint8_t> conveyorExitMask =
+                buildConveyorExitMask(rules, target);
+            bool anyVisibleConveyor = false;
+            for (int cvSlot : rules.conveyorSlots) {
+                if (target.visible(rules, cvSlot)) {
+                    anyVisibleConveyor = true;
+                    break;
+                }
+            }
+            if (!anyVisibleConveyor)
+                return out;
+
+            const Key targetKey = packKey(rules, target);
+            const int keyWords = rules.layout.wordCount;
+
+            std::vector<int> dynSlots;
+            std::vector<int> containers;
+            std::vector<int> trueParents;
+            for (int slot : rules.dynamicSlots) {
+                if (!target.visible(rules, slot))
+                    continue;
+                dynSlots.push_back(slot);
+                if (isParaboxLike(rules, target, slot)) {
+                    containers.push_back(slot);
+                    if (rules.entities[static_cast<size_t>(slot)].isParabox)
+                        trueParents.push_back(slot);
+                }
+            }
+            if (dynSlots.empty())
+                return out;
+
+            StaticForwardTable fwd(rules, target, containers);
+            const size_t dynCount = dynSlots.size();
+
+            // 沿全部可见传送带出口追踪定向射线（至多 dynCount 跳），零误杀收敛候选边
+            std::vector<uint8_t> rayEmitMask(
+                static_cast<size_t>(rules.totalCells), 0);
+            std::vector<uint8_t> rayDestReached(
+                static_cast<size_t>(rules.totalCells), 0);
+            std::vector<uint8_t> minDist(
+                static_cast<size_t>(rules.totalCells) * 4, 255);
+            struct RayNode {
+                int cid = 0;
+                uint8_t dir = 0;
+                uint8_t dist = 0;
+            };
+            std::vector<RayNode> rayQueue;
+            const auto pushRay = [&](int cid, uint8_t dir, uint8_t dist) {
+                const size_t idx =
+                    static_cast<size_t>(cid) * 4 + static_cast<size_t>(dir);
+                if (dist >= minDist[idx])
+                    return;
+                minDist[idx] = dist;
+                rayQueue.push_back(RayNode{cid, dir, dist});
+            };
+            for (int cvSlot : rules.conveyorSlots) {
+                if (!target.visible(rules, cvSlot))
+                    continue;
+                const int cid = rules.cellId(target.cell[cvSlot]);
+                if (cid < 0)
+                    continue;
+                const uint8_t d = static_cast<uint8_t>(
+                    rules.entities[static_cast<size_t>(cvSlot)].exit);
+                pushRay(cid, d, 0);
+            }
+            for (size_t head = 0; head < rayQueue.size(); ++head) {
+                const RayNode node = rayQueue[head];
+                rayEmitMask[static_cast<size_t>(node.cid)] |=
+                    static_cast<uint8_t>(1u << node.dir);
+                if (node.dist >= dynCount)
+                    continue;
+                for (const ForwardHit &h :
+                     fwd.at(node.cid, static_cast<Direction>(node.dir))) {
+                    rayDestReached[static_cast<size_t>(h.destCid)] = 1;
+                    if (static_cast<size_t>(node.dist) + 1 < dynCount) {
+                        pushRay(h.destCid, h.arriveDir,
+                                static_cast<uint8_t>(node.dist + 1));
+                    }
+                }
+            }
+
+            std::vector<uint8_t> permStaticBlock(
+                static_cast<size_t>(rules.totalCells), 0);
+            for (int slot : rules.occupyingStaticSlots) {
+                if (!target.visible(rules, slot))
+                    continue;
+                const EntityDef &def = rules.entities[static_cast<size_t>(slot)];
+                if (def.isDoor)
+                    continue;
+                const int cid = rules.cellId(def.home);
+                if (cid >= 0)
+                    permStaticBlock[static_cast<size_t>(cid)] = 1;
+            }
+
+            std::vector<CandidateOrigin> tmpOrigins;
+            std::vector<std::vector<CandidateOrigin>> candidatesByEntity(
+                dynCount);
+            for (size_t i = 0; i < dynCount; ++i) {
+                const int slot = dynSlots[i];
+                const EntityDef &def = rules.entities[static_cast<size_t>(slot)];
+                const Cell curCell = target.cell[slot];
+                const uint8_t curOri = target.orient[slot];
+
+                auto &list = candidatesByEntity[i];
+                list.push_back(CandidateOrigin{curCell, curOri, 0});
+                const int curCid = rules.cellId(curCell);
+                if (curCid < 0 ||
+                    rayDestReached[static_cast<size_t>(curCid)] == 0) {
+                    continue;
+                }
+
+                reverseStepOrigins(rules, target, curCell, curOri, def.isPlayer,
+                                   containers, trueParents, slot, tmpOrigins);
+                for (const CandidateOrigin &o : tmpOrigins) {
+                    if (o.cell == curCell &&
+                        (!def.isPlayer || o.orient == curOri)) {
+                        continue;
+                    }
+                    const int cid = rules.cellId(o.cell);
+                    if (cid < 0 ||
+                        permStaticBlock[static_cast<size_t>(cid)] != 0) {
+                        continue;
+                    }
+                    const uint8_t allowed = rayEmitMask[static_cast<size_t>(cid)];
+                    if (allowed == 0)
+                        continue;
+                    const uint8_t moveMask =
+                        moveDirMaskBetween(fwd, cid, curCid, allowed);
+                    if (moveMask == 0)
+                        continue;
+                    list.push_back(CandidateOrigin{o.cell, o.orient, moveMask});
+                }
+            }
+
+            const auto isLatchedKeyAt = [&](int slot,
+                                            const Cell &cell) -> bool {
+                const EntityDef &def = rules.entities[static_cast<size_t>(slot)];
+                if (!def.isKey || def.keyholeSlot < 0)
+                    return false;
+                if (!target.visible(rules, def.keyholeSlot))
+                    return false;
+                return target.cell[def.keyholeSlot] == cell;
+            };
+
+            std::vector<CandidateOrigin> chosen(dynCount);
+            std::vector<int> chosenCellId(dynCount, -1);
+            std::vector<uint8_t> chosenLatched(dynCount, 0);
+            std::vector<int16_t> cellOwner(
+                static_cast<size_t>(rules.totalCells), -1);
+            std::unordered_set<Key, KeyHash> verifiedKeys(32,
+                                                          KeyHash{keyWords});
+            World candidateBase;
+            copyWorld(rules, candidateBase, target);
+            World simWorld;
+
+            const auto verifyAssignment = [&]() {
+                uint8_t poweredDir[kMaxEntities] = {};
+                bool anyPowered = false;
+                for (size_t i = 0; i < dynCount; ++i) {
+                    if (chosenLatched[i])
+                        continue;
+                    const uint8_t cvMask =
+                        conveyorExitMask[static_cast<size_t>(chosenCellId[i])];
+                    if (cvMask != 0) {
+                        poweredDir[i] = cvMask;
+                        anyPowered = true;
+                    }
+                }
+                if (!anyPowered)
+                    return;
+
+                propagatePoweredDirs(fwd, dynCount, chosenCellId, cellOwner,
+                                     poweredDir);
+
+                for (size_t i = 0; i < dynCount; ++i) {
+                    if (chosen[i].moveDirMask != 0 &&
+                        (poweredDir[i] & chosen[i].moveDirMask) == 0) {
+                        return;
+                    }
+                }
+
+                int activeSw[kMaxEntities];
+                const int activeSwCount = collectActiveSwitches(
+                    rules, target, fwd, dynCount, chosenCellId, poweredDir,
+                    activeSw);
+
+                for (size_t i = 0; i < dynCount; ++i) {
+                    const int slot = dynSlots[i];
+                    candidateBase.cell[slot] = chosen[i].cell;
+                    candidateBase.orient[slot] = chosen[i].orient;
+                }
+                if (rules.hasKeys)
+                    candidateBase.syncLatchedKeys(rules);
+
+                const uint64_t combos =
+                    activeSwCount >= 20 ? (uint64_t{1} << 20)
+                                        : (uint64_t{1} << activeSwCount);
+                for (uint64_t mask = 0; mask < combos; ++mask) {
+                    if (budget.checked >= budget.maxCandidates) {
+                        budget.truncated = true;
+                        return;
+                    }
+                    ++budget.checked;
+
+                    uint64_t latch = target.latch;
+                    for (int bit = 0; bit < activeSwCount; ++bit) {
+                        if (((mask >> bit) & 1) != 0) {
+                            latch ^= uint64_t{1}
+                                     << static_cast<uint64_t>(activeSw[bit]);
+                        }
+                    }
+                    candidateBase.latch = latch;
+                    const Key candKey = packKey(rules, candidateBase);
+                    if (keyEquals(candKey, targetKey, keyWords))
+                        continue;
+
+                    copyWorld(rules, simWorld, candidateBase);
+                    if (!stepAutonomousFrame(rules, simWorld, scratch))
+                        continue;
+                    if (!keyEquals(packKey(rules, simWorld), targetKey,
+                                   keyWords)) {
+                        continue;
+                    }
+                    if (verifiedKeys.insert(candKey).second)
+                        out.push_back(candidateBase);
+                }
+            };
+
+            const auto dfs = [&](auto &&self, size_t idx) -> void {
+                if (budget.truncated)
+                    return;
+                if (idx == dynCount) {
+                    verifyAssignment();
+                    return;
+                }
+                const int slot = dynSlots[idx];
+                for (const CandidateOrigin &cand : candidatesByEntity[idx]) {
+                    if (budget.truncated)
+                        return;
+                    const int cid = rules.cellId(cand.cell);
+                    if (cid < 0)
+                        continue;
+                    const bool latched = isLatchedKeyAt(slot, cand.cell);
+                    if (!latched && cellOwner[static_cast<size_t>(cid)] >= 0)
+                        continue;
+                    if (!latched) {
+                        cellOwner[static_cast<size_t>(cid)] =
+                            static_cast<int16_t>(idx);
+                    }
+                    chosen[idx] = cand;
+                    chosenCellId[idx] = cid;
+                    chosenLatched[idx] = latched ? 1 : 0;
+                    self(self, idx + 1);
+                    if (!latched)
+                        cellOwner[static_cast<size_t>(cid)] = -1;
+                }
+            };
+
+            dfs(dfs, 0);
+            return out;
+        }
+
+        /** 对给定第 0 帧后的中间态反推第 0 帧输入候选，并用完整 runTurn 精确验真最终态 */
+        void searchFrame0Predecessors(
+            const RuleSet &rules, const World &afterFrame0,
+            Direction direction, const Key &targetKey, bool targetLooped,
+            const std::unordered_set<Key, KeyHash> &seenIntermediate,
+            bool useFrame0PreFilter,
+            std::unordered_set<Key, KeyHash> &triedCand, TurnScratch &scratch,
+            std::unordered_set<Key, KeyHash> &verifiedKeys,
+            std::vector<World> &out, ReverseBudget &budget) {
+            const int keyWords = rules.layout.wordCount;
+
+            std::vector<int> dynSlots;
+            std::vector<int> containers;
+            std::vector<int> trueParents;
+            for (int slot : rules.dynamicSlots) {
+                if (!afterFrame0.visible(rules, slot))
+                    continue;
+                dynSlots.push_back(slot);
+                if (isParaboxLike(rules, afterFrame0, slot)) {
+                    containers.push_back(slot);
+                    if (rules.entities[static_cast<size_t>(slot)].isParabox)
+                        trueParents.push_back(slot);
+                }
+            }
+
+            StaticForwardTable fwd(rules, afterFrame0, containers);
+            const std::vector<uint8_t> conveyorExitMask =
+                buildConveyorExitMask(rules, afterFrame0);
+
+            std::vector<uint8_t> permStaticBlock(
+                static_cast<size_t>(rules.totalCells), 0);
+            for (int slot : rules.occupyingStaticSlots) {
+                if (!afterFrame0.visible(rules, slot))
+                    continue;
+                const EntityDef &def = rules.entities[static_cast<size_t>(slot)];
+                if (def.isDoor)
+                    continue;
+                const int cid = rules.cellId(def.home);
+                if (cid >= 0)
+                    permStaticBlock[static_cast<size_t>(cid)] = 1;
+            }
+
+            const auto isLatchedKeyAt = [&](int slot,
+                                            const Cell &cell) -> bool {
+                const EntityDef &def = rules.entities[static_cast<size_t>(slot)];
+                if (!def.isKey || def.keyholeSlot < 0)
+                    return false;
+                if (!afterFrame0.visible(rules, def.keyholeSlot))
+                    return false;
+                return afterFrame0.cell[def.keyholeSlot] == cell;
+            };
+
+            const size_t dynCount = dynSlots.size();
+            std::vector<CandidateOrigin> tmpOrigins;
+            std::vector<std::vector<CandidateOrigin>> candidatesByEntity(
+                dynCount);
+            std::vector<uint8_t> possibleCell(
+                static_cast<size_t>(rules.totalCells), 0);
+            std::vector<uint8_t> cellEmitMask(
+                static_cast<size_t>(rules.totalCells), 0);
+
+            for (size_t i = 0; i < dynCount; ++i) {
+                const int slot = dynSlots[i];
+                const EntityDef &def = rules.entities[static_cast<size_t>(slot)];
+                const Cell curCell = afterFrame0.cell[slot];
+                const uint8_t curOri = afterFrame0.orient[slot];
+                const int curCid = rules.cellId(curCell);
+
+                auto &list = candidatesByEntity[i];
+                list.push_back(CandidateOrigin{curCell, curOri, 0});
+
+                reverseStepOrigins(rules, afterFrame0, curCell, curOri,
+                                   def.isPlayer, containers, trueParents, slot,
+                                   tmpOrigins);
+                for (const CandidateOrigin &o : tmpOrigins) {
+                    if (o.cell == curCell &&
+                        (!def.isPlayer || o.orient == curOri)) {
+                        continue;
+                    }
+                    const int cid = rules.cellId(o.cell);
+                    if (cid < 0 ||
+                        permStaticBlock[static_cast<size_t>(cid)] != 0) {
+                        continue;
+                    }
+                    const uint8_t moveMask =
+                        moveDirMaskBetween(fwd, cid, curCid);
+                    if (moveMask == 0)
+                        continue;
+                    list.push_back(CandidateOrigin{o.cell, o.orient, moveMask});
+                }
+
+                for (const CandidateOrigin &cand : list) {
+                    const int cid = rules.cellId(cand.cell);
+                    if (cid < 0 || isLatchedKeyAt(slot, cand.cell))
+                        continue;
+                    possibleCell[static_cast<size_t>(cid)] = 1;
+                    if (def.isPlayer) {
+                        const Direction pd = applyOrientation(
+                            Orientation{cand.orient}, direction);
+                        cellEmitMask[static_cast<size_t>(cid)] |=
+                            static_cast<uint8_t>(1u << static_cast<uint8_t>(pd));
+                    }
+                    cellEmitMask[static_cast<size_t>(cid)] |=
+                        conveyorExitMask[static_cast<size_t>(cid)];
+                }
+            }
+
+            // 预剪枝不动点：在全部候选格超集上传播玩家与传送带动量，剔除必无动力驱动的候选边
+            std::vector<std::pair<int, uint8_t>> propQueue;
+            for (int cid = 0; cid < rules.totalCells; ++cid) {
+                uint8_t m = cellEmitMask[static_cast<size_t>(cid)];
+                while (m != 0) {
+                    const uint8_t d = static_cast<uint8_t>(__builtin_ctz(m));
+                    m &= static_cast<uint8_t>(m - 1);
+                    propQueue.emplace_back(cid, d);
+                }
+            }
+            for (size_t head = 0; head < propQueue.size(); ++head) {
+                const int cid = propQueue[head].first;
+                const uint8_t d = propQueue[head].second;
+                for (const ForwardHit &h :
+                     fwd.at(cid, static_cast<Direction>(d))) {
+                    if (possibleCell[static_cast<size_t>(h.destCid)] == 0)
+                        continue;
+                    const uint8_t bit = static_cast<uint8_t>(1u << h.arriveDir);
+                    if ((cellEmitMask[static_cast<size_t>(h.destCid)] & bit) ==
+                        0) {
+                        cellEmitMask[static_cast<size_t>(h.destCid)] |= bit;
+                        propQueue.emplace_back(h.destCid, h.arriveDir);
+                    }
+                }
+            }
+            for (size_t i = 0; i < dynCount; ++i) {
+                auto &list = candidatesByEntity[i];
+                size_t write = 0;
+                for (size_t r = 0; r < list.size(); ++r) {
+                    if (list[r].moveDirMask == 0) {
+                        list[write++] = list[r];
+                        continue;
+                    }
+                    const int cid = rules.cellId(list[r].cell);
+                    if (cid >= 0 &&
+                        (cellEmitMask[static_cast<size_t>(cid)] &
+                         list[r].moveDirMask) != 0) {
+                        list[write++] = list[r];
+                    }
+                }
+                list.resize(write);
+            }
+
+            std::vector<CandidateOrigin> chosen(dynCount);
+            std::vector<int> chosenCellId(dynCount, -1);
+            std::vector<uint8_t> chosenLatched(dynCount, 0);
+            std::vector<int16_t> cellOwner(
+                static_cast<size_t>(rules.totalCells), -1);
+            World candidateBase;
+            copyWorld(rules, candidateBase, afterFrame0);
+            World simWorld;
+
+            const auto verifyAssignment = [&]() {
+                uint8_t poweredDir[kMaxEntities] = {};
+                for (size_t i = 0; i < dynCount; ++i) {
+                    if (chosenLatched[i])
+                        continue;
+                    const int slot = dynSlots[i];
+                    if (rules.entities[static_cast<size_t>(slot)].isPlayer) {
+                        const Direction pd = applyOrientation(
+                            Orientation{chosen[i].orient}, direction);
+                        poweredDir[i] |= static_cast<uint8_t>(
+                            1u << static_cast<uint8_t>(pd));
+                    }
+                    poweredDir[i] |=
+                        conveyorExitMask[static_cast<size_t>(chosenCellId[i])];
+                }
+
+                propagatePoweredDirs(fwd, dynCount, chosenCellId, cellOwner,
+                                     poweredDir);
+
+                for (size_t i = 0; i < dynCount; ++i) {
+                    if (chosen[i].moveDirMask != 0 &&
+                        (poweredDir[i] & chosen[i].moveDirMask) == 0) {
+                        return;
+                    }
+                }
+
+                int activeSw[kMaxEntities];
+                const int activeSwCount = collectActiveSwitches(
+                    rules, afterFrame0, fwd, dynCount, chosenCellId, poweredDir,
+                    activeSw);
+
+                for (size_t i = 0; i < dynCount; ++i) {
+                    const int slot = dynSlots[i];
+                    candidateBase.cell[slot] = chosen[i].cell;
+                    candidateBase.orient[slot] = chosen[i].orient;
+                }
+                if (rules.hasKeys)
+                    candidateBase.syncLatchedKeys(rules);
+
+                const uint64_t combos =
+                    activeSwCount >= 20 ? (uint64_t{1} << 20)
+                                        : (uint64_t{1} << activeSwCount);
+                for (uint64_t mask = 0; mask < combos; ++mask) {
+                    uint64_t latch = afterFrame0.latch;
+                    for (int bit = 0; bit < activeSwCount; ++bit) {
+                        if (((mask >> bit) & 1) != 0) {
+                            latch ^= uint64_t{1}
+                                     << static_cast<uint64_t>(activeSw[bit]);
+                        }
+                    }
+                    candidateBase.latch = latch;
+                    const Key candKey = packKey(rules, candidateBase);
+                    if (!triedCand.insert(candKey).second)
+                        continue;
+
+                    if (budget.checked >= budget.maxCandidates) {
+                        budget.truncated = true;
+                        return;
+                    }
+                    ++budget.checked;
+
+                    if (useFrame0PreFilter) {
+                        copyWorld(rules, simWorld, candidateBase);
+                        if (!stepPlayerFrame(rules, simWorld, direction,
+                                             scratch)) {
+                            continue;
+                        }
+                        if (seenIntermediate.find(packKey(rules, simWorld)) ==
+                            seenIntermediate.end()) {
+                            continue;
+                        }
+                    }
+
+                    copyWorld(rules, simWorld, candidateBase);
+                    const TurnResult turn =
+                        runTurn(rules, simWorld, direction, scratch);
+                    if (turn.frames == 0)
+                        continue;
+                    if (hasRealCycle(turn) != targetLooped)
+                        continue;
+                    if (!keyEquals(packKey(rules, simWorld), targetKey,
+                                   keyWords)) {
+                        continue;
+                    }
+
+                    if (verifiedKeys.insert(candKey).second)
+                        out.push_back(candidateBase);
+                }
+            };
+
+            const auto dfs = [&](auto &&self, size_t idx) -> void {
+                if (budget.truncated)
+                    return;
+                if (idx == dynCount) {
+                    verifyAssignment();
+                    return;
+                }
+                const int slot = dynSlots[idx];
+                for (const CandidateOrigin &cand : candidatesByEntity[idx]) {
+                    if (budget.truncated)
+                        return;
+                    const int cid = rules.cellId(cand.cell);
+                    if (cid < 0)
+                        continue;
+                    const bool latched = isLatchedKeyAt(slot, cand.cell);
+                    if (!latched && cellOwner[static_cast<size_t>(cid)] >= 0)
+                        continue;
+                    if (!latched) {
+                        cellOwner[static_cast<size_t>(cid)] =
+                            static_cast<int16_t>(idx);
+                    }
+                    chosen[idx] = cand;
+                    chosenCellId[idx] = cid;
+                    chosenLatched[idx] = latched ? 1 : 0;
+                    self(self, idx + 1);
+                    if (!latched)
+                        cellOwner[static_cast<size_t>(cid)] = -1;
+                }
+            };
+
+            dfs(dfs, 0);
         }
 
     } // namespace
@@ -378,241 +1371,105 @@ namespace parallel {
                                    TurnScratch &scratch,
                                    const ReverseOptions &options) {
         PredecessorResult result;
+        ReverseBudget budget{0, options.maxCandidates, false};
         const Key targetKey = packKey(rules, target);
         const int keyWords = rules.layout.wordCount;
+        constexpr size_t kMaxIntermediate = 2048;
 
-        // 收集当前可见的动态实体与容器
-        std::vector<int> dynSlots;
-        std::vector<int> containers;
-        std::vector<int> trueParents;
-        for (int slot : rules.dynamicSlots) {
-            if (!target.visible(rules, slot))
+        // 第一阶段：从目标态反向做自主帧闭包（关门切割恢复与传送带单步逆推）
+        struct AutoNode {
+            World world;
+            int depth = 0;
+        };
+        std::vector<AutoNode> intermediate;
+        intermediate.push_back(AutoNode{target, 0});
+        std::unordered_set<Key, KeyHash> seenIntermediate(64,
+                                                          KeyHash{keyWords});
+        seenIntermediate.insert(targetKey);
+
+        const int maxAutoDepth = std::max(
+            rules.hasConveyors ? options.maxConveyorFrames : 0,
+            options.includeEntityCut ? 2 : 0);
+
+        for (size_t head = 0; head < intermediate.size() && !budget.truncated;
+             ++head) {
+            const int depth = intermediate[head].depth;
+            if (depth >= maxAutoDepth)
                 continue;
-            dynSlots.push_back(slot);
-            if (isParaboxLike(rules, target, slot)) {
-                containers.push_back(slot);
-                if (rules.entities[static_cast<size_t>(slot)].isParabox)
-                    trueParents.push_back(slot);
-            }
-        }
+            const World cur = intermediate[head].world;
 
-        // 永久占格静态实体格（switch / lamp；door 开合动态不在此剔除）
-        std::vector<uint8_t> permStaticBlock(
-            static_cast<size_t>(rules.totalCells), 0);
-        std::vector<int> visibleSwitches;
-        for (int slot : rules.occupyingStaticSlots) {
-            if (!target.visible(rules, slot))
-                continue;
-            const EntityDef &def = rules.entities[static_cast<size_t>(slot)];
-            if (def.isDoor)
-                continue;
-            const int cid = rules.cellId(def.home);
-            if (cid >= 0)
-                permStaticBlock[static_cast<size_t>(cid)] = 1;
-            if (def.isSwitch)
-                visibleSwitches.push_back(slot);
-        }
-
-        // 预计算每个可见开关的 1 步反向可达格
-        std::vector<std::vector<int>> switchReach(visibleSwitches.size());
-        std::vector<CandidateOrigin> tmpOrigins;
-        for (size_t s = 0; s < visibleSwitches.size(); ++s) {
-            const int swSlot = visibleSwitches[s];
-            reverseStepOrigins(rules, target, target.cell[swSlot], 0, false,
-                               containers, trueParents, -1, tmpOrigins);
-            auto &ids = switchReach[s];
-            ids.reserve(tmpOrigins.size());
-            for (const CandidateOrigin &o : tmpOrigins) {
-                const int cid = rules.cellId(o.cell);
-                if (cid >= 0)
-                    ids.push_back(cid);
-            }
-            std::sort(ids.begin(), ids.end());
-            ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
-        }
-
-        // 惰性缓存：格 id → 1 步反向可达格（用于移动箱子推手存在性剪枝）
-        std::vector<uint8_t> reachComputed(
-            static_cast<size_t>(rules.totalCells), 0);
-        std::vector<std::vector<int>> reachCache(
-            static_cast<size_t>(rules.totalCells));
-        const auto getReachIds = [&](const Cell &cell)
-            -> const std::vector<int> & {
-            const int cid = rules.cellId(cell);
-            auto &ids = reachCache[static_cast<size_t>(cid)];
-            if (!reachComputed[static_cast<size_t>(cid)]) {
-                reachComputed[static_cast<size_t>(cid)] = 1;
-                reverseStepOrigins(rules, target, cell, 0, false, containers,
-                                   trueParents, -1, tmpOrigins);
-                ids.reserve(tmpOrigins.size());
-                for (const CandidateOrigin &o : tmpOrigins) {
-                    const int fromId = rules.cellId(o.cell);
-                    if (fromId >= 0)
-                        ids.push_back(fromId);
+            if (options.includeEntityCut) {
+                for (World &prev : autonomousCutPredecessors(
+                         rules, cur, options.maxCutEntities, scratch, budget)) {
+                    const Key k = packKey(rules, prev);
+                    if (seenIntermediate.insert(k).second) {
+                        if (intermediate.size() >= kMaxIntermediate) {
+                            budget.truncated = true;
+                            break;
+                        }
+                        intermediate.push_back(
+                            AutoNode{std::move(prev), depth + 1});
+                    }
                 }
-                std::sort(ids.begin(), ids.end());
-                ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
             }
-            return ids;
-        };
 
-        // 为每个可见动态实体构建候选列表（原地排第一）
-        const size_t dynCount = dynSlots.size();
-        std::vector<std::vector<CandidateOrigin>> candidatesByEntity(dynCount);
-        for (size_t i = 0; i < dynCount; ++i) {
-            const int slot = dynSlots[i];
-            const EntityDef &def = rules.entities[static_cast<size_t>(slot)];
-            const Cell curCell = target.cell[slot];
-            const uint8_t curOri = target.orient[slot];
-
-            auto &list = candidatesByEntity[i];
-            list.push_back(CandidateOrigin{curCell, curOri});
-
-            reverseStepOrigins(rules, target, curCell, curOri, def.isPlayer,
-                               containers, trueParents, slot, tmpOrigins);
-            for (const CandidateOrigin &o : tmpOrigins) {
-                if (o.cell == curCell && (!def.isPlayer || o.orient == curOri))
-                    continue;
-                const int cid = rules.cellId(o.cell);
-                if (cid < 0 || permStaticBlock[static_cast<size_t>(cid)] != 0)
-                    continue;
-                list.push_back(o);
+            if (rules.hasConveyors && depth < options.maxConveyorFrames &&
+                !budget.truncated) {
+                for (World &prev : autonomousConveyorPredecessors(
+                         rules, cur, scratch, budget)) {
+                    const Key k = packKey(rules, prev);
+                    if (seenIntermediate.insert(k).second) {
+                        if (intermediate.size() >= kMaxIntermediate) {
+                            budget.truncated = true;
+                            break;
+                        }
+                        intermediate.push_back(
+                            AutoNode{std::move(prev), depth + 1});
+                    }
+                }
             }
         }
 
-        const auto isLatchedKeyAt = [&](int slot, const Cell &cell) -> bool {
-            const EntityDef &def = rules.entities[static_cast<size_t>(slot)];
-            if (!def.isKey || def.keyholeSlot < 0)
-                return false;
-            if (!target.visible(rules, def.keyholeSlot))
-                return false;
-            return target.cell[def.keyholeSlot] == cell;
-        };
-
-        std::vector<CandidateOrigin> chosen(dynCount);
-        std::vector<int> chosenCellId(dynCount, -1);
-        std::vector<uint8_t> occupiedDyn(
-            static_cast<size_t>(rules.totalCells), 0);
+        // 第二阶段：对每个自主闭包中间态反推第 0 帧玩家输入，并用完整 runTurn 精确验真
         std::unordered_set<Key, KeyHash> verifiedKeys(64, KeyHash{keyWords});
-        size_t checkedCandidates = 0;
-        World candidateBase;
-        copyWorld(rules, candidateBase, target);
-        World simWorld;
+        std::unordered_set<Key, KeyHash> triedCand(128, KeyHash{keyWords});
+        const bool useFrame0PreFilter =
+            intermediate.size() > 1 || targetLooped;
+        for (const AutoNode &node : intermediate) {
+            if (budget.truncated)
+                break;
+            searchFrame0Predecessors(rules, node.world, direction, targetKey,
+                                     targetLooped, seenIntermediate,
+                                     useFrame0PreFilter, triedCand, scratch,
+                                     verifiedKeys, result.predecessors, budget);
+        }
 
-        const auto verifyAssignment = [&]() {
-            // 100% 完备强剪枝：移动了且起点不在传送带上的非玩家实体，后方必有推手
-            for (size_t i = 0; i < dynCount; ++i) {
-                const int slot = dynSlots[i];
-                if (rules.entities[static_cast<size_t>(slot)].isPlayer)
-                    continue;
-                if (chosen[i].cell == target.cell[slot])
-                    continue;
-                if (rules.hasConveyors &&
-                    conveyorAt(rules, target, chosen[i].cell) >= 0) {
-                    continue;
-                }
-                const auto &reach = getReachIds(chosen[i].cell);
-                bool supported = false;
-                for (size_t j = 0; j < dynCount; ++j) {
-                    if (j == i)
+        // 第三阶段：兼容开局即落在关门格的合成态（第 0 帧移动前先发生关门切割）
+        if (options.includeEntityCut && !budget.truncated) {
+            const size_t baseCount = result.predecessors.size();
+            World sim;
+            for (size_t i = 0; i < baseCount && !budget.truncated; ++i) {
+                const World pred = result.predecessors[i];
+                for (const World &preCut : autonomousCutPredecessors(
+                         rules, pred, options.maxCutEntities, scratch,
+                         budget)) {
+                    copyWorld(rules, sim, preCut);
+                    const TurnResult turn =
+                        runTurn(rules, sim, direction, scratch);
+                    if (turn.frames == 0)
                         continue;
-                    if (cellInSortedList(reach, chosenCellId[j])) {
-                        supported = true;
-                        break;
-                    }
-                }
-                if (!supported)
-                    return;
-            }
-
-            // 找出本组合下可能被挤压的开关
-            int activeSw[kMaxEntities];
-            int activeSwCount = 0;
-            for (size_t s = 0; s < visibleSwitches.size(); ++s) {
-                const auto &reach = switchReach[s];
-                bool near = false;
-                for (size_t j = 0; j < dynCount; ++j) {
-                    if (cellInSortedList(reach, chosenCellId[j])) {
-                        near = true;
-                        break;
-                    }
-                }
-                if (near)
-                    activeSw[activeSwCount++] = visibleSwitches[s];
-            }
-
-            for (size_t i = 0; i < dynCount; ++i) {
-                const int slot = dynSlots[i];
-                candidateBase.cell[slot] = chosen[i].cell;
-                candidateBase.orient[slot] = chosen[i].orient;
-            }
-            if (rules.hasKeys)
-                candidateBase.syncLatchedKeys(rules);
-
-            const uint64_t combos =
-                activeSwCount >= 20 ? (uint64_t{1} << 20)
-                                    : (uint64_t{1} << activeSwCount);
-            for (uint64_t mask = 0; mask < combos; ++mask) {
-                if (checkedCandidates >= options.maxCandidates) {
-                    result.truncated = true;
-                    return;
-                }
-                ++checkedCandidates;
-
-                uint64_t latch = target.latch;
-                for (int bit = 0; bit < activeSwCount; ++bit) {
-                    if (((mask >> bit) & 1) != 0) {
-                        latch ^= uint64_t{1}
-                                 << static_cast<uint64_t>(activeSw[bit]);
-                    }
-                }
-                candidateBase.latch = latch;
-
-                copyWorld(rules, simWorld, candidateBase);
-                const TurnResult turn =
-                    runTurn(rules, simWorld, direction, scratch);
-                if (turn.frames == 0)
-                    continue;
-                if (hasRealCycle(turn) != targetLooped)
-                    continue;
-                if (!keyEquals(packKey(rules, simWorld), targetKey, keyWords))
-                    continue;
-
-                const Key candKey = packKey(rules, candidateBase);
-                if (verifiedKeys.insert(candKey).second) {
-                    result.predecessors.push_back(candidateBase);
+                    if (hasRealCycle(turn) != targetLooped)
+                        continue;
+                    if (!keyEquals(packKey(rules, sim), targetKey, keyWords))
+                        continue;
+                    const Key k = packKey(rules, preCut);
+                    if (verifiedKeys.insert(k).second)
+                        result.predecessors.push_back(preCut);
                 }
             }
-        };
+        }
 
-        const auto dfs = [&](auto &&self, size_t idx) -> void {
-            if (result.truncated)
-                return;
-            if (idx == dynCount) {
-                verifyAssignment();
-                return;
-            }
-            const int slot = dynSlots[idx];
-            for (const CandidateOrigin &cand : candidatesByEntity[idx]) {
-                if (result.truncated)
-                    return;
-                const int cid = rules.cellId(cand.cell);
-                if (cid < 0)
-                    continue;
-                const bool blocks = !isLatchedKeyAt(slot, cand.cell);
-                if (blocks && occupiedDyn[static_cast<size_t>(cid)] != 0)
-                    continue;
-                if (blocks)
-                    occupiedDyn[static_cast<size_t>(cid)] = 1;
-                chosen[idx] = cand;
-                chosenCellId[idx] = cid;
-                self(self, idx + 1);
-                if (blocks)
-                    occupiedDyn[static_cast<size_t>(cid)] = 0;
-            }
-        };
-
-        dfs(dfs, 0);
+        result.truncated = budget.truncated;
         return result;
     }
 

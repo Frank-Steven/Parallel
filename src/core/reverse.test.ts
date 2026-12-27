@@ -269,4 +269,137 @@ describe("predecessors 反图原像（Precision 100% + Recall 100%）", () => {
     expect(res.truncated).toBe(false);
     expect(res.predecessors.some((p) => stateHash(p) === stateHash(start))).toBe(true);
   });
+
+  it("entity-cut 单实体关门切割（移入关门与留门被切）可精确反推前驱", () => {
+    const dirMap: Record<string, Direction> = {
+      N: Direction.North,
+      S: Direction.South,
+      E: Direction.East,
+      W: Direction.West,
+    };
+    // 5-c2 末步：隔传送门推箱子 X 进关门格并触发切割
+    let cur = GameState.fromLevel(loadLevel("5-c2.json"));
+    const witness5c2 = "NEWNWSEENWNEESESNWWN";
+    for (let i = 0; i < witness5c2.length - 1; i++) {
+      const turn = cur.applyMovement(dirMap[witness5c2[i]]);
+      cur = turn.states[turn.states.length - 1];
+    }
+    const lastDir = dirMap[witness5c2[witness5c2.length - 1]];
+    const cutTurn = cur.applyMovement(lastDir);
+    const afterCut = cutTurn.states[cutTurn.states.length - 1];
+    expect(afterCut.entities.has("X")).toBe(false);
+
+    const res = predecessors(afterCut, lastDir);
+    expect(res.truncated).toBe(false);
+    expect(res.predecessors.some((p) => stateHash(p) === stateHash(cur))).toBe(true);
+    for (const p of res.predecessors) {
+      const replay = p.applyMovement(lastDir);
+      expect(stateHash(replay.states[replay.states.length - 1])).toBe(
+        stateHash(afterCut),
+      );
+    }
+
+    // 4-1 第 3 步：实体留门格时释放压力板关门被切
+    let s41 = GameState.fromLevel(loadLevel("4-1.json"));
+    for (const ch of "NN") {
+      const t = s41.applyMovement(dirMap[ch]);
+      s41 = t.states[t.states.length - 1];
+    }
+    const cut41 = s41.applyMovement(Direction.East);
+    const after41 = cut41.states[cut41.states.length - 1];
+    expect(after41.entities.has("o2")).toBe(false);
+    const res41 = predecessors(after41, Direction.East);
+    expect(res41.truncated).toBe(false);
+    expect(res41.predecessors.some((p) => stateHash(p) === stateHash(s41))).toBe(true);
+  });
+
+  it("多帧传送带连动与真循环（9-1 环长 8）可精确反推点火前驱", () => {
+    // 多帧非循环传送带连动（3 帧）
+    const beltStart = fromJson({
+      maps: [{ id: "m", tiles: ["WWWWWWW", "W.....W", "WWWWWWW"] }],
+      objects: [
+        { type: "player", id: "A", map: "m", position: { x: 1, y: 1 } },
+        { type: "box", id: "B", map: "m", position: { x: 2, y: 1 } },
+        {
+          type: "conveyor",
+          id: "c1",
+          map: "m",
+          position: { x: 3, y: 1 },
+          entrance: "west",
+          exit: "east",
+        },
+        {
+          type: "conveyor",
+          id: "c2",
+          map: "m",
+          position: { x: 4, y: 1 },
+          entrance: "west",
+          exit: "east",
+        },
+      ],
+      conditions: [],
+    });
+    const beltTurn = beltStart.applyMovement(Direction.East);
+    expect(beltTurn.states.length).toBe(3);
+    const beltEnd = beltTurn.states[beltTurn.states.length - 1];
+    const beltRes = predecessors(beltEnd, Direction.East);
+    expect(beltRes.truncated).toBe(false);
+    expect(
+      beltRes.predecessors.some((p) => stateHash(p) === stateHash(beltStart)),
+    ).toBe(true);
+
+    // 9-1 末步进入环长 8 真循环
+    let s91 = GameState.fromLevel(loadLevel("9-1.json"));
+    for (const d of [Direction.North, Direction.North, Direction.South]) {
+      const t = s91.applyMovement(d);
+      s91 = t.states[t.states.length - 1];
+    }
+    const loopTurn = s91.applyMovement(Direction.East);
+    expect(hasRealCycle(loopTurn)).toBe(true);
+    const loopFinal = GameState.fromParts(
+      s91.rules,
+      new Map(loopTurn.states[loopTurn.states.length - 1].statefulEntities()),
+      new Map(loopTurn.states[loopTurn.states.length - 1].switchLatches()),
+      loopTurn.states[loopTurn.states.length - 1].cutMaps,
+      true,
+    );
+    const loopRes = predecessors(loopFinal, Direction.East);
+    expect(loopRes.truncated).toBe(false);
+    expect(
+      loopRes.predecessors.some((p) => stateHash(p) === stateHash(s91)),
+    ).toBe(true);
+
+    // 9-c1 末步进入环长 28 真循环（含 4 箱多帧堆叠与开闸点火）
+    const dirMap: Record<string, Direction> = {
+      N: Direction.North,
+      S: Direction.South,
+      E: Direction.East,
+      W: Direction.West,
+    };
+    let s9c1 = GameState.fromLevel(loadLevel("9-c1.json"));
+    const witness9c1 = "EESNEEEESSNNWWSSNWNWSSNNWSWS";
+    for (let i = 0; i < witness9c1.length - 1; i++) {
+      const t = s9c1.applyMovement(dirMap[witness9c1[i]]);
+      s9c1 = t.states[t.states.length - 1];
+    }
+    const lastDir9c1 = dirMap[witness9c1[witness9c1.length - 1]];
+    const loopTurn9c1 = s9c1.applyMovement(lastDir9c1);
+    expect(hasRealCycle(loopTurn9c1)).toBe(true);
+    const loopFinal9c1 = GameState.fromParts(
+      s9c1.rules,
+      new Map(
+        loopTurn9c1.states[loopTurn9c1.states.length - 1].statefulEntities(),
+      ),
+      new Map(
+        loopTurn9c1.states[loopTurn9c1.states.length - 1].switchLatches(),
+      ),
+      loopTurn9c1.states[loopTurn9c1.states.length - 1].cutMaps,
+      true,
+    );
+    const loopRes9c1 = predecessors(loopFinal9c1, lastDir9c1);
+    expect(loopRes9c1.truncated).toBe(false);
+    expect(
+      loopRes9c1.predecessors.some((p) => stateHash(p) === stateHash(s9c1)),
+    ).toBe(true);
+  });
 });

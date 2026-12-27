@@ -71,6 +71,8 @@ export interface GameRulesOptions {
   order: readonly string[];
   /** parabox 静态索引；没有 parabox 的关卡可省略 */
   parabox?: ParaboxIndex;
+  /** 关卡声明的动态实体模板，供反图恢复被切实体时查询类型与朝向 */
+  dynamicTemplates?: ReadonlyMap<string, Entity>;
 }
 
 /**
@@ -99,6 +101,8 @@ export class GameRules {
     string,
     { epsilon?: string; infinity?: string }
   >;
+  /** 关卡声明的动态实体模板（id → 初始实体） */
+  readonly dynamicTemplates: ReadonlyMap<string, Entity>;
 
   /**
    * 构建静态规则并索引传送门表面
@@ -111,6 +115,7 @@ export class GameRules {
     this.staticEntities = options.staticEntities;
     this.order = options.order;
     this.parabox = options.parabox ?? EMPTY_PARABOX_INDEX;
+    this.dynamicTemplates = options.dynamicTemplates ?? new Map();
     // 双向：两个表面互为入口/出口
     const exits = new Map<string, PortalEnd>();
     for (const pair of options.pairs.values()) {
@@ -147,6 +152,7 @@ export class GameRules {
     staticEntities: ReadonlyMap<string, Entity>,
     order: readonly string[],
     parabox: ParaboxIndex = buildParaboxIndex(level),
+    dynamicTemplates: ReadonlyMap<string, Entity> = new Map(),
   ): GameRules {
     const maps = new Map(level.maps.map((map) => [map.id, map]));
     for (const source of level.maps) {
@@ -166,6 +172,7 @@ export class GameRules {
       staticEntities,
       order,
       parabox,
+      dynamicTemplates,
     });
   }
 

@@ -687,4 +687,91 @@ namespace parallel {
         }
     }
 
+    bool stepAutonomousFrame(const RuleSet &rules, World &world,
+                             TurnScratch &scratch) {
+        uint64_t doors = 0;
+        if (rules.hasDoors) {
+            if (cutClosedDoors(rules, world, &doors))
+                return true;
+        }
+        if (!hasConveyorRider(rules, world))
+            return false;
+
+        Momentum *momentums = scratch.momentums;
+        resetMomentums(rules, world, momentums);
+
+        uint64_t openContainers = 0;
+        runUnifiedPass(rules, world, scratch, openContainers, doors);
+        if (!hasMomentum(rules, momentums))
+            return false;
+
+        if (rules.hasContainers) {
+            while (true) {
+                const uint64_t nextFrontier = findNextApertureFrontier(
+                    rules, world, scratch, openContainers);
+                if (nextFrontier == 0)
+                    break;
+                openContainers |= nextFrontier;
+                runUnifiedPass(rules, world, scratch, openContainers, doors);
+            }
+        }
+
+        uint8_t switchPresses[kMaxEntities] = {};
+        if (rules.hasSwitches) {
+            collectSwitchPresses(rules, world, scratch, openContainers,
+                                 switchPresses);
+        }
+
+        commit(rules, world, scratch);
+        if (rules.hasSwitches) {
+            const uint64_t toggles =
+                switchTogglesFromPresses(rules, switchPresses);
+            applySwitchToggles(rules, world, toggles);
+        }
+        return true;
+    }
+
+    bool stepPlayerFrame(const RuleSet &rules, World &world, Direction input,
+                         TurnScratch &scratch) {
+        uint64_t doors = 0;
+        if (rules.hasDoors) {
+            if (hasClosedDoorVictim(rules, world))
+                return false;
+            doors = world.openDoors(rules);
+        }
+
+        Momentum *momentums = scratch.momentums;
+        seedMomentums(rules, world, input, momentums);
+
+        uint64_t openContainers = 0;
+        runUnifiedPass(rules, world, scratch, openContainers, doors);
+        if (!hasMomentum(rules, momentums))
+            return false;
+
+        if (rules.hasContainers) {
+            while (true) {
+                const uint64_t nextFrontier = findNextApertureFrontier(
+                    rules, world, scratch, openContainers);
+                if (nextFrontier == 0)
+                    break;
+                openContainers |= nextFrontier;
+                runUnifiedPass(rules, world, scratch, openContainers, doors);
+            }
+        }
+
+        uint8_t switchPresses[kMaxEntities] = {};
+        if (rules.hasSwitches) {
+            collectSwitchPresses(rules, world, scratch, openContainers,
+                                 switchPresses);
+        }
+
+        commit(rules, world, scratch);
+        if (rules.hasSwitches) {
+            const uint64_t toggles =
+                switchTogglesFromPresses(rules, switchPresses);
+            applySwitchToggles(rules, world, toggles);
+        }
+        return true;
+    }
+
 } // namespace parallel
