@@ -4,11 +4,13 @@
       "id": "m",
       "tiles": [
         "WWWWWWW",
-        "W...WWW",
-        "W.W.WWW",
-        "W.W.WWW",
-        "W.W...W",
-        "W..W.WW",
+        "WWWWWWW",
+        "W....WW",
+        "W.WWWWW",
+        "W.WWWWW",
+        "W.WW..W",
+        "W.W..WW",
+        "WW....W",
         "WWWWWWW"
       ]
     },
@@ -16,11 +18,11 @@
       "id": "t",
       "tiles": [
         "WWWWWWWWW",
-        "WWWWWW..W",
-        "WWWWW....",
-        "..WWWWW.W",
-        "W....WWWW",
-        "WWW..WWWW",
+        "W.......W",
+        "W........",
+        ".........",
+        "W.......W",
+        "W.......W",
         "WWWW.WWWW"
       ]
     }
@@ -32,7 +34,7 @@
       "map": "m",
       "position": {
         "x": 4,
-        "y": 5
+        "y": 7
       }
     },
     {
@@ -50,7 +52,7 @@
       "map": "m",
       "position": {
         "x": 1,
-        "y": 4
+        "y": 5
       },
       "target": "t"
     },
@@ -61,7 +63,7 @@
       "map": "m",
       "position": {
         "x": 5,
-        "y": 4
+        "y": 5
       }
     },
     {
@@ -106,7 +108,7 @@
       "map": "m",
       "position": {
         "x": 4,
-        "y": 4
+        "y": 5
       },
       "signals": [
         "qb"
@@ -118,7 +120,7 @@
       "map": "m",
       "position": {
         "x": 3,
-        "y": 1
+        "y": 2
       },
       "signals": [
         "qa"
@@ -129,8 +131,8 @@
       "id": "fa",
       "map": "m",
       "position": {
-        "x": 2,
-        "y": 5
+        "x": 1,
+        "y": 6
       }
     },
     {
@@ -138,8 +140,8 @@
       "id": "fb",
       "map": "m",
       "position": {
-        "x": 3,
-        "y": 4
+        "x": 4,
+        "y": 2
       }
     }
   ],

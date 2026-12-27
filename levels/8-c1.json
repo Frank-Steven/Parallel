@@ -3,31 +3,35 @@
     {
       "id": "m",
       "tiles": [
-        "WWWWWWWWW",
-        "WW.WWWWWW",
-        "W..WW.WWW",
-        "W.WWW.WWW",
-        "W.......W",
-        "W..WWWWWW",
-        "WWWWWWWWW"
+        "WWWWWWWWWWWWW",
+        "W...WWWWWWWWW",
+        "WWW.WWWW.WWWW",
+        "WW..WWWW.WWWW",
+        "W..........WW",
+        "WW..WWWWWWWWW",
+        "WWWWWWWWWWWWW"
       ]
     },
     {
       "id": "t",
       "tiles": [
-        "WWW",
-        "WW.",
-        "W.W"
+        ".....",
+        ".....",
+        ".....",
+        ".....",
+        "....."
       ]
     },
     {
       "id": "u",
       "tiles": [
-        "WWWWW",
-        "...WW",
-        "WW.W.",
-        "W..WW",
-        "WWWWW"
+        "WWWWWWW",
+        ".....WW",
+        "WWWW.WW",
+        "WWWW.W.",
+        "W....WW",
+        "WWWWWWW",
+        "WWWWWWW"
       ]
     }
   ],
@@ -37,8 +41,8 @@
       "id": "A",
       "map": "m",
       "position": {
-        "x": 2,
-        "y": 2
+        "x": 1,
+        "y": 1
       }
     },
     {
@@ -46,7 +50,7 @@
       "id": "B",
       "map": "m",
       "position": {
-        "x": 3,
+        "x": 5,
         "y": 4
       }
     },
@@ -55,7 +59,7 @@
       "id": "p",
       "map": "m",
       "position": {
-        "x": 2,
+        "x": 4,
         "y": 4
       },
       "target": "t"
@@ -66,8 +70,8 @@
       "of": "p",
       "map": "m",
       "position": {
-        "x": 1,
-        "y": 2
+        "x": 2,
+        "y": 3
       }
     },
     {
@@ -75,7 +79,7 @@
       "id": "q1",
       "map": "m",
       "position": {
-        "x": 2,
+        "x": 3,
         "y": 1
       }
     },
@@ -84,7 +88,7 @@
       "id": "d1",
       "map": "m",
       "position": {
-        "x": 4,
+        "x": 7,
         "y": 4
       },
       "signals": [
@@ -96,7 +100,7 @@
       "id": "d3",
       "map": "m",
       "position": {
-        "x": 6,
+        "x": 9,
         "y": 4
       },
       "signals": [
@@ -108,7 +112,7 @@
       "id": "s2",
       "map": "m",
       "position": {
-        "x": 5,
+        "x": 8,
         "y": 3
       },
       "active": true
@@ -118,7 +122,7 @@
       "id": "l1",
       "map": "m",
       "position": {
-        "x": 5,
+        "x": 8,
         "y": 2
       },
       "signals": [
@@ -130,7 +134,7 @@
       "id": "b",
       "map": "m",
       "position": {
-        "x": 7,
+        "x": 10,
         "y": 4
       }
     },
@@ -149,7 +153,7 @@
         "mapId": "u",
         "position": {
           "x": 0,
-          "y": 3
+          "y": 4
         },
         "direction": "east"
       }
@@ -159,8 +163,8 @@
       "id": "p2",
       "map": "u",
       "position": {
-        "x": 4,
-        "y": 2
+        "x": 6,
+        "y": 3
       },
       "target": "u"
     },
@@ -170,7 +174,7 @@
       "of": "p2",
       "map": "u",
       "position": {
-        "x": 1,
+        "x": 3,
         "y": 1
       }
     }

@@ -3,31 +3,31 @@
   {
    "id": "m",
    "tiles": [
-    "WWWWWWWWW",
-    "WW.WW...W",
-    "W.....W.W",
-    "W.WWWWW.W",
-    "W...W...W",
-    "WWW...W.W",
-    "WWWWW.W.W",
-    "W.....WWW",
-    "WWWWWWWWW"
+    "WWWWWWWWWWWWWWWWW",
+    "W.............WWW",
+    "W.............WWW",
+    "W.WWWWWWWWWWW.WWW",
+    "W.WWWWWWWWWWW....",
+    "W.............WWW",
+    "W.......W.....WWW",
+    "WWWWWWWWWWWWWWWWW",
+    "WWWWWWWWWWWWWWWWW"
    ]
   },
   {
    "id": "t",
    "tiles": [
-    "W.W",
-    "..W",
-    "WWW"
+    "...",
+    "...",
+    "..."
    ]
   },
   {
    "id": "u",
    "tiles": [
-    ".WW",
-    "..W",
-    "WWW"
+    "...",
+    "...",
+    "..."
    ]
   }
  ],
@@ -38,7 +38,7 @@
    "map": "m",
    "position": {
     "x": 1,
-    "y": 7
+    "y": 6
    }
   },
   {
@@ -46,7 +46,7 @@
    "id": "B",
    "map": "m",
    "position": {
-    "x": 2,
+    "x": 1,
     "y": 1
    }
   },
@@ -55,8 +55,8 @@
    "id": "p",
    "map": "m",
    "position": {
-    "x": 2,
-    "y": 7
+    "x": 4,
+    "y": 6
    },
    "target": "t"
   },
@@ -65,7 +65,7 @@
    "id": "q",
    "map": "m",
    "position": {
-    "x": 3,
+    "x": 4,
     "y": 2
    },
    "target": "u"
@@ -75,8 +75,8 @@
    "id": "dP",
    "map": "m",
    "position": {
-    "x": 5,
-    "y": 7
+    "x": 7,
+    "y": 6
    },
    "signals": [
     "swP"
@@ -87,7 +87,7 @@
    "id": "dQ",
    "map": "m",
    "position": {
-    "x": 5,
+    "x": 9,
     "y": 2
    },
    "signals": [
@@ -99,8 +99,8 @@
    "id": "dR",
    "map": "m",
    "position": {
-    "x": 7,
-    "y": 5
+    "x": 14,
+    "y": 4
    },
    "signals": [
     "swR"
@@ -111,8 +111,8 @@
    "id": "swP",
    "map": "m",
    "position": {
-    "x": 7,
-    "y": 6
+    "x": 16,
+    "y": 4
    },
    "active": true
   },
@@ -134,15 +134,15 @@
     "x": 1,
     "y": 1
    },
-   "active": false
+   "active": true
   },
   {
    "type": "flag",
    "id": "fa",
    "map": "m",
    "position": {
-    "x": 5,
-    "y": 4
+    "x": 12,
+    "y": 5
    }
   },
   {
@@ -151,7 +151,7 @@
    "map": "m",
    "position": {
     "x": 1,
-    "y": 3
+    "y": 5
    }
   }
  ],

@@ -3,11 +3,31 @@
     {
       "id": "a",
       "tiles": [
-        "...WW",
-        ".WW..",
-        "W....",
-        "W..WW",
-        "WW.WW"
+        ".....",
+        ".....",
+        ".....",
+        ".....",
+        "....."
+      ]
+    },
+    {
+      "id": "b",
+      "tiles": [
+        "WWWWW",
+        "W...W",
+        "WW..W",
+        "W...W",
+        "WWWWW"
+      ]
+    },
+    {
+      "id": "t",
+      "tiles": [
+        "WWWWW",
+        "W...W",
+        "W..W.",
+        "W...W",
+        "WWWWW"
       ]
     }
   ],
@@ -17,17 +37,8 @@
       "id": "A",
       "map": "a",
       "position": {
-        "x": 0,
-        "y": 1
-      }
-    },
-    {
-      "type": "player",
-      "id": "B",
-      "map": "a",
-      "position": {
-        "x": 2,
-        "y": 4
+        "x": 1,
+        "y": 2
       }
     },
     {
@@ -36,18 +47,40 @@
       "map": "a",
       "position": {
         "x": 2,
-        "y": 3
+        "y": 2
       },
       "target": "a"
     },
     {
-      "type": "clone",
-      "id": "ca",
-      "of": "pa",
-      "map": "a",
+      "type": "player",
+      "id": "B",
+      "map": "b",
       "position": {
-        "x": 1,
-        "y": 0
+        "x": 3,
+        "y": 2
+      },
+      "orientation": {
+        "mirrored": true
+      }
+    },
+    {
+      "type": "parabox",
+      "id": "pb",
+      "map": "b",
+      "position": {
+        "x": 2,
+        "y": 2
+      },
+      "target": "t"
+    },
+    {
+      "type": "clone",
+      "id": "cb",
+      "of": "pb",
+      "map": "t",
+      "position": {
+        "x": 4,
+        "y": 2
       }
     }
   ],
@@ -61,7 +94,7 @@
     {
       "type": "enter-oracle",
       "player": "B",
-      "source": "a",
+      "source": "t",
       "kind": "epsilon"
     }
   ]

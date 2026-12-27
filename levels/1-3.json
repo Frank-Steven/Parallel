@@ -3,23 +3,25 @@
     {
       "id": "1",
       "tiles": [
-        "WWWWW",
-        "W.WWW",
-        "W...W",
-        "WW.WW",
-        "WW..W",
-        "W..WW",
-        "WWWWW"
+        "WWWWWWWWW",
+        "WWWW.WWWW",
+        "WWWW...WW",
+        "WWWWW.WWW",
+        "WWWWW..WW",
+        "WWWW....W",
+        "WWWW....W",
+        "WWWW....W",
+        "WWWWWWWWW"
       ]
     }
   ],
   "objects": [
-    {"type": "player", "id": "A", "position": {"x": 1, "y": 2}},
-    {"type": "player", "id": "B", "position": {"x": 2, "y": 4}},
-    {"type": "box", "id": "O1", "position": {"x": 2, "y": 3}},
-    {"type": "flag", "id": "a", "position": {"x": 2, "y": 5}},
-    {"type": "flag", "id": "b", "position": {"x": 1, "y": 1}},
-    {"type": "flag", "id": "c", "position": {"x": 3, "y": 2}}
+    {"type": "player", "id": "A", "position": {"x": 4, "y": 2}},
+    {"type": "player", "id": "B", "position": {"x": 5, "y": 4}},
+    {"type": "box", "id": "O1", "position": {"x": 5, "y": 3}},
+    {"type": "flag", "id": "a", "position": {"x": 6, "y": 6}},
+    {"type": "flag", "id": "b", "position": {"x": 4, "y": 1}},
+    {"type": "flag", "id": "c", "position": {"x": 6, "y": 2}}
   ],
   "conditions": [
     {"type": "match", "player": "A", "flag": "a"},

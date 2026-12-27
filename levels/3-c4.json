@@ -3,38 +3,149 @@
     {
       "id": "m",
       "tiles": [
-        "WWWWWWWWWWW",
-        "WWWWWWWW.WW",
-        "WW.W.WWW.WW",
-        "WW.W.WWW.WW",
-        "WW.W.WW..WW",
-        "WW.......WW",
-        "WW....WWWWW",
-        "W.W..WWWWWW",
-        "W....WWW.WW",
-        "W.W..WWWWWW",
-        "WWWWWWWWWWW"
+        "WWWWWWWWWWWWW",
+        "W.....W.....W",
+        "W.s...W.....W",
+        "W.....W.....W",
+        "W.A.B.W.....W",
+        "W.....D.....W",
+        "W..O..WWWWWWW",
+        "W.W...WWWWWWW",
+        "W.....WWWWWWW",
+        "W.W...WWWWWWW",
+        "WWWWWWWWWWWWW"
       ]
     }
   ],
   "objects": [
-    {"type": "player", "id": "A", "position": {"x": 2, "y": 4}},
-    {"type": "player", "id": "B", "position": {"x": 4, "y": 4}},
-    {"type": "box", "id": "O1", "position": {"x": 3, "y": 6}},
-    {"type": "switch", "id": "s1", "position": {"x": 2, "y": 2}},
-    {"type": "door", "id": "d1", "position": {"x": 6, "y": 5}, "signals": ["s1"]},
-    {"type": "plate", "id": "p2", "position": {"x": 4, "y": 8}},
-    {"type": "door", "id": "d3", "position": {"x": 2, "y": 8}, "signals": ["p2"]},
-    {"type": "switch", "id": "sL", "position": {"x": 1, "y": 7}, "active": true},
-    {"type": "lamp", "id": "l1", "position": {"x": 8, "y": 8}, "signals": ["sL"]},
-    {"type": "flag", "id": "o1", "position": {"x": 8, "y": 5}},
-    {"type": "flag", "id": "a", "position": {"x": 8, "y": 2}},
-    {"type": "flag", "id": "b", "position": {"x": 1, "y": 9}}
+    {
+      "type": "player",
+      "id": "A",
+      "position": {
+        "x": 2,
+        "y": 4
+      }
+    },
+    {
+      "type": "player",
+      "id": "B",
+      "position": {
+        "x": 4,
+        "y": 4
+      }
+    },
+    {
+      "type": "box",
+      "id": "O1",
+      "position": {
+        "x": 3,
+        "y": 6
+      }
+    },
+    {
+      "type": "switch",
+      "id": "s1",
+      "position": {
+        "x": 2,
+        "y": 2
+      }
+    },
+    {
+      "type": "door",
+      "id": "d1",
+      "position": {
+        "x": 6,
+        "y": 5
+      },
+      "signals": [
+        "s1"
+      ]
+    },
+    {
+      "type": "plate",
+      "id": "p2",
+      "position": {
+        "x": 4,
+        "y": 8
+      }
+    },
+    {
+      "type": "door",
+      "id": "d3",
+      "position": {
+        "x": 2,
+        "y": 8
+      },
+      "signals": [
+        "p2"
+      ]
+    },
+    {
+      "type": "switch",
+      "id": "sL",
+      "position": {
+        "x": 1,
+        "y": 7
+      },
+      "active": true
+    },
+    {
+      "type": "lamp",
+      "id": "l1",
+      "position": {
+        "x": 11,
+        "y": 1
+      },
+      "signals": [
+        "sL"
+      ]
+    },
+    {
+      "type": "flag",
+      "id": "o1",
+      "position": {
+        "x": 8,
+        "y": 5
+      }
+    },
+    {
+      "type": "flag",
+      "id": "a",
+      "position": {
+        "x": 8,
+        "y": 2
+      }
+    },
+    {
+      "type": "flag",
+      "id": "b",
+      "position": {
+        "x": 1,
+        "y": 9
+      }
+    }
   ],
   "conditions": [
-    {"type": "match", "player": "A", "flag": "a"},
-    {"type": "match", "player": "B", "flag": "b"},
-    {"type": "match", "player": "O1", "flag": "o1"},
-    {"type": "lamps", "off": ["l1"]}
+    {
+      "type": "match",
+      "player": "A",
+      "flag": "a"
+    },
+    {
+      "type": "match",
+      "player": "B",
+      "flag": "b"
+    },
+    {
+      "type": "match",
+      "player": "O1",
+      "flag": "o1"
+    },
+    {
+      "type": "lamps",
+      "off": [
+        "l1"
+      ]
+    }
   ]
 }

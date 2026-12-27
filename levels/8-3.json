@@ -3,21 +3,25 @@
     {
       "id": "m",
       "tiles": [
-        "W....WWWW",
-        "W.WWWW...",
-        "W.WWWW.W.",
-        "WWW......",
-        "WWW.WWWWW",
-        "WW..WWWWW",
-        "WWWWWWWWW"
+        "W.WWW.WWWWW",
+        "W.W.W.W....",
+        "W.W.W.W....",
+        "W.W.W.W....",
+        "W.........W",
+        "W.W..WWW...",
+        "W.W.WW.....",
+        "W.WW...W...",
+        "W.WW..WW..."
       ]
     },
     {
       "id": "u",
       "tiles": [
-        "..W",
-        "..W",
-        "W.W"
+        ".....",
+        ".....",
+        ".....",
+        ".....",
+        "....."
       ]
     }
   ],
@@ -28,7 +32,7 @@
       "map": "m",
       "position": {
         "x": 1,
-        "y": 2
+        "y": 6
       }
     },
     {
@@ -36,8 +40,8 @@
       "id": "B",
       "map": "m",
       "position": {
-        "x": 2,
-        "y": 5
+        "x": 8,
+        "y": 7
       }
     },
     {
@@ -45,10 +49,22 @@
       "id": "p",
       "map": "m",
       "position": {
-        "x": 4,
+        "x": 5,
         "y": 3
       },
       "target": "m"
+    },
+    {
+      "type": "door",
+      "id": "dN",
+      "map": "m",
+      "position": {
+        "x": 5,
+        "y": 1
+      },
+      "signals": [
+        "qin"
+      ]
     },
     {
       "type": "clone",
@@ -56,17 +72,47 @@
       "of": "p",
       "map": "m",
       "position": {
-        "x": 2,
-        "y": 0
+        "x": 4,
+        "y": 8
       }
+    },
+    {
+      "type": "plate",
+      "id": "q1",
+      "map": "m",
+      "position": {
+        "x": 8,
+        "y": 5
+      }
+    },
+    {
+      "type": "box",
+      "id": "k",
+      "map": "m",
+      "position": {
+        "x": 8,
+        "y": 6
+      }
+    },
+    {
+      "type": "door",
+      "id": "d1",
+      "map": "m",
+      "position": {
+        "x": 2,
+        "y": 4
+      },
+      "signals": [
+        "q1"
+      ]
     },
     {
       "type": "parabox",
       "id": "Q",
       "map": "m",
       "position": {
-        "x": 3,
-        "y": 5
+        "x": 9,
+        "y": 4
       },
       "target": "u"
     },
@@ -75,8 +121,8 @@
       "id": "dQ",
       "map": "m",
       "position": {
-        "x": 3,
-        "y": 5
+        "x": 9,
+        "y": 4
       },
       "signals": [
         "qin"
@@ -84,38 +130,14 @@
     },
     {
       "type": "door",
-      "id": "d1",
-      "map": "m",
-      "position": {
-        "x": 1,
-        "y": 1
-      },
-      "signals": [
-        "qu"
-      ]
-    },
-    {
-      "type": "door",
       "id": "dA",
       "map": "m",
       "position": {
-        "x": 8,
+        "x": 1,
         "y": 2
       },
       "signals": [
         "qu"
-      ]
-    },
-    {
-      "type": "door",
-      "id": "d2",
-      "map": "m",
-      "position": {
-        "x": 6,
-        "y": 2
-      },
-      "signals": [
-        "sw2"
       ]
     },
     {
@@ -123,8 +145,8 @@
       "id": "ub",
       "map": "u",
       "position": {
-        "x": 1,
-        "y": 1
+        "x": 2,
+        "y": 3
       }
     },
     {
@@ -132,27 +154,17 @@
       "id": "qu",
       "map": "u",
       "position": {
-        "x": 1,
+        "x": 2,
         "y": 2
       }
-    },
-    {
-      "type": "switch",
-      "id": "sw2",
-      "map": "oracle:m:infinity",
-      "position": {
-        "x": 2,
-        "y": 1
-      },
-      "active": false
     },
     {
       "type": "box",
       "id": "q",
       "map": "oracle:m:infinity",
       "position": {
-        "x": 4,
-        "y": 1
+        "x": 3,
+        "y": 2
       }
     },
     {
@@ -160,8 +172,8 @@
       "id": "qin",
       "map": "oracle:m:infinity",
       "position": {
-        "x": 4,
-        "y": 1
+        "x": 3,
+        "y": 2
       }
     }
   ],

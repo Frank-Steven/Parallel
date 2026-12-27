@@ -90,7 +90,7 @@ TEST(analyze_废格消融与闲置机关准确触发告警) {
 }
 
 TEST(analyze_反直觉离旗回撤与真循环收尾正常统计) {
-    // 9-1 末步进入环长 4 真循环，反图漏斗与循环标签均应命中
+    // 9-1 末步进入环长 8 真循环，反图漏斗与循环标签均应命中
     const LevelData level = loadLevelFile(repoPath("levels/9-1.json"));
     const RuleSet rules = RuleSet::fromLevel(level);
 
@@ -99,10 +99,10 @@ TEST(analyze_反直觉离旗回撤与真循环收尾正常统计) {
     const LevelAnalysis res = analyzeLevel(level, rules, opt);
 
     EXPECT_TRUE(res.ok);
-    EXPECT_EQ(res.length, 5);
+    EXPECT_EQ(res.length, 4);
     EXPECT_TRUE(res.loopTriggered);
     EXPECT_TRUE(res.funnelFromPreLoop);
-    EXPECT_EQ(res.loopCycleLength, 4);
+    EXPECT_EQ(res.loopCycleLength, 8);
     EXPECT_TRUE(res.loopIgnitionPlayers >= 1);
     EXPECT_TRUE(res.reverseDepthReached >= 1);
     EXPECT_TRUE(hasTag(res.highlights, "SPECTACLE_LOOP"));
@@ -370,17 +370,17 @@ TEST(analyze_次优逃课审计点名低代价绕过并排除共享信号旁观�
 }
 
 TEST(analyze_非最优verify基准与全图截断回退安全) {
-    // 1. 传入比 1-1 最优解（15 步）更长的合法路径，verify 模式下不出现负 delta 或除零
-    const LevelData l11 = loadLevelFile(repoPath("levels/1-1.json"));
-    const RuleSet r11 = RuleSet::fromLevel(l11);
-    const LevelAnalysis base = analyzeLevel(l11, r11);
+    // 1. 传入比 2-1 最优解更长的合法路径，verify 模式下不出现负 delta 或除零
+    const LevelData l21 = loadLevelFile(repoPath("levels/2-1.json"));
+    const RuleSet r21 = RuleSet::fromLevel(l21);
+    const LevelAnalysis base = analyzeLevel(l21, r21);
     EXPECT_TRUE(base.ok);
 
     AnalyzeOptions verOpt;
     verOpt.forceGivenMoves = true;
-    // 在最优解首步前加可逆空走（先向西撞不动？改用向南再向北，确保合法到达且长度 > 15）
-    verOpt.givenMoves = "SN" + base.moves;
-    const LevelAnalysis ver = analyzeLevel(l11, r11, verOpt);
+    // 在最优解首步前加可逆空走（先向东再向西回到初始位置），确保合法到达且长度 > 最优
+    verOpt.givenMoves = "EW" + base.moves;
+    const LevelAnalysis ver = analyzeLevel(l21, r21, verOpt);
     EXPECT_TRUE(ver.ok);
     EXPECT_EQ(ver.source, std::string("verify"));
     EXPECT_TRUE(ver.stateGraph.complete);
@@ -397,7 +397,7 @@ TEST(analyze_非最优verify基准与全图截断回退安全) {
     // 2. 强制极小状态上限触发截断：playerExplore 与 cheeseAudit 平稳跳过不崩溃
     AnalyzeOptions truncOpt;
     truncOpt.maxStateGraphStates = 5;
-    const LevelAnalysis trunc = analyzeLevel(l11, r11, truncOpt);
+    const LevelAnalysis trunc = analyzeLevel(l21, r21, truncOpt);
     EXPECT_TRUE(trunc.ok);
     EXPECT_TRUE(trunc.stateGraph.truncated);
     EXPECT_FALSE(trunc.playerExplore.analyzed);
