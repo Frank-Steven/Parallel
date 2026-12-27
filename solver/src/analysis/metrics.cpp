@@ -764,6 +764,544 @@ namespace parallel {
             }
         }
 
+        /** 统计当前世界满足的条件进度（satisfied, total） */
+        std::pair<int, int> conditionProgress(const RuleSet &rules,
+                                              const World &world) {
+            int satisfied = 0;
+            int total = 0;
+            for (const RuleSet::Condition &cond : rules.conditions) {
+                const ConditionStatus st =
+                    evaluateCondition(rules, world, cond, false);
+                satisfied += st.satisfied;
+                total += st.total;
+            }
+            return {satisfied, total};
+        }
+
+        /** 计算模拟直觉玩家的启发代价（越低越具诱惑力） */
+        int intuitionCost(const RuleSet &rules, const Heuristic &heur,
+                          const World &world) {
+            const auto [sat, tot] = conditionProgress(rules, world);
+            return 3 * (tot - sat) + heur.estimate(world);
+        }
+
+        /** 判断单步转移是否产生了非玩家物体移动或机关状态变化 */
+        bool hasActiveInteraction(const RuleSet &rules, const World &before,
+                                  const World &after) {
+            if (before.latch != after.latch || before.alive != after.alive ||
+                before.cut != after.cut) {
+                return true;
+            }
+            if (before.openDoors(rules) != after.openDoors(rules))
+                return true;
+            for (int slot : rules.dynamicSlots) {
+                const EntityDef &def = rules.entities[static_cast<size_t>(slot)];
+                if (def.isPlayer)
+                    continue;
+                if (before.visible(rules, slot) && after.visible(rules, slot) &&
+                    !(before.cell[slot] == after.cell[slot])) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /**
+         * 计算误导度独立体检指标（实验副分 0..20，不影响 5 维总分）
+         * @description
+         * 从贪心诱饵、沿途旁支延迟悬崖、以及可达图中的近乎成功陷阱三个维度
+         * 刻画关卡对直觉玩家的误导强度，并识别单线窄管子与贪心直通关。
+         */
+        void computeMisdirection(
+            const RuleSet &rules, const ReplayTrace &trace,
+            const std::vector<std::unordered_set<Key, KeyHash, KeyEq>>
+                &dagLayers,
+            const AnalyzeOptions &options, LevelAnalysis &out) {
+            if (!options.analyzeMisdirection || out.length <= 0 ||
+                trace.states.size() < 2) {
+                return;
+            }
+
+            MisdirectionAnalysis &m = out.misdirection;
+            m.analyzed = true;
+
+            const int words = rules.layout.wordCount;
+            const int L = out.length;
+            constexpr Direction kDirs[4] = {Direction::North, Direction::East,
+                                            Direction::South, Direction::West};
+            const Heuristic heur(rules, Heuristic::Mode::Fast);
+            TurnScratch scratch;
+            scratch.trackLoopWin = rules.hasLoopCondition;
+
+            // 1. 纯贪心直觉玩家从起点出发测试能否无回溯直接通关
+            {
+                World cur = World::initial(rules);
+                std::unordered_set<Key, KeyHash, KeyEq> seen(
+                    64, KeyHash{words}, KeyEq{words});
+                seen.insert(packKey(rules, cur));
+                const int maxGreedy = std::min(L + 8, 40);
+                for (int step = 0; step < maxGreedy; ++step) {
+                    const Key curKey = packKey(rules, cur);
+                    bool found = false;
+                    bool bestDead = true;
+                    int bestCost = 1000000000;
+                    bool bestActive = false;
+                    World bestNext;
+                    bool bestLooped = false;
+
+                    for (Direction dir : kDirs) {
+                        World next = cur;
+                        const TurnResult tr =
+                            runTurn(rules, next, dir, scratch);
+                        if (tr.frames == 0)
+                            continue;
+                        const bool looped = hasRealCycle(tr);
+                        if (isSolved(rules, next, looped)) {
+                            m.greedySolved = true;
+                            found = false;
+                            break;
+                        }
+                        if (looped)
+                            continue;
+                        const Key nk = packKey(rules, next);
+                        if (keyEquals(nk, curKey, words) || seen.count(nk))
+                            continue;
+                        const bool dead = heur.dead(next);
+                        const int cost = intuitionCost(rules, heur, next);
+                        const bool active =
+                            hasActiveInteraction(rules, cur, next);
+                        const bool better =
+                            !found || (dead != bestDead ? !dead
+                                       : cost != bestCost
+                                           ? cost < bestCost
+                                           : (active && !bestActive));
+                        if (better) {
+                            found = true;
+                            bestDead = dead;
+                            bestCost = cost;
+                            bestActive = active;
+                            bestNext = next;
+                            bestLooped = looped;
+                        }
+                    }
+                    if (m.greedySolved || !found || bestLooped)
+                        break;
+                    seen.insert(packKey(rules, bestNext));
+                    cur = bestNext;
+                }
+            }
+
+            // 2. 沿最优轨迹扫描每步有效选择数、诱人错步与旁支候选
+            std::vector<Key> pathKeys(trace.states.size());
+            for (size_t i = 0; i < trace.states.size(); ++i)
+                pathKeys[i] = packKey(rules, trace.states[i]);
+
+            struct OffPathBranch {
+                int step = 0;
+                int remaining = 0;
+                bool tempting = false;
+                bool deadHeur = false;
+                bool nonWinLoop = false;
+                bool prematureCutGain = false;
+                int phiBefore = 0;
+                int phiOpt = 0;
+                int phiSib = 0;
+                World world;
+                Key key;
+            };
+            std::vector<OffPathBranch> candidates;
+            std::unordered_set<Key, KeyHash, KeyEq> seenCandidate(
+                64, KeyHash{words}, KeyEq{words});
+
+            int choicesSum = 0;
+            int temptingStepCount = 0;
+
+            for (int t = 0; t < L; ++t) {
+                const World &cur = trace.states[static_cast<size_t>(t)];
+                const World &optNext =
+                    trace.states[static_cast<size_t>(t + 1)];
+                const int phiBefore = intuitionCost(rules, heur, cur);
+                const int phiOpt = intuitionCost(rules, heur, optNext);
+                const int satBefore = conditionProgress(rules, cur).first;
+
+                int choices = 0;
+                bool stepHasTempting = false;
+
+                for (Direction dir : kDirs) {
+                    World sib = cur;
+                    const TurnResult tr = runTurn(rules, sib, dir, scratch);
+                    if (tr.frames == 0)
+                        continue;
+                    const Key sk = packKey(rules, sib);
+                    if (keyEquals(sk, pathKeys[static_cast<size_t>(t)], words))
+                        continue;
+                    if (t > 0 &&
+                        keyEquals(sk, pathKeys[static_cast<size_t>(t - 1)],
+                                  words)) {
+                        continue;
+                    }
+                    ++choices;
+
+                    if (keyEquals(sk, pathKeys[static_cast<size_t>(t + 1)],
+                                  words)) {
+                        continue;
+                    }
+                    if (!dagLayers.empty() &&
+                        static_cast<size_t>(t + 1) < dagLayers.size() &&
+                        dagLayers[static_cast<size_t>(t + 1)].count(sk) > 0) {
+                        continue;
+                    }
+                    const bool looped = hasRealCycle(tr);
+                    if (isSolved(rules, sib, looped))
+                        continue;
+
+                    const bool deadHeur = heur.dead(sib);
+                    const int phiSib = intuitionCost(rules, heur, sib);
+                    const int satSib = conditionProgress(rules, sib).first;
+                    const bool cutOccurred =
+                        sib.cut != cur.cut || sib.alive != cur.alive;
+                    const bool prematureCutGain =
+                        !deadHeur && !looped && cutOccurred &&
+                        satSib > satBefore;
+                    const bool tempting =
+                        !deadHeur && !looped &&
+                        (phiSib < phiOpt || prematureCutGain);
+                    if (tempting && t < L - 1) {
+                        ++m.temptingMoves;
+                        stepHasTempting = true;
+                    }
+
+                    if (t < L - 1 && seenCandidate.insert(sk).second) {
+                        candidates.push_back(OffPathBranch{
+                            t, L - t - 1, tempting, deadHeur, looped,
+                            prematureCutGain, phiBefore, phiOpt, phiSib, sib,
+                            sk});
+                    }
+                }
+
+                choicesSum += std::max(choices, 1);
+                if (stepHasTempting) {
+                    ++temptingStepCount;
+                    if (t == 0)
+                        m.counterIntuitiveStart = true;
+                    if (t < 3)
+                        ++m.earlyTemptingSteps;
+                }
+            }
+
+            m.avgChoices =
+                static_cast<double>(choicesSum) / static_cast<double>(L);
+            if (L > 1) {
+                m.temptingRatio = static_cast<double>(temptingStepCount) /
+                                  static_cast<double>(L - 1);
+            }
+
+            // 优先探测诱人且靠前的旁支，防止超大关超时
+            std::stable_sort(
+                candidates.begin(), candidates.end(),
+                [](const OffPathBranch &a, const OffPathBranch &b) {
+                    if (a.tempting != b.tempting)
+                        return a.tempting;
+                    return a.step < b.step;
+                });
+
+            const size_t probeLimit =
+                std::min(candidates.size(), options.maxMisdirectionProbes);
+
+            // 计算偏离态局部可动空间，排除一步撞墙或一眼推死角
+            const auto measurePostMobility = [&](const World &root) {
+                std::unordered_set<Key, KeyHash, KeyEq> vis(
+                    64, KeyHash{words}, KeyEq{words});
+                std::vector<std::pair<World, int>> q;
+                q.reserve(40);
+                vis.insert(packKey(rules, root));
+                q.emplace_back(root, 0);
+                for (size_t head = 0; head < q.size() && vis.size() < 40;
+                     ++head) {
+                    if (q[head].second >= 4)
+                        continue;
+                    const World cur = q[head].first;
+                    const int d = q[head].second;
+                    for (Direction dir : kDirs) {
+                        World next = cur;
+                        const TurnResult tr =
+                            runTurn(rules, next, dir, scratch);
+                        if (tr.frames == 0 || hasRealCycle(tr))
+                            continue;
+                        const Key nk = packKey(rules, next);
+                        if (vis.insert(nk).second) {
+                            q.emplace_back(next, d + 1);
+                            if (vis.size() >= 40)
+                                break;
+                        }
+                    }
+                }
+                return static_cast<int>(vis.size()) - 1;
+            };
+
+            // 评估踏入陷阱后的贪心虚假推进步数
+            const auto measureGreedyLure = [&](const OffPathBranch &c) {
+                int lure = 1;
+                World cur = c.world;
+                std::unordered_set<Key, KeyHash, KeyEq> vis(
+                    32, KeyHash{words}, KeyEq{words});
+                vis.insert(pathKeys[static_cast<size_t>(c.step)]);
+                vis.insert(c.key);
+                for (int k = 0; k < 7; ++k) {
+                    const Key ck = packKey(rules, cur);
+                    bool found = false;
+                    int bestCost = 1000000000;
+                    bool bestActive = false;
+                    World bestNext;
+                    for (Direction dir : kDirs) {
+                        World next = cur;
+                        const TurnResult tr =
+                            runTurn(rules, next, dir, scratch);
+                        if (tr.frames == 0)
+                            continue;
+                        const bool looped = hasRealCycle(tr);
+                        if (isSolved(rules, next, looped))
+                            return 0;
+                        if (looped || heur.dead(next))
+                            continue;
+                        const Key nk = packKey(rules, next);
+                        if (keyEquals(nk, ck, words) || vis.count(nk))
+                            continue;
+                        const int cost = intuitionCost(rules, heur, next);
+                        const bool active =
+                            hasActiveInteraction(rules, cur, next);
+                        if (!found || cost < bestCost ||
+                            (cost == bestCost && active && !bestActive)) {
+                            found = true;
+                            bestCost = cost;
+                            bestActive = active;
+                            bestNext = next;
+                        }
+                    }
+                    if (!found)
+                        break;
+                    if (!bestActive && bestCost > c.phiBefore)
+                        break;
+                    ++lure;
+                    vis.insert(packKey(rules, bestNext));
+                    cur = bestNext;
+                }
+                return lure;
+            };
+
+            for (size_t pi = 0; pi < probeLimit; ++pi) {
+                const OffPathBranch &c = candidates[pi];
+                bool provenDead = false;
+                bool isTrap = false;
+
+                if (c.nonWinLoop || c.deadHeur) {
+                    provenDead = true;
+                } else {
+                    Solver probe(rules);
+                    SearchOptions popt;
+                    popt.maxDepth =
+                        std::min(options.maxDepth, c.remaining + 8);
+                    popt.maxStates = options.maxMisdirectionProbeStates;
+                    popt.threads = 1;
+                    popt.astar = false;
+                    const SearchResult sr = probe.solveFrom(c.world, popt);
+                    if (sr.solved) {
+                        const int regret = sr.length - c.remaining;
+                        if (regret <= 0)
+                            continue;
+                        if (regret >= 4) {
+                            ++m.highRegretBranches;
+                            m.maxBranchRegret =
+                                std::max(m.maxBranchRegret, regret);
+                            isTrap = true;
+                        }
+                    } else if (!sr.limited && !sr.timedOut) {
+                        provenDead = true;
+                    } else {
+                        ++m.highRegretBranches;
+                        isTrap = true;
+                    }
+                }
+
+                if (provenDead) {
+                    ++m.deadCliffs;
+                    isTrap = true;
+                }
+
+                if (isTrap && !c.nonWinLoop && !c.deadHeur) {
+                    const int mobility = measurePostMobility(c.world);
+                    const bool delayedByNormal =
+                        c.phiSib <= c.phiBefore && mobility >= 8;
+                    const bool delayedByPrematureCut =
+                        c.prematureCutGain && mobility >= 4;
+                    if (delayedByNormal || delayedByPrematureCut)
+                        ++m.delayedCliffs;
+                    if (c.step <= 5 &&
+                        (c.tempting || c.phiSib <= c.phiBefore)) {
+                        const int lure = measureGreedyLure(c);
+                        m.greedyLureDepth = std::max(m.greedyLureDepth, lure);
+                    }
+                }
+            }
+
+            // 3. 扫描可达图中的近乎成功陷阱态（排除终点前两层最优态）
+            {
+                const int scanMaxDepth = std::min(L, 24);
+                std::unordered_set<Key, KeyHash, KeyEq> vis(
+                    256, KeyHash{words}, KeyEq{words});
+                struct ScanNode {
+                    World world;
+                    int depth = 0;
+                };
+                std::vector<ScanNode> q;
+                q.reserve(std::min<size_t>(options.maxMisdirectionBfsStates,
+                                           8192));
+                const World init = World::initial(rules);
+                vis.insert(packKey(rules, init));
+                q.push_back(ScanNode{init, 0});
+
+                std::vector<ScanNode> nearCandidates;
+                nearCandidates.reserve(24);
+
+                const auto isLateOptimal = [&](const Key &k) {
+                    if (dagLayers.empty())
+                        return false;
+                    if (L >= 1 &&
+                        dagLayers[static_cast<size_t>(L - 1)].count(k) > 0) {
+                        return true;
+                    }
+                    if (L >= 2 &&
+                        dagLayers[static_cast<size_t>(L - 2)].count(k) > 0) {
+                        return true;
+                    }
+                    return false;
+                };
+
+                for (size_t head = 0;
+                     head < q.size() &&
+                     vis.size() < options.maxMisdirectionBfsStates &&
+                     nearCandidates.size() < 24;
+                     ++head) {
+                    const int d = q[head].depth;
+                    if (d >= scanMaxDepth)
+                        continue;
+                    const World cur = q[head].world;
+                    for (Direction dir : kDirs) {
+                        World next = cur;
+                        const TurnResult tr =
+                            runTurn(rules, next, dir, scratch);
+                        if (tr.frames == 0)
+                            continue;
+                        const bool looped = hasRealCycle(tr);
+                        if (isSolved(rules, next, looped) || looped)
+                            continue;
+                        const Key nk = packKey(rules, next);
+                        if (!vis.insert(nk).second)
+                            continue;
+                        if (vis.size() >= options.maxMisdirectionBfsStates)
+                            break;
+                        q.push_back(ScanNode{next, d + 1});
+
+                        if (heur.dead(next) || isLateOptimal(nk))
+                            continue;
+                        const auto [sat, tot] = conditionProgress(rules, next);
+                        const int est = heur.estimate(next);
+                        const bool cutHappened =
+                            next.cut != init.cut || next.alive != init.alive;
+                        const bool nearCond =
+                            (tot >= 2 && sat == tot - 1 &&
+                             (est <= 3 || cutHappened));
+                        const bool nearDist = (tot >= 1 && est <= 1);
+                        if (nearCond || nearDist) {
+                            nearCandidates.push_back(ScanNode{next, d + 1});
+                            if (nearCandidates.size() >= 24)
+                                break;
+                        }
+                    }
+                }
+
+                for (const ScanNode &nc : nearCandidates) {
+                    Solver probe(rules);
+                    SearchOptions popt;
+                    popt.maxDepth = 5;
+                    popt.maxStates = 4000;
+                    popt.threads = 1;
+                    popt.astar = false;
+                    const SearchResult sr = probe.solveFrom(nc.world, popt);
+                    if (sr.solved)
+                        continue;
+                    if (!sr.limited && !sr.timedOut) {
+                        ++m.nearMissDeadEnds;
+                    } else {
+                        ++m.nearMissFarCount;
+                    }
+                    if (m.earliestNearMissDepth < 0 ||
+                        nc.depth < m.earliestNearMissDepth) {
+                        m.earliestNearMissDepth = nc.depth;
+                    }
+                }
+            }
+
+            // 4. 计算独立实验副分（0..20）与诊断标签
+            const double choicePts =
+                3.0 * clamp01((m.avgChoices - 1.20) / 1.80);
+            double lurePts = 0.0;
+            if (m.counterIntuitiveStart)
+                lurePts += 1.5;
+            lurePts += 2.5 * clamp01(m.temptingRatio / 0.55);
+            if (!m.greedySolved && m.greedyLureDepth >= 2) {
+                lurePts +=
+                    2.0 * clamp01(static_cast<double>(m.greedyLureDepth - 1) /
+                                  5.0);
+            }
+            if (m.greedySolved)
+                lurePts *= 0.25;
+            lurePts = std::min(6.0, lurePts);
+
+            const double cliffPts = std::min(
+                6.0,
+                3.8 * clamp01(std::log2(1.0 + m.delayedCliffs) / 3.5) +
+                    2.2 * clamp01(std::log2(1.0 + m.deadCliffs +
+                                            m.highRegretBranches) /
+                                  4.0));
+            const double nearWeighted =
+                2.0 * static_cast<double>(m.nearMissDeadEnds) +
+                static_cast<double>(m.nearMissFarCount);
+            const double nearPts =
+                5.0 * clamp01(std::log2(1.0 + nearWeighted) / 4.2);
+            m.score = round1(choicePts + lurePts + cliffPts + nearPts);
+
+            if (!m.greedySolved && m.counterIntuitiveStart &&
+                (m.greedyLureDepth >= 2 || m.delayedCliffs >= 1)) {
+                m.tags.push_back(AnalyzeTag{
+                    "TEMPTING_TRAP", "强第一眼诱饵陷阱",
+                    "strong first-glance trap"});
+            }
+            if (m.delayedCliffs >= 2) {
+                m.tags.push_back(AnalyzeTag{
+                    "DELAYED_CLIFF", "多处延迟结算悬崖",
+                    "multiple delayed cliffs"});
+            }
+            if (m.nearMissDeadEnds >= 1 || m.nearMissFarCount >= 2) {
+                m.tags.push_back(AnalyzeTag{
+                    "NEAR_MISS_TRAP", "存在近乎成功陷阱态",
+                    "near-miss false summit"});
+            }
+            if (m.greedySolved) {
+                m.tags.push_back(AnalyzeTag{
+                    "GREEDY_SOLVABLE", "纯贪心直觉可直接通关",
+                    "solvable by pure greedy play"});
+            }
+            if ((m.avgChoices <= 1.25 ||
+                 (m.avgChoices <= 1.75 && m.temptingMoves == 0)) &&
+                m.delayedCliffs == 0 && m.deadCliffs == 0 &&
+                m.nearMissDeadEnds == 0 && m.nearMissFarCount == 0) {
+                m.tags.push_back(AnalyzeTag{
+                    "LINEAR_TUBE", "单线窄管子（低误导自由度）",
+                    "narrow linear corridor"});
+            }
+        }
+
     } // namespace
 
     LevelAnalysis analyzeLevel(const LevelData &level, const RuleSet &rules,
@@ -859,6 +1397,7 @@ namespace parallel {
         }
 
         // 第二步：枚举最优解骨架 DAG（仅 BFS 已解且状态量可控时）
+        std::vector<std::unordered_set<Key, KeyHash, KeyEq>> dagLayers;
         if (out.optimalKnown && out.bfsVisited <= options.maxDagVisited) {
             Solver dagSolver(rules);
             SearchOptions dagOpt;
@@ -880,32 +1419,31 @@ namespace parallel {
                 out.solutionsTruncated = all.truncated;
 
                 const int words = rules.layout.wordCount;
-                std::vector<std::unordered_set<Key, KeyHash, KeyEq>> layers;
-                layers.reserve(static_cast<size_t>(out.length) + 1);
+                dagLayers.reserve(static_cast<size_t>(out.length) + 1);
                 for (int t = 0; t <= out.length; ++t) {
-                    layers.emplace_back(16, KeyHash{words}, KeyEq{words});
+                    dagLayers.emplace_back(16, KeyHash{words}, KeyEq{words});
                 }
 
                 TurnScratch sc;
                 for (const std::string &sol : all.solutions) {
                     World w = World::initial(rules);
-                    layers[0].insert(packKey(rules, w));
+                    dagLayers[0].insert(packKey(rules, w));
                     markWorldCells(w);
                     for (size_t step = 0; step < sol.size(); ++step) {
                         Direction d = Direction::North;
                         parseMoveChar(sol[step], d);
                         runTurn(rules, w, d, sc);
-                        layers[step + 1].insert(packKey(rules, w));
+                        dagLayers[step + 1].insert(packKey(rules, w));
                         markWorldCells(w);
                     }
                 }
 
-                out.dagLayerWidths.resize(layers.size());
+                out.dagLayerWidths.resize(dagLayers.size());
                 size_t widthSum = 0;
-                for (size_t t = 0; t < layers.size(); ++t) {
-                    const size_t width = layers[t].size();
+                for (size_t t = 0; t < dagLayers.size(); ++t) {
+                    const size_t width = dagLayers[t].size();
                     out.dagLayerWidths[t] = width;
-                    if (t >= 1 && t + 1 < layers.size()) {
+                    if (t >= 1 && t + 1 < dagLayers.size()) {
                         widthSum += width;
                         out.maxDagWidth = std::max(out.maxDagWidth, width);
                         if (width == 1)
@@ -1375,9 +1913,10 @@ namespace parallel {
         computeReverseFunnel(rules, goalWorld, preGoalWorld, goalLooped,
                              lastStepMapCut, options, out);
 
-        // 第五步：可选废格消融体检
+        // 第五步：可选废格消融体检与独立误导体检
         if (options.ablate)
             runTileAblation(level, rules, visitedCellMask, options, out);
+        computeMisdirection(rules, trace, dagLayers, options, out);
 
         // 第六步：计算透明 0..100 分项分与告警/亮点标签
         computeScoresAndTags(out);

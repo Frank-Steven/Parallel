@@ -155,3 +155,37 @@ TEST(analyze_给定路径回放模式与真实关卡1_1和5_c2) {
     EXPECT_TRUE(a5c2.cutEvents >= 1);
     EXPECT_TRUE(a5c2.portalCrossings >= 1);
 }
+
+TEST(analyze_误导体检区分单线窄管子与真实诱饵关) {
+    // 1. 单线直推走廊应判定为纯贪心直通且单线窄管子，误导副分极低
+    const LevelData tube = parseLevel(parseJson(R"({
+        "maps": [{"id": "m", "tiles": ["WWWWWWW", "W.....W", "WWWWWWW"]}],
+        "objects": [
+            {"type": "player", "id": "A", "position": {"x": 1, "y": 1}},
+            {"type": "box", "id": "B", "position": {"x": 2, "y": 1}},
+            {"type": "flag", "id": "fb", "position": {"x": 5, "y": 1}}
+        ],
+        "conditions": [{"type": "match", "player": "B", "flag": "fb"}]
+    })"));
+    const RuleSet rTube = RuleSet::fromLevel(tube);
+    const LevelAnalysis aTube = analyzeLevel(tube, rTube);
+    EXPECT_TRUE(aTube.ok);
+    EXPECT_TRUE(aTube.misdirection.analyzed);
+    EXPECT_TRUE(aTube.misdirection.greedySolved);
+    EXPECT_TRUE(hasTag(aTube.misdirection.tags, "GREEDY_SOLVABLE"));
+    EXPECT_TRUE(hasTag(aTube.misdirection.tags, "LINEAR_TUBE"));
+    EXPECT_TRUE(aTube.misdirection.score <= 2.0);
+
+    // 2. 真实误导关 ex2-8（焚桥）包含早期切父箱诱饵，不应贪心直通且误导副分显著高于窄管子
+    const LevelData lure = loadLevelFile(repoPath("levels/ex/ex2-8.json"));
+    const RuleSet rLure = RuleSet::fromLevel(lure);
+    const LevelAnalysis aLure = analyzeLevel(lure, rLure);
+    EXPECT_TRUE(aLure.ok);
+    EXPECT_TRUE(aLure.misdirection.analyzed);
+    EXPECT_FALSE(aLure.misdirection.greedySolved);
+    EXPECT_FALSE(hasTag(aLure.misdirection.tags, "LINEAR_TUBE"));
+    EXPECT_TRUE(aLure.misdirection.deadCliffs +
+                    aLure.misdirection.highRegretBranches >=
+                1);
+    EXPECT_TRUE(aLure.misdirection.score > aTube.misdirection.score + 5.0);
+}

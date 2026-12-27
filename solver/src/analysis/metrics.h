@@ -36,6 +36,14 @@ namespace parallel {
         bool ablate = false;
         /** 精确 BFS 消融的状态上限；超过时退化为轨迹回放消融 */
         size_t maxExactAblationVisited = 250000;
+        /** 是否开启误导度实验体检（独立副分，不影响现有 5 维总分） */
+        bool analyzeMisdirection = true;
+        /** 沿最优路径检测旁支悬崖/高代价偏离的最大探测状态数 */
+        size_t maxMisdirectionProbes = 48;
+        /** 单次旁支探测的 BFS 状态上限 */
+        size_t maxMisdirectionProbeStates = 12000;
+        /** 近乎成功陷阱扫描的正向 BFS 状态上限 */
+        size_t maxMisdirectionBfsStates = 8000;
     };
 
     /** 告警或亮点条目 */
@@ -43,6 +51,43 @@ namespace parallel {
         std::string code;
         std::string zh;
         std::string en;
+    };
+
+    /** 误导度独立体检指标（实验副分 0..20，暂不并入 5 维总分） */
+    struct MisdirectionAnalysis {
+        bool analyzed = false;
+        /** 沿最优解每步平均有效选择数（排除撞墙与立即回退上一步） */
+        double avgChoices = 0.0;
+        /** 第 0 步是否存在启发式直觉上更诱人的非最优分支 */
+        bool counterIntuitiveStart = false;
+        /** 前 3 步中存在更诱人错步的决策点数量 */
+        int earlyTemptingSteps = 0;
+        /** 全路径非最优但直觉更诱人的分支总数 */
+        int temptingMoves = 0;
+        /** 存在更诱人错步的步数占比（不含末步） */
+        double temptingRatio = 0.0;
+        /** 纯贪心直觉玩家从起点出发能否直接通关 */
+        bool greedySolved = false;
+        /** 早期贪心诱饵进入死局或高代价陷阱后的虚假推进深度 */
+        int greedyLureDepth = 0;
+        /** 沿最优解旁支确证无解的不可逆悬崖数量 */
+        int deadCliffs = 0;
+        /** 偏离后仍保留可观可动空间（延迟暴露失败）的高质量悬崖数 */
+        int delayedCliffs = 0;
+        /** 偏离后剩余步数明显恶化（regret >= 4 或超出窗口）的旁支数 */
+        int highRegretBranches = 0;
+        /** 可恢复旁支中测得的最大步数惩罚 */
+        int maxBranchRegret = 0;
+        /** 可达图中确证无解的近乎成功陷阱态数量 */
+        int nearMissDeadEnds = 0;
+        /** 看似只差临门一脚但 5 步内无解的假顶峰态数量 */
+        int nearMissFarCount = 0;
+        /** 最早出现的近乎成功陷阱深度；-1 表示未发现 */
+        int earliestNearMissDepth = -1;
+        /** 独立实验参考分（0..20） */
+        double score = 0.0;
+        /** 误导体检诊断标签 */
+        std::vector<AnalyzeTag> tags;
     };
 
     /** 分项子分与综合参考分（每项 0..20，总分 0..100） */
@@ -140,6 +185,7 @@ namespace parallel {
         std::vector<std::string> redundantCells;
 
         ScoreBreakdown score;
+        MisdirectionAnalysis misdirection;
         std::vector<AnalyzeTag> warnings;
         std::vector<AnalyzeTag> highlights;
     };

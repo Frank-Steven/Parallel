@@ -2379,6 +2379,34 @@ namespace parallel {
                 }
                 std::cout << "]}";
             }
+            if (a.misdirection.analyzed) {
+                const MisdirectionAnalysis &m = a.misdirection;
+                std::cout << ",\"misdirection\":{\"score\":" << std::fixed
+                          << std::setprecision(1) << m.score
+                          << ",\"avgChoices\":" << std::setprecision(3)
+                          << m.avgChoices << ",\"counterIntuitiveStart\":"
+                          << (m.counterIntuitiveStart ? "true" : "false")
+                          << ",\"earlyTemptingSteps\":" << m.earlyTemptingSteps
+                          << ",\"temptingMoves\":" << m.temptingMoves
+                          << ",\"temptingRatio\":" << m.temptingRatio
+                          << ",\"greedySolved\":"
+                          << (m.greedySolved ? "true" : "false")
+                          << ",\"greedyLureDepth\":" << m.greedyLureDepth
+                          << ",\"deadCliffs\":" << m.deadCliffs
+                          << ",\"delayedCliffs\":" << m.delayedCliffs
+                          << ",\"highRegretBranches\":" << m.highRegretBranches
+                          << ",\"maxBranchRegret\":" << m.maxBranchRegret
+                          << ",\"nearMissDeadEnds\":" << m.nearMissDeadEnds
+                          << ",\"nearMissFarCount\":" << m.nearMissFarCount
+                          << ",\"earliestNearMissDepth\":"
+                          << m.earliestNearMissDepth << ",\"tags\":[";
+                for (size_t i = 0; i < m.tags.size(); ++i) {
+                    if (i > 0)
+                        std::cout << ",";
+                    printJsonString(m.tags[i].code);
+                }
+                std::cout << "]}";
+            }
             std::cout << ",\"warnings\":[";
             for (size_t i = 0; i < a.warnings.size(); ++i) {
                 if (i > 0)
@@ -2486,6 +2514,37 @@ namespace parallel {
                       << tr(ascii, "，赶路占比 ", ", tedium=")
                       << static_cast<int>(std::round(a.tediumRatio * 100.0))
                       << "% (maxRun=" << a.maxStraightRun << ")\n";
+            if (a.misdirection.analyzed) {
+                const MisdirectionAnalysis &m = a.misdirection;
+                std::cout << tr(ascii, "误导副分：", "Misdirection: ")
+                          << std::fixed << std::setprecision(1) << m.score
+                          << " / 20"
+                          << tr(ascii, "  [均选 ", "  [choices=")
+                          << std::setprecision(2) << m.avgChoices
+                          << tr(ascii, " | 首步反直觉 ", " | ciStart=")
+                          << (m.counterIntuitiveStart
+                                  ? tr(ascii, "是", "yes")
+                                  : tr(ascii, "否", "no"))
+                          << tr(ascii, " | 诱饵深 ", " | lure=")
+                          << m.greedyLureDepth
+                          << tr(ascii, " | 延迟悬崖 ", " | dCliff=")
+                          << m.delayedCliffs << "/" << m.deadCliffs
+                          << tr(ascii, " | 近赢陷阱 ", " | nearMiss=")
+                          << m.nearMissDeadEnds << "+" << m.nearMissFarCount
+                          << tr(ascii, " | 贪心直通 ", " | greedyWin=")
+                          << (m.greedySolved ? tr(ascii, "是", "yes")
+                                             : tr(ascii, "否", "no"))
+                          << "]";
+                if (!m.tags.empty()) {
+                    std::cout << " ";
+                    for (size_t i = 0; i < m.tags.size(); ++i) {
+                        if (i > 0)
+                            std::cout << " / ";
+                        std::cout << "[" << m.tags[i].code << "]";
+                    }
+                }
+                std::cout << "\n";
+            }
             if (a.ablationRan) {
                 std::cout << tr(ascii, "废格消融（", "Ablation (")
                           << a.ablationMode << tr(ascii, "）：测 ", "): tested ")
@@ -2620,11 +2679,11 @@ namespace parallel {
 
             // 批量文本模式：逐关表格 + Top/Bottom 排名 + 告警汇总
             std::cout << std::left << std::setw(12) << "LEVEL" << std::right
-                      << std::setw(6) << "SCORE" << std::setw(5) << "LEN"
-                      << std::setw(5) << "SRC" << std::setw(24)
-                      << "D/B/E/R/C" << std::setw(7) << "SOLS" << std::setw(5)
-                      << "CHK" << std::setw(10) << "REV1/BR" << std::setw(6)
-                      << "COV%" << std::setw(6) << "TED%";
+                      << std::setw(6) << "SCORE" << std::setw(5) << "MIS"
+                      << std::setw(5) << "LEN" << std::setw(5) << "SRC"
+                      << std::setw(24) << "D/B/E/R/C" << std::setw(7) << "SOLS"
+                      << std::setw(5) << "CHK" << std::setw(10) << "REV1/BR"
+                      << std::setw(6) << "COV%" << std::setw(6) << "TED%";
             if (options.ablate)
                 std::cout << std::setw(7) << "DEAD";
             std::cout << "  TAGS\n";
@@ -2660,7 +2719,8 @@ namespace parallel {
                                       : (a.source == "witness" ? "wit" : "ver");
                 std::cout << std::left << std::setw(12) << e.name << std::right
                           << std::setw(6) << std::fixed << std::setprecision(1)
-                          << a.score.total << std::setw(5) << a.length
+                          << a.score.total << std::setw(5)
+                          << a.misdirection.score << std::setw(5) << a.length
                           << std::setw(5) << srcTag << std::setw(24)
                           << sub.str() << std::setw(7) << sols << std::setw(5)
                           << (a.dagKnown ? std::to_string(a.chokePoints) : "-")

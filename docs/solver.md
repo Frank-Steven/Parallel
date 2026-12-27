@@ -231,11 +231,11 @@ ctest --test-dir solver/build --output-on-failure
 
 ## 结构分析与评分
 
-`--analyze` 结合正向求解、最短解 DAG、v2 精确反图漏斗与可选废格消融，输出关卡的结构指标、0–100 综合参考分（密度 / 咽喉 / 终局 / 复用 / 干净五项各 20 分）以及告警/亮点标签。支持单关与多文件/目录，并兼容 `--json` 与 `--ascii`。
+`--analyze` 结合正向求解、最短解 DAG、v2 精确反图漏斗、独立误导体检与可选废格消融，采用**双轴分离**输出：0–100 结构参考分（密度 / 咽喉 / 终局 / 复用 / 干净五项各 20 分）与 0–20 独立误导副分（`MIS` / JSON `misdirection`），以及告警、亮点与误导诊断标签。支持单关与多文件/目录，并兼容 `--json` 与 `--ascii`。
 
 | 选项                 | 行为                                                                  |
 | -------------------- | --------------------------------------------------------------------- |
-| `--analyze`          | 启用结构分析与量化评分                                                |
+| `--analyze`          | 启用结构分析、量化评分与独立误导体检                                  |
 | `--ablate`           | 配合 `--analyze`，将未踏足地板格逐格临时封墙复算，定位零影响冗余废格  |
 | `--reverse-depth N`  | 配合 `--analyze`，终局反图漏斗的反向 BFS 深度（0–12，默认 5）         |
 | `--witness-file <f>` | 配合 `--analyze`，指定 `filename:MOVES` 格式回退解表，BFS 超限时回退  |
@@ -243,6 +243,7 @@ ctest --test-dir solver/build --output-on-failure
 
 - `--ablate`、`--reverse-depth`、`--witness-file` 必须与 `--analyze` 组合；`--analyze` 不能与 `--play`、`--tui`、`--replay`、`--state`、`--dump`、`--dump-final`、`--step`、`--bench`、`--repeat > 1`、`--out`、`--via` 或解收集模式组合。
 - 真循环终局默认拆离传送带吸引域：先统计原始吸引域前驱数与玩家点火位置组合数，再以点火前态做单帧玩家决策漏斗，避免长循环相位滞后误判为终局漏风。
+- 独立误导副分（0–20，不并入 0–100 结构总分）从均选自由度、反直觉开局与贪心诱饵深、延迟结算悬崖（含早切陷阱）以及近乎成功陷阱态四项评估，输出独立诊断标签：`TEMPTING_TRAP`（强第一眼诱饵陷阱）、`DELAYED_CLIFF`（多处延迟结算悬崖）、`NEAR_MISS_TRAP`（近乎成功假顶峰/死局）、`GREEDY_SOLVABLE`（纯贪心直觉可通关）、`LINEAR_TUBE`（单线窄管子）。
 - 常见告警标签：`DEAD_SPACE`（冗余废格/低地板覆盖）、`UNUSED_MECHANISM`（未触发机关）、`HIGH_TEDIUM`（连续空走偏多）、`LOOSE_ENDGAME`（终局反图前驱偏松）、`WIDE_SOLUTIONS`（最短解路径过宽）、`LOW_DENSITY`（大而空）、`SOLVER_FALLBACK`（未完成全量 BFS 而基于 witness 估算）。
 
 ```bash
