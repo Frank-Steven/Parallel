@@ -41,6 +41,7 @@ add_library(parallel_core STATIC
     src/engine/turn.cpp
     src/engine/reverse.cpp
     src/analysis/metrics.cpp
+    src/search/deadlock.cpp
     src/search/search.cpp
     src/search/heuristic.cpp
     src/cli/notation.cpp

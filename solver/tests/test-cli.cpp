@@ -224,6 +224,8 @@ TEST(cli_analyze表格输出与无旧分隔符) {
     EXPECT_NE(single.out.find("┌"), std::string::npos);
     EXPECT_NE(single.out.find("结构总分"), std::string::npos);
     EXPECT_NE(single.out.find("误导副分"), std::string::npos);
+    EXPECT_NE(single.out.find("全局状态图"), std::string::npos);
+    EXPECT_NE(single.out.find("不可逆阶段"), std::string::npos);
     EXPECT_EQ(single.out.find("==="), std::string::npos);
     EXPECT_EQ(single.out.find("---"), std::string::npos);
 
@@ -233,16 +235,37 @@ TEST(cli_analyze表格输出与无旧分隔符) {
     EXPECT_EQ(batch.code, 0);
     EXPECT_NE(batch.out.find("最短解数"), std::string::npos);
     EXPECT_NE(batch.out.find("必经点"), std::string::npos);
+    EXPECT_NE(batch.out.find("活态"), std::string::npos);
+    EXPECT_NE(batch.out.find("死深"), std::string::npos);
+    EXPECT_NE(batch.out.find("阶段"), std::string::npos);
     EXPECT_NE(batch.out.find("结构分 Top 10"), std::string::npos);
     EXPECT_EQ(batch.out.find("---"), std::string::npos);
     EXPECT_EQ(batch.out.find("SOLS"), std::string::npos);
+
+    const CliResult jsonSingle =
+        invokeSolver({levelPath(), "--analyze", "--json"});
+    EXPECT_EQ(jsonSingle.code, 0);
+    const Json root = parseJson(jsonSingle.out);
+    EXPECT_TRUE(root.at("stateGraph").at("complete").boolean);
 
     const CliResult asciiSingle =
         invokeSolver({levelPath(), "--analyze", "--ascii"});
     EXPECT_EQ(asciiSingle.code, 0);
     EXPECT_NE(asciiSingle.out.find("Total Score"), std::string::npos);
     EXPECT_NE(asciiSingle.out.find("Misdirection"), std::string::npos);
+    EXPECT_NE(asciiSingle.out.find("State Graph"), std::string::npos);
     for (unsigned char ch : asciiSingle.out) {
         EXPECT_TRUE(ch < 0x80);
     }
+
+    const CliResult bidirOk = invokeSolver({levelPath(), "--bidir", "--json"});
+    EXPECT_EQ(bidirOk.code, 0);
+    const Json bidirJson = parseJson(bidirOk.out);
+    EXPECT_TRUE(bidirJson.at("solved").boolean);
+    EXPECT_TRUE(bidirJson.at("bidirectional").boolean);
+
+    const CliResult bidirBad =
+        invokeSolver({levelPath(), "--bidir", "--astar"});
+    EXPECT_EQ(bidirBad.code, 1);
+    EXPECT_NE(bidirBad.err.find("--bidir"), std::string::npos);
 }

@@ -631,3 +631,61 @@ TEST(solve_枚举全部解超时与取消中断) {
     EXPECT_FALSE(cancelled.limited);
     EXPECT_TRUE(cancelled.solutions.empty());
 }
+
+TEST(solve_精确双向BFS与单向BFS最短步数一致并减少展开) {
+    const auto verifyMoves = [](const RuleSet &rules,
+                                const std::string &moves) {
+        World w = World::initial(rules);
+        TurnScratch sc;
+        sc.trackLoopWin = rules.hasLoopCondition;
+        bool lastLooped = false;
+        for (char c : moves) {
+            Direction d = Direction::North;
+            if (c == 'N')
+                d = Direction::North;
+            else if (c == 'S')
+                d = Direction::South;
+            else if (c == 'E')
+                d = Direction::East;
+            else if (c == 'W')
+                d = Direction::West;
+            const TurnResult tr = runTurn(rules, w, d, sc);
+            EXPECT_TRUE(tr.frames > 0);
+            lastLooped = hasRealCycle(tr);
+        }
+        EXPECT_TRUE(isSolved(rules, w, lastLooped));
+    };
+
+    for (const char *rel : {"levels/1-1.json", "levels/2-c2.json",
+                            "levels/3-2.json", "levels/ex/ex1-2.json"}) {
+        const RuleSet rules = loadRepoRules(rel);
+        SearchOptions fwdOpt;
+        fwdOpt.threads = 1;
+        const SearchResult fwd = Solver(rules).solve(fwdOpt);
+        EXPECT_TRUE(fwd.solved);
+
+        SearchOptions biOpt;
+        biOpt.threads = 1;
+        biOpt.bidirectional = true;
+        const SearchResult bi = Solver(rules).solve(biOpt);
+        EXPECT_TRUE(bi.solved);
+        EXPECT_TRUE(bi.usedBidirectional);
+        EXPECT_TRUE(bi.bidirReverseDepthReached >= 1);
+        EXPECT_EQ(bi.length, fwd.length);
+        EXPECT_TRUE(bi.visited <= fwd.visited);
+        verifyMoves(rules, bi.moves);
+    }
+
+    // 含 loop 或 map-cut 的关应自动回退单向 BFS 且结果完全一致
+    for (const char *rel : {"levels/9-1.json", "levels/7-1.json"}) {
+        const RuleSet rules = loadRepoRules(rel);
+        SearchOptions fwdOpt;
+        const SearchResult fwd = Solver(rules).solve(fwdOpt);
+        SearchOptions biOpt;
+        biOpt.bidirectional = true;
+        const SearchResult bi = Solver(rules).solve(biOpt);
+        EXPECT_TRUE(bi.solved);
+        EXPECT_FALSE(bi.usedBidirectional);
+        EXPECT_EQ(bi.length, fwd.length);
+    }
+}

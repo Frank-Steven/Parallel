@@ -12,8 +12,10 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <queue>
 #include <sstream>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace parallel {
@@ -806,17 +808,489 @@ namespace parallel {
             return false;
         }
 
+        constexpr uint32_t kGraphNoEdge = std::numeric_limits<uint32_t>::max();
+        constexpr uint32_t kGraphWinTerminal =
+            std::numeric_limits<uint32_t>::max() - 1;
+        constexpr uint32_t kGraphDeadLoopTerminal =
+            std::numeric_limits<uint32_t>::max() - 2;
+        constexpr int kGraphDistInf = 1000000000;
+
+        /** 全可达状态图与反向最短距结果（供 P2 体检与误导分析 O(1) 查表共用） */
+        struct FullStateGraph {
+            struct Node {
+                Key key;
+                uint32_t out[4] = {kGraphNoEdge, kGraphNoEdge, kGraphNoEdge,
+                                   kGraphNoEdge};
+                uint16_t distFromStart = 0;
+                bool isWin = false;
+            };
+
+            bool complete = false;
+            std::vector<Node> nodes;
+            std::unordered_map<Key, uint32_t, KeyHash, KeyEq> keyToId;
+            std::vector<int> distToWin;
+        };
+
+        /**
+         * 构建全可达状态图并执行反向最短距、延迟死锁深度与活态 SCC 缩点分析
+         * @description
+         * 不启用 boxSymmetry 与 DeadlockPruner，完整收录所有活态与死态；
+         * 超出 maxStateGraphStates 时立即中止并标记 truncated，由调用方回退有界探测。
+         */
+        FullStateGraph buildStateGraphAnalysis(const RuleSet &rules,
+                                               const ReplayTrace &trace,
+                                               const AnalyzeOptions &options,
+                                               LevelAnalysis &out) {
+            const int words = rules.layout.wordCount;
+            FullStateGraph fg;
+            fg.keyToId = std::unordered_map<Key, uint32_t, KeyHash, KeyEq>(
+                64, KeyHash{words}, KeyEq{words});
+
+            StateGraphAnalysis &sg = out.stateGraph;
+            if (!options.analyzeStateGraph || options.maxStateGraphStates == 0)
+                return fg;
+            sg.attempted = true;
+
+            constexpr Direction kDirs[4] = {Direction::North, Direction::East,
+                                            Direction::South, Direction::West};
+            TurnScratch scratch;
+            scratch.trackLoopWin = rules.hasLoopCondition;
+
+            const size_t cap = options.maxStateGraphStates;
+            fg.nodes.reserve(std::min<size_t>(cap, 4096));
+
+            const World root = World::initial(rules);
+            const Key rootKey = packKey(rules, root);
+            const bool rootWin = isSolved(rules, root, rules.initialLooped);
+            fg.nodes.push_back(FullStateGraph::Node{
+                rootKey,
+                {kGraphNoEdge, kGraphNoEdge, kGraphNoEdge, kGraphNoEdge},
+                0,
+                rootWin});
+            fg.keyToId.emplace(rootKey, 0);
+
+            World cur = World::initial(rules);
+            World next = World::initial(rules);
+            bool truncated = false;
+            size_t winLoopTransitions = 0;
+
+            // 1. 正向 BFS 展开完整可达图（获胜态作为终态不再外扩）
+            for (size_t u = 0; u < fg.nodes.size(); ++u) {
+                if (fg.nodes[u].isWin)
+                    continue;
+                unpackKeyInto(rules, fg.nodes[u].key, cur);
+                const uint16_t nextDist =
+                    static_cast<uint16_t>(fg.nodes[u].distFromStart + 1);
+
+                for (int d = 0; d < 4; ++d) {
+                    copyWorld(rules, next, cur);
+                    const TurnResult tr =
+                        runTurn(rules, next, kDirs[d], scratch);
+                    if (tr.frames == 0)
+                        continue;
+                    const bool looped = hasRealCycle(tr);
+                    if (looped) {
+                        if (tr.loopSolved) {
+                            fg.nodes[u].out[d] = kGraphWinTerminal;
+                            ++winLoopTransitions;
+                        } else {
+                            fg.nodes[u].out[d] = kGraphDeadLoopTerminal;
+                        }
+                        continue;
+                    }
+
+                    const Key nk = packKey(rules, next);
+                    if (keyEquals(nk, fg.nodes[u].key, words))
+                        continue;
+
+                    const auto it = fg.keyToId.find(nk);
+                    if (it != fg.keyToId.end()) {
+                        fg.nodes[u].out[d] = it->second;
+                        continue;
+                    }
+                    if (fg.nodes.size() >= cap) {
+                        truncated = true;
+                        break;
+                    }
+                    const uint32_t vid = static_cast<uint32_t>(fg.nodes.size());
+                    const bool win = isSolved(rules, next, false);
+                    fg.nodes.push_back(FullStateGraph::Node{
+                        nk,
+                        {kGraphNoEdge, kGraphNoEdge, kGraphNoEdge,
+                         kGraphNoEdge},
+                        nextDist,
+                        win});
+                    fg.keyToId.emplace(nk, vid);
+                    fg.nodes[u].out[d] = vid;
+                }
+                if (truncated)
+                    break;
+            }
+
+            if (truncated) {
+                sg.truncated = true;
+                sg.complete = false;
+                sg.totalStates = fg.nodes.size();
+                fg.nodes.clear();
+                fg.keyToId.clear();
+                return fg;
+            }
+
+            const size_t N = fg.nodes.size();
+            sg.complete = true;
+            sg.totalStates = N;
+            fg.complete = true;
+
+            // 2. 构建 CSR 反向邻接表，从全部获胜态单次反向 BFS 标精确 distToWin
+            std::vector<uint32_t> revCount(N + 1, 0);
+            for (size_t u = 0; u < N; ++u) {
+                for (int d = 0; d < 4; ++d) {
+                    const uint32_t v = fg.nodes[u].out[d];
+                    if (v < N)
+                        ++revCount[v + 1];
+                }
+            }
+            for (size_t i = 1; i <= N; ++i)
+                revCount[i] += revCount[i - 1];
+            std::vector<uint32_t> revEdges(revCount[N]);
+            std::vector<uint32_t> revCursor = revCount;
+            for (size_t u = 0; u < N; ++u) {
+                for (int d = 0; d < 4; ++d) {
+                    const uint32_t v = fg.nodes[u].out[d];
+                    if (v < N)
+                        revEdges[revCursor[v]++] = static_cast<uint32_t>(u);
+                }
+            }
+
+            fg.distToWin.assign(N, kGraphDistInf);
+            std::vector<uint32_t> bfsQ;
+            bfsQ.reserve(N);
+
+            // 距离 0：普通通关终态
+            for (size_t u = 0; u < N; ++u) {
+                if (fg.nodes[u].isWin) {
+                    fg.distToWin[u] = 0;
+                    bfsQ.push_back(static_cast<uint32_t>(u));
+                }
+            }
+
+            // 距离 1 种子：单步触发真循环通关的点火态（在距离 0 展开后再并入保单调性）
+            std::vector<uint32_t> winLoopSeeds;
+            for (size_t u = 0; u < N; ++u) {
+                if (fg.nodes[u].isWin)
+                    continue;
+                for (int d = 0; d < 4; ++d) {
+                    if (fg.nodes[u].out[d] == kGraphWinTerminal) {
+                        winLoopSeeds.push_back(static_cast<uint32_t>(u));
+                        break;
+                    }
+                }
+            }
+
+            const size_t dist0End = bfsQ.size();
+            size_t head = 0;
+            // 先展完距离 0 层，再压入真循环距离 1 种子
+            while (head < dist0End) {
+                const uint32_t v = bfsQ[head++];
+                for (uint32_t ei = revCount[v]; ei < revCount[v + 1]; ++ei) {
+                    const uint32_t p = revEdges[ei];
+                    if (fg.distToWin[p] == kGraphDistInf) {
+                        fg.distToWin[p] = 1;
+                        bfsQ.push_back(p);
+                    }
+                }
+            }
+            for (uint32_t u : winLoopSeeds) {
+                if (fg.distToWin[u] == kGraphDistInf) {
+                    fg.distToWin[u] = 1;
+                    bfsQ.push_back(u);
+                }
+            }
+            while (head < bfsQ.size()) {
+                const uint32_t v = bfsQ[head++];
+                const int nextD = fg.distToWin[v] + 1;
+                for (uint32_t ei = revCount[v]; ei < revCount[v + 1]; ++ei) {
+                    const uint32_t p = revEdges[ei];
+                    if (fg.distToWin[p] == kGraphDistInf) {
+                        fg.distToWin[p] = nextD;
+                        bfsQ.push_back(p);
+                    }
+                }
+            }
+
+            // 3. 统计活态/死态/悬崖边与精确延迟死锁深度
+            for (size_t u = 0; u < N; ++u) {
+                if (fg.nodes[u].isWin)
+                    ++sg.winStates;
+                else if (fg.distToWin[u] < kGraphDistInf)
+                    ++sg.liveStates;
+                else
+                    ++sg.deadStates;
+            }
+            if (sg.winStates == 0 && winLoopTransitions > 0)
+                sg.winStates = winLoopTransitions;
+
+            const size_t nonWinStates = sg.liveStates + sg.deadStates;
+            sg.liveRatio = nonWinStates > 0
+                               ? static_cast<double>(sg.liveStates) /
+                                     static_cast<double>(nonWinStates)
+                               : 1.0;
+
+            std::vector<uint8_t> isCliffEntry(N, 0);
+            for (size_t u = 0; u < N; ++u) {
+                if (fg.nodes[u].isWin || fg.distToWin[u] == kGraphDistInf)
+                    continue;
+                for (int d = 0; d < 4; ++d) {
+                    const uint32_t v = fg.nodes[u].out[d];
+                    if (v == kGraphNoEdge)
+                        continue;
+                    ++sg.liveEdges;
+                    if (v == kGraphDeadLoopTerminal) {
+                        ++sg.cliffEdges;
+                    } else if (v < N && fg.distToWin[v] == kGraphDistInf) {
+                        ++sg.cliffEdges;
+                        isCliffEntry[v] = 1;
+                    }
+                }
+            }
+            sg.cliffEdgeRatio =
+                sg.liveEdges > 0
+                    ? static_cast<double>(sg.cliffEdges) /
+                          static_cast<double>(sg.liveEdges)
+                    : 0.0;
+
+            std::vector<uint32_t> cliffList;
+            for (size_t v = 0; v < N; ++v) {
+                if (isCliffEntry[v] != 0)
+                    cliffList.push_back(static_cast<uint32_t>(v));
+            }
+            sg.cliffEntries = cliffList.size();
+
+            if (!cliffList.empty()) {
+                // 优先采样靠前的悬崖入口，避免极大量死态入口拖慢分析
+                std::stable_sort(cliffList.begin(), cliffList.end(),
+                                 [&](uint32_t a, uint32_t b) {
+                                     return fg.nodes[a].distFromStart <
+                                            fg.nodes[b].distFromStart;
+                                 });
+                const size_t sampleCount =
+                    std::min<size_t>(cliffList.size(), 512);
+                std::vector<uint32_t> stamp(N, 0);
+                uint32_t curStamp = 0;
+                std::vector<std::pair<uint32_t, int>> dq;
+                dq.reserve(256);
+
+                double depthSum = 0.0;
+                for (size_t i = 0; i < sampleCount; ++i) {
+                    const uint32_t entry = cliffList[i];
+                    ++curStamp;
+                    dq.clear();
+                    stamp[entry] = curStamp;
+                    dq.emplace_back(entry, 0);
+                    int farthest = 0;
+
+                    for (size_t qh = 0; qh < dq.size() && dq.size() < 256;
+                         ++qh) {
+                        const uint32_t x = dq[qh].first;
+                        const int dep = dq[qh].second;
+                        if (dep > farthest)
+                            farthest = dep;
+                        if (dep >= 20)
+                            continue;
+                        for (int d = 0; d < 4; ++d) {
+                            const uint32_t y = fg.nodes[x].out[d];
+                            if (y >= N || fg.distToWin[y] < kGraphDistInf)
+                                continue;
+                            if (stamp[y] == curStamp)
+                                continue;
+                            stamp[y] = curStamp;
+                            dq.emplace_back(y, dep + 1);
+                            if (dq.size() >= 256)
+                                break;
+                        }
+                    }
+                    depthSum += static_cast<double>(farthest);
+                    if (farthest > sg.maxDelayedDeadlockDepth)
+                        sg.maxDelayedDeadlockDepth = farthest;
+                }
+                sg.avgDelayedDeadlockDepth =
+                    depthSum / static_cast<double>(sampleCount);
+            }
+
+            // 4. 在非终态活态子图上跑迭代版 Tarjan SCC 缩点并计算全局必经阶段
+            if (sg.liveStates > 0 && fg.distToWin[0] < kGraphDistInf &&
+                !fg.nodes[0].isWin) {
+                std::vector<int> disc(N, -1);
+                std::vector<int> low(N, 0);
+                std::vector<uint8_t> onStack(N, 0);
+                std::vector<int> sccOf(N, -1);
+                std::vector<uint32_t> tarjanStack;
+                tarjanStack.reserve(sg.liveStates);
+
+                struct Frame {
+                    uint32_t u = 0;
+                    int edgeIdx = 0;
+                };
+                std::vector<Frame> callStack;
+                callStack.reserve(1024);
+
+                int timer = 0;
+                int sccCount = 0;
+
+                for (size_t rootU = 0; rootU < N; ++rootU) {
+                    if (fg.nodes[rootU].isWin ||
+                        fg.distToWin[rootU] == kGraphDistInf ||
+                        disc[rootU] >= 0) {
+                        continue;
+                    }
+                    disc[rootU] = low[rootU] = timer++;
+                    tarjanStack.push_back(static_cast<uint32_t>(rootU));
+                    onStack[rootU] = 1;
+                    callStack.push_back(
+                        Frame{static_cast<uint32_t>(rootU), 0});
+
+                    while (!callStack.empty()) {
+                        Frame &fr = callStack.back();
+                        const uint32_t u = fr.u;
+                        bool pushed = false;
+                        while (fr.edgeIdx < 4) {
+                            const uint32_t v = fg.nodes[u].out[fr.edgeIdx++];
+                            if (v >= N || fg.nodes[v].isWin ||
+                                fg.distToWin[v] == kGraphDistInf) {
+                                continue;
+                            }
+                            if (disc[v] < 0) {
+                                disc[v] = low[v] = timer++;
+                                tarjanStack.push_back(v);
+                                onStack[v] = 1;
+                                callStack.push_back(Frame{v, 0});
+                                pushed = true;
+                                break;
+                            }
+                            if (onStack[v] != 0 && disc[v] < low[u])
+                                low[u] = disc[v];
+                        }
+                        if (pushed)
+                            continue;
+
+                        if (low[u] == disc[u]) {
+                            while (true) {
+                                const uint32_t w = tarjanStack.back();
+                                tarjanStack.pop_back();
+                                onStack[w] = 0;
+                                sccOf[w] = sccCount;
+                                if (w == u)
+                                    break;
+                            }
+                            ++sccCount;
+                        }
+                        callStack.pop_back();
+                        if (!callStack.empty()) {
+                            const uint32_t parent = callStack.back().u;
+                            if (low[u] < low[parent])
+                                low[parent] = low[u];
+                        }
+                    }
+                }
+
+                sg.liveSccCount = sccCount;
+
+                // 构造活态 SCC 缩点 DAG 及终局相邻 SCC 标记
+                std::vector<std::vector<int>> sccAdj(
+                    static_cast<size_t>(sccCount));
+                std::vector<uint8_t> sccWins(static_cast<size_t>(sccCount), 0);
+
+                for (size_t u = 0; u < N; ++u) {
+                    const int cu = sccOf[u];
+                    if (cu < 0)
+                        continue;
+                    if (fg.distToWin[u] == 1)
+                        sccWins[static_cast<size_t>(cu)] = 1;
+                    for (int d = 0; d < 4; ++d) {
+                        const uint32_t v = fg.nodes[u].out[d];
+                        if (v >= N)
+                            continue;
+                        const int cv = sccOf[v];
+                        if (cv >= 0 && cv != cu)
+                            sccAdj[static_cast<size_t>(cu)].push_back(cv);
+                    }
+                }
+                for (auto &adj : sccAdj) {
+                    std::sort(adj.begin(), adj.end());
+                    adj.erase(std::unique(adj.begin(), adj.end()), adj.end());
+                }
+
+                // 沿最优解提取所经过的不同活态 SCC 序列
+                std::vector<int> optSccs;
+                std::vector<uint8_t> inOpt(static_cast<size_t>(sccCount), 0);
+                for (size_t t = 0; t + 1 < trace.states.size(); ++t) {
+                    const Key tk = packKey(rules, trace.states[t]);
+                    const auto it = fg.keyToId.find(tk);
+                    if (it == fg.keyToId.end())
+                        continue;
+                    const int c = sccOf[it->second];
+                    if (c >= 0 && inOpt[static_cast<size_t>(c)] == 0) {
+                        inOpt[static_cast<size_t>(c)] = 1;
+                        optSccs.push_back(c);
+                    }
+                }
+                sg.optimalPhaseCount = static_cast<int>(optSccs.size());
+
+                // 逐个剔除检验：移除该 SCC 后起点能否仍以任意路线抵达任一终局 SCC
+                const int startScc = sccOf[0];
+                std::vector<uint8_t> visScc(static_cast<size_t>(sccCount), 0);
+                std::vector<int> sq;
+                sq.reserve(static_cast<size_t>(sccCount));
+
+                int mandatory = 0;
+                for (int banned : optSccs) {
+                    if (banned == startScc) {
+                        ++mandatory;
+                        continue;
+                    }
+                    std::fill(visScc.begin(), visScc.end(), 0);
+                    sq.clear();
+                    visScc[static_cast<size_t>(startScc)] = 1;
+                    sq.push_back(startScc);
+                    bool canReachWin = false;
+                    for (size_t qh = 0; qh < sq.size(); ++qh) {
+                        const int curC = sq[qh];
+                        if (sccWins[static_cast<size_t>(curC)] != 0) {
+                            canReachWin = true;
+                            break;
+                        }
+                        for (int nxt : sccAdj[static_cast<size_t>(curC)]) {
+                            if (nxt == banned ||
+                                visScc[static_cast<size_t>(nxt)] != 0) {
+                                continue;
+                            }
+                            visScc[static_cast<size_t>(nxt)] = 1;
+                            sq.push_back(nxt);
+                        }
+                    }
+                    if (!canReachWin)
+                        ++mandatory;
+                }
+                sg.mandatoryPhases = mandatory;
+                sg.hasPhaseBypass = sg.optimalPhaseCount > sg.mandatoryPhases;
+            }
+
+            return fg;
+        }
+
         /**
          * 计算误导度独立体检指标（实验副分 0..20，不影响 5 维总分）
          * @description
          * 从贪心诱饵、沿途旁支延迟悬崖、以及可达图中的近乎成功陷阱三个维度
          * 刻画关卡对直觉玩家的误导强度，并识别单线窄管子与贪心直通关。
+         * 当完整全状态图可用时，直接 O(1) 查精确 distToWin 替代逐个 solveFrom 探测。
          */
         void computeMisdirection(
             const RuleSet &rules, const ReplayTrace &trace,
             const std::vector<std::unordered_set<Key, KeyHash, KeyEq>>
                 &dagLayers,
-            const AnalyzeOptions &options, LevelAnalysis &out) {
+            const FullStateGraph *fullGraph, const AnalyzeOptions &options,
+            LevelAnalysis &out) {
             if (!options.analyzeMisdirection || out.length <= 0 ||
                 trace.states.size() < 2) {
                 return;
@@ -1096,6 +1570,24 @@ namespace parallel {
 
                 if (c.nonWinLoop || c.deadHeur) {
                     provenDead = true;
+                } else if (fullGraph != nullptr && fullGraph->complete) {
+                    const auto it = fullGraph->keyToId.find(c.key);
+                    if (it != fullGraph->keyToId.end()) {
+                        const int dist = fullGraph->distToWin[it->second];
+                        if (dist == kGraphDistInf) {
+                            provenDead = true;
+                        } else {
+                            const int regret = dist - c.remaining;
+                            if (regret <= 0)
+                                continue;
+                            if (regret >= 4) {
+                                ++m.highRegretBranches;
+                                m.maxBranchRegret =
+                                    std::max(m.maxBranchRegret, regret);
+                                isTrap = true;
+                            }
+                        }
+                    }
                 } else {
                     Solver probe(rules);
                     SearchOptions popt;
@@ -1147,21 +1639,7 @@ namespace parallel {
             // 3. 扫描可达图中的近乎成功陷阱态（排除终点前两层最优态）
             {
                 const int scanMaxDepth = std::min(L, 24);
-                std::unordered_set<Key, KeyHash, KeyEq> vis(
-                    256, KeyHash{words}, KeyEq{words});
-                struct ScanNode {
-                    World world;
-                    int depth = 0;
-                };
-                std::vector<ScanNode> q;
-                q.reserve(std::min<size_t>(options.maxMisdirectionBfsStates,
-                                           8192));
                 const World init = World::initial(rules);
-                vis.insert(packKey(rules, init));
-                q.push_back(ScanNode{init, 0});
-
-                std::vector<ScanNode> nearCandidates;
-                nearCandidates.reserve(24);
 
                 const auto isLateOptimal = [&](const Key &k) {
                     if (dagLayers.empty())
@@ -1177,67 +1655,130 @@ namespace parallel {
                     return false;
                 };
 
-                for (size_t head = 0;
-                     head < q.size() &&
-                     vis.size() < options.maxMisdirectionBfsStates &&
-                     nearCandidates.size() < 24;
-                     ++head) {
-                    const int d = q[head].depth;
-                    if (d >= scanMaxDepth)
-                        continue;
-                    const World cur = q[head].world;
-                    for (Direction dir : kDirs) {
-                        World next = cur;
-                        const TurnResult tr =
-                            runTurn(rules, next, dir, scratch);
-                        if (tr.frames == 0)
+                if (fullGraph != nullptr && fullGraph->complete) {
+                    // 全状态图已就绪：按 BFS 深度序 O(1) 精确判别近赢死局与假顶峰
+                    World tmp = World::initial(rules);
+                    int foundNear = 0;
+                    const size_t scanLimit = std::min<size_t>(
+                        fullGraph->nodes.size(),
+                        options.maxMisdirectionBfsStates);
+                    for (size_t u = 1; u < scanLimit && foundNear < 24; ++u) {
+                        const FullStateGraph::Node &node = fullGraph->nodes[u];
+                        if (node.isWin ||
+                            static_cast<int>(node.distFromStart) >
+                                scanMaxDepth) {
                             continue;
-                        const bool looped = hasRealCycle(tr);
-                        if (isSolved(rules, next, looped) || looped)
+                        }
+                        if (isLateOptimal(node.key))
                             continue;
-                        const Key nk = packKey(rules, next);
-                        if (!vis.insert(nk).second)
+                        unpackKeyInto(rules, node.key, tmp);
+                        if (heur.dead(tmp))
                             continue;
-                        if (vis.size() >= options.maxMisdirectionBfsStates)
-                            break;
-                        q.push_back(ScanNode{next, d + 1});
-
-                        if (heur.dead(next) || isLateOptimal(nk))
-                            continue;
-                        const auto [sat, tot] = conditionProgress(rules, next);
-                        const int est = heur.estimate(next);
+                        const auto [sat, tot] = conditionProgress(rules, tmp);
+                        const int est = heur.estimate(tmp);
                         const bool cutHappened =
-                            next.cut != init.cut || next.alive != init.alive;
+                            tmp.cut != init.cut || tmp.alive != init.alive;
                         const bool nearCond =
                             (tot >= 2 && sat == tot - 1 &&
                              (est <= 3 || cutHappened));
                         const bool nearDist = (tot >= 1 && est <= 1);
-                        if (nearCond || nearDist) {
-                            nearCandidates.push_back(ScanNode{next, d + 1});
-                            if (nearCandidates.size() >= 24)
-                                break;
+                        if (!nearCond && !nearDist)
+                            continue;
+
+                        ++foundNear;
+                        const int dist = fullGraph->distToWin[u];
+                        if (dist <= 5)
+                            continue;
+                        if (dist == kGraphDistInf) {
+                            ++m.nearMissDeadEnds;
+                        } else {
+                            ++m.nearMissFarCount;
+                        }
+                        const int depth = static_cast<int>(node.distFromStart);
+                        if (m.earliestNearMissDepth < 0 ||
+                            depth < m.earliestNearMissDepth) {
+                            m.earliestNearMissDepth = depth;
                         }
                     }
-                }
+                } else {
+                    std::unordered_set<Key, KeyHash, KeyEq> vis(
+                        256, KeyHash{words}, KeyEq{words});
+                    struct ScanNode {
+                        World world;
+                        int depth = 0;
+                    };
+                    std::vector<ScanNode> q;
+                    q.reserve(std::min<size_t>(options.maxMisdirectionBfsStates,
+                                               8192));
+                    vis.insert(packKey(rules, init));
+                    q.push_back(ScanNode{init, 0});
 
-                for (const ScanNode &nc : nearCandidates) {
-                    Solver probe(rules);
-                    SearchOptions popt;
-                    popt.maxDepth = 5;
-                    popt.maxStates = 4000;
-                    popt.threads = 1;
-                    popt.astar = false;
-                    const SearchResult sr = probe.solveFrom(nc.world, popt);
-                    if (sr.solved)
-                        continue;
-                    if (!sr.limited && !sr.timedOut) {
-                        ++m.nearMissDeadEnds;
-                    } else {
-                        ++m.nearMissFarCount;
+                    std::vector<ScanNode> nearCandidates;
+                    nearCandidates.reserve(24);
+
+                    for (size_t head = 0;
+                         head < q.size() &&
+                         vis.size() < options.maxMisdirectionBfsStates &&
+                         nearCandidates.size() < 24;
+                         ++head) {
+                        const int d = q[head].depth;
+                        if (d >= scanMaxDepth)
+                            continue;
+                        const World cur = q[head].world;
+                        for (Direction dir : kDirs) {
+                            World next = cur;
+                            const TurnResult tr =
+                                runTurn(rules, next, dir, scratch);
+                            if (tr.frames == 0)
+                                continue;
+                            const bool looped = hasRealCycle(tr);
+                            if (isSolved(rules, next, looped) || looped)
+                                continue;
+                            const Key nk = packKey(rules, next);
+                            if (!vis.insert(nk).second)
+                                continue;
+                            if (vis.size() >= options.maxMisdirectionBfsStates)
+                                break;
+                            q.push_back(ScanNode{next, d + 1});
+
+                            if (heur.dead(next) || isLateOptimal(nk))
+                                continue;
+                            const auto [sat, tot] =
+                                conditionProgress(rules, next);
+                            const int est = heur.estimate(next);
+                            const bool cutHappened = next.cut != init.cut ||
+                                                     next.alive != init.alive;
+                            const bool nearCond =
+                                (tot >= 2 && sat == tot - 1 &&
+                                 (est <= 3 || cutHappened));
+                            const bool nearDist = (tot >= 1 && est <= 1);
+                            if (nearCond || nearDist) {
+                                nearCandidates.push_back(ScanNode{next, d + 1});
+                                if (nearCandidates.size() >= 24)
+                                    break;
+                            }
+                        }
                     }
-                    if (m.earliestNearMissDepth < 0 ||
-                        nc.depth < m.earliestNearMissDepth) {
-                        m.earliestNearMissDepth = nc.depth;
+
+                    for (const ScanNode &nc : nearCandidates) {
+                        Solver probe(rules);
+                        SearchOptions popt;
+                        popt.maxDepth = 5;
+                        popt.maxStates = 4000;
+                        popt.threads = 1;
+                        popt.astar = false;
+                        const SearchResult sr = probe.solveFrom(nc.world, popt);
+                        if (sr.solved)
+                            continue;
+                        if (!sr.limited && !sr.timedOut) {
+                            ++m.nearMissDeadEnds;
+                        } else {
+                            ++m.nearMissFarCount;
+                        }
+                        if (m.earliestNearMissDepth < 0 ||
+                            nc.depth < m.earliestNearMissDepth) {
+                            m.earliestNearMissDepth = nc.depth;
+                        }
                     }
                 }
             }
@@ -1913,10 +2454,14 @@ namespace parallel {
         computeReverseFunnel(rules, goalWorld, preGoalWorld, goalLooped,
                              lastStepMapCut, options, out);
 
-        // 第五步：可选废格消融体检与独立误导体检
+        // 第五步：全状态图反向标距与活态 SCC 缩点、可选废格消融体检、独立误导体检
+        const FullStateGraph fullGraph =
+            buildStateGraphAnalysis(rules, trace, options, out);
         if (options.ablate)
             runTileAblation(level, rules, visitedCellMask, options, out);
-        computeMisdirection(rules, trace, dagLayers, options, out);
+        computeMisdirection(rules, trace, dagLayers,
+                            fullGraph.complete ? &fullGraph : nullptr, options,
+                            out);
 
         // 第六步：计算透明 0..100 分项分与告警/亮点标签
         computeScoresAndTags(out);

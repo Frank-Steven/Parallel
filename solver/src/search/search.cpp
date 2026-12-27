@@ -2,6 +2,8 @@
 
 #include "search/search.h"
 
+#include "engine/reverse.h"
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -14,6 +16,7 @@
 #include <mutex>
 #include <queue>
 #include <thread>
+#include <unordered_map>
 #include <utility>
 
 #if defined(__x86_64__) || defined(_M_X64)
@@ -408,12 +411,457 @@ namespace parallel {
             }
         };
 
+        template <int Words>
+        struct CompactKeyHashFn {
+            int wordCount = Words;
+            size_t operator()(const CompactKey<Words> &k) const {
+                return static_cast<size_t>(hashCompactKey(k, wordCount));
+            }
+        };
+
         /**
-         * 按模板位宽特化的确定性分层并行 BFS（64 分片无锁去重）
+         * 完备合法终局态枚举器（供 P1 精确双向 BFS 使用）
+         * @description
+         * 仅在无 MapCut/Loop/EnterOracle 且不会因关门意外切图时启用；
+         * 严格枚举全部自由实体格位、开关锁存与可达玩家朝向组合，若有效终局数
+         * 超过 maxSeeds 则立即返回 false 回退标准正向 BFS，确保 100% 保最短。
+         */
+        bool enumerateCompleteWinningWorlds(const RuleSet &rules,
+                                            size_t maxSeeds,
+                                            std::vector<World> &outSeeds) {
+            outSeeds.clear();
+            if (rules.conditions.empty() || rules.hasLoopCondition)
+                return false;
+            // 容器与门共存时，关门可能副产物切图（world.cut != 0），跳过双向种子
+            if (rules.hasContainers && rules.hasDoors)
+                return false;
+
+            std::vector<Cell> pinnedCell(static_cast<size_t>(rules.entityCount));
+            std::vector<uint8_t> hasPinnedCell(
+                static_cast<size_t>(rules.entityCount), 0);
+            std::vector<uint8_t> mustBeCut(
+                static_cast<size_t>(rules.entityCount), 0);
+            std::vector<uint8_t> mustBeAlive(
+                static_cast<size_t>(rules.entityCount), 0);
+
+            for (const RuleSet::Condition &cond : rules.conditions) {
+                switch (cond.kind) {
+                case WinConditionType::MapCut:
+                case WinConditionType::Loop:
+                case WinConditionType::EnterOracle:
+                    return false;
+                case WinConditionType::Match: {
+                    const Cell flagCell =
+                        rules.entities[static_cast<size_t>(cond.flagSlot)].home;
+                    if (hasPinnedCell[static_cast<size_t>(cond.subjectSlot)] !=
+                            0 &&
+                        !(pinnedCell[static_cast<size_t>(cond.subjectSlot)] ==
+                          flagCell)) {
+                        return false;
+                    }
+                    hasPinnedCell[static_cast<size_t>(cond.subjectSlot)] = 1;
+                    pinnedCell[static_cast<size_t>(cond.subjectSlot)] = flagCell;
+                    mustBeAlive[static_cast<size_t>(cond.subjectSlot)] = 1;
+                    break;
+                }
+                case WinConditionType::EntityCut:
+                    mustBeCut[static_cast<size_t>(cond.subjectSlot)] = 1;
+                    break;
+                case WinConditionType::SelfContain:
+                    mustBeAlive[static_cast<size_t>(cond.subjectSlot)] = 1;
+                    break;
+                case WinConditionType::Lamps:
+                    break;
+                }
+            }
+
+            // 声明地图上全部非墙非永久固体格（用于未绑定实体的完备域枚举）
+            std::vector<uint8_t> solidStatic(
+                static_cast<size_t>(rules.totalCells), 0);
+            for (int slot : rules.switchSlots) {
+                const int cid =
+                    rules.cellId(rules.entities[static_cast<size_t>(slot)].home);
+                if (cid >= 0)
+                    solidStatic[static_cast<size_t>(cid)] = 1;
+            }
+            for (int slot : rules.lampSlots) {
+                const int cid =
+                    rules.cellId(rules.entities[static_cast<size_t>(slot)].home);
+                if (cid >= 0)
+                    solidStatic[static_cast<size_t>(cid)] = 1;
+            }
+            std::vector<Cell> allFloorCells;
+            for (int m = 0; m < rules.declaredMapCount; ++m) {
+                const MapInfo &mi = rules.maps[static_cast<size_t>(m)];
+                for (int y = 0; y < mi.height; ++y) {
+                    for (int x = 0; x < mi.width; ++x) {
+                        const Cell c{static_cast<int16_t>(m),
+                                     static_cast<int16_t>(x),
+                                     static_cast<int16_t>(y)};
+                        if (rules.blocked(c))
+                            continue;
+                        const int cid = rules.cellId(c);
+                        if (cid >= 0 &&
+                            solidStatic[static_cast<size_t>(cid)] == 0) {
+                            allFloorCells.push_back(c);
+                        }
+                    }
+                }
+            }
+
+            // 检查是否含旋转/镜像容器（决定玩家终局可达朝向群）
+            bool hasRotContainer = false;
+            bool hasMirContainer = false;
+            for (int slot : rules.dynamicSlots) {
+                const EntityDef &def = rules.entities[static_cast<size_t>(slot)];
+                if (def.isParabox || def.isClone) {
+                    if (orientationRotation(def.orientation) != 0)
+                        hasRotContainer = true;
+                    if (orientationMirrored(def.orientation))
+                        hasMirContainer = true;
+                }
+            }
+
+            struct DynOption {
+                bool alive = true;
+                Cell cell;
+            };
+            std::vector<std::vector<DynOption>> dynDomains(
+                rules.dynamicSlots.size());
+            size_t estProduct = 1;
+
+            for (size_t di = 0; di < rules.dynamicSlots.size(); ++di) {
+                const int slot = rules.dynamicSlots[di];
+                const EntityDef &def = rules.entities[static_cast<size_t>(slot)];
+                if (mustBeCut[static_cast<size_t>(slot)] != 0) {
+                    if (mustBeAlive[static_cast<size_t>(slot)] != 0)
+                        return false;
+                    dynDomains[di].push_back(DynOption{false, def.home});
+                } else if (hasPinnedCell[static_cast<size_t>(slot)] != 0) {
+                    dynDomains[di].push_back(
+                        DynOption{true,
+                                  pinnedCell[static_cast<size_t>(slot)]});
+                } else {
+                    // 含容器时未绑定实体可能进入神谕图，无法用声明地图完备枚举
+                    if (rules.hasContainers)
+                        return false;
+                    for (const Cell &c : allFloorCells)
+                        dynDomains[di].push_back(DynOption{true, c});
+                    if (rules.hasDoors &&
+                        mustBeAlive[static_cast<size_t>(slot)] == 0) {
+                        dynDomains[di].push_back(DynOption{false, def.home});
+                    }
+                }
+                if (dynDomains[di].empty())
+                    return false;
+                if (estProduct > maxSeeds * 64)
+                    return false;
+                estProduct *= dynDomains[di].size();
+            }
+
+            std::vector<std::vector<uint8_t>> orientDomains(
+                rules.playerSlots.size());
+            for (size_t pi = 0; pi < rules.playerSlots.size(); ++pi) {
+                const int slot = rules.playerSlots[pi];
+                const Orientation initOri =
+                    rules.entities[static_cast<size_t>(slot)].orientation;
+                if (!hasRotContainer && !hasMirContainer) {
+                    orientDomains[pi].push_back(initOri.index);
+                } else if (hasMirContainer && hasRotContainer) {
+                    for (uint8_t o = 0; o < 8; ++o)
+                        orientDomains[pi].push_back(o);
+                } else if (hasMirContainer) {
+                    const uint8_t r =
+                        static_cast<uint8_t>(orientationRotation(initOri));
+                    orientDomains[pi].push_back(r);
+                    orientDomains[pi].push_back(static_cast<uint8_t>(r | 4));
+                } else {
+                    const uint8_t mBit =
+                        orientationMirrored(initOri) ? uint8_t{4} : uint8_t{0};
+                    for (uint8_t r = 0; r < 4; ++r)
+                        orientDomains[pi].push_back(
+                            static_cast<uint8_t>(r | mBit));
+                }
+                if (estProduct > maxSeeds * 64)
+                    return false;
+                estProduct *= orientDomains[pi].size();
+            }
+
+            if (rules.switchSlots.size() > 8)
+                return false;
+            const size_t switchCombos =
+                size_t{1} << static_cast<size_t>(rules.switchSlots.size());
+            if (estProduct > maxSeeds * 64)
+                return false;
+
+            World cur = World::initial(rules);
+            cur.cut = 0;
+            cur.alive = rules.staticAliveMask;
+            std::vector<uint8_t> occupied(
+                static_cast<size_t>(rules.totalCells), 0);
+            bool overflow = false;
+
+            const auto finishWithSwitches = [&]() {
+                for (size_t mask = 0; mask < switchCombos; ++mask) {
+                    cur.latch = 0;
+                    for (size_t si = 0; si < rules.switchSlots.size(); ++si) {
+                        if (((mask >> si) & 1) != 0) {
+                            cur.latch |=
+                                uint64_t{1}
+                                << static_cast<uint64_t>(rules.switchSlots[si]);
+                        }
+                    }
+                    if (!isSolved(rules, cur, false))
+                        continue;
+                    if (outSeeds.size() >= maxSeeds) {
+                        overflow = true;
+                        return;
+                    }
+                    outSeeds.push_back(cur);
+                }
+            };
+
+            std::function<void(size_t)> dfsOrient = [&](size_t pi) {
+                if (overflow)
+                    return;
+                if (pi == rules.playerSlots.size()) {
+                    finishWithSwitches();
+                    return;
+                }
+                const int slot = rules.playerSlots[pi];
+                for (uint8_t o : orientDomains[pi]) {
+                    cur.orient[slot] = o;
+                    dfsOrient(pi + 1);
+                    if (overflow)
+                        return;
+                }
+            };
+
+            std::function<void(size_t)> dfsDyn = [&](size_t di) {
+                if (overflow)
+                    return;
+                if (di == rules.dynamicSlots.size()) {
+                    dfsOrient(0);
+                    return;
+                }
+                const int slot = rules.dynamicSlots[di];
+                const EntityDef &def = rules.entities[static_cast<size_t>(slot)];
+                const uint64_t bit = uint64_t{1} << static_cast<uint64_t>(slot);
+                for (const DynOption &opt : dynDomains[di]) {
+                    cur.cell[slot] = opt.cell;
+                    if (!opt.alive) {
+                        cur.alive &= ~bit;
+                        dfsDyn(di + 1);
+                        if (overflow)
+                            return;
+                        continue;
+                    }
+                    cur.alive |= bit;
+                    const bool latchedKey =
+                        def.isKey && def.keyholeSlot >= 0 &&
+                        opt.cell ==
+                            rules.entities[static_cast<size_t>(def.keyholeSlot)]
+                                .home;
+                    const int cid = rules.cellId(opt.cell);
+                    if (!latchedKey && cid >= 0) {
+                        if (occupied[static_cast<size_t>(cid)] != 0)
+                            continue;
+                        occupied[static_cast<size_t>(cid)] = 1;
+                        dfsDyn(di + 1);
+                        occupied[static_cast<size_t>(cid)] = 0;
+                    } else {
+                        dfsDyn(di + 1);
+                    }
+                    if (overflow)
+                        return;
+                }
+            };
+
+            dfsDyn(0);
+            if (overflow || outSeeds.empty()) {
+                outSeeds.clear();
+                return false;
+            }
+            return true;
+        }
+
+        /** 双向 BFS 的反向完备目标表（支持多线程只读撞集） */
+        template <int Words>
+        struct BidirReverseTable {
+            struct RevNode {
+                uint16_t dist = 0;
+                int8_t moveToNext = -1;
+                uint32_t nextNode = std::numeric_limits<uint32_t>::max();
+            };
+
+            bool active = false;
+            int completeDepth = 0;
+            std::vector<RevNode> nodes;
+            std::unordered_map<CompactKey<Words>, uint32_t,
+                               CompactKeyHashFn<Words>>
+                byKey;
+
+            std::string reconstructSuffix(uint32_t nodeIdx) const {
+                std::string suffix;
+                uint32_t cur = nodeIdx;
+                while (cur < nodes.size() && nodes[cur].moveToNext >= 0) {
+                    suffix.push_back(moveLetter(
+                        static_cast<Direction>(nodes[cur].moveToNext)));
+                    cur = nodes[cur].nextNode;
+                }
+                return suffix;
+            }
+        };
+
+        /**
+         * 构建 P1 双向 BFS 反向目标表
+         * @description
+         * 逐层调用精确反图 `predecessors()`，仅当整层无任何截断且未超节点预算时
+         * 才提交该层；因此已提交的 `0..completeDepth` 层 100% 完备，正向首次撞集即最短解。
+         */
+        template <int Words>
+        BidirReverseTable<Words> buildBidirReverseTable(
+            const RuleSet &rules, const SearchOptions &options, int wordCount,
+            bool symmetry, TurnScratch &scratch) {
+            BidirReverseTable<Words> rev;
+            rev.byKey = std::unordered_map<CompactKey<Words>, uint32_t,
+                                           CompactKeyHashFn<Words>>(
+                64, CompactKeyHashFn<Words>{wordCount});
+            if (!options.bidirectional || options.bidirReverseDepth <= 0)
+                return rev;
+
+            std::vector<World> seeds;
+            if (!enumerateCompleteWinningWorlds(
+                    rules, options.bidirMaxGoalSeeds, seeds)) {
+                return rev;
+            }
+
+            const auto packKeyFor = [&](const World &w) -> CompactKey<Words> {
+                if (!symmetry) {
+                    return toCompactKey<Words>(packKey(rules, w));
+                }
+                World tmp;
+                copyWorld(rules, tmp, w);
+                canonicalizeBoxSymmetry(rules, tmp);
+                return toCompactKey<Words>(packKey(rules, tmp));
+            };
+
+            struct FrontierItem {
+                World world;
+                uint32_t nodeIdx = 0;
+            };
+            std::vector<FrontierItem> frontier;
+            frontier.reserve(seeds.size());
+
+            // 原始未规范化态去重集，保证反图扩展不重复展开相同前驱
+            std::unordered_map<CompactKey<Words>, uint32_t,
+                               CompactKeyHashFn<Words>>
+                rawSeen(64, CompactKeyHashFn<Words>{wordCount});
+
+            for (const World &s : seeds) {
+                const CompactKey<Words> rawKey =
+                    toCompactKey<Words>(packKey(rules, s));
+                if (rawSeen.count(rawKey) > 0)
+                    continue;
+                const uint32_t idx = static_cast<uint32_t>(rev.nodes.size());
+                rev.nodes.push_back(
+                    typename BidirReverseTable<Words>::RevNode{
+                        0, -1, std::numeric_limits<uint32_t>::max()});
+                rawSeen.emplace(rawKey, idx);
+                const CompactKey<Words> lookupKey = packKeyFor(s);
+                rev.byKey.emplace(lookupKey, idx);
+                frontier.push_back(FrontierItem{s, idx});
+            }
+
+            ReverseOptions revOpt;
+            revOpt.maxCandidates = 20000;
+            revOpt.includeEntityCut = rules.hasDoors;
+            revOpt.maxCutEntities = 2;
+            revOpt.maxConveyorFrames = rules.hasConveyors ? 16 : 0;
+
+            constexpr Direction kOrder[4] = {Direction::North, Direction::South,
+                                             Direction::East, Direction::West};
+
+            for (int depth = 1;
+                 depth <= options.bidirReverseDepth && !frontier.empty();
+                 ++depth) {
+                struct PendingRev {
+                    World world;
+                    CompactKey<Words> rawKey;
+                    CompactKey<Words> lookupKey;
+                    int8_t moveToNext = -1;
+                    uint32_t nextNode = 0;
+                };
+                std::vector<PendingRev> layerItems;
+                std::unordered_map<CompactKey<Words>, size_t,
+                                   CompactKeyHashFn<Words>>
+                    layerSeen(64, CompactKeyHashFn<Words>{wordCount});
+                bool layerIncomplete = false;
+
+                for (const FrontierItem &item : frontier) {
+                    for (Direction dir : kOrder) {
+                        const PredecessorResult pr = predecessors(
+                            rules, item.world, false, dir, scratch, revOpt);
+                        if (pr.truncated) {
+                            layerIncomplete = true;
+                            break;
+                        }
+                        for (const World &pred : pr.predecessors) {
+                            if (isSolved(rules, pred, false))
+                                continue;
+                            const CompactKey<Words> rk =
+                                toCompactKey<Words>(packKey(rules, pred));
+                            if (rawSeen.count(rk) > 0 ||
+                                layerSeen.count(rk) > 0) {
+                                continue;
+                            }
+                            if (rev.nodes.size() + layerItems.size() >=
+                                options.bidirMaxReverseStates) {
+                                layerIncomplete = true;
+                                break;
+                            }
+                            layerSeen.emplace(rk, layerItems.size());
+                            layerItems.push_back(PendingRev{
+                                pred, rk, packKeyFor(pred),
+                                static_cast<int8_t>(dir), item.nodeIdx});
+                        }
+                        if (layerIncomplete)
+                            break;
+                    }
+                    if (layerIncomplete)
+                        break;
+                }
+
+                // 若本层不完整，整层放弃以严格保持 0..completeDepth 完备性
+                if (layerIncomplete)
+                    break;
+
+                frontier.clear();
+                frontier.reserve(layerItems.size());
+                for (PendingRev &p : layerItems) {
+                    const uint32_t idx =
+                        static_cast<uint32_t>(rev.nodes.size());
+                    rev.nodes.push_back(
+                        typename BidirReverseTable<Words>::RevNode{
+                            static_cast<uint16_t>(depth), p.moveToNext,
+                            p.nextNode});
+                    rawSeen.emplace(p.rawKey, idx);
+                    rev.byKey.emplace(p.lookupKey, idx);
+                    frontier.push_back(FrontierItem{std::move(p.world), idx});
+                }
+                rev.completeDepth = depth;
+            }
+
+            rev.active = rev.completeDepth > 0;
+            return rev;
+        }
+
+        /**
+         * 按模板位宽特化的确定性分层并行 BFS（64 分片无锁去重 + P0 死锁剪枝 + P1 精确双向撞集）
          * @description
          * - 小前沿（< 2048）或单线程：纯调用线程零同步开销执行；
          * - 大前沿（>= 2048）且多线程：
-         *   Phase 1 动态窃取 32 块并行展开 + 只读无锁预过滤（拦截 ~80% 旧状态）；
+         *   Phase 1 动态窃取 32 块并行展开 + 完备死锁剪枝 + 只读无锁预过滤；
          *   Phase 2 按 64 分片无锁并行去重，严格按块序 0..31 提交保证 100% 确定性；
          *   Phase 3 前缀和并行拷贝进连续 nodes 数组。
          */
@@ -421,7 +869,8 @@ namespace parallel {
         SearchResult runCompactBfs(
             const RuleSet &rules, const World &root,
             const SearchOptions &options, int wordCount, int loopWord,
-            uint64_t loopBit, bool symmetry, TurnScratch &mainScratch,
+            uint64_t loopBit, bool symmetry, const DeadlockPruner &pruner,
+            TurnScratch &mainScratch,
             std::chrono::steady_clock::time_point started) {
             constexpr size_t kNumShards = 64;
             constexpr size_t kNumBlocks = 32;
@@ -477,6 +926,40 @@ namespace parallel {
 
             const CompactKey<Words> rootKey =
                 packCompact(root, options.looped);
+            const bool prunerActive = pruner.active();
+            if (prunerActive && pruner.isDead(root)) {
+                result.visited = 1;
+                result.seconds =
+                    std::chrono::duration<double>(
+                        std::chrono::steady_clock::now() - started)
+                        .count();
+                return result;
+            }
+
+            // P1：按需构建完备反向目标表（仅在完备终局集可控时启用）
+            const BidirReverseTable<Words> bidir =
+                buildBidirReverseTable<Words>(rules, options, wordCount,
+                                              symmetry, mainScratch);
+            if (bidir.active) {
+                result.usedBidirectional = true;
+                result.bidirReverseDepthReached = bidir.completeDepth;
+                const auto rootHit = bidir.byKey.find(rootKey);
+                if (rootHit != bidir.byKey.end()) {
+                    const uint16_t revDist = bidir.nodes[rootHit->second].dist;
+                    if (revDist <= options.maxDepth) {
+                        result.solved = true;
+                        result.moves = bidir.reconstructSuffix(rootHit->second);
+                        result.length = static_cast<int>(result.moves.size());
+                        result.visited = 1;
+                        result.seconds =
+                            std::chrono::duration<double>(
+                                std::chrono::steady_clock::now() - started)
+                                .count();
+                        return result;
+                    }
+                }
+            }
+
             const uint64_t rootHash = hashCompactKey(rootKey, wordCount);
             nodes.push_back(CompactNode<Words>{rootKey, 0, 0, -1});
             shards[static_cast<size_t>(rootHash >> 58)].insertIfAbsent(
@@ -501,6 +984,8 @@ namespace parallel {
                 uint32_t bestWinParent = std::numeric_limits<uint32_t>::max();
                 int8_t bestWinMove = -1;
                 CompactKey<Words> bestWinKey{};
+                uint32_t bestRevNode = std::numeric_limits<uint32_t>::max();
+                uint16_t bestRevDist = std::numeric_limits<uint16_t>::max();
             };
 
             struct BlockPartition {
@@ -526,7 +1011,7 @@ namespace parallel {
                     limited = true;
                     break;
                 }
-                if (currentDepth >= options.maxDepth) {
+                if (currentDepth + bidir.completeDepth >= options.maxDepth) {
                     limited = true;
                     break;
                 }
@@ -584,6 +1069,35 @@ namespace parallel {
                                 solved = true;
                                 break;
                             }
+                            if (prunerActive && pruner.isDead(nextWorld))
+                                continue;
+                            if (bidir.active) {
+                                const auto hit = bidir.byKey.find(key);
+                                if (hit != bidir.byKey.end()) {
+                                    const uint16_t revDist =
+                                        bidir.nodes[hit->second].dist;
+                                    if (static_cast<int>(currentDepth) + 1 +
+                                            static_cast<int>(revDist) <=
+                                        options.maxDepth) {
+                                        const uint32_t child =
+                                            static_cast<uint32_t>(nodes.size());
+                                        nodes.push_back(CompactNode<Words>{
+                                            key, static_cast<uint32_t>(index),
+                                            static_cast<uint16_t>(currentDepth +
+                                                                  1),
+                                            static_cast<int8_t>(direction)});
+                                        result.solved = true;
+                                        result.moves =
+                                            reconstruct(nodes, child) +
+                                            bidir.reconstructSuffix(
+                                                hit->second);
+                                        result.length = static_cast<int>(
+                                            result.moves.size());
+                                        solved = true;
+                                        break;
+                                    }
+                                }
+                            }
                             const uint64_t h = hashCompactKey(key, wordCount);
                             InlineShard<Words> &shard =
                                 shards[static_cast<size_t>(h >> 58)];
@@ -639,6 +1153,8 @@ namespace parallel {
                 for (WorkerState &ws : workerStates) {
                     ws.bestWinParent = std::numeric_limits<uint32_t>::max();
                     ws.bestWinMove = -1;
+                    ws.bestRevNode = std::numeric_limits<uint32_t>::max();
+                    ws.bestRevDist = std::numeric_limits<uint16_t>::max();
                 }
 
                 // Phase 1：动态块窃取并行展开 + 冻结旧表只读预过滤 + 块末单次 L2 计数散射
@@ -715,11 +1231,16 @@ namespace parallel {
                                 if (childSolved) {
                                     const uint32_t parentIdx =
                                         static_cast<uint32_t>(idx);
-                                    if (parentIdx < ws.bestWinParent) {
+                                    if (0 < ws.bestRevDist ||
+                                        (0 == ws.bestRevDist &&
+                                         parentIdx < ws.bestWinParent)) {
                                         ws.bestWinParent = parentIdx;
                                         ws.bestWinMove =
                                             static_cast<int8_t>(direction);
                                         ws.bestWinKey = key;
+                                        ws.bestRevNode =
+                                            std::numeric_limits<uint32_t>::max();
+                                        ws.bestRevDist = 0;
                                     }
                                     uint32_t cur = minWinParent.load(
                                         std::memory_order_relaxed);
@@ -729,6 +1250,43 @@ namespace parallel {
                                                std::memory_order_relaxed)) {
                                     }
                                     break;
+                                }
+                                if (prunerActive && pruner.isDead(ws.next))
+                                    continue;
+                                if (bidir.active) {
+                                    const auto hit = bidir.byKey.find(key);
+                                    if (hit != bidir.byKey.end()) {
+                                        const uint16_t revDist =
+                                            bidir.nodes[hit->second].dist;
+                                        if (static_cast<int>(currentDepth) + 1 +
+                                                static_cast<int>(revDist) <=
+                                            options.maxDepth) {
+                                            const uint32_t parentIdx =
+                                                static_cast<uint32_t>(idx);
+                                            if (revDist < ws.bestRevDist ||
+                                                (revDist == ws.bestRevDist &&
+                                                 parentIdx <
+                                                     ws.bestWinParent)) {
+                                                ws.bestWinParent = parentIdx;
+                                                ws.bestWinMove =
+                                                    static_cast<int8_t>(
+                                                        direction);
+                                                ws.bestWinKey = key;
+                                                ws.bestRevNode = hit->second;
+                                                ws.bestRevDist = revDist;
+                                            }
+                                            uint32_t cur = minWinParent.load(
+                                                std::memory_order_relaxed);
+                                            while (
+                                                parentIdx < cur &&
+                                                !minWinParent
+                                                     .compare_exchange_weak(
+                                                         cur, parentIdx,
+                                                         std::memory_order_relaxed)) {
+                                            }
+                                            break;
+                                        }
+                                    }
                                 }
 
                                 const uint64_t h =
@@ -781,20 +1339,32 @@ namespace parallel {
                 if (winParent != std::numeric_limits<uint32_t>::max()) {
                     const WorkerState *winner = nullptr;
                     for (const WorkerState &ws : workerStates) {
-                        if (ws.bestWinParent == winParent) {
+                        if (ws.bestWinParent ==
+                            std::numeric_limits<uint32_t>::max()) {
+                            continue;
+                        }
+                        if (winner == nullptr ||
+                            ws.bestRevDist < winner->bestRevDist ||
+                            (ws.bestRevDist == winner->bestRevDist &&
+                             ws.bestWinParent < winner->bestWinParent)) {
                             winner = &ws;
-                            break;
                         }
                     }
                     const uint32_t child =
                         static_cast<uint32_t>(nodes.size());
                     nodes.push_back(CompactNode<Words>{
-                        winner->bestWinKey, winParent,
+                        winner->bestWinKey, winner->bestWinParent,
                         static_cast<uint16_t>(currentDepth + 1),
                         winner->bestWinMove});
-                    result.expanded = static_cast<size_t>(winParent) + 1;
+                    result.expanded =
+                        static_cast<size_t>(winner->bestWinParent) + 1;
                     result.solved = true;
                     result.moves = reconstruct(nodes, child);
+                    if (winner->bestRevNode !=
+                        std::numeric_limits<uint32_t>::max()) {
+                        result.moves +=
+                            bidir.reconstructSuffix(winner->bestRevNode);
+                    }
                     result.length = static_cast<int>(result.moves.size());
                     solved = true;
                     break;
@@ -1069,6 +1639,12 @@ namespace parallel {
         return path;
     }
 
+    const DeadlockPruner &Solver::pruner() {
+        if (!pruner_)
+            pruner_ = std::make_unique<DeadlockPruner>(rules_);
+        return *pruner_;
+    }
+
     SearchResult Solver::solve(const SearchOptions &options) {
         SearchOptions effective = options;
         effective.looped = rules_.initialLooped;
@@ -1103,23 +1679,27 @@ namespace parallel {
             return result;
         }
 
-        // BFS 走按位宽特化的紧凑分片引擎（支持确定性多线程并行）
+        // BFS 走按位宽特化的紧凑分片引擎（支持确定性多线程并行 + P0 死锁剪枝 + P1 精确双向撞集）
         if (!options.astar) {
+            const DeadlockPruner &deadPruner = pruner();
             if (wordCount_ == 1) {
                 return runCompactBfs<1>(rules_, root, options, 1, loopWord_,
-                                        loopBit_, symmetry, scratch_, started);
+                                        loopBit_, symmetry, deadPruner,
+                                        scratch_, started);
             }
             if (wordCount_ == 2) {
                 return runCompactBfs<2>(rules_, root, options, 2, loopWord_,
-                                        loopBit_, symmetry, scratch_, started);
+                                        loopBit_, symmetry, deadPruner,
+                                        scratch_, started);
             }
             if (wordCount_ == 3) {
                 return runCompactBfs<3>(rules_, root, options, 3, loopWord_,
-                                        loopBit_, symmetry, scratch_, started);
+                                        loopBit_, symmetry, deadPruner,
+                                        scratch_, started);
             }
             return runCompactBfs<5>(rules_, root, options, wordCount_,
-                                    loopWord_, loopBit_, symmetry, scratch_,
-                                    started);
+                                    loopWord_, loopBit_, symmetry, deadPruner,
+                                    scratch_, started);
         }
 
         AbortGuard abort(options, started);
@@ -1467,6 +2047,16 @@ namespace parallel {
             return result;
         }
 
+        const DeadlockPruner &deadPruner = pruner();
+        const bool prunerActive = deadPruner.active();
+        if (prunerActive && deadPruner.isDead(startWorld)) {
+            result.seconds =
+                std::chrono::duration<double>(std::chrono::steady_clock::now() -
+                                              started)
+                    .count();
+            return result;
+        }
+
         struct AllNode {
             Key key;
             uint16_t depth = 0;
@@ -1568,6 +2158,8 @@ namespace parallel {
                     }
                     continue;
                 }
+                if (prunerActive && deadPruner.isDead(next))
+                    continue;
                 const uint64_t h = hashEntry(key, childDepth);
                 uint32_t child = indexTable.find(h, [&](uint32_t nodeIdx) {
                     if (depthDedup && nodes[nodeIdx].depth != childDepth)

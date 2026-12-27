@@ -207,7 +207,7 @@ namespace parallel {
     } // namespace
 
     Heuristic::Heuristic(const RuleSet &rules, Mode mode)
-        : rules_(rules), mode_(mode) {
+        : rules_(rules), mode_(mode), pruner_(rules) {
         const int totalCells = rules_.totalCells;
         std::vector<std::vector<Edge>> reverseAdj(
             static_cast<size_t>(totalCells));
@@ -597,7 +597,6 @@ namespace parallel {
         // 8. 每个条件的多根距离场
         distances_.assign(rules_.conditions.size(), {});
         lampFields_.assign(rules_.conditions.size(), {});
-        conditionHasTrigger_.assign(rules_.conditions.size(), 0);
         const auto buildField = [&](const std::vector<int> &roots) {
             std::vector<int> distance(static_cast<size_t>(totalCells), -1);
             std::deque<int> queue;
@@ -680,9 +679,7 @@ namespace parallel {
                 }
                 break;
             case WinConditionType::MapCut: {
-                const bool found = addCutTriggerRoots(
-                    rules_, condition.mapIndex, roots);
-                conditionHasTrigger_[index] = found ? 1 : 0;
+                addCutTriggerRoots(rules_, condition.mapIndex, roots);
                 if (mode_ == Mode::Fast)
                     needField = !roots.empty();
                 break;
@@ -716,9 +713,8 @@ namespace parallel {
                 distances_[index] = buildField(roots);
         }
 
-        // 9. 箱子 match：反向拉箱距离场与可达性场
+        // 9. 箱子 match：反向拉箱距离场（死锁可达性由 DeadlockPruner 统一提供）
         pushDistances_.assign(rules_.conditions.size(), {});
-        boxReachable_.assign(rules_.conditions.size(), {});
         std::vector<size_t> boxConditions;
         for (size_t index = 0; index < rules_.conditions.size(); ++index) {
             const RuleSet::Condition &condition = rules_.conditions[index];
@@ -751,88 +747,6 @@ namespace parallel {
                 if (fromId < 0 || toId < 0)
                     continue;
                 portalSources[static_cast<size_t>(toId)].push_back(fromId);
-            }
-
-            // 传送带免费携带：从任一传送带格出发，沿出口方向走完整条链，
-            // 链上后续格都能在 1 步内到达；穿传送门后若落点仍是传送带则继续
-            std::vector<std::vector<int>> conveyorSources(
-                static_cast<size_t>(totalCells));
-            if (rules_.hasConveyors && !rules_.hasContainers) {
-                const auto collectChain = [&](int startId,
-                                              std::vector<int> &out) {
-                    const int slot =
-                        rules_.conveyorAtCell[static_cast<size_t>(startId)];
-                    if (slot < 0)
-                        return;
-                    Cell current = rules_.cellAt(startId);
-                    Direction direction =
-                        rules_.entities[static_cast<size_t>(slot)].exit;
-                    std::vector<int> visited{startId};
-                    for (int guard = 0; guard < totalCells; ++guard) {
-                        const Cell target = stepCell(current, direction);
-                        const int link = rules_.portalExit(target, direction);
-                        if (link >= 0) {
-                            const PortalLink &portal =
-                                rules_.portalLinks[static_cast<size_t>(link)];
-                            Cell landing{static_cast<int16_t>(portal.toMap),
-                                         static_cast<int16_t>(portal.toX),
-                                         static_cast<int16_t>(portal.toY)};
-                            landing = stepCell(landing, portal.toNormal);
-                            if (!walkable(rules_, landing))
-                                return;
-                            const int landingId = rules_.cellId(landing);
-                            if (landingId < 0)
-                                return;
-                            out.push_back(landingId);
-                            const int next =
-                                rules_.conveyorAtCell[static_cast<size_t>(
-                                    landingId)];
-                            if (next < 0)
-                                return;
-                            if (std::find(visited.begin(), visited.end(),
-                                          landingId) != visited.end()) {
-                                return;
-                            }
-                            visited.push_back(landingId);
-                            current = landing;
-                            direction = rules_
-                                            .entities[static_cast<size_t>(next)]
-                                            .exit;
-                            continue;
-                        }
-                        if (!walkable(rules_, target))
-                            return;
-                        const int targetId = rules_.cellId(target);
-                        if (targetId < 0)
-                            return;
-                        out.push_back(targetId);
-                        const int next =
-                            rules_.conveyorAtCell[static_cast<size_t>(
-                                targetId)];
-                        if (next < 0)
-                            return;
-                        if (std::find(visited.begin(), visited.end(),
-                                      targetId) != visited.end()) {
-                            return;
-                        }
-                        visited.push_back(targetId);
-                        current = target;
-                        direction =
-                            rules_.entities[static_cast<size_t>(next)].exit;
-                    }
-                };
-                for (int slot : rules_.conveyorSlots) {
-                    const int startId =
-                        rules_.cellId(rules_.entities[static_cast<size_t>(slot)]
-                                          .home);
-                    if (startId < 0)
-                        continue;
-                    std::vector<int> reached;
-                    collectChain(startId, reached);
-                    for (int cell : reached)
-                        conveyorSources[static_cast<size_t>(cell)].push_back(
-                            startId);
-                }
             }
 
             // 推手既可以站在箱子背后相邻空地，也可以经由箱子背后墙面上的传送门穿墙推箱
@@ -895,47 +809,6 @@ namespace parallel {
                 return distance;
             };
 
-            const auto buildReverseReach = [&](int flagId) {
-                std::vector<uint8_t> reachable(static_cast<size_t>(totalCells),
-                                               0);
-                std::deque<int> queue;
-                reachable[static_cast<size_t>(flagId)] = 1;
-                queue.push_back(flagId);
-                while (!queue.empty()) {
-                    const int current = queue.front();
-                    queue.pop_front();
-                    const Cell cell = rules_.cellAt(current);
-                    if (!walkable(rules_, cell))
-                        continue;
-                    const auto add = [&](int previous) {
-                        if (previous < 0 || previous >= totalCells)
-                            return;
-                        if (reachable[static_cast<size_t>(previous)] != 0)
-                            return;
-                        reachable[static_cast<size_t>(previous)] = 1;
-                        queue.push_back(previous);
-                    };
-                    for (Direction direction : kDirections) {
-                        const Direction back = opposite(direction);
-                        const Cell box = stepCell(cell, back);
-                        if (!walkable(rules_, box) ||
-                            !canPushFrom(box, back)) {
-                            continue;
-                        }
-                        add(rules_.cellId(box));
-                    }
-                    for (int from :
-                         portalSources[static_cast<size_t>(current)]) {
-                        add(from);
-                    }
-                    for (int from :
-                         conveyorSources[static_cast<size_t>(current)]) {
-                        add(from);
-                    }
-                }
-                return reachable;
-            };
-
             for (size_t index : boxConditions) {
                 const RuleSet::Condition &condition = rules_.conditions[index];
                 const int flagId = rules_.cellId(
@@ -947,8 +820,6 @@ namespace parallel {
                 // 无传送带时传送门按静态图的 1 步边计入推箱距离
                 pushDistances_[index] =
                     buildReversePush(flagId, !rules_.hasConveyors);
-                if (!rules_.hasContainers)
-                    boxReachable_[index] = buildReverseReach(flagId);
             }
         }
     }
@@ -978,75 +849,7 @@ namespace parallel {
     }
 
     bool Heuristic::dead(const World &world) const {
-        const uint64_t lamps = world.litLamps(rules_);
-        for (size_t index = 0; index < rules_.conditions.size(); ++index) {
-            const RuleSet::Condition &condition = rules_.conditions[index];
-            switch (condition.kind) {
-            case WinConditionType::Match:
-                if (!world.visible(rules_, condition.subjectSlot))
-                    return true;
-                if (!world.visible(rules_, condition.flagSlot))
-                    return true;
-                if (!boxReachable_[index].empty()) {
-                    // 箱子无论怎么推、被传送带/传送门带到哪里都到不了目标
-                    const int subjectId = rules_.cellId(
-                        world.cell[condition.subjectSlot]);
-                    if (subjectId < 0 ||
-                        boxReachable_[index][static_cast<size_t>(subjectId)] ==
-                            0) {
-                        return true;
-                    }
-                }
-                break;
-            case WinConditionType::EnterOracle:
-                if (!world.visible(rules_, condition.subjectSlot))
-                    return true;
-                // 没有容器时无法通过转移链进入神谕；除非主体本来就在里面
-                if (!conditionSatisfied(rules_, world, condition, lamps) &&
-                    !rules_.hasContainers) {
-                    return true;
-                }
-                break;
-            case WinConditionType::SelfContain:
-                if (!world.visible(rules_, condition.subjectSlot))
-                    return true;
-                break;
-            case WinConditionType::Lamps:
-                for (const auto &[slot, lit] : condition.lampStates) {
-                    if (!world.visible(rules_, slot))
-                        return true;
-                    if (!lit &&
-                        !rules_.entities[static_cast<size_t>(slot)]
-                             .hasSignals) {
-                        // 没有信号源的灯常亮，无法满足 off
-                        return true;
-                    }
-                }
-                break;
-            case WinConditionType::MapCut:
-                if (!conditionSatisfied(rules_, world, condition, lamps) &&
-                    !conditionHasTrigger_[index]) {
-                    return true;
-                }
-                break;
-            case WinConditionType::EntityCut: {
-                if (!world.visible(rules_, condition.subjectSlot))
-                    break; // 已经被切，条件已满足
-                const EntityDef &def =
-                    rules_.entities[static_cast<size_t>(
-                        condition.subjectSlot)];
-                // 静态实体只能通过切图被切；没有父箱就没有切图来源
-                if (!def.movable &&
-                    rules_.parentOfMap(def.home.map) < 0) {
-                    return true;
-                }
-                break;
-            }
-            case WinConditionType::Loop:
-                break;
-            }
-        }
-        return false;
+        return pruner_.isDead(world);
     }
 
     int Heuristic::estimate(const World &world) const {

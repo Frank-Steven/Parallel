@@ -4,6 +4,7 @@
 
 #include "engine/rules.h"
 #include "engine/world.h"
+#include "search/deadlock.h"
 
 #include <vector>
 
@@ -40,25 +41,19 @@ namespace parallel {
         Mode mode_;
         /** 每个条件一张「格 → 条件相关格」距离表；-1 表示不可达 */
         std::vector<std::vector<int>> distances_;
-        /**
-         * 箱子 match 条件：反向拉箱推箱距离场
+        /** 箱子 match 条件：反向拉箱推箱距离场
          * @description 箱子在 p 时，反向从 p-d 拉来、推手在 p-2d；四方向、同图。
          * 传送门按静态图的 1 步边计入；传送带不建模，交给静态距离取 min。
          */
         std::vector<std::vector<int>> pushDistances_;
-        /**
-         * 箱子 match 条件：反向可达场（含传送带/传送门的免费移动）
-         * @description 不可达时该条件永远无法满足；只在没有容器的关卡启用。
-         */
-        std::vector<std::vector<uint8_t>> boxReachable_;
+        /** 完备死锁剪枝器（与并行 BFS / 全解枚举共享同一套判据） */
+        DeadlockPruner pruner_;
         /** Safe 模式：每格到所在图最近边界的距离；容器动态下界用 */
         std::vector<int> boundaryDistances_;
         /** lamps 条件：每盏灯一张「格 → 该灯来源」距离表 */
         std::vector<std::vector<std::vector<int>>> lampFields_;
         /** Fast 模式的跨图回退距离 */
         std::vector<std::vector<int>> mapDistances_;
-        /** map-cut 是否存在静态可用的切割触发来源 */
-        std::vector<uint8_t> conditionHasTrigger_;
 
         /** 距离场在最近玩家格上的最小值；没有玩家时回退到任意动态实体 */
         int nearestMoverDistance(const std::vector<int> &field,

@@ -451,3 +451,134 @@ TEST(astar_父箱经传送门跨图被门切不误判死局) {
     const SearchResult solved = solver.solve(safeOpts);
     EXPECT_TRUE(solved.solved);
 }
+
+TEST(deadlock_无限推力冻结剥离判死靠墙锁链与四箱风车) {
+    // 1. 靠墙锁链：B1 在西北墙角，B2 紧贴北墙与 B1；即使无限推力 B2 也无法移动
+    const RuleSet wallChain = parseRules(R"({
+        "maps": [{"id": "m", "tiles": [
+            "WWWWWWW",
+            "W.....W",
+            "W.....W",
+            "W.....W",
+            "WWWWWWW"
+        ]}],
+        "objects": [
+            {"type": "player", "id": "A", "position": {"x": 4, "y": 3}},
+            {"type": "box", "id": "B1", "position": {"x": 1, "y": 1}},
+            {"type": "box", "id": "B2", "position": {"x": 2, "y": 1}},
+            {"type": "flag", "id": "f", "position": {"x": 4, "y": 1}}
+        ],
+        "conditions": [{"type": "match", "player": "B2", "flag": "f"}]
+    })");
+    const DeadlockPruner chainPruner(wallChain);
+    EXPECT_TRUE(chainPruner.freezeEnabled());
+    EXPECT_TRUE(chainPruner.isDead(World::initial(wallChain)));
+    const SearchResult chainRes = Solver(wallChain).solve();
+    EXPECT_FALSE(chainRes.solved);
+    EXPECT_EQ(chainRes.expanded, size_t{0});
+
+    // 2. 四箱风车互锁（无任何单箱墙角，仅每箱各顶一侧墙构成循环锁）
+    const RuleSet pinwheel = parseRules(R"({
+        "maps": [{"id": "m", "tiles": [
+            "WWWWWWWWW",
+            "W..W....W",
+            "W....W..W",
+            "W.W.....W",
+            "W...W...W",
+            "W.......W",
+            "WWWWWWWWW"
+        ]}],
+        "objects": [
+            {"type": "player", "id": "A", "position": {"x": 7, "y": 5}},
+            {"type": "box", "id": "B1", "position": {"x": 3, "y": 2}},
+            {"type": "box", "id": "B4", "position": {"x": 4, "y": 2}},
+            {"type": "box", "id": "B2", "position": {"x": 3, "y": 3}},
+            {"type": "box", "id": "B3", "position": {"x": 4, "y": 3}},
+            {"type": "flag", "id": "f", "position": {"x": 6, "y": 5}}
+        ],
+        "conditions": [{"type": "match", "player": "B1", "flag": "f"}]
+    })");
+    // B1(3,2)北墙(3,1), B4(4,2)东墙(5,2), B3(4,3)南墙(4,4), B2(3,3)西墙(2,3)
+    const DeadlockPruner pinPruner(pinwheel);
+    EXPECT_TRUE(pinPruner.freezeEnabled());
+    EXPECT_TRUE(pinPruner.isDead(World::initial(pinwheel)));
+    const SearchResult pinRes = Solver(pinwheel).solve();
+    EXPECT_FALSE(pinRes.solved);
+    EXPECT_EQ(pinRes.expanded, size_t{0});
+}
+
+TEST(deadlock_无限推力不误杀平行箱链与传送门墙面) {
+    // 1. W W / B1 B2：经典 Sokoban 会判死，但 Parallel 可从西侧整排推向东侧旗子
+    const RuleSet pushChain = parseRules(R"({
+        "maps": [{"id": "m", "tiles": [
+            "WWWWWWW",
+            "W.....W",
+            "W.....W",
+            "W.....W",
+            "WWWWWWW"
+        ]}],
+        "objects": [
+            {"type": "player", "id": "A", "position": {"x": 1, "y": 1}},
+            {"type": "box", "id": "B1", "position": {"x": 2, "y": 1}},
+            {"type": "box", "id": "B2", "position": {"x": 3, "y": 1}},
+            {"type": "flag", "id": "f", "position": {"x": 5, "y": 1}}
+        ],
+        "conditions": [{"type": "match", "player": "B2", "flag": "f"}]
+    })");
+    const DeadlockPruner pruner1(pushChain);
+    EXPECT_FALSE(pruner1.isDead(World::initial(pushChain)));
+    const SearchResult r1 = Solver(pushChain).solve();
+    EXPECT_TRUE(r1.solved);
+    EXPECT_EQ(r1.length, 2);
+
+    // 2. 开阔空地 2x2 四箱阵列同样可被整排推出，不可误杀
+    const RuleSet fourOpen = parseRules(R"({
+        "maps": [{"id": "m", "tiles": [
+            "WWWWWWWWW",
+            "W.......W",
+            "W.......W",
+            "W.......W",
+            "W.......W",
+            "W.......W",
+            "WWWWWWWWW"
+        ]}],
+        "objects": [
+            {"type": "player", "id": "A", "position": {"x": 2, "y": 2}},
+            {"type": "box", "id": "B1", "position": {"x": 3, "y": 2}},
+            {"type": "box", "id": "B2", "position": {"x": 4, "y": 2}},
+            {"type": "box", "id": "B3", "position": {"x": 3, "y": 3}},
+            {"type": "box", "id": "B4", "position": {"x": 4, "y": 3}},
+            {"type": "flag", "id": "f", "position": {"x": 6, "y": 2}}
+        ],
+        "conditions": [{"type": "match", "player": "B2", "flag": "f"}]
+    })");
+    EXPECT_FALSE(DeadlockPruner(fourOpen).isDead(World::initial(fourOpen)));
+    const SearchResult r2 = Solver(fourOpen).solve();
+    EXPECT_TRUE(r2.solved);
+    EXPECT_EQ(r2.length, 2);
+
+    // 3. 靠墙箱旁墙面带传送门：可穿墙推出，不可误判冻结
+    const RuleSet portalWall = parseRules(R"({
+        "maps": [{"id": "m", "tiles": [
+            "WWWWWWW",
+            "W.....W",
+            "W.....W",
+            "W.....W",
+            "WWWWWWW"
+        ]}],
+        "objects": [
+            {"type": "player", "id": "A", "position": {"x": 3, "y": 1}},
+            {"type": "box", "id": "B1", "position": {"x": 1, "y": 1}},
+            {"type": "box", "id": "B2", "position": {"x": 2, "y": 1}},
+            {"type": "portal", "id": "pt",
+             "a": {"mapId": "m", "position": {"x": 0, "y": 1}, "direction": "east"},
+             "b": {"mapId": "m", "position": {"x": 0, "y": 3}, "direction": "east"}},
+            {"type": "flag", "id": "f", "position": {"x": 1, "y": 3}}
+        ],
+        "conditions": [{"type": "match", "player": "B1", "flag": "f"}]
+    })");
+    EXPECT_FALSE(DeadlockPruner(portalWall).isDead(World::initial(portalWall)));
+    const SearchResult r3 = Solver(portalWall).solve();
+    EXPECT_TRUE(r3.solved);
+    EXPECT_EQ(r3.length, 1);
+}

@@ -189,3 +189,48 @@ TEST(analyze_误导体检区分单线窄管子与真实诱饵关) {
                 1);
     EXPECT_TRUE(aLure.misdirection.score > aTube.misdirection.score + 5.0);
 }
+
+TEST(analyze_全状态图活态率延迟死锁与SCC不可逆阶段) {
+    // 1. 纯可逆单人空房：活态率 100%，零死态，仅 1 个活态 SCC 阶段且无绕段
+    const LevelData rev = parseLevel(parseJson(R"({
+        "maps": [{"id": "m", "tiles": [
+            "WWWWW",
+            "W...W",
+            "W...W",
+            "W...W",
+            "WWWWW"
+        ]}],
+        "objects": [
+            {"type": "player", "id": "A", "position": {"x": 1, "y": 1}},
+            {"type": "flag", "id": "fa", "position": {"x": 3, "y": 3}}
+        ],
+        "conditions": [{"type": "match", "player": "A", "flag": "fa"}]
+    })"));
+    const RuleSet rRev = RuleSet::fromLevel(rev);
+    const LevelAnalysis aRev = analyzeLevel(rev, rRev);
+    EXPECT_TRUE(aRev.ok);
+    EXPECT_TRUE(aRev.stateGraph.complete);
+    EXPECT_EQ(aRev.stateGraph.deadStates, size_t{0});
+    EXPECT_EQ(aRev.stateGraph.cliffEdges, size_t{0});
+    EXPECT_TRUE(aRev.stateGraph.liveRatio >= 0.999);
+    EXPECT_EQ(aRev.stateGraph.maxDelayedDeadlockDepth, 0);
+    EXPECT_EQ(aRev.stateGraph.liveSccCount, 1);
+    EXPECT_EQ(aRev.stateGraph.optimalPhaseCount, 1);
+    EXPECT_EQ(aRev.stateGraph.mandatoryPhases, 1);
+    EXPECT_FALSE(aRev.stateGraph.hasPhaseBypass);
+
+    // 2. 真实多阶段含早切陷阱关（ex2-8 焚桥）：应完整建图，含死态、延迟死锁深与多个必经 SCC 阶段
+    const LevelData ex28 = loadLevelFile(repoPath("levels/ex/ex2-8.json"));
+    const RuleSet rEx28 = RuleSet::fromLevel(ex28);
+    const LevelAnalysis aEx28 = analyzeLevel(ex28, rEx28);
+    EXPECT_TRUE(aEx28.ok);
+    EXPECT_TRUE(aEx28.stateGraph.complete);
+    EXPECT_TRUE(aEx28.stateGraph.deadStates > 0);
+    EXPECT_TRUE(aEx28.stateGraph.liveRatio > 0.0 &&
+                aEx28.stateGraph.liveRatio < 1.0);
+    EXPECT_TRUE(aEx28.stateGraph.cliffEdges > 0);
+    EXPECT_TRUE(aEx28.stateGraph.maxDelayedDeadlockDepth >= 2);
+    EXPECT_TRUE(aEx28.stateGraph.mandatoryPhases >= 2);
+    EXPECT_TRUE(aEx28.misdirection.analyzed);
+    EXPECT_TRUE(aEx28.misdirection.score >= 14.0);
+}

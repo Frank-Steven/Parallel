@@ -70,6 +70,7 @@ namespace parallel {
             int maxDepth = 40;
             size_t maxStates = 2000000;
             int threads = 0;
+            bool bidirectional = false;
             int repeat = 1;
             bool allSolutions = false;
             int solutionAt = -1;
@@ -125,6 +126,8 @@ namespace parallel {
                     << "  --max-states N      maximum states (default 2000000)\n"
                     << "  --threads N         BFS worker threads (default 0 = "
                        "auto, 1 = single-threaded)\n"
+                    << "  --bidir             enable exact reverse-graph "
+                       "bidirectional BFS (auto-fallback)\n"
                     << "  --timeout S         wall-clock timeout per solve in "
                        "seconds (default 0 = unlimited)\n"
                     << "  A real loop is solved only if every frame inside it "
@@ -227,6 +230,7 @@ namespace parallel {
                 << "  --max-depth N       最大步数（默认 40）\n"
                 << "  --max-states N      最大状态数（默认 2000000）\n"
                 << "  --threads N         BFS 并行线程数（默认 0 表示自动，1 表示单线程）\n"
+                << "  --bidir             开启基于精确反图的轻量双向 BFS（不满足时自动回退）\n"
                 << "  --timeout S         单次求解的墙钟超时秒数（默认 0 表示不限制）\n"
                 << "  真循环内所有帧都满足全部通关条件才判胜（单帧顶住不算）\n"
                 << "  --repeat N          单关重复求解 N 次，输出 min/median/mean\n"
@@ -496,6 +500,9 @@ namespace parallel {
                         takeInteger(1, std::numeric_limits<long long>::max()));
                 } else if (name == "--threads") {
                     options.threads = static_cast<int>(takeInteger(0, 256));
+                } else if (name == "--bidir") {
+                    noValue();
+                    options.bidirectional = true;
                 } else if (name == "--repeat") {
                     options.repeat = static_cast<int>(takeInteger(
                         1, std::numeric_limits<int>::max()));
@@ -648,6 +655,15 @@ namespace parallel {
             }
             if (options.astarSafe)
                 options.weight = 1.0;
+            if (options.bidirectional &&
+                (options.astar || options.astarSafe || options.astarReopen)) {
+                throw std::runtime_error(
+                    tr(ascii,
+                       "--bidir 仅支持 BFS，不能与 --astar/--astar-safe/"
+                       "--astar-reopen 同时使用",
+                       "--bidir only supports BFS and cannot be combined with "
+                       "--astar/--astar-safe/--astar-reopen"));
+            }
             if (options.repeat > 1 &&
                 (options.play || options.replay ||
                  !options.verifyMoves.empty())) {
@@ -659,14 +675,16 @@ namespace parallel {
                 options.allSolutions || options.solutionAt >= 0 ||
                 options.solutionUnder >= 0;
             if (collectEnabled) {
-                if (options.astar || options.astarSafe) {
+                if (options.astar || options.astarSafe ||
+                    options.bidirectional) {
                     throw std::runtime_error(
                         tr(ascii,
                            "--all-solution/--solution-at/--solution-under "
-                           "只支持 BFS，不能与 --astar/--astar-safe 同时使用",
+                           "只支持单向 BFS，不能与 --astar/--astar-safe/"
+                           "--bidir 同时使用",
                            "--all-solution/--solution-at/--solution-under only "
-                           "support BFS and cannot be combined with "
-                           "--astar/--astar-safe"));
+                           "support forward BFS and cannot be combined with "
+                           "--astar/--astar-safe/--bidir"));
                 }
                 if (options.play || options.tui || options.replay ||
                     !options.verifyMoves.empty() || options.dump ||
@@ -1100,6 +1118,7 @@ namespace parallel {
             searchOptions.maxDepth = options.maxDepth;
             searchOptions.maxStates = options.maxStates;
             searchOptions.threads = options.threads;
+            searchOptions.bidirectional = options.bidirectional;
             searchOptions.timeoutSeconds = options.timeoutSeconds;
             return searchOptions;
         }
@@ -1285,6 +1304,12 @@ namespace parallel {
                           << (options.astarSafe ? "true" : "false");
                 std::cout << ",\"weight\":" << std::fixed
                           << std::setprecision(3) << options.weight;
+            }
+            if (options.bidirectional) {
+                std::cout << ",\"bidirectional\":"
+                          << (run.result.usedBidirectional ? "true" : "false");
+                std::cout << ",\"bidirReverseDepth\":"
+                          << run.result.bidirReverseDepthReached;
             }
             if (run.repeat > 1) {
                 std::cout << ",\"repeat\":" << run.repeat;
@@ -2408,6 +2433,37 @@ namespace parallel {
                 }
                 std::cout << "]}";
             }
+            if (a.stateGraph.attempted) {
+                const StateGraphAnalysis &sg = a.stateGraph;
+                std::cout << ",\"stateGraph\":{\"complete\":"
+                          << (sg.complete ? "true" : "false")
+                          << ",\"truncated\":"
+                          << (sg.truncated ? "true" : "false")
+                          << ",\"totalStates\":" << sg.totalStates;
+                if (sg.complete) {
+                    std::cout << ",\"liveStates\":" << sg.liveStates
+                              << ",\"deadStates\":" << sg.deadStates
+                              << ",\"winStates\":" << sg.winStates
+                              << ",\"liveRatio\":" << std::setprecision(3)
+                              << sg.liveRatio
+                              << ",\"liveEdges\":" << sg.liveEdges
+                              << ",\"cliffEdges\":" << sg.cliffEdges
+                              << ",\"cliffEdgeRatio\":" << sg.cliffEdgeRatio
+                              << ",\"cliffEntries\":" << sg.cliffEntries
+                              << ",\"maxDelayedDeadlockDepth\":"
+                              << sg.maxDelayedDeadlockDepth
+                              << ",\"avgDelayedDeadlockDepth\":"
+                              << std::setprecision(2)
+                              << sg.avgDelayedDeadlockDepth
+                              << ",\"liveSccCount\":" << sg.liveSccCount
+                              << ",\"optimalPhaseCount\":"
+                              << sg.optimalPhaseCount
+                              << ",\"mandatoryPhases\":" << sg.mandatoryPhases
+                              << ",\"hasPhaseBypass\":"
+                              << (sg.hasPhaseBypass ? "true" : "false");
+                }
+                std::cout << "}";
+            }
             std::cout << ",\"warnings\":[";
             for (size_t i = 0; i < a.warnings.size(); ++i) {
                 if (i > 0)
@@ -2887,6 +2943,61 @@ namespace parallel {
                 });
             }
 
+            // 2.5 全状态图与活态 SCC 不可逆阶段
+            if (a.stateGraph.attempted) {
+                const StateGraphAnalysis &sg = a.stateGraph;
+                table.addDivider();
+                if (sg.complete) {
+                    const int livePct =
+                        static_cast<int>(std::round(sg.liveRatio * 100.0));
+                    const int cliffPct =
+                        static_cast<int>(std::round(sg.cliffEdgeRatio * 100.0));
+                    table.addRow({
+                        tint(color, "\x1b[1m",
+                             tr(ascii, "全局状态图", "State Graph")),
+                        tr(ascii, "活态 ", "live ") + std::to_string(livePct) +
+                            "%",
+                        makeScoreBar(sg.liveRatio, 1.0, 10, ascii, color),
+                        tr(ascii, "总态 ", "total ") +
+                            std::to_string(sg.totalStates) +
+                            tr(ascii, " (活 ", " (live ") +
+                            std::to_string(sg.liveStates) +
+                            tr(ascii, " / 死 ", " / dead ") +
+                            std::to_string(sg.deadStates) +
+                            tr(ascii, " / 胜 ", " / win ") +
+                            std::to_string(sg.winStates) +
+                            tr(ascii, "), 悬崖边 ", "), cliffs ") +
+                            std::to_string(cliffPct) + "%",
+                    });
+                    table.addRow({
+                        tr(ascii, "不可逆阶段", "SCC Phases"),
+                        tr(ascii, "必经 ", "req ") +
+                            std::to_string(sg.mandatoryPhases) + "/" +
+                            std::to_string(sg.optimalPhaseCount),
+                        tr(ascii, "死深 max ", "deadD ") +
+                            std::to_string(sg.maxDelayedDeadlockDepth),
+                        tr(ascii, "活态 SCC ", "liveSCC ") +
+                            std::to_string(sg.liveSccCount) +
+                            tr(ascii, ", 均死深 ", ", avgDeadD ") +
+                            fmtFixed(sg.avgDelayedDeadlockDepth, 1) +
+                            tr(ascii, ", ", ", ") +
+                            (sg.hasPhaseBypass
+                                 ? tint(color, "\x1b[33m",
+                                        tr(ascii, "存在绕段路线",
+                                           "has phase bypass"))
+                                 : tr(ascii, "无全局绕段", "no phase bypass")),
+                    });
+                } else {
+                    table.addRow({
+                        tr(ascii, "全局状态图", "State Graph"),
+                        tr(ascii, "已跳过", "skipped"),
+                        tr(ascii, "超 100k 态", "> 100k"),
+                        tr(ascii, "完整可达态超过上限, 已回退有界探测",
+                           "reachable graph exceeded cap; used bounded probes"),
+                    });
+                }
+            }
+
             // 3. 底部通栏：各层前驱、废格明细、亮点/误导/告警标签
             if (!a.reverseLayerCounts.empty()) {
                 std::string layers = "[";
@@ -3067,9 +3178,12 @@ namespace parallel {
                 tr(options.ascii, "终局前驱/分支", "EndPred/Br"),
                 tr(options.ascii, "覆盖率", "Cov"),
                 tr(options.ascii, "赶路率", "Tedium"),
+                tr(options.ascii, "活态", "Live"),
+                tr(options.ascii, "死深", "DeadD"),
+                tr(options.ascii, "阶段", "Phase"),
             };
-            mainTable.rightAlign = {false, true, true, true,  false, true,
-                                    true,  true, true, true,  true};
+            mainTable.rightAlign = {false, true, true, true, false, true, true,
+                                    true,  true, true, true, true,  true, true};
             if (options.ablate) {
                 mainTable.headers.push_back(tr(options.ascii, "废格", "Dead"));
                 mainTable.rightAlign.push_back(true);
@@ -3081,6 +3195,7 @@ namespace parallel {
             double sumMis = 0.0;
             size_t okCount = 0;
             size_t bfsCount = 0;
+            size_t sgCompleteCount = 0;
             size_t warnCount = 0;
             size_t deadSum = 0;
 
@@ -3104,6 +3219,8 @@ namespace parallel {
                 sumMis += a.misdirection.score;
                 if (a.source == "bfs")
                     ++bfsCount;
+                if (a.stateGraph.complete)
+                    ++sgCompleteCount;
                 warnCount += a.warnings.size();
                 if (options.ablate)
                     deadSum += static_cast<size_t>(a.redundantCount);
@@ -3170,6 +3287,23 @@ namespace parallel {
                                       : a.misdirection.score >= 8.0 ? "\x1b[36m"
                                                                     : "\x1b[2m";
 
+                std::string liveCell = "-";
+                std::string deadDCell = "-";
+                std::string phaseCell = "-";
+                if (a.stateGraph.complete) {
+                    const int livePct = static_cast<int>(
+                        std::round(a.stateGraph.liveRatio * 100.0));
+                    liveCell = std::to_string(livePct) + "%";
+                    deadDCell =
+                        std::to_string(a.stateGraph.maxDelayedDeadlockDepth);
+                    phaseCell =
+                        std::to_string(a.stateGraph.mandatoryPhases) + "/" +
+                        std::to_string(a.stateGraph.optimalPhaseCount) +
+                        (a.stateGraph.hasPhaseBypass ? "*" : "");
+                    if (a.stateGraph.hasPhaseBypass)
+                        phaseCell = tint(color, "\x1b[33m", phaseCell);
+                }
+
                 std::vector<std::string> row = {
                     e.name,
                     tint(color, scColor, scoreStr),
@@ -3186,6 +3320,9 @@ namespace parallel {
                     std::to_string(
                         static_cast<int>(std::round(a.tediumRatio * 100.0))) +
                         "%",
+                    liveCell,
+                    deadDCell,
+                    phaseCell,
                 };
                 if (options.ablate) {
                     const std::string dStr = std::to_string(a.redundantCount);
@@ -3208,7 +3345,10 @@ namespace parallel {
                     tr(options.ascii, " · 误导均分 ", " | avg Misdir ") +
                     fmtFixed(sumMis / static_cast<double>(okCount), 2) +
                     tr(options.ascii, " · 告警 ", " | warnings ") +
-                    std::to_string(warnCount);
+                    std::to_string(warnCount) +
+                    tr(options.ascii, " · 全图 ", " | fullGraph ") +
+                    std::to_string(sgCompleteCount) + "/" +
+                    std::to_string(okCount);
                 if (options.ablate) {
                     summary += tr(options.ascii, " · 废格合计 ", " | dead ") +
                                std::to_string(deadSum);
@@ -3217,8 +3357,8 @@ namespace parallel {
             }
             mainTable.addFooter(tr(
                 options.ascii,
-                "图例  ! 告警  + 结构亮点  ~ 误导特征 · 终局「环N」表示真循环点火位组合数",
-                "Legend  ! warning  + highlight  ~ misdirection | EndPred 'LN' = loop ignition spots"));
+                "图例  ! 告警  + 结构亮点  ~ 误导特征 · 终局「环N」= 真循环点火位 · 阶段「必经/经过」(* = 有绕段)",
+                "Legend  ! warn  + good  ~ trap | EndPred 'LN' = loop ign | Phase 'req/opt' (* = bypass)"));
             mainTable.print(std::cout, options.ascii, color);
 
             // 三栏合并排名表：结构分 Top 10 / 误导分 Top 10 / 结构分 Bottom 10

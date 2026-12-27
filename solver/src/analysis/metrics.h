@@ -44,6 +44,41 @@ namespace parallel {
         size_t maxMisdirectionProbeStates = 12000;
         /** 近乎成功陷阱扫描的正向 BFS 状态上限 */
         size_t maxMisdirectionBfsStates = 8000;
+        /** 是否开启全可达状态图反向标距与活态 SCC 阶段体检 */
+        bool analyzeStateGraph = true;
+        /** 全状态图最大展开状态数；超出时平稳跳过并回退有界探测 */
+        size_t maxStateGraphStates = 100000;
+    };
+
+    /** 全可达状态图、死局结构与活态 SCC 缩点分析结果 */
+    struct StateGraphAnalysis {
+        bool attempted = false;
+        bool complete = false;
+        bool truncated = false;
+        size_t totalStates = 0;
+        size_t liveStates = 0;
+        size_t deadStates = 0;
+        size_t winStates = 0;
+        /** 非终态可达空间中仍有解状态的占比 */
+        double liveRatio = 1.0;
+        size_t liveEdges = 0;
+        size_t cliffEdges = 0;
+        /** 从活态出发一步跌入必死态的边占比 */
+        double cliffEdgeRatio = 0.0;
+        /** 与活态一步相邻的必死入口态数量 */
+        size_t cliffEntries = 0;
+        /** 踩入必死态后还能继续探索的最深无重复距离（上限 20） */
+        int maxDelayedDeadlockDepth = 0;
+        /** 各必死入口态的平均延迟死锁深度 */
+        double avgDelayedDeadlockDepth = 0.0;
+        /** 活态子图 Tarjan 强连通分量总数 */
+        int liveSccCount = 0;
+        /** 最优解路径跨越的不同活态 SCC 阶段数 */
+        int optimalPhaseCount = 0;
+        /** 全局必经阶段数（移除该 SCC 后起点无法以任意步数通关） */
+        int mandatoryPhases = 0;
+        /** 是否存在绕过最优解某不可逆阶段的全局替代路线 */
+        bool hasPhaseBypass = false;
     };
 
     /** 告警或亮点条目 */
@@ -186,6 +221,7 @@ namespace parallel {
 
         ScoreBreakdown score;
         MisdirectionAnalysis misdirection;
+        StateGraphAnalysis stateGraph;
         std::vector<AnalyzeTag> warnings;
         std::vector<AnalyzeTag> highlights;
     };

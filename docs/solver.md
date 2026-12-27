@@ -56,6 +56,7 @@ ctest --test-dir solver/build --output-on-failure
 | `--max-depth N`  | 步数上限，默认 40                                                      |
 | `--max-states N` | 状态数上限，默认 2000000                                               |
 | `--threads N`    | BFS 并行线程数，默认 0（按硬件核心自动选择）；1 表示强制单线程         |
+| `--bidir`        | 基于 v2 精确反图的轻量双向 BFS（完备终局集 ≤ 64 时生效，不满足自动回退） |
 | `--via <文件>`   | 两段求解，仅单关                                                       |
 | `--repeat N`     | 单关重复求解 N 次，输出 min/median/mean                                |
 | `--timeout <秒>` | 搜索墙钟上限，默认 0 表示不限                                          |
@@ -244,6 +245,7 @@ ctest --test-dir solver/build --output-on-failure
 - `--ablate`、`--reverse-depth`、`--witness-file` 必须与 `--analyze` 组合；`--analyze` 不能与 `--play`、`--tui`、`--replay`、`--state`、`--dump`、`--dump-final`、`--step`、`--bench`、`--repeat > 1`、`--out`、`--via` 或解收集模式组合。
 - 真循环终局默认拆离传送带吸引域：先统计原始吸引域前驱数与玩家点火位置组合数，再以点火前态做单帧玩家决策漏斗，避免长循环相位滞后误判为终局漏风。
 - 独立误导副分（0–20，不并入 0–100 结构总分）从均选自由度、反直觉开局与贪心诱饵深、延迟结算悬崖（含早切陷阱）以及近乎成功陷阱态四项评估，输出独立诊断标签：`TEMPTING_TRAP`（强第一眼诱饵陷阱）、`DELAYED_CLIFF`（多处延迟结算悬崖）、`NEAR_MISS_TRAP`（近乎成功假顶峰/死局）、`GREEDY_SOLVABLE`（纯贪心直觉可通关）、`LINEAR_TUBE`（单线窄管子）。
+- 全状态图体检（默认上限 100,000 态，超限平稳回退）：一次性构建完整可达图并反向标定精确剩余距离，输出活态率（`活态`）、悬崖边占比、精确延迟死锁深度（`死深`）以及活态子图 Tarjan SCC 缩点 DAG 的全局必经阶段（`阶段`，带 `*` 表示存在绕过最优解某不可逆阶段的全局替代路线），同时让误导体检直接以 O(1) 查表替代零散探测。
 - 常见告警标签：`DEAD_SPACE`（冗余废格/低地板覆盖）、`UNUSED_MECHANISM`（未触发机关）、`HIGH_TEDIUM`（连续空走偏多）、`LOOSE_ENDGAME`（终局反图前驱偏松）、`WIDE_SOLUTIONS`（最短解路径过宽）、`LOW_DENSITY`（大而空）、`SOLVER_FALLBACK`（未完成全量 BFS 而基于 witness 估算）。
 
 ```bash
@@ -351,6 +353,7 @@ ctest --test-dir solver/build --output-on-failure
 
 ## 设计约束
 
+- 默认 BFS 与全解枚举内置完备死锁剪枝（`DeadlockPruner`：静态不可达 + 无容器无传送带关卡的无限推力不动点冻结剥离），严格不误杀可解态、保持最短解与精确解数不变；`--bidir` 开启基于精确反图的轻量双向 BFS，仅在完备终局态集合可控且反向层无截断时生效。
 - 默认 BFS 支持确定性按层多线程并行（前沿 ≥ 2048 自动启用，可用 `--threads N` 显式指定或 `--threads 1` 关闭）；A\* 与解收集模式为单线程。
 - `--max-states` 的内存开销随状态数增长；上限调高时 visited 表同步变大，大规模批量求解需要关注内存。
 - `--timeout` 只覆盖搜索阶段；关卡解析、渲染与文件输出不计入。
