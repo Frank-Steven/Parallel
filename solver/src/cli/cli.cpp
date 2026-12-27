@@ -45,6 +45,9 @@ namespace parallel {
 
             bool analyze = false;
             bool ablate = false;
+            bool simulate = false;
+            int simRuns = 128;
+            bool simRunsExplicit = false;
             int reverseDepth = 5;
             bool reverseDepthExplicit = false;
 
@@ -155,6 +158,10 @@ namespace parallel {
                        "scores (0-100) and warnings\n"
                     << "  --ablate            with --analyze, test blocking "
                        "unvisited floor tiles\n"
+                    << "  --simulate          with --analyze, run deterministic "
+                       "play simulation (128 runs)\n"
+                    << "  --sim-runs N        with --analyze, simulation runs "
+                       "(1-2000; implies --simulate)\n"
                     << "  --reverse-depth N   with --analyze, reverse funnel "
                        "BFS depth (default 5)\n"
                     << "  --witness-file <f>  with --analyze, fallback "
@@ -245,6 +252,8 @@ namespace parallel {
                 << "结构分析与评分：\n"
                 << "  --analyze           输出关卡量化结构指标、0-100 参考分与告警标签\n"
                 << "  --ablate            配合 --analyze，逐格封墙消融排查冗余废格\n"
+                << "  --simulate          配合 --analyze，开启固定种子拟人试玩模拟（默认 128 局）\n"
+                << "  --sim-runs N        配合 --analyze，指定试玩模拟局数（1-2000，隐式开启 --simulate）\n"
                 << "  --reverse-depth N   配合 --analyze，终局反图漏斗搜索深度（默认 5）\n"
                 << "  --witness-file <f>  配合 --analyze，指定 filename:MOVES 回退解表\n"
                 << "\n"
@@ -460,6 +469,13 @@ namespace parallel {
                 } else if (name == "--ablate") {
                     noValue();
                     options.ablate = true;
+                } else if (name == "--simulate") {
+                    noValue();
+                    options.simulate = true;
+                } else if (name == "--sim-runs") {
+                    options.simRuns = static_cast<int>(takeInteger(1, 2000));
+                    options.simRunsExplicit = true;
+                    options.simulate = true;
                 } else if (name == "--reverse-depth") {
                     options.reverseDepth = static_cast<int>(takeInteger(0, 12));
                     options.reverseDepthExplicit = true;
@@ -739,6 +755,16 @@ namespace parallel {
                 throw std::runtime_error(
                     tr(ascii, "--ablate 必须配合 --analyze 使用",
                        "--ablate requires --analyze"));
+            }
+            if (options.simRunsExplicit && !options.analyze) {
+                throw std::runtime_error(
+                    tr(ascii, "--sim-runs 必须配合 --analyze 使用",
+                       "--sim-runs requires --analyze"));
+            }
+            if (options.simulate && !options.analyze) {
+                throw std::runtime_error(
+                    tr(ascii, "--simulate 必须配合 --analyze 使用",
+                       "--simulate requires --analyze"));
             }
             if (options.reverseDepthExplicit && !options.analyze) {
                 throw std::runtime_error(
@@ -2463,6 +2489,7 @@ namespace parallel {
                               << std::setprecision(2)
                               << sg.avgDelayedDeadlockDepth
                               << ",\"liveSccCount\":" << sg.liveSccCount
+                              << ",\"maxLiveSccSize\":" << sg.maxLiveSccSize
                               << ",\"optimalPhaseCount\":"
                               << sg.optimalPhaseCount
                               << ",\"mandatoryPhases\":" << sg.mandatoryPhases
@@ -2470,6 +2497,71 @@ namespace parallel {
                               << (sg.hasPhaseBypass ? "true" : "false");
                 }
                 std::cout << "}";
+
+                const PlayerExploreAnalysis &pe = a.playerExplore;
+                std::cout << ",\"playerExplore\":{\"analyzed\":"
+                          << (pe.analyzed ? "true" : "false");
+                if (pe.analyzed) {
+                    std::cout << ",\"expanded\":" << pe.expanded
+                              << ",\"exploreRatio\":" << std::setprecision(3)
+                              << pe.exploreRatio
+                              << ",\"winLength\":" << pe.winLength
+                              << ",\"winShortestDist\":" << pe.winShortestDist
+                              << ",\"deadExpanded\":" << pe.deadExpanded
+                              << ",\"deadRatio\":" << pe.deadRatio
+                              << ",\"intuitionBarrier\":" << pe.intuitionBarrier
+                              << ",\"maxVisitedSccSize\":"
+                              << pe.maxVisitedSccSize
+                              << ",\"intuitivePass\":"
+                              << (pe.intuitivePass ? "true" : "false");
+                }
+                std::cout << "}";
+
+                const CheeseAuditAnalysis &ca = a.cheeseAudit;
+                std::cout << ",\"cheeseAudit\":{\"analyzed\":"
+                          << (ca.analyzed ? "true" : "false");
+                if (ca.analyzed) {
+                    std::cout << ",\"auditedItems\":" << ca.auditedItems
+                              << ",\"hardRequiredItems\":"
+                              << ca.hardRequiredItems
+                              << ",\"lowCostBypassCount\":"
+                              << ca.lowCostBypassCount
+                              << ",\"minBypassDelta\":" << ca.minBypassDelta
+                              << ",\"slackMargin\":" << ca.slackMargin
+                              << ",\"slackBandStates\":" << ca.slackBandStates
+                              << ",\"slackBaseChokes\":" << ca.slackBaseChokes
+                              << ",\"slackChokePoints\":" << ca.slackChokePoints
+                              << ",\"slackChokeRetention\":"
+                              << std::setprecision(3) << ca.slackChokeRetention
+                              << ",\"bypasses\":[";
+                    for (size_t i = 0; i < ca.bypasses.size(); ++i) {
+                        if (i > 0)
+                            std::cout << ",";
+                        const BypassItem &bi = ca.bypasses[i];
+                        std::cout << "{\"id\":";
+                        printJsonString(bi.id);
+                        std::cout << ",\"kind\":";
+                        printJsonString(bi.kind);
+                        std::cout << ",\"bypassLength\":" << bi.bypassLength
+                                  << ",\"delta\":" << bi.delta << "}";
+                    }
+                    std::cout << "]";
+                }
+                std::cout << "}";
+            }
+            if (a.simulation.ran) {
+                const SimulationAnalysis &sim = a.simulation;
+                std::cout << ",\"simulation\":{\"ran\":true,\"fromFullGraph\":"
+                          << (sim.fromFullGraph ? "true" : "false")
+                          << ",\"runs\":" << sim.runs
+                          << ",\"solvedRuns\":" << sim.solvedRuns
+                          << ",\"solveRate\":" << std::setprecision(3)
+                          << sim.solveRate
+                          << ",\"expectedRestarts\":" << std::setprecision(2)
+                          << sim.expectedRestarts
+                          << ",\"medianWinSteps\":" << sim.medianWinSteps
+                          << ",\"deadStepRatio\":" << std::setprecision(3)
+                          << sim.deadStepRatio << "}";
             }
             std::cout << ",\"warnings\":[";
             for (size_t i = 0; i < a.warnings.size(); ++i) {
@@ -2605,6 +2697,8 @@ namespace parallel {
                 return tr(ascii, "赶路多", "tedium");
             if (code == "LOOSE_ENDGAME")
                 return tr(ascii, "终局松", "loose");
+            if (code == "SUBOPTIMAL_CHEESE")
+                return tr(ascii, "逃课", "cheese");
             if (code == "WIDE_SOLUTIONS")
                 return tr(ascii, "解过宽", "wide");
             if (code == "LOW_DENSITY")
@@ -2985,6 +3079,10 @@ namespace parallel {
                             std::to_string(sg.maxDelayedDeadlockDepth),
                         tr(ascii, "活态 SCC ", "liveSCC ") +
                             std::to_string(sg.liveSccCount) +
+                            (sg.maxLiveSccSize > 1
+                                 ? (tr(ascii, " (最大泥潭 ", " (maxSCC ") +
+                                    std::to_string(sg.maxLiveSccSize) + ")")
+                                 : std::string()) +
                             tr(ascii, ", 均死深 ", ", avgDeadD ") +
                             fmtFixed(sg.avgDelayedDeadlockDepth, 1) +
                             tr(ascii, ", ", ", ") +
@@ -3001,6 +3099,172 @@ namespace parallel {
                         tr(ascii, "超 100k 态", "> 100k"),
                         tr(ascii, "完整可达态超过上限, 已回退有界探测",
                            "reachable graph exceeded cap; used bounded probes"),
+                    });
+                }
+            }
+
+            // 2.6 非最优解玩家探索、次优逃课审计与可选拟人试玩模拟
+            if (a.playerExplore.analyzed || a.cheeseAudit.analyzed ||
+                (a.stateGraph.attempted && !a.stateGraph.complete) ||
+                a.simulation.ran) {
+                table.addDivider();
+                if (a.playerExplore.analyzed) {
+                    const PlayerExploreAnalysis &pe = a.playerExplore;
+                    const std::string ratioText =
+                        pe.exploreRatio < 100.0
+                            ? fmtFixed(pe.exploreRatio, 1) + "x"
+                            : fmtFixed(pe.exploreRatio, 0) + "x";
+                    const int deadPct =
+                        static_cast<int>(std::round(pe.deadRatio * 100.0));
+                    std::string detail =
+                        tr(ascii, "展开 ", "exp ") +
+                        std::to_string(pe.expanded) +
+                        tr(ascii, " 态 (死 ", " (dead ") +
+                        std::to_string(pe.deadExpanded) +
+                        tr(ascii, "), 首通 ", "), win ") +
+                        std::to_string(pe.winLength) +
+                        tr(ascii, " 步", "st");
+                    if (pe.winShortestDist != pe.winLength) {
+                        detail += tr(ascii, " (最短 ", " (min ") +
+                                  std::to_string(pe.winShortestDist) + ")";
+                    }
+                    detail += tr(ascii, ", 爬坡 +", ", barrier +") +
+                              std::to_string(pe.intuitionBarrier) +
+                              tr(ascii, ", 泥潭 ", ", scc ") +
+                              std::to_string(pe.maxVisitedSccSize);
+                    if (pe.intuitivePass) {
+                        detail += tr(ascii, ", 直觉直通", ", intuitive");
+                    }
+                    table.addRow({
+                        tint(color, "\x1b[1m",
+                             tr(ascii, "玩家探索", "Explore")),
+                        tr(ascii, "试错 ", "try ") + ratioText,
+                        tr(ascii, "死区 ", "dead ") + std::to_string(deadPct) +
+                            "%",
+                        detail,
+                    });
+                }
+                if (a.cheeseAudit.analyzed) {
+                    const CheeseAuditAnalysis &ca = a.cheeseAudit;
+                    const int retPct = static_cast<int>(
+                        std::round(ca.slackChokeRetention * 100.0));
+                    std::string statusCell;
+                    std::string detail;
+                    if (ca.lowCostBypassCount > 0) {
+                        statusCell = tint(
+                            color, "\x1b[33m",
+                            std::to_string(ca.lowCostBypassCount) +
+                                tr(ascii, " 项绕过", " bypass"));
+                        const size_t lowCount = std::min(
+                            static_cast<size_t>(ca.lowCostBypassCount),
+                            ca.bypasses.size());
+                        std::vector<const BypassItem *> ordered;
+                        ordered.reserve(lowCount);
+                        for (size_t i = 0; i < lowCount; ++i) {
+                            if (ca.bypasses[i].kind != "door")
+                                ordered.push_back(&ca.bypasses[i]);
+                        }
+                        for (size_t i = 0; i < lowCount; ++i) {
+                            if (ca.bypasses[i].kind == "door")
+                                ordered.push_back(&ca.bypasses[i]);
+                        }
+                        detail = tr(ascii, "可绕过: ", "bypass: ");
+                        const size_t show = std::min<size_t>(ordered.size(), 3);
+                        for (size_t i = 0; i < show; ++i) {
+                            if (i > 0)
+                                detail += ", ";
+                            detail += ordered[i]->id + "(+" +
+                                      std::to_string(ordered[i]->delta) + ")";
+                        }
+                        detail += tr(ascii, " | 审计 ", " | audited ") +
+                                  std::to_string(ca.auditedItems) +
+                                  tr(ascii, " 项 (硬必经 ", " (strict ") +
+                                  std::to_string(ca.hardRequiredItems) +
+                                  tr(ascii, "), +", "), +") +
+                                  std::to_string(ca.slackMargin) +
+                                  tr(ascii, " 容忍带 ", " band ") +
+                                  std::to_string(ca.slackBandStates) +
+                                  tr(ascii, " 态 (", " (") +
+                                  std::to_string(retPct) + "%)";
+                    } else {
+                        const bool allStrict =
+                            ca.auditedItems == 0 ||
+                            ca.hardRequiredItems == ca.auditedItems;
+                        statusCell = allStrict
+                                         ? tint(color, "\x1b[32m",
+                                                tr(ascii, "全硬必经",
+                                                   "all strict"))
+                                         : tr(ascii, "无低代价绕过",
+                                              "no low bypass");
+                        detail = tr(ascii, "审计 ", "audited ") +
+                                 std::to_string(ca.auditedItems) +
+                                 tr(ascii, " 项 (硬必经 ", " (strict ") +
+                                 std::to_string(ca.hardRequiredItems) +
+                                 tr(ascii, "), +", "), +") +
+                                 std::to_string(ca.slackMargin) +
+                                 tr(ascii, " 容忍带 ", " band ") +
+                                 std::to_string(ca.slackBandStates) +
+                                 tr(ascii, " 态 (保留 ", " (keep ") +
+                                 std::to_string(retPct) + "%)";
+                    }
+                    table.addRow({
+                        tr(ascii, "逃课审计", "Cheese Audit"),
+                        tr(ascii, "稳健 ", "rob ") +
+                            std::to_string(ca.slackChokePoints) + "/" +
+                            std::to_string(ca.slackBaseChokes),
+                        statusCell,
+                        detail,
+                    });
+                } else if (a.stateGraph.attempted && !a.stateGraph.complete) {
+                    table.addRow({
+                        tr(ascii, "玩家探索", "Explore"),
+                        tr(ascii, "已跳过", "skipped"),
+                        tr(ascii, "超 100k 态", "> 100k"),
+                        a.simulation.ran
+                            ? tr(ascii, "全图超上限, 探索与逃课审计跳过",
+                                 "graph capped; explore & cheese skipped")
+                            : tr(ascii,
+                                 "全图超上限, 探索与逃课审计跳过 (可加 --simulate)",
+                                 "graph capped; explore & cheese skipped (use --simulate)"),
+                    });
+                }
+                if (a.simulation.ran) {
+                    const SimulationAnalysis &sim = a.simulation;
+                    const int winPct =
+                        static_cast<int>(std::round(sim.solveRate * 100.0));
+                    const std::string rstCell =
+                        sim.expectedRestarts >= 0.0
+                            ? (tr(ascii, "重开 ", "rst ") +
+                               fmtFixed(sim.expectedRestarts, 1) +
+                               tr(ascii, " 次", "x"))
+                            : (tr(ascii, "重开 >", "rst >") +
+                               std::to_string(sim.runs));
+                    std::string simDesc =
+                        std::to_string(sim.runs) +
+                        tr(ascii, " 局 (", " runs (") +
+                        (sim.fromFullGraph
+                             ? tr(ascii, "全图", "graph")
+                             : tr(ascii, "实时采样", "live")) +
+                        tr(ascii, "), ", "), ");
+                    if (sim.solvedRuns > 0) {
+                        simDesc += tr(ascii, "胜局中位 ", "medWin ") +
+                                   std::to_string(sim.medianWinSteps) +
+                                   tr(ascii, " 步", "st");
+                    } else {
+                        simDesc += tr(ascii, "无通关局", "0 wins");
+                    }
+                    if (sim.deadStepRatio >= 0.0) {
+                        const int deadStepPct = static_cast<int>(
+                            std::round(sim.deadStepRatio * 100.0));
+                        simDesc += tr(ascii, ", 死区耗步 ", ", deadSteps ") +
+                                   std::to_string(deadStepPct) + "%";
+                    }
+                    table.addRow({
+                        tr(ascii, "试玩模拟", "Play Sim"),
+                        tr(ascii, "首通 ", "win ") + std::to_string(winPct) +
+                            "%",
+                        rstCell,
+                        simDesc,
                     });
                 }
             }
@@ -3119,6 +3383,8 @@ namespace parallel {
                     aopt.timeoutSeconds = options.timeoutSeconds;
                     aopt.reverseDepth = options.reverseDepth;
                     aopt.ablate = options.ablate;
+                    aopt.simulate = options.simulate;
+                    aopt.simRuns = options.simRuns;
                     if (!verifiedCanonical.empty()) {
                         aopt.givenMoves = verifiedCanonical;
                         aopt.forceGivenMoves = true;
@@ -3188,9 +3454,16 @@ namespace parallel {
                 tr(options.ascii, "活态", "Live"),
                 tr(options.ascii, "死深", "DeadD"),
                 tr(options.ascii, "阶段", "Phase"),
+                tr(options.ascii, "试错", "Try"),
+                tr(options.ascii, "逃课", "Cheese"),
             };
-            mainTable.rightAlign = {false, true, true, true, false, true, true,
-                                    true,  true, true, true, true,  true, true};
+            mainTable.rightAlign = {false, true, true, true, false, true,
+                                    true,  true, true, true, true,  true,
+                                    true,  true, true, true};
+            if (options.simulate) {
+                mainTable.headers.push_back(tr(options.ascii, "首通", "Win%"));
+                mainTable.rightAlign.push_back(true);
+            }
             if (options.ablate) {
                 mainTable.headers.push_back(tr(options.ascii, "废格", "Dead"));
                 mainTable.rightAlign.push_back(true);
@@ -3200,9 +3473,12 @@ namespace parallel {
 
             double sumScore = 0.0;
             double sumMis = 0.0;
+            double sumSimWin = 0.0;
             size_t okCount = 0;
             size_t bfsCount = 0;
             size_t sgCompleteCount = 0;
+            size_t cheeseLevelCount = 0;
+            size_t simCount = 0;
             size_t warnCount = 0;
             size_t deadSum = 0;
 
@@ -3228,6 +3504,14 @@ namespace parallel {
                     ++bfsCount;
                 if (a.stateGraph.complete)
                     ++sgCompleteCount;
+                if (a.cheeseAudit.analyzed &&
+                    a.cheeseAudit.lowCostBypassCount > 0) {
+                    ++cheeseLevelCount;
+                }
+                if (a.simulation.ran) {
+                    ++simCount;
+                    sumSimWin += a.simulation.solveRate;
+                }
                 warnCount += a.warnings.size();
                 if (options.ablate)
                     deadSum += static_cast<size_t>(a.redundantCount);
@@ -3311,6 +3595,34 @@ namespace parallel {
                         phaseCell = tint(color, "\x1b[33m", phaseCell);
                 }
 
+                std::string tryCell = "-";
+                if (a.playerExplore.analyzed) {
+                    const double r = a.playerExplore.exploreRatio;
+                    const std::string rStr =
+                        r < 10.0 ? (fmtFixed(r, 1) + "x")
+                                 : (fmtFixed(r, 0) + "x");
+                    const char *tColor = r <= 2.0    ? "\x1b[32m"
+                                         : r <= 15.0 ? "\x1b[36m"
+                                                     : "\x1b[35m";
+                    tryCell = tint(color, tColor, rStr);
+                }
+
+                std::string cheeseCell = "-";
+                if (a.cheeseAudit.analyzed) {
+                    if (a.cheeseAudit.lowCostBypassCount > 0) {
+                        cheeseCell = tint(
+                            color, "\x1b[33m",
+                            "+" + std::to_string(a.cheeseAudit.minBypassDelta));
+                    } else if (a.cheeseAudit.auditedItems == 0 ||
+                               a.cheeseAudit.hardRequiredItems ==
+                                   a.cheeseAudit.auditedItems) {
+                        cheeseCell = tint(color, "\x1b[32m",
+                                          tr(options.ascii, "严", "strict"));
+                    } else {
+                        cheeseCell = tr(options.ascii, "无", "none");
+                    }
+                }
+
                 std::vector<std::string> row = {
                     e.name,
                     tint(color, scColor, scoreStr),
@@ -3330,7 +3642,17 @@ namespace parallel {
                     liveCell,
                     deadDCell,
                     phaseCell,
+                    tryCell,
+                    cheeseCell,
                 };
+                if (options.simulate) {
+                    row.push_back(
+                        a.simulation.ran
+                            ? (std::to_string(static_cast<int>(std::round(
+                                   a.simulation.solveRate * 100.0))) +
+                               "%")
+                            : "-");
+                }
                 if (options.ablate) {
                     const std::string dStr = std::to_string(a.redundantCount);
                     row.push_back(a.redundantCount > 0
@@ -3355,7 +3677,18 @@ namespace parallel {
                     std::to_string(warnCount) +
                     tr(options.ascii, " · 全图 ", " | fullGraph ") +
                     std::to_string(sgCompleteCount) + "/" +
-                    std::to_string(okCount);
+                    std::to_string(okCount) +
+                    tr(options.ascii, " · 低代价绕过 ", " | cheese ") +
+                    std::to_string(cheeseLevelCount) +
+                    tr(options.ascii, " 关", "");
+                if (options.simulate && simCount > 0) {
+                    summary +=
+                        tr(options.ascii, " · 均首通 ", " | avgWin ") +
+                        std::to_string(static_cast<int>(std::round(
+                            (sumSimWin / static_cast<double>(simCount)) *
+                            100.0))) +
+                        "%";
+                }
                 if (options.ablate) {
                     summary += tr(options.ascii, " · 废格合计 ", " | dead ") +
                                std::to_string(deadSum);
@@ -3364,8 +3697,8 @@ namespace parallel {
             }
             mainTable.addFooter(tr(
                 options.ascii,
-                "图例  ! 告警  + 结构亮点  ~ 误导特征 · 终局「环N」= 真循环点火位 · 阶段「必经/经过」(* = 有绕段)",
-                "Legend  ! warn  + good  ~ trap | EndPred 'LN' = loop ign | Phase 'req/opt' (* = bypass)"));
+                "图例  ! 告警  + 结构亮点  ~ 误导 · 终局「环N」= 真循环点火位 · 阶段「必经/经过」(* = 有绕段) · 逃课「严/无/+Δ」",
+                "Legend  ! warn  + good  ~ trap | EndPred 'LN' = loop ign | Phase 'req/opt' (* = bypass) | Cheese 'strict/none/+d'"));
             mainTable.print(std::cout, options.ascii, color);
 
             // 三栏合并排名表：结构分 Top 10 / 误导分 Top 10 / 结构分 Bottom 10

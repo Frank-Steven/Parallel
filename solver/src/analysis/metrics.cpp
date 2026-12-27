@@ -721,6 +721,39 @@ namespace parallel {
                     "LOW_DENSITY", "地图偏大而步数偏短（信息密度低）",
                     "large board with low step density"});
             }
+            if (out.cheeseAudit.analyzed &&
+                out.cheeseAudit.lowCostBypassCount > 0) {
+                const size_t lowCount = std::min(
+                    static_cast<size_t>(out.cheeseAudit.lowCostBypassCount),
+                    out.cheeseAudit.bypasses.size());
+                std::vector<const BypassItem *> ordered;
+                ordered.reserve(lowCount);
+                for (size_t i = 0; i < lowCount; ++i) {
+                    if (out.cheeseAudit.bypasses[i].kind != "door")
+                        ordered.push_back(&out.cheeseAudit.bypasses[i]);
+                }
+                for (size_t i = 0; i < lowCount; ++i) {
+                    if (out.cheeseAudit.bypasses[i].kind == "door")
+                        ordered.push_back(&out.cheeseAudit.bypasses[i]);
+                }
+                std::string zhList;
+                std::string enList;
+                const size_t show = std::min<size_t>(ordered.size(), 3);
+                for (size_t i = 0; i < show; ++i) {
+                    if (i > 0) {
+                        zhList += ", ";
+                        enList += ", ";
+                    }
+                    zhList += ordered[i]->id + " +" +
+                              std::to_string(ordered[i]->delta) + "步";
+                    enList += ordered[i]->id + " +" +
+                              std::to_string(ordered[i]->delta);
+                }
+                out.warnings.push_back(AnalyzeTag{
+                    "SUBOPTIMAL_CHEESE",
+                    "存在低代价次优绕过（" + zhList + "）",
+                    "low-cost suboptimal bypass (" + enList + ")"});
+            }
 
             // 亮点标签
             if (out.dagKnown && out.chokePoints >= 3 &&
@@ -787,6 +820,250 @@ namespace parallel {
             return 3 * (tot - sat) + heur.estimate(world);
         }
 
+        /** 计算无死锁短路的视觉直觉势能（供全图直觉探索与拟人模拟共用） */
+        int visualIntuitionCost(const RuleSet &rules, const Heuristic &heur,
+                                const World &world) {
+            const auto [sat, tot] = conditionProgress(rules, world);
+            return 3 * (tot - sat) + heur.estimateVisual(world);
+        }
+
+        /** 次优逃课审计对象定义（单关最多绑定 32 位边事件掩码） */
+        struct AuditItem {
+            enum class Kind : uint8_t {
+                Switch,
+                Plate,
+                Keyhole,
+                Door,
+                Portal,
+                Container,
+                AuxDynamic,
+                FlagVacate,
+            };
+
+            Kind kind = Kind::Switch;
+            std::string id;
+            std::string kindName;
+            int slot = -1;
+            int targetMap = -1;
+            Cell workA{};
+            Cell workB{};
+        };
+
+        /** 判断某压力板在当前帧是否被任意可见动态实体踩住 */
+        bool isPlatePressed(const RuleSet &rules, const World &world,
+                            int plateSlot) {
+            if (!world.visible(rules, plateSlot))
+                return false;
+            const Cell &pc = world.cell[plateSlot];
+            for (int slot : rules.dynamicSlots) {
+                if (world.visible(rules, slot) && world.cell[slot] == pc)
+                    return true;
+            }
+            return false;
+        }
+
+        /** 判断单帧内门格是否发生物理交互（实体新踏入门格或实体在门格被切割） */
+        bool doorPhysicallyUsed(const RuleSet &rules, const World &before,
+                                const World &after, int doorSlot) {
+            const bool visBefore = before.visible(rules, doorSlot);
+            const bool visAfter = after.visible(rules, doorSlot);
+            for (int slot : rules.dynamicSlots) {
+                const bool aliveBefore = ((before.alive >> slot) & 1) != 0;
+                const bool aliveAfter = ((after.alive >> slot) & 1) != 0;
+                if (aliveBefore && !aliveAfter && visBefore &&
+                    before.cell[doorSlot] == before.cell[slot]) {
+                    return true;
+                }
+                if (visAfter && after.visible(rules, slot) &&
+                    after.cell[slot] == after.cell[doorSlot]) {
+                    const bool wasOnDoor =
+                        visBefore && before.visible(rules, slot) &&
+                        before.cell[slot] == before.cell[doorSlot];
+                    if (!wasOnDoor)
+                        return true;
+                }
+            }
+            return false;
+        }
+
+        /** 判断单帧内动态实体是否真正穿越了指定传送门对（含直穿、出容器直穿与穿门进容器） */
+        bool entityCrossedPortalPair(const RuleSet &rules, const World &before,
+                                     const World &after, int slot,
+                                     const Cell &workA, const Cell &workB) {
+            if (!rules.hasPortals || !before.visible(rules, slot) ||
+                !after.visible(rules, slot)) {
+                return false;
+            }
+            const Cell &cb = before.cell[slot];
+            const Cell &ca = after.cell[slot];
+            if (cb == ca)
+                return false;
+
+            const auto matchesEnds = [&](const Cell &from, const Cell &to) {
+                return ((from == workA && to == workB) ||
+                        (from == workB && to == workA)) &&
+                       steppedViaPortal(rules, from, to);
+            };
+
+            // 1. 直接跨传送门移动
+            if (matchesEnds(cb, ca))
+                return true;
+
+            if (cb.map == ca.map)
+                return false;
+
+            // 2. 出容器经外侧传送门直落对端工作格或直入对端容器（支持多层连出）
+            {
+                int curMap = cb.map;
+                uint32_t seenMaps = 0;
+                while (curMap >= 0 &&
+                       curMap < static_cast<int>(rules.maps.size()) &&
+                       ((seenMaps >> static_cast<uint32_t>(curMap)) & 1) == 0) {
+                    seenMaps |= uint32_t{1} << static_cast<uint32_t>(curMap);
+                    int nextMap = -1;
+                    for (int cSlot : rules.dynamicSlots) {
+                        const EntityDef &cd =
+                            rules.entities[static_cast<size_t>(cSlot)];
+                        if ((!cd.isParabox && !cd.isClone) ||
+                            cd.targetMap != curMap ||
+                            !before.visible(rules, cSlot)) {
+                            continue;
+                        }
+                        const Cell &pCell = before.cell[cSlot];
+                        if (matchesEnds(pCell, ca))
+                            return true;
+                        if (pCell == workA || pCell == workB) {
+                            const Cell &otherWork =
+                                (pCell == workA) ? workB : workA;
+                            if (steppedViaPortal(rules, pCell, otherWork)) {
+                                for (int dSlot : rules.dynamicSlots) {
+                                    const EntityDef &dd =
+                                        rules.entities[static_cast<size_t>(
+                                            dSlot)];
+                                    if ((dd.isParabox || dd.isClone) &&
+                                        dd.targetMap == ca.map &&
+                                        after.visible(rules, dSlot) &&
+                                        after.cell[dSlot] == otherWork) {
+                                        return true;
+                                    }
+                                }
+                            }
+                        }
+                        if (cd.isParabox && nextMap < 0)
+                            nextMap = pCell.map;
+                    }
+                    curMap = nextMap;
+                }
+            }
+
+            // 3. 穿传送门直接进入对面工作格上的静止容器
+            if (cb == workA || cb == workB) {
+                const Cell &otherWork = (cb == workA) ? workB : workA;
+                if (steppedViaPortal(rules, cb, otherWork)) {
+                    for (int cSlot : rules.dynamicSlots) {
+                        const EntityDef &cd =
+                            rules.entities[static_cast<size_t>(cSlot)];
+                        if ((cd.isParabox || cd.isClone) &&
+                            cd.targetMap == ca.map &&
+                            after.visible(rules, cSlot) &&
+                            after.cell[cSlot] == otherWork) {
+                            return true;
+                        }
+                    }
+                }
+            }
+            return false;
+        }
+
+        /** 计算单帧转移触发的逃课审计事件位图 */
+        uint32_t computeFrameAuditMask(
+            const RuleSet &rules, const std::vector<AuditItem> &items,
+            const std::vector<std::pair<int, Cell>> &matchTargets,
+            const World &before, const World &after) {
+            if (items.empty())
+                return 0;
+            uint32_t mask = 0;
+            const uint64_t latchDiff = before.latch ^ after.latch;
+
+            for (size_t i = 0; i < items.size(); ++i) {
+                const AuditItem &it = items[i];
+                bool fired = false;
+                switch (it.kind) {
+                case AuditItem::Kind::Switch:
+                    fired = ((latchDiff >> it.slot) & 1) != 0;
+                    break;
+                case AuditItem::Kind::Plate:
+                    fired = isPlatePressed(rules, before, it.slot) !=
+                            isPlatePressed(rules, after, it.slot);
+                    break;
+                case AuditItem::Kind::Keyhole:
+                    fired = before.keyholeActive(rules, it.slot) !=
+                            after.keyholeActive(rules, it.slot);
+                    break;
+                case AuditItem::Kind::Door:
+                    fired = doorPhysicallyUsed(rules, before, after, it.slot);
+                    break;
+                case AuditItem::Kind::Portal:
+                    for (int slot : rules.dynamicSlots) {
+                        if (entityCrossedPortalPair(rules, before, after, slot,
+                                                    it.workA, it.workB)) {
+                            fired = true;
+                            break;
+                        }
+                    }
+                    break;
+                case AuditItem::Kind::Container:
+                    if (before.visible(rules, it.slot) &&
+                        after.visible(rules, it.slot) &&
+                        !(before.cell[it.slot] == after.cell[it.slot])) {
+                        fired = true;
+                    } else if (it.targetMap >= 0) {
+                        for (int slot : rules.dynamicSlots) {
+                            if (!before.visible(rules, slot) ||
+                                !after.visible(rules, slot)) {
+                                continue;
+                            }
+                            const int mb = before.cell[slot].map;
+                            const int ma = after.cell[slot].map;
+                            if (mb != ma &&
+                                (mb == it.targetMap || ma == it.targetMap)) {
+                                fired = true;
+                                break;
+                            }
+                        }
+                    }
+                    break;
+                case AuditItem::Kind::AuxDynamic: {
+                    const bool aliveB = ((before.alive >> it.slot) & 1) != 0;
+                    const bool aliveA = ((after.alive >> it.slot) & 1) != 0;
+                    if (aliveB != aliveA) {
+                        fired = true;
+                    } else if (aliveB && !(before.cell[it.slot] ==
+                                           after.cell[it.slot])) {
+                        fired = true;
+                    }
+                    break;
+                }
+                case AuditItem::Kind::FlagVacate:
+                    for (const auto &mt : matchTargets) {
+                        const int subSlot = mt.first;
+                        const Cell &flagCell = mt.second;
+                        if (before.visible(rules, subSlot) &&
+                            before.cell[subSlot] == flagCell &&
+                            (!after.visible(rules, subSlot) ||
+                             !(after.cell[subSlot] == flagCell))) {
+                            fired = true;
+                            break;
+                        }
+                    }
+                    break;
+                }
+                if (fired)
+                    mask |= (uint32_t{1} << static_cast<unsigned>(i));
+            }
+            return mask;
+        }
+
         /** 判断单步转移是否产生了非玩家物体移动或机关状态变化 */
         bool hasActiveInteraction(const RuleSet &rules, const World &before,
                                   const World &after) {
@@ -815,13 +1092,15 @@ namespace parallel {
             std::numeric_limits<uint32_t>::max() - 2;
         constexpr int kGraphDistInf = 1000000000;
 
-        /** 全可达状态图与反向最短距结果（供 P2 体检与误导分析 O(1) 查表共用） */
+        /** 全可达状态图与反向最短距结果（供 P2 体检、玩家探索、逃课审计与误导分析共用） */
         struct FullStateGraph {
             struct Node {
                 Key key;
                 uint32_t out[4] = {kGraphNoEdge, kGraphNoEdge, kGraphNoEdge,
                                    kGraphNoEdge};
+                uint32_t edgeAudit[4] = {0, 0, 0, 0};
                 uint16_t distFromStart = 0;
+                int16_t phi = 0;
                 bool isWin = false;
             };
 
@@ -829,18 +1108,31 @@ namespace parallel {
             std::vector<Node> nodes;
             std::unordered_map<Key, uint32_t, KeyHash, KeyEq> keyToId;
             std::vector<int> distToWin;
+            std::vector<int> sccOf;
+            std::vector<uint32_t> sccSize;
         };
+
+        int16_t clampPhi16(int v) {
+            if (v > 32000)
+                return 32000;
+            if (v < -32000)
+                return -32000;
+            return static_cast<int16_t>(v);
+        }
 
         /**
          * 构建全可达状态图并执行反向最短距、延迟死锁深度与活态 SCC 缩点分析
          * @description
          * 不启用 boxSymmetry 与 DeadlockPruner，完整收录所有活态与死态；
+         * 建图同时为每个节点计算无作弊视觉势能 phi，并为每条出边记录审计事件掩码；
          * 超出 maxStateGraphStates 时立即中止并标记 truncated，由调用方回退有界探测。
          */
-        FullStateGraph buildStateGraphAnalysis(const RuleSet &rules,
-                                               const ReplayTrace &trace,
-                                               const AnalyzeOptions &options,
-                                               LevelAnalysis &out) {
+        FullStateGraph buildStateGraphAnalysis(
+            const RuleSet &rules, const ReplayTrace &trace,
+            const std::vector<AuditItem> &auditItems,
+            const std::vector<std::pair<int, Cell>> &matchTargets,
+            const Heuristic &heur, const AnalyzeOptions &options,
+            LevelAnalysis &out) {
             const int words = rules.layout.wordCount;
             FullStateGraph fg;
             fg.keyToId = std::unordered_map<Key, uint32_t, KeyHash, KeyEq>(
@@ -862,15 +1154,32 @@ namespace parallel {
             const World root = World::initial(rules);
             const Key rootKey = packKey(rules, root);
             const bool rootWin = isSolved(rules, root, rules.initialLooped);
+            const int16_t rootPhi =
+                clampPhi16(visualIntuitionCost(rules, heur, root));
             fg.nodes.push_back(FullStateGraph::Node{
                 rootKey,
                 {kGraphNoEdge, kGraphNoEdge, kGraphNoEdge, kGraphNoEdge},
+                {0, 0, 0, 0},
                 0,
+                rootPhi,
                 rootWin});
             fg.keyToId.emplace(rootKey, 0);
 
             World cur = World::initial(rules);
             World next = World::initial(rules);
+            World prevFrame = World::initial(rules);
+            uint32_t turnAuditMask = 0;
+            const bool trackFrames =
+                (rules.hasConveyors || rules.hasDoors) && !auditItems.empty();
+            FrameObserver frameObs;
+            if (trackFrames) {
+                frameObs = [&](const World &frame) {
+                    turnAuditMask |= computeFrameAuditMask(
+                        rules, auditItems, matchTargets, prevFrame, frame);
+                    copyWorld(rules, prevFrame, frame);
+                };
+            }
+
             bool truncated = false;
             size_t winLoopTransitions = 0;
 
@@ -884,17 +1193,30 @@ namespace parallel {
 
                 for (int d = 0; d < 4; ++d) {
                     copyWorld(rules, next, cur);
-                    const TurnResult tr =
-                        runTurn(rules, next, kDirs[d], scratch);
+                    turnAuditMask = 0;
+                    TurnResult tr;
+                    if (trackFrames) {
+                        copyWorld(rules, prevFrame, cur);
+                        tr = runTurn(rules, next, kDirs[d], scratch, &frameObs);
+                    } else {
+                        tr = runTurn(rules, next, kDirs[d], scratch);
+                    }
                     if (tr.frames == 0)
                         continue;
+                    if (!trackFrames && !auditItems.empty()) {
+                        turnAuditMask = computeFrameAuditMask(
+                            rules, auditItems, matchTargets, cur, next);
+                    }
+
                     const bool looped = hasRealCycle(tr);
                     if (looped) {
                         if (tr.loopSolved) {
                             fg.nodes[u].out[d] = kGraphWinTerminal;
+                            fg.nodes[u].edgeAudit[d] = turnAuditMask;
                             ++winLoopTransitions;
                         } else {
                             fg.nodes[u].out[d] = kGraphDeadLoopTerminal;
+                            fg.nodes[u].edgeAudit[d] = turnAuditMask;
                         }
                         continue;
                     }
@@ -906,6 +1228,7 @@ namespace parallel {
                     const auto it = fg.keyToId.find(nk);
                     if (it != fg.keyToId.end()) {
                         fg.nodes[u].out[d] = it->second;
+                        fg.nodes[u].edgeAudit[d] = turnAuditMask;
                         continue;
                     }
                     if (fg.nodes.size() >= cap) {
@@ -914,14 +1237,21 @@ namespace parallel {
                     }
                     const uint32_t vid = static_cast<uint32_t>(fg.nodes.size());
                     const bool win = isSolved(rules, next, false);
+                    const int16_t nextPhi =
+                        win ? int16_t{0}
+                            : clampPhi16(
+                                  visualIntuitionCost(rules, heur, next));
                     fg.nodes.push_back(FullStateGraph::Node{
                         nk,
                         {kGraphNoEdge, kGraphNoEdge, kGraphNoEdge,
                          kGraphNoEdge},
+                        {0, 0, 0, 0},
                         nextDist,
+                        nextPhi,
                         win});
                     fg.keyToId.emplace(nk, vid);
                     fg.nodes[u].out[d] = vid;
+                    fg.nodes[u].edgeAudit[d] = turnAuditMask;
                 }
                 if (truncated)
                     break;
@@ -1194,6 +1524,17 @@ namespace parallel {
                 }
 
                 sg.liveSccCount = sccCount;
+                fg.sccSize.assign(static_cast<size_t>(sccCount), 0);
+                size_t maxScc = 0;
+                for (size_t u = 0; u < N; ++u) {
+                    const int c = sccOf[u];
+                    if (c >= 0) {
+                        const uint32_t sz = ++fg.sccSize[static_cast<size_t>(c)];
+                        if (sz > maxScc)
+                            maxScc = sz;
+                    }
+                }
+                sg.maxLiveSccSize = maxScc;
 
                 // 构造活态 SCC 缩点 DAG 及终局相邻 SCC 标记
                 std::vector<std::vector<int>> sccAdj(
@@ -1273,9 +1614,600 @@ namespace parallel {
                 }
                 sg.mandatoryPhases = mandatory;
                 sg.hasPhaseBypass = sg.optimalPhaseCount > sg.mandatoryPhases;
+                fg.sccOf = std::move(sccOf);
             }
 
             return fg;
+        }
+
+        /**
+         * 基于全状态图执行确定性直觉最佳优先探索（Module A）
+         * @description
+         * 严禁读取 distToWin 或死锁剪枝器，仅按视觉势能 phi 与浅步优先顺序展开，
+         * 量化无透视玩家在撞到任意通关态前付出的试错成本、死区占比与反直觉爬坡势垒。
+         */
+        void computePlayerExplore(const FullStateGraph &fg,
+                                  const AnalyzeOptions &options,
+                                  LevelAnalysis &out) {
+            if (!options.analyzePlayerExplore || !fg.complete ||
+                fg.nodes.empty()) {
+                return;
+            }
+            const int baseL = fg.distToWin[0];
+            if (baseL >= kGraphDistInf)
+                return;
+
+            PlayerExploreAnalysis &pe = out.playerExplore;
+            pe.analyzed = true;
+            if (fg.nodes[0].isWin) {
+                pe.intuitivePass = true;
+                return;
+            }
+
+            const size_t N = fg.nodes.size();
+            struct HeapItem {
+                int16_t phi = 0;
+                uint16_t distFromStart = 0;
+                uint32_t node = 0;
+                bool operator>(const HeapItem &o) const {
+                    if (phi != o.phi)
+                        return phi > o.phi;
+                    if (distFromStart != o.distFromStart)
+                        return distFromStart > o.distFromStart;
+                    return node > o.node;
+                }
+            };
+
+            std::priority_queue<HeapItem, std::vector<HeapItem>,
+                                std::greater<HeapItem>>
+                pq;
+            std::vector<uint8_t> queued(N, 0);
+            std::vector<int> gbfsDepth(N, 0);
+
+            queued[0] = 1;
+            pq.push(HeapItem{fg.nodes[0].phi, 0, 0});
+
+            int minPoppedPhi = fg.nodes[0].phi;
+            int maxBarrier = 0;
+            size_t expanded = 0;
+            size_t deadExpanded = 0;
+            size_t maxVisitedScc = 0;
+            bool foundWin = false;
+
+            while (!pq.empty()) {
+                const HeapItem cur = pq.top();
+                pq.pop();
+                const uint32_t u = cur.node;
+
+                ++expanded;
+                if (fg.distToWin[u] == kGraphDistInf)
+                    ++deadExpanded;
+                if (cur.phi < minPoppedPhi) {
+                    minPoppedPhi = cur.phi;
+                } else {
+                    const int climb = static_cast<int>(cur.phi) - minPoppedPhi;
+                    if (climb > maxBarrier)
+                        maxBarrier = climb;
+                }
+                if (u < fg.sccOf.size() && fg.sccOf[u] >= 0) {
+                    const uint32_t sz =
+                        fg.sccSize[static_cast<size_t>(fg.sccOf[u])];
+                    if (sz > maxVisitedScc)
+                        maxVisitedScc = sz;
+                }
+
+                for (int d = 0; d < 4; ++d) {
+                    const uint32_t v = fg.nodes[u].out[d];
+                    if (v == kGraphWinTerminal) {
+                        pe.winLength = gbfsDepth[u] + 1;
+                        pe.winShortestDist =
+                            static_cast<int>(fg.nodes[u].distFromStart) + 1;
+                        foundWin = true;
+                        break;
+                    }
+                    if (v >= N)
+                        continue;
+                    if (fg.nodes[v].isWin) {
+                        pe.winLength = gbfsDepth[u] + 1;
+                        pe.winShortestDist =
+                            static_cast<int>(fg.nodes[v].distFromStart);
+                        foundWin = true;
+                        break;
+                    }
+                    if (queued[v] == 0) {
+                        queued[v] = 1;
+                        gbfsDepth[v] = gbfsDepth[u] + 1;
+                        pq.push(HeapItem{fg.nodes[v].phi,
+                                         fg.nodes[v].distFromStart, v});
+                    }
+                }
+                if (foundWin)
+                    break;
+            }
+
+            pe.expanded = expanded;
+            pe.deadExpanded = deadExpanded;
+            pe.exploreRatio = static_cast<double>(expanded) /
+                              static_cast<double>(std::max(1, baseL));
+            pe.deadRatio = expanded > 0
+                               ? static_cast<double>(deadExpanded) /
+                                     static_cast<double>(expanded)
+                               : 0.0;
+            pe.intuitionBarrier = maxBarrier;
+            pe.maxVisitedSccSize = maxVisitedScc;
+            pe.intuitivePass =
+                foundWin &&
+                expanded <= static_cast<size_t>(baseL + 2) &&
+                deadExpanded == 0;
+        }
+
+        /**
+         * 基于全状态图执行逐项机制禁用逃课审计与精确 +K 步稳健咽喉检查（Module B）
+         * @description
+         * 基准最短步统一取全图精确最优值 fg.distToWin[0]，避免非最优 verify 产生负差值；
+         * 稳健咽喉直接从全图精确最优层抽取必经点，并在 inSlack 诱导子图内按严格深度上限
+         * <= baseL + slackMargin 验证是否存在次优绕路。
+         */
+        void computeCheeseAudit(const FullStateGraph &fg,
+                                const std::vector<AuditItem> &auditItems,
+                                const AnalyzeOptions &options,
+                                LevelAnalysis &out) {
+            if (!options.analyzeCheeseAudit || !fg.complete ||
+                fg.nodes.empty()) {
+                return;
+            }
+            const int baseL = fg.distToWin[0];
+            if (baseL >= kGraphDistInf)
+                return;
+
+            CheeseAuditAnalysis &ca = out.cheeseAudit;
+            ca.analyzed = true;
+            ca.auditedItems = static_cast<int>(auditItems.size());
+            ca.slackMargin = std::max(0, options.slackBandMargin);
+
+            const size_t N = fg.nodes.size();
+            std::vector<uint32_t> stamp(N, 0);
+            uint32_t curStamp = 0;
+            std::vector<std::pair<uint32_t, int>> q;
+            q.reserve(std::min<size_t>(N, 4096));
+
+            // 1. 逐项禁用审计对象，跑全图线性 BFS 检测绕过最短步数
+            for (size_t k = 0; k < auditItems.size(); ++k) {
+                const uint32_t bit = uint32_t{1} << static_cast<unsigned>(k);
+                ++curStamp;
+                q.clear();
+                stamp[0] = curStamp;
+                q.emplace_back(0, 0);
+                int bypassLen = -1;
+
+                if (fg.nodes[0].isWin) {
+                    bypassLen = 0;
+                } else {
+                    for (size_t qh = 0; qh < q.size() && bypassLen < 0; ++qh) {
+                        const uint32_t u = q[qh].first;
+                        const int dist = q[qh].second;
+                        for (int d = 0; d < 4; ++d) {
+                            if ((fg.nodes[u].edgeAudit[d] & bit) != 0)
+                                continue;
+                            const uint32_t v = fg.nodes[u].out[d];
+                            if (v == kGraphWinTerminal) {
+                                bypassLen = dist + 1;
+                                break;
+                            }
+                            if (v >= N)
+                                continue;
+                            if (fg.nodes[v].isWin) {
+                                bypassLen = dist + 1;
+                                break;
+                            }
+                            if (stamp[v] == curStamp)
+                                continue;
+                            stamp[v] = curStamp;
+                            q.emplace_back(v, dist + 1);
+                        }
+                    }
+                }
+
+                if (bypassLen < 0) {
+                    ++ca.hardRequiredItems;
+                } else {
+                    const int delta = std::max(0, bypassLen - baseL);
+                    ca.bypasses.push_back(BypassItem{
+                        auditItems[k].id, auditItems[k].kindName, bypassLen,
+                        delta});
+                }
+            }
+
+            std::sort(ca.bypasses.begin(), ca.bypasses.end(),
+                      [](const BypassItem &a, const BypassItem &b) {
+                          if (a.delta != b.delta)
+                              return a.delta < b.delta;
+                          return a.id < b.id;
+                      });
+            for (const BypassItem &bi : ca.bypasses) {
+                if (bi.delta <= options.cheeseDeltaThreshold)
+                    ++ca.lowCostBypassCount;
+            }
+            if (!ca.bypasses.empty())
+                ca.minBypassDelta = ca.bypasses.front().delta;
+
+            // 2. 精确 <= baseL + slackMargin 次优容忍带与稳健咽喉计算
+            const int maxBudget = baseL + ca.slackMargin;
+            std::vector<uint8_t> inSlack(N, 0);
+            size_t slackStates = 0;
+            for (size_t u = 0; u < N; ++u) {
+                if (fg.distToWin[u] == kGraphDistInf)
+                    continue;
+                const int sumDist =
+                    static_cast<int>(fg.nodes[u].distFromStart) +
+                    fg.distToWin[u];
+                if (sumDist <= maxBudget) {
+                    inSlack[u] = 1;
+                    if (!fg.nodes[u].isWin)
+                        ++slackStates;
+                }
+            }
+            ca.slackBandStates = slackStates;
+
+            if (baseL > 1) {
+                std::vector<int> layerCount(static_cast<size_t>(baseL), 0);
+                std::vector<uint32_t> layerUnique(static_cast<size_t>(baseL),
+                                                  kGraphNoEdge);
+                for (size_t u = 0; u < N; ++u) {
+                    if (fg.nodes[u].isWin || fg.distToWin[u] == kGraphDistInf)
+                        continue;
+                    const int d0 = static_cast<int>(fg.nodes[u].distFromStart);
+                    if (d0 <= 0 || d0 >= baseL)
+                        continue;
+                    if (d0 + fg.distToWin[u] == baseL) {
+                        ++layerCount[static_cast<size_t>(d0)];
+                        layerUnique[static_cast<size_t>(d0)] =
+                            static_cast<uint32_t>(u);
+                    }
+                }
+
+                std::vector<uint32_t> chokeNodes;
+                for (int d = 1; d < baseL; ++d) {
+                    if (layerCount[static_cast<size_t>(d)] == 1)
+                        chokeNodes.push_back(layerUnique[static_cast<size_t>(d)]);
+                }
+                ca.slackBaseChokes = static_cast<int>(chokeNodes.size());
+
+                int robust = 0;
+                for (uint32_t banned : chokeNodes) {
+                    ++curStamp;
+                    q.clear();
+                    stamp[0] = curStamp;
+                    q.emplace_back(0, 0);
+                    bool bypassed = false;
+                    for (size_t qh = 0; qh < q.size() && !bypassed; ++qh) {
+                        const uint32_t u = q[qh].first;
+                        const int dist = q[qh].second;
+                        if (dist >= maxBudget)
+                            continue;
+                        for (int d = 0; d < 4; ++d) {
+                            const uint32_t v = fg.nodes[u].out[d];
+                            if (v == kGraphWinTerminal) {
+                                bypassed = true;
+                                break;
+                            }
+                            if (v >= N || v == banned || inSlack[v] == 0)
+                                continue;
+                            if (fg.nodes[v].isWin) {
+                                bypassed = true;
+                                break;
+                            }
+                            if (stamp[v] == curStamp)
+                                continue;
+                            // 剩余最短距已超出预算时剪枝，保证深度严格 <= maxBudget
+                            if (dist + 1 + fg.distToWin[v] > maxBudget)
+                                continue;
+                            stamp[v] = curStamp;
+                            q.emplace_back(v, dist + 1);
+                        }
+                    }
+                    if (!bypassed)
+                        ++robust;
+                }
+                ca.slackChokePoints = robust;
+                ca.slackChokeRetention =
+                    ca.slackBaseChokes > 0
+                        ? static_cast<double>(robust) /
+                              static_cast<double>(ca.slackBaseChokes)
+                        : 1.0;
+            } else {
+                ca.slackBaseChokes = 0;
+                ca.slackChokePoints = 0;
+                ca.slackChokeRetention = 1.0;
+            }
+        }
+
+        /**
+         * 执行可选拟人试玩模拟（Module C，固定确定性种子）
+         * @description
+         * 模拟带短时防回头记忆、偏视觉直觉试探、兜圈卡死按 E 重开的新手试玩；
+         * 全状态图完整时在图上 O(1) 零分配执行并额外统计死区耗步占比，
+         * 全状态图被截断时无缝降级为实时 runTurn 采样，覆盖超 10 万态大关。
+         */
+        void runPlaySimulation(const RuleSet &rules, const FullStateGraph &fg,
+                               const Heuristic &heur,
+                               const AnalyzeOptions &options,
+                               LevelAnalysis &out) {
+            if (!options.simulate || options.simRuns <= 0)
+                return;
+
+            SimulationAnalysis &sim = out.simulation;
+            sim.ran = true;
+            sim.runs = options.simRuns;
+
+            const int baseL =
+                (fg.complete && !fg.nodes.empty() &&
+                 fg.distToWin[0] < kGraphDistInf)
+                    ? fg.distToWin[0]
+                    : out.length;
+            const int stepCap = std::max(40, std::min(120, baseL * 3));
+
+            uint64_t rng = 0x504152414C4C454CULL;
+            const auto nextRand01 = [&]() -> double {
+                rng += 0x9e3779b97f4a7c15ULL;
+                uint64_t z = rng;
+                z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
+                z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
+                z ^= (z >> 31);
+                return static_cast<double>(z >> 11) * (1.0 / 9007199254740992.0);
+            };
+
+            std::vector<int> winSteps;
+            winSteps.reserve(static_cast<size_t>(sim.runs));
+
+            if (fg.complete && !fg.nodes.empty()) {
+                sim.fromFullGraph = true;
+                const size_t N = fg.nodes.size();
+                std::vector<uint32_t> visitStamp(N, 0);
+                std::vector<uint8_t> visitCount(N, 0);
+                size_t totalSteps = 0;
+                size_t deadSteps = 0;
+
+                for (int ep = 1; ep <= sim.runs; ++ep) {
+                    const uint32_t epStamp = static_cast<uint32_t>(ep);
+                    if (fg.nodes[0].isWin) {
+                        winSteps.push_back(0);
+                        continue;
+                    }
+                    uint32_t cur = 0;
+                    uint32_t prev = kGraphNoEdge;
+                    visitStamp[0] = epStamp;
+                    visitCount[0] = 1;
+                    int noNewStreak = 0;
+
+                    for (int step = 0; step < stepCap; ++step) {
+                        ++totalSteps;
+                        if (fg.distToWin[cur] == kGraphDistInf)
+                            ++deadSteps;
+
+                        uint32_t candNode[4] = {};
+                        int candEff[4] = {};
+                        bool candDeadLoop[4] = {};
+                        int candCount = 0;
+                        bool immediateWin = false;
+
+                        for (int d = 0; d < 4; ++d) {
+                            const uint32_t v = fg.nodes[cur].out[d];
+                            if (v == kGraphNoEdge)
+                                continue;
+                            if (v == kGraphWinTerminal ||
+                                (v < N && fg.nodes[v].isWin)) {
+                                winSteps.push_back(step + 1);
+                                immediateWin = true;
+                                break;
+                            }
+                            if (v == kGraphDeadLoopTerminal) {
+                                candNode[candCount] = v;
+                                candEff[candCount] =
+                                    static_cast<int>(fg.nodes[cur].phi) + 2;
+                                candDeadLoop[candCount] = true;
+                                ++candCount;
+                                continue;
+                            }
+                            if (v >= N)
+                                continue;
+                            const int cnt =
+                                (visitStamp[v] == epStamp) ? visitCount[v] : 0;
+                            const int eff =
+                                static_cast<int>(fg.nodes[v].phi) + 4 * cnt +
+                                (v == prev ? 6 : 0);
+                            candNode[candCount] = v;
+                            candEff[candCount] = eff;
+                            candDeadLoop[candCount] = false;
+                            ++candCount;
+                        }
+                        if (immediateWin || candCount == 0)
+                            break;
+
+                        int minEff = candEff[0];
+                        for (int i = 1; i < candCount; ++i)
+                            minEff = std::min(minEff, candEff[i]);
+                        double weights[4] = {};
+                        double sumW = 0.0;
+                        for (int i = 0; i < candCount; ++i) {
+                            const int diff = std::min(20, candEff[i] - minEff);
+                            weights[i] =
+                                std::exp(-0.8 * static_cast<double>(diff));
+                            sumW += weights[i];
+                        }
+                        double pick = nextRand01() * sumW;
+                        int chosen = candCount - 1;
+                        for (int i = 0; i < candCount; ++i) {
+                            pick -= weights[i];
+                            if (pick <= 0.0) {
+                                chosen = i;
+                                break;
+                            }
+                        }
+                        if (candDeadLoop[chosen])
+                            break;
+
+                        prev = cur;
+                        cur = candNode[chosen];
+                        if (visitStamp[cur] != epStamp) {
+                            visitStamp[cur] = epStamp;
+                            visitCount[cur] = 1;
+                            noNewStreak = 0;
+                        } else {
+                            if (visitCount[cur] < 255)
+                                ++visitCount[cur];
+                            if (++noNewStreak >= 8)
+                                break;
+                        }
+                    }
+                }
+                sim.deadStepRatio =
+                    totalSteps > 0 ? static_cast<double>(deadSteps) /
+                                         static_cast<double>(totalSteps)
+                                   : 0.0;
+            } else {
+                sim.fromFullGraph = false;
+                sim.deadStepRatio = -1.0;
+
+                constexpr Direction kDirs[4] = {Direction::North,
+                                                Direction::East,
+                                                Direction::South,
+                                                Direction::West};
+                const int words = rules.layout.wordCount;
+                TurnScratch scratch;
+                scratch.trackLoopWin = rules.hasLoopCondition;
+                const World root = World::initial(rules);
+                const Key rootKey = packKey(rules, root);
+                const bool rootWin = isSolved(rules, root, rules.initialLooped);
+                const int rootPhi = visualIntuitionCost(rules, heur, root);
+
+                World cur = root;
+                World candWorlds[4];
+                Key candKeys[4];
+                std::unordered_map<Key, uint8_t, KeyHash, KeyEq> epVisits(
+                    128, KeyHash{words}, KeyEq{words});
+
+                for (int ep = 0; ep < sim.runs; ++ep) {
+                    if (rootWin) {
+                        winSteps.push_back(0);
+                        continue;
+                    }
+                    copyWorld(rules, cur, root);
+                    Key curKey = rootKey;
+                    int curPhi = rootPhi;
+                    bool hasPrev = false;
+                    Key prevKey{};
+                    epVisits.clear();
+                    epVisits.emplace(rootKey, uint8_t{1});
+                    int noNewStreak = 0;
+
+                    for (int step = 0; step < stepCap; ++step) {
+                        int candEff[4] = {};
+                        int candPhi[4] = {};
+                        bool candDeadLoop[4] = {};
+                        int candCount = 0;
+                        bool immediateWin = false;
+
+                        for (int d = 0; d < 4; ++d) {
+                            copyWorld(rules, candWorlds[candCount], cur);
+                            const TurnResult tr = runTurn(
+                                rules, candWorlds[candCount], kDirs[d],
+                                scratch);
+                            if (tr.frames == 0)
+                                continue;
+                            const bool looped = hasRealCycle(tr);
+                            if (looped) {
+                                if (tr.loopSolved) {
+                                    winSteps.push_back(step + 1);
+                                    immediateWin = true;
+                                    break;
+                                }
+                                candEff[candCount] = curPhi + 2;
+                                candPhi[candCount] = curPhi;
+                                candDeadLoop[candCount] = true;
+                                ++candCount;
+                                continue;
+                            }
+                            const Key nk = packKey(rules, candWorlds[candCount]);
+                            if (keyEquals(nk, curKey, words))
+                                continue;
+                            if (isSolved(rules, candWorlds[candCount], false)) {
+                                winSteps.push_back(step + 1);
+                                immediateWin = true;
+                                break;
+                            }
+                            const int nPhi = visualIntuitionCost(
+                                rules, heur, candWorlds[candCount]);
+                            const auto it = epVisits.find(nk);
+                            const int cnt =
+                                (it != epVisits.end()) ? it->second : 0;
+                            const bool isPrev =
+                                hasPrev && keyEquals(nk, prevKey, words);
+                            candKeys[candCount] = nk;
+                            candPhi[candCount] = nPhi;
+                            candEff[candCount] =
+                                nPhi + 4 * cnt + (isPrev ? 6 : 0);
+                            candDeadLoop[candCount] = false;
+                            ++candCount;
+                        }
+                        if (immediateWin || candCount == 0)
+                            break;
+
+                        int minEff = candEff[0];
+                        for (int i = 1; i < candCount; ++i)
+                            minEff = std::min(minEff, candEff[i]);
+                        double weights[4] = {};
+                        double sumW = 0.0;
+                        for (int i = 0; i < candCount; ++i) {
+                            const int diff = std::min(20, candEff[i] - minEff);
+                            weights[i] =
+                                std::exp(-0.8 * static_cast<double>(diff));
+                            sumW += weights[i];
+                        }
+                        double pick = nextRand01() * sumW;
+                        int chosen = candCount - 1;
+                        for (int i = 0; i < candCount; ++i) {
+                            pick -= weights[i];
+                            if (pick <= 0.0) {
+                                chosen = i;
+                                break;
+                            }
+                        }
+                        if (candDeadLoop[chosen])
+                            break;
+
+                        prevKey = curKey;
+                        hasPrev = true;
+                        copyWorld(rules, cur, candWorlds[chosen]);
+                        curKey = candKeys[chosen];
+                        curPhi = candPhi[chosen];
+
+                        auto [it, inserted] =
+                            epVisits.emplace(curKey, uint8_t{1});
+                        if (inserted) {
+                            noNewStreak = 0;
+                        } else {
+                            if (it->second < 255)
+                                ++it->second;
+                            if (++noNewStreak >= 8)
+                                break;
+                        }
+                    }
+                }
+            }
+
+            sim.solvedRuns = static_cast<int>(winSteps.size());
+            sim.solveRate = static_cast<double>(sim.solvedRuns) /
+                            static_cast<double>(sim.runs);
+            if (sim.solvedRuns > 0) {
+                sim.expectedRestarts =
+                    (1.0 - sim.solveRate) / sim.solveRate;
+                std::sort(winSteps.begin(), winSteps.end());
+                sim.medianWinSteps = winSteps[winSteps.size() / 2];
+            } else {
+                sim.expectedRestarts = -1.0;
+                sim.medianWinSteps = 0;
+            }
         }
 
         /**
@@ -2032,8 +2964,18 @@ namespace parallel {
         uint32_t entityRoles[kMaxEntities] = {};
         std::vector<uint8_t> usedStaticSlot(
             static_cast<size_t>(rules.entityCount), 0);
+        std::vector<uint8_t> usedSwitchToggled(
+            static_cast<size_t>(rules.entityCount), 0);
+        std::vector<uint8_t> usedPlateChanged(
+            static_cast<size_t>(rules.entityCount), 0);
+        std::vector<uint8_t> usedKeyholeChanged(
+            static_cast<size_t>(rules.entityCount), 0);
+        std::vector<uint8_t> usedDoorPhysical(
+            static_cast<size_t>(rules.entityCount), 0);
         std::vector<uint8_t> usedPortalPair(level.portalPairs.size(), 0);
         std::vector<uint8_t> usedContainer(
+            static_cast<size_t>(rules.entityCount), 0);
+        std::vector<uint8_t> usedAuxDynamic(
             static_cast<size_t>(rules.entityCount), 0);
 
         // 统计静态机关总数（压板、开关、门、钥匙孔、传送带、灯、传送门对与容器）
@@ -2180,6 +3122,8 @@ namespace parallel {
                         }
                         if (def.isParabox || def.isClone)
                             usedContainer[static_cast<size_t>(slot)] = 1;
+                        else if (!def.isPlayer)
+                            usedAuxDynamic[static_cast<size_t>(slot)] = 1;
 
                         const bool viaP =
                             steppedViaPortal(rules, cBefore, cAfter);
@@ -2205,23 +3149,29 @@ namespace parallel {
                                     entityRoles[cSlot] |= RoleAperture;
                                 }
                             }
-                            // 兼容出容器直穿传送门（落点位于某传送门出口工作格）
+                            // 使用共享传送门穿越判据（兼容出容器直穿传送门，排除仅落于闲置传送门前）
                             for (size_t pi = 0; pi < level.portalPairs.size();
                                  ++pi) {
                                 const PortalPairData &pair =
                                     level.portalPairs[pi];
-                                const auto hitsExit = [&](const PortalEnd &e) {
-                                    const auto it =
-                                        rules.mapIndexById.find(e.mapId);
-                                    if (it == rules.mapIndexById.end())
-                                        return false;
-                                    const Cell w{
-                                        static_cast<int16_t>(it->second),
-                                        static_cast<int16_t>(e.x),
-                                        static_cast<int16_t>(e.y)};
-                                    return stepCell(w, e.direction) == cAfter;
-                                };
-                                if (hitsExit(pair.a) || hitsExit(pair.b)) {
+                                const auto itA =
+                                    rules.mapIndexById.find(pair.a.mapId);
+                                const auto itB =
+                                    rules.mapIndexById.find(pair.b.mapId);
+                                if (itA == rules.mapIndexById.end() ||
+                                    itB == rules.mapIndexById.end()) {
+                                    continue;
+                                }
+                                const Cell wA{static_cast<int16_t>(itA->second),
+                                              static_cast<int16_t>(pair.a.x),
+                                              static_cast<int16_t>(pair.a.y)};
+                                const Cell wB{static_cast<int16_t>(itB->second),
+                                              static_cast<int16_t>(pair.b.x),
+                                              static_cast<int16_t>(pair.b.y)};
+                                if (entityCrossedPortalPair(
+                                        rules, prevFrame, curFrame, slot,
+                                        stepCell(wA, pair.a.direction),
+                                        stepCell(wB, pair.b.direction))) {
                                     usedPortalPair[pi] = 1;
                                     entityRoles[slot] |= RolePortal;
                                 }
@@ -2274,6 +3224,7 @@ namespace parallel {
                         m &= m - 1;
                         ++out.switchToggles;
                         usedStaticSlot[static_cast<size_t>(swSlot)] = 1;
+                        usedSwitchToggled[static_cast<size_t>(swSlot)] = 1;
                         anyMechanismEvent = true;
                     }
                     // 标记本帧仍在场的相关推手参与顶开关
@@ -2321,6 +3272,25 @@ namespace parallel {
                             usedStaticSlot[static_cast<size_t>(lSlot)] = 1;
                         }
                         prevLamps = curLamps;
+                    }
+                }
+
+                for (int plateSlot : rules.plateSlots) {
+                    if (isPlatePressed(rules, prevFrame, plateSlot) !=
+                        isPlatePressed(rules, curFrame, plateSlot)) {
+                        usedPlateChanged[static_cast<size_t>(plateSlot)] = 1;
+                    }
+                }
+                for (int khSlot : rules.keyholeSlots) {
+                    if (prevFrame.keyholeActive(rules, khSlot) !=
+                        curFrame.keyholeActive(rules, khSlot)) {
+                        usedKeyholeChanged[static_cast<size_t>(khSlot)] = 1;
+                    }
+                }
+                for (int doorSlot : rules.doorSlots) {
+                    if (doorPhysicallyUsed(rules, prevFrame, curFrame,
+                                           doorSlot)) {
+                        usedDoorPhysical[static_cast<size_t>(doorSlot)] = 1;
                     }
                 }
 
@@ -2454,9 +3424,108 @@ namespace parallel {
         computeReverseFunnel(rules, goalWorld, preGoalWorld, goalLooped,
                              lastStepMapCut, options, out);
 
-        // 第五步：全状态图反向标距与活态 SCC 缩点、可选废格消融体检、独立误导体检
-        const FullStateGraph fullGraph =
-            buildStateGraphAnalysis(rules, trace, options, out);
+        // 组装逃课审计清单（按优先级上限 32 项，仅收录最优解中实际触发过的对象）
+        std::vector<AuditItem> auditItems;
+        const auto addAuditItem = [&](AuditItem item) {
+            if (auditItems.size() < 32)
+                auditItems.push_back(std::move(item));
+        };
+        for (int slot : rules.switchSlots) {
+            if (usedSwitchToggled[static_cast<size_t>(slot)] != 0) {
+                addAuditItem(AuditItem{
+                    AuditItem::Kind::Switch,
+                    rules.entities[static_cast<size_t>(slot)].id, "switch",
+                    slot, -1, Cell{}, Cell{}});
+            }
+        }
+        for (int slot : rules.plateSlots) {
+            if (usedPlateChanged[static_cast<size_t>(slot)] != 0) {
+                addAuditItem(AuditItem{
+                    AuditItem::Kind::Plate,
+                    rules.entities[static_cast<size_t>(slot)].id, "plate", slot,
+                    -1, Cell{}, Cell{}});
+            }
+        }
+        for (int slot : rules.keyholeSlots) {
+            if (usedKeyholeChanged[static_cast<size_t>(slot)] != 0) {
+                addAuditItem(AuditItem{
+                    AuditItem::Kind::Keyhole,
+                    rules.entities[static_cast<size_t>(slot)].id, "keyhole",
+                    slot, -1, Cell{}, Cell{}});
+            }
+        }
+        for (int slot : rules.doorSlots) {
+            if (usedDoorPhysical[static_cast<size_t>(slot)] != 0) {
+                addAuditItem(AuditItem{
+                    AuditItem::Kind::Door,
+                    rules.entities[static_cast<size_t>(slot)].id, "door", slot,
+                    -1, Cell{}, Cell{}});
+            }
+        }
+        for (size_t pi = 0; pi < level.portalPairs.size(); ++pi) {
+            if (usedPortalPair[pi] == 0)
+                continue;
+            const PortalPairData &pair = level.portalPairs[pi];
+            const auto itA = rules.mapIndexById.find(pair.a.mapId);
+            const auto itB = rules.mapIndexById.find(pair.b.mapId);
+            if (itA == rules.mapIndexById.end() ||
+                itB == rules.mapIndexById.end()) {
+                continue;
+            }
+            const Cell wA{static_cast<int16_t>(itA->second),
+                          static_cast<int16_t>(pair.a.x),
+                          static_cast<int16_t>(pair.a.y)};
+            const Cell wB{static_cast<int16_t>(itB->second),
+                          static_cast<int16_t>(pair.b.x),
+                          static_cast<int16_t>(pair.b.y)};
+            addAuditItem(AuditItem{
+                AuditItem::Kind::Portal, pair.id, "portal", -1, -1,
+                stepCell(wA, pair.a.direction),
+                stepCell(wB, pair.b.direction)});
+        }
+        for (int slot : rules.dynamicSlots) {
+            const EntityDef &def = rules.entities[static_cast<size_t>(slot)];
+            if ((def.isParabox || def.isClone) &&
+                usedContainer[static_cast<size_t>(slot)] != 0) {
+                addAuditItem(AuditItem{AuditItem::Kind::Container, def.id,
+                                       "container", slot, def.targetMap, Cell{},
+                                       Cell{}});
+            }
+        }
+        // 标记初始不在目标旗上的 Match 主体，跳过其辅助箱审计
+        std::vector<uint8_t> offFlagMatchSubject(
+            static_cast<size_t>(rules.entityCount), 0);
+        const World &initWorldRef = trace.states[0];
+        for (const auto &mt : matchTargets) {
+            const int subSlot = mt.first;
+            if (!initWorldRef.visible(rules, subSlot) ||
+                !(initWorldRef.cell[subSlot] == mt.second)) {
+                offFlagMatchSubject[static_cast<size_t>(subSlot)] = 1;
+            }
+        }
+        for (int slot : rules.dynamicSlots) {
+            if (usedAuxDynamic[static_cast<size_t>(slot)] == 0 ||
+                offFlagMatchSubject[static_cast<size_t>(slot)] != 0) {
+                continue;
+            }
+            const EntityDef &def = rules.entities[static_cast<size_t>(slot)];
+            addAuditItem(AuditItem{AuditItem::Kind::AuxDynamic, def.id,
+                                   def.isKey ? "key" : "box", slot, -1, Cell{},
+                                   Cell{}});
+        }
+        if (out.flagVacates > 0) {
+            addAuditItem(AuditItem{AuditItem::Kind::FlagVacate, "flag-vacate",
+                                   "flag-vacate", -1, -1, Cell{}, Cell{}});
+        }
+
+        // 第五步：全状态图反向标距与活态 SCC 缩点、玩家直觉探索、次优逃课审计、消融与误导体检
+        const Heuristic fastHeur(rules, Heuristic::Mode::Fast);
+        const FullStateGraph fullGraph = buildStateGraphAnalysis(
+            rules, trace, auditItems, matchTargets, fastHeur, options, out);
+        computePlayerExplore(fullGraph, options, out);
+        computeCheeseAudit(fullGraph, auditItems, options, out);
+        if (options.simulate)
+            runPlaySimulation(rules, fullGraph, fastHeur, options, out);
         if (options.ablate)
             runTileAblation(level, rules, visitedCellMask, options, out);
         computeMisdirection(rules, trace, dagLayers,

@@ -853,11 +853,21 @@ namespace parallel {
     }
 
     int Heuristic::estimate(const World &world) const {
+        return estimateInternal(world, false, false);
+    }
+
+    int Heuristic::estimateVisual(const World &world) const {
+        return estimateInternal(world, true, true);
+    }
+
+    int Heuristic::estimateInternal(const World &world, bool skipDeadCheck,
+                                    bool penalizeInvisible) const {
         if (rules_.conditions.empty())
             return 0;
-        if (dead(world))
+        if (!skipDeadCheck && dead(world))
             return 0;
 
+        constexpr int kInvisiblePenalty = 24;
         const uint64_t lamps = world.litLamps(rules_);
         int total = 0;
         for (size_t index = 0; index < rules_.conditions.size(); ++index) {
@@ -865,6 +875,12 @@ namespace parallel {
             int contribution = 0;
             switch (condition.kind) {
             case WinConditionType::Match: {
+                if (penalizeInvisible &&
+                    (!world.visible(rules_, condition.subjectSlot) ||
+                     !world.visible(rules_, condition.flagSlot))) {
+                    contribution = kInvisiblePenalty;
+                    break;
+                }
                 const Cell &subject = world.cell[condition.subjectSlot];
                 const int subjectId = rules_.cellId(subject);
                 int distance =
@@ -1005,6 +1021,11 @@ namespace parallel {
             case WinConditionType::EnterOracle: {
                 if (conditionSatisfied(rules_, world, condition, lamps))
                     break;
+                if (penalizeInvisible &&
+                    !world.visible(rules_, condition.subjectSlot)) {
+                    contribution = kInvisiblePenalty;
+                    break;
+                }
                 if (mode_ == Mode::Safe) {
                     contribution = 1;
                     break;
@@ -1021,6 +1042,11 @@ namespace parallel {
             case WinConditionType::SelfContain: {
                 if (conditionSatisfied(rules_, world, condition, lamps))
                     break;
+                if (penalizeInvisible &&
+                    !world.visible(rules_, condition.subjectSlot)) {
+                    contribution = kInvisiblePenalty;
+                    break;
+                }
                 const int id =
                     rules_.cellId(world.cell[condition.subjectSlot]);
                 const int distance =

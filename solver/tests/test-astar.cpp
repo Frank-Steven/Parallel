@@ -582,3 +582,43 @@ TEST(deadlock_无限推力不误杀平行箱链与传送门墙面) {
     EXPECT_TRUE(r3.solved);
     EXPECT_EQ(r3.length, 1);
 }
+
+TEST(heuristic_estimateVisual不对可见死锁箱归零并对消失实体记惩罚) {
+    const RuleSet rules = parseRules(R"({
+        "maps": [{"id": "m", "tiles": [
+            "WWWWWWW",
+            "W.....W",
+            "W.....W",
+            "W.....W",
+            "WWWWWWW"
+        ]}],
+        "objects": [
+            {"type": "player", "id": "A", "position": {"x": 2, "y": 2}},
+            {"type": "box", "id": "B", "position": {"x": 1, "y": 1}},
+            {"type": "flag", "id": "fb", "position": {"x": 5, "y": 3}}
+        ],
+        "conditions": [{"type": "match", "player": "B", "flag": "fb"}]
+    })");
+    const Heuristic hFast(rules, Heuristic::Mode::Fast);
+    const int bSlot = rules.slotById.at("B");
+
+    // 1. 可见死角箱子：estimate 因 dead 短路归零，estimateVisual 必须按静态视觉距离计分
+    const World cornered = World::initial(rules);
+    EXPECT_TRUE(hFast.dead(cornered));
+    EXPECT_EQ(hFast.estimate(cornered), 0);
+    EXPECT_TRUE(hFast.estimateVisual(cornered) >= 4);
+
+    // 2. 被切消失的目标箱子：不读取残留坐标，必须给出高视觉惩罚 (>= 24)
+    World cutBox = cornered;
+    cutBox.alive &= ~(uint64_t{1} << static_cast<unsigned>(bSlot));
+    EXPECT_TRUE(hFast.dead(cutBox));
+    EXPECT_EQ(hFast.estimate(cutBox), 0);
+    EXPECT_TRUE(hFast.estimateVisual(cutBox) >= 24);
+
+    // 3. 正常活态：estimateVisual 与 estimate 完全一致
+    World live = cornered;
+    live.cell[bSlot] = Cell{0, 2, 2};
+    live.cell[rules.slotById.at("A")] = Cell{0, 1, 2};
+    EXPECT_FALSE(hFast.dead(live));
+    EXPECT_EQ(hFast.estimateVisual(live), hFast.estimate(live));
+}

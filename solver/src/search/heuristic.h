@@ -33,6 +33,9 @@ namespace parallel {
         /** 当前世界到全部条件的剩余步数估计 */
         int estimate(const World &world) const;
 
+        /** 无死锁短路的视觉剩余步数估计（供玩家直觉探索与拟人模拟使用） */
+        int estimateVisual(const World &world) const;
+
         /** 任一条件的 subject 或 flag 不可见时，状态永远无法通关 */
         bool dead(const World &world) const;
 
@@ -58,6 +61,10 @@ namespace parallel {
         /** 距离场在最近玩家格上的最小值；没有玩家时回退到任意动态实体 */
         int nearestMoverDistance(const std::vector<int> &field,
                                  const World &world) const;
+
+        /** estimate 与 estimateVisual 的共享实现 */
+        int estimateInternal(const World &world, bool skipDeadCheck,
+                             bool penalizeInvisible) const;
     };
 
 } // namespace parallel

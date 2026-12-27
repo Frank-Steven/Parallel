@@ -48,6 +48,18 @@ namespace parallel {
         bool analyzeStateGraph = true;
         /** 全状态图最大展开状态数；超出时平稳跳过并回退有界探测 */
         size_t maxStateGraphStates = 100000;
+        /** 是否开启基于全状态图的确定性玩家直觉探索体检 */
+        bool analyzePlayerExplore = true;
+        /** 是否开启基于全状态图的次优逃课与稳健咽喉审计 */
+        bool analyzeCheeseAudit = true;
+        /** 判定为低代价次优绕过的最大步数差阈值 */
+        int cheeseDeltaThreshold = 4;
+        /** 次优容忍带稳健咽喉的步数放宽余量 */
+        int slackBandMargin = 4;
+        /** 是否开启可选拟人试玩模拟（默认关闭，通过 --simulate 开启） */
+        bool simulate = false;
+        /** 拟人试玩模拟局数（固定确定性种子，范围 1..2000） */
+        int simRuns = 128;
     };
 
     /** 全可达状态图、死局结构与活态 SCC 缩点分析结果 */
@@ -73,12 +85,77 @@ namespace parallel {
         double avgDelayedDeadlockDepth = 0.0;
         /** 活态子图 Tarjan 强连通分量总数 */
         int liveSccCount = 0;
+        /** 全图活态子图最大强连通分量规模（全局最大可逆泥潭尺寸） */
+        size_t maxLiveSccSize = 0;
         /** 最优解路径跨越的不同活态 SCC 阶段数 */
         int optimalPhaseCount = 0;
         /** 全局必经阶段数（移除该 SCC 后起点无法以任意步数通关） */
         int mandatoryPhases = 0;
         /** 是否存在绕过最优解某不可逆阶段的全局替代路线 */
         bool hasPhaseBypass = false;
+    };
+
+    /** 确定性直觉玩家全图探索分析结果 */
+    struct PlayerExploreAnalysis {
+        bool analyzed = false;
+        /** 直觉首次撞到任意通关态前展开的状态数 */
+        size_t expanded = 0;
+        /** 直觉探索倍率：expanded / max(1, baseOptimalLength) */
+        double exploreRatio = 0.0;
+        /** 直觉探索树首次撞线路径步数 */
+        int winLength = 0;
+        /** 首次撞到的终态在全图中的真实最短距离 */
+        int winShortestDist = 0;
+        /** 展开中踩进不可逆死局的状态数 */
+        size_t deadExpanded = 0;
+        /** 展开中踩进不可逆死局的占比 */
+        double deadRatio = 0.0;
+        /** 直觉探索从最深诱人低谷爬出所跨越的最大势能抬升 */
+        int intuitionBarrier = 0;
+        /** 探索触及的最大活态可逆 SCC 规模 */
+        size_t maxVisitedSccSize = 0;
+        /** 近似无回溯直觉直通（expanded <= baseOptimalLength + 2 且零死区展开） */
+        bool intuitivePass = false;
+    };
+
+    /** 单项可绕过机制或对象的审计记录 */
+    struct BypassItem {
+        std::string id;
+        std::string kind;
+        int bypassLength = 0;
+        int delta = 0;
+    };
+
+    /** 非最优解次优逃课与稳健咽喉审计结果 */
+    struct CheeseAuditAnalysis {
+        bool analyzed = false;
+        int auditedItems = 0;
+        int hardRequiredItems = 0;
+        int lowCostBypassCount = 0;
+        /** 最小绕过步数差；-1 表示全部审计项硬必经或无审计项 */
+        int minBypassDelta = -1;
+        std::vector<BypassItem> bypasses;
+        int slackMargin = 4;
+        size_t slackBandStates = 0;
+        int slackBaseChokes = 0;
+        int slackChokePoints = 0;
+        double slackChokeRetention = 1.0;
+    };
+
+    /** 可选拟人试玩模拟结果（--simulate） */
+    struct SimulationAnalysis {
+        bool ran = false;
+        /** 是否直接运行在完整全状态图上；false 表示截断大关实时 runTurn 采样 */
+        bool fromFullGraph = false;
+        int runs = 0;
+        int solvedRuns = 0;
+        double solveRate = 0.0;
+        /** 几何分布期望重开次数 (1 - p) / p；无通关局时为 -1 */
+        double expectedRestarts = -1.0;
+        /** 通关局的中位步数；无通关局时为 0 */
+        int medianWinSteps = 0;
+        /** 模拟总步数中落入必死态的占比；仅全图路径精确统计，实时降级时为 -1 */
+        double deadStepRatio = -1.0;
     };
 
     /** 告警或亮点条目 */
@@ -222,6 +299,9 @@ namespace parallel {
         ScoreBreakdown score;
         MisdirectionAnalysis misdirection;
         StateGraphAnalysis stateGraph;
+        PlayerExploreAnalysis playerExplore;
+        CheeseAuditAnalysis cheeseAudit;
+        SimulationAnalysis simulation;
         std::vector<AnalyzeTag> warnings;
         std::vector<AnalyzeTag> highlights;
     };

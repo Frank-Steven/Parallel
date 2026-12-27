@@ -234,3 +234,395 @@ TEST(analyze_全状态图活态率延迟死锁与SCC不可逆阶段) {
     EXPECT_TRUE(aEx28.misdirection.analyzed);
     EXPECT_TRUE(aEx28.misdirection.score >= 14.0);
 }
+
+TEST(analyze_直觉探索区分顺推关与低势能死区陷阱) {
+    // 1. 单线顺推走廊：零死区展开、近似直觉直通，且 off-flag Match 箱子 B 不计入审计项
+    const LevelData tube = parseLevel(parseJson(R"({
+        "maps": [{"id": "m", "tiles": ["WWWWWWW", "W.....W", "WWWWWWW"]}],
+        "objects": [
+            {"type": "player", "id": "A", "position": {"x": 1, "y": 1}},
+            {"type": "box", "id": "B", "position": {"x": 2, "y": 1}},
+            {"type": "flag", "id": "fb", "position": {"x": 5, "y": 1}}
+        ],
+        "conditions": [{"type": "match", "player": "B", "flag": "fb"}]
+    })"));
+    const RuleSet rTube = RuleSet::fromLevel(tube);
+    const LevelAnalysis aTube = analyzeLevel(tube, rTube);
+    EXPECT_TRUE(aTube.ok);
+    EXPECT_TRUE(aTube.playerExplore.analyzed);
+    EXPECT_TRUE(aTube.playerExplore.intuitivePass);
+    EXPECT_EQ(aTube.playerExplore.deadExpanded, size_t{0});
+    EXPECT_TRUE(aTube.playerExplore.exploreRatio <= 1.5);
+    EXPECT_EQ(aTube.playerExplore.winShortestDist, aTube.length);
+    EXPECT_TRUE(aTube.stateGraph.maxLiveSccSize >= size_t{1});
+    EXPECT_TRUE(aTube.cheeseAudit.analyzed);
+    EXPECT_EQ(aTube.cheeseAudit.auditedItems, 0);
+    EXPECT_EQ(aTube.cheeseAudit.minBypassDelta, -1);
+    EXPECT_EQ(aTube.cheeseAudit.lowCostBypassCount, 0);
+    EXPECT_FALSE(hasTag(aTube.warnings, "SUBOPTIMAL_CHEESE"));
+
+    // 2. 真实低势能死区陷阱关（ex2-8 焚桥）：直觉探索会踩入死区且探索倍率显著高于顺推关
+    const LevelData ex28 = loadLevelFile(repoPath("levels/ex/ex2-8.json"));
+    const RuleSet rEx28 = RuleSet::fromLevel(ex28);
+    const LevelAnalysis aEx28 = analyzeLevel(ex28, rEx28);
+    EXPECT_TRUE(aEx28.ok);
+    EXPECT_TRUE(aEx28.playerExplore.analyzed);
+    EXPECT_FALSE(aEx28.playerExplore.intuitivePass);
+    EXPECT_TRUE(aEx28.playerExplore.deadExpanded > 0);
+    EXPECT_TRUE(aEx28.playerExplore.deadRatio > 0.1);
+    EXPECT_TRUE(aEx28.playerExplore.exploreRatio >
+                aTube.playerExplore.exploreRatio * 3.0);
+    EXPECT_TRUE(aEx28.playerExplore.winShortestDist >= aEx28.length);
+    EXPECT_TRUE(aEx28.playerExplore.winLength >=
+                aEx28.playerExplore.winShortestDist);
+    EXPECT_TRUE(aEx28.stateGraph.maxLiveSccSize >= size_t{1});
+}
+
+TEST(analyze_次优逃课审计点名低代价绕过并排除共享信号旁观门) {
+    // 1. 辅助开关门捷径（最优 5 步，绕上路完全不碰开关与门需 8 步，delta = 3 <= 4）
+    const LevelData cheese = parseLevel(parseJson(R"({
+        "maps": [{"id": "m", "tiles": [
+            "WWWWWWW",
+            "W.....W",
+            "W..WW.W",
+            "W.....W",
+            "WWWWWWW"
+        ]}],
+        "objects": [
+            {"type": "player", "id": "A", "position": {"x": 1, "y": 3}},
+            {"type": "switch", "id": "sw1", "position": {"x": 2, "y": 2}},
+            {"type": "door", "id": "d1", "position": {"x": 3, "y": 3},
+             "signals": ["sw1"]},
+            {"type": "flag", "id": "fa", "position": {"x": 5, "y": 3}}
+        ],
+        "conditions": [{"type": "match", "player": "A", "flag": "fa"}]
+    })"));
+    const RuleSet rCheese = RuleSet::fromLevel(cheese);
+    const LevelAnalysis aCheese = analyzeLevel(cheese, rCheese);
+    EXPECT_TRUE(aCheese.ok);
+    EXPECT_EQ(aCheese.length, 5);
+    EXPECT_TRUE(aCheese.cheeseAudit.analyzed);
+    EXPECT_TRUE(aCheese.cheeseAudit.lowCostBypassCount >= 1);
+    EXPECT_EQ(aCheese.cheeseAudit.minBypassDelta, 3);
+    bool foundSw1 = false;
+    for (const BypassItem &bi : aCheese.cheeseAudit.bypasses) {
+        if (bi.id == "sw1") {
+            foundSw1 = true;
+            EXPECT_EQ(bi.delta, 3);
+            EXPECT_EQ(bi.bypassLength, 8);
+        }
+    }
+    EXPECT_TRUE(foundSw1);
+    EXPECT_TRUE(hasTag(aCheese.warnings, "SUBOPTIMAL_CHEESE"));
+    // +4 容忍带允许 8 <= 9 步绕上路，最短解 4 个必经点全部可绕开
+    EXPECT_EQ(aCheese.cheeseAudit.slackBaseChokes, 4);
+    EXPECT_EQ(aCheese.cheeseAudit.slackChokePoints, 0);
+    EXPECT_TRUE(aCheese.cheeseAudit.slackChokeRetention < 0.01);
+
+    // 2. 封死上路后 sw1 与 d1 成为硬必经，且门格与出口格为 +4 稳健咽喉
+    const LevelData strict = parseLevel(parseJson(R"({
+        "maps": [{"id": "m", "tiles": [
+            "WWWWWWW",
+            "W..W..W",
+            "W..WW.W",
+            "W.....W",
+            "WWWWWWW"
+        ]}],
+        "objects": [
+            {"type": "player", "id": "A", "position": {"x": 1, "y": 3}},
+            {"type": "switch", "id": "sw1", "position": {"x": 2, "y": 2}},
+            {"type": "door", "id": "d1", "position": {"x": 3, "y": 3},
+             "signals": ["sw1"]},
+            {"type": "flag", "id": "fa", "position": {"x": 5, "y": 3}}
+        ],
+        "conditions": [{"type": "match", "player": "A", "flag": "fa"}]
+    })"));
+    const RuleSet rStrict = RuleSet::fromLevel(strict);
+    const LevelAnalysis aStrict = analyzeLevel(strict, rStrict);
+    EXPECT_TRUE(aStrict.ok);
+    EXPECT_EQ(aStrict.length, 5);
+    EXPECT_TRUE(aStrict.cheeseAudit.analyzed);
+    EXPECT_EQ(aStrict.cheeseAudit.lowCostBypassCount, 0);
+    EXPECT_EQ(aStrict.cheeseAudit.minBypassDelta, -1);
+    EXPECT_EQ(aStrict.cheeseAudit.hardRequiredItems, 2);
+    EXPECT_FALSE(hasTag(aStrict.warnings, "SUBOPTIMAL_CHEESE"));
+    EXPECT_TRUE(aStrict.cheeseAudit.slackChokePoints >= 2);
+    EXPECT_TRUE(aStrict.cheeseAudit.slackChokeRetention > 0.4);
+
+    // 3. 共享信号多门关 4-2：旁观危险门 d2 不应因 openDoors 翻转被误审计
+    const LevelData l42 = loadLevelFile(repoPath("levels/4-2.json"));
+    const RuleSet r42 = RuleSet::fromLevel(l42);
+    const LevelAnalysis a42 = analyzeLevel(l42, r42);
+    EXPECT_TRUE(a42.ok);
+    EXPECT_TRUE(a42.cheeseAudit.analyzed);
+    for (const BypassItem &bi : a42.cheeseAudit.bypasses) {
+        EXPECT_TRUE(bi.id != "d2");
+    }
+
+    // 4. 真循环关 9-1：kGraphWinTerminal 边正确终止直觉探索与逃课审计
+    const LevelData l91 = loadLevelFile(repoPath("levels/9-1.json"));
+    const RuleSet r91 = RuleSet::fromLevel(l91);
+    const LevelAnalysis a91 = analyzeLevel(l91, r91);
+    EXPECT_TRUE(a91.ok);
+    EXPECT_TRUE(a91.playerExplore.analyzed);
+    EXPECT_EQ(a91.playerExplore.winShortestDist, a91.length);
+    EXPECT_TRUE(a91.cheeseAudit.analyzed);
+}
+
+TEST(analyze_非最优verify基准与全图截断回退安全) {
+    // 1. 传入比 1-1 最优解（15 步）更长的合法路径，verify 模式下不出现负 delta 或除零
+    const LevelData l11 = loadLevelFile(repoPath("levels/1-1.json"));
+    const RuleSet r11 = RuleSet::fromLevel(l11);
+    const LevelAnalysis base = analyzeLevel(l11, r11);
+    EXPECT_TRUE(base.ok);
+
+    AnalyzeOptions verOpt;
+    verOpt.forceGivenMoves = true;
+    // 在最优解首步前加可逆空走（先向西撞不动？改用向南再向北，确保合法到达且长度 > 15）
+    verOpt.givenMoves = "SN" + base.moves;
+    const LevelAnalysis ver = analyzeLevel(l11, r11, verOpt);
+    EXPECT_TRUE(ver.ok);
+    EXPECT_EQ(ver.source, std::string("verify"));
+    EXPECT_TRUE(ver.stateGraph.complete);
+    EXPECT_TRUE(ver.cheeseAudit.analyzed);
+    EXPECT_TRUE(ver.cheeseAudit.slackBaseChokes > 0);
+    EXPECT_TRUE(ver.cheeseAudit.minBypassDelta == -1 ||
+                ver.cheeseAudit.minBypassDelta >= 0);
+    for (const BypassItem &bi : ver.cheeseAudit.bypasses) {
+        EXPECT_TRUE(bi.delta >= 0);
+    }
+    EXPECT_TRUE(ver.cheeseAudit.slackChokeRetention >= 0.0 &&
+                ver.cheeseAudit.slackChokeRetention <= 1.0);
+
+    // 2. 强制极小状态上限触发截断：playerExplore 与 cheeseAudit 平稳跳过不崩溃
+    AnalyzeOptions truncOpt;
+    truncOpt.maxStateGraphStates = 5;
+    const LevelAnalysis trunc = analyzeLevel(l11, r11, truncOpt);
+    EXPECT_TRUE(trunc.ok);
+    EXPECT_TRUE(trunc.stateGraph.truncated);
+    EXPECT_FALSE(trunc.playerExplore.analyzed);
+    EXPECT_FALSE(trunc.cheeseAudit.analyzed);
+}
+
+TEST(analyze_拟人试玩模拟确定性且覆盖全图与截断实时降级) {
+    const LevelData l11 = loadLevelFile(repoPath("levels/1-1.json"));
+    const RuleSet r11 = RuleSet::fromLevel(l11);
+
+    // 1. 默认关闭时不运行模拟
+    const LevelAnalysis defRun = analyzeLevel(l11, r11);
+    EXPECT_TRUE(defRun.ok);
+    EXPECT_FALSE(defRun.simulation.ran);
+
+    // 2. 开启后在完整全图上运行且同配置两次结果逐位一致
+    AnalyzeOptions simOpt;
+    simOpt.simulate = true;
+    simOpt.simRuns = 64;
+    const LevelAnalysis simA = analyzeLevel(l11, r11, simOpt);
+    const LevelAnalysis simB = analyzeLevel(l11, r11, simOpt);
+    EXPECT_TRUE(simA.ok);
+    EXPECT_TRUE(simA.simulation.ran);
+    EXPECT_TRUE(simA.simulation.fromFullGraph);
+    EXPECT_EQ(simA.simulation.runs, 64);
+    EXPECT_TRUE(simA.simulation.deadStepRatio >= 0.0 &&
+                simA.simulation.deadStepRatio <= 1.0);
+    EXPECT_EQ(simA.simulation.solvedRuns, simB.simulation.solvedRuns);
+    EXPECT_EQ(simA.simulation.solveRate, simB.simulation.solveRate);
+    EXPECT_EQ(simA.simulation.expectedRestarts,
+              simB.simulation.expectedRestarts);
+    EXPECT_EQ(simA.simulation.medianWinSteps, simB.simulation.medianWinSteps);
+    EXPECT_EQ(simA.simulation.deadStepRatio, simB.simulation.deadStepRatio);
+
+    // 3. 全图截断时无缝降级为实时 runTurn 采样（fromFullGraph = false，deadStepRatio = -1）
+    AnalyzeOptions truncSim = simOpt;
+    truncSim.maxStateGraphStates = 5;
+    truncSim.simRuns = 32;
+    const LevelAnalysis simTrunc = analyzeLevel(l11, r11, truncSim);
+    EXPECT_TRUE(simTrunc.ok);
+    EXPECT_TRUE(simTrunc.stateGraph.truncated);
+    EXPECT_TRUE(simTrunc.simulation.ran);
+    EXPECT_FALSE(simTrunc.simulation.fromFullGraph);
+    EXPECT_EQ(simTrunc.simulation.runs, 32);
+    EXPECT_EQ(simTrunc.simulation.deadStepRatio, -1.0);
+
+    // 4. 真循环终局边：1 步触发真循环通关在全图与实时降级两条路径下均须 100% 识别为立即通关
+    const LevelData oneStepLoop = parseLevel(parseJson(R"({
+        "maps": [{"id": "m", "tiles": [
+            "WWWWWWW",
+            "W.WWW.W",
+            "W.....W",
+            "W.....W",
+            "WWWWWWW"
+        ]}],
+        "objects": [
+            {"type": "player", "id": "A", "position": {"x": 1, "y": 2}},
+            {"type": "player", "id": "B", "position": {"x": 5, "y": 2}},
+            {"type": "box", "id": "w1", "position": {"x": 2, "y": 2}},
+            {"type": "box", "id": "w2", "position": {"x": 5, "y": 3}},
+            {"type": "conveyor", "id": "k1", "position": {"x": 3, "y": 2},
+             "entrance": "south", "exit": "east"},
+            {"type": "conveyor", "id": "k2", "position": {"x": 4, "y": 2},
+             "entrance": "west", "exit": "south"},
+            {"type": "conveyor", "id": "k3", "position": {"x": 4, "y": 3},
+             "entrance": "north", "exit": "west"},
+            {"type": "conveyor", "id": "k4", "position": {"x": 3, "y": 3},
+             "entrance": "east", "exit": "north"},
+            {"type": "flag", "id": "fa", "position": {"x": 2, "y": 2}},
+            {"type": "flag", "id": "fb", "position": {"x": 5, "y": 2}},
+            {"type": "flag", "id": "fw", "position": {"x": 5, "y": 3}}
+        ],
+        "conditions": [
+            {"type": "match", "player": "A", "flag": "fa"},
+            {"type": "match", "player": "B", "flag": "fb"},
+            {"type": "match", "player": "w2", "flag": "fw"},
+            {"type": "loop"}
+        ]
+    })"));
+    const RuleSet rLoop = RuleSet::fromLevel(oneStepLoop);
+    AnalyzeOptions loopSim;
+    loopSim.simulate = true;
+    loopSim.simRuns = 16;
+    const LevelAnalysis simLoopFull = analyzeLevel(oneStepLoop, rLoop, loopSim);
+    EXPECT_TRUE(simLoopFull.ok);
+    EXPECT_TRUE(simLoopFull.simulation.ran);
+    EXPECT_TRUE(simLoopFull.simulation.fromFullGraph);
+    EXPECT_EQ(simLoopFull.simulation.solvedRuns, 16);
+    EXPECT_EQ(simLoopFull.simulation.medianWinSteps, 1);
+
+    AnalyzeOptions loopSimLive = loopSim;
+    loopSimLive.maxStateGraphStates = 1;
+    const LevelAnalysis simLoopLive =
+        analyzeLevel(oneStepLoop, rLoop, loopSimLive);
+    EXPECT_TRUE(simLoopLive.ok);
+    EXPECT_TRUE(simLoopLive.simulation.ran);
+    EXPECT_FALSE(simLoopLive.simulation.fromFullGraph);
+    EXPECT_EQ(simLoopLive.simulation.solvedRuns, 16);
+    EXPECT_EQ(simLoopLive.simulation.medianWinSteps, 1);
+}
+
+TEST(analyze_容器出格直穿与途经传送门审计一致不误报) {
+    // 1. 普通出容器落在未使用传送门前工作格：不应误将 pp 纳入审计并产生 +0 假逃课
+    const LevelData landBesidePortal = parseLevel(parseJson(R"({
+        "maps": [
+            {"id": "m", "tiles": [
+                "WWWWWWW",
+                "W..W..W",
+                "W.....W",
+                "W.....W",
+                "WWWWWWW"
+            ]},
+            {"id": "t", "tiles": [
+                "WWW",
+                "W..",
+                "WWW"
+            ]}
+        ],
+        "objects": [
+            {"type": "parabox", "id": "P", "map": "m", "position": {"x": 2, "y": 2},
+             "target": "t"},
+            {"type": "player", "id": "A", "map": "t", "position": {"x": 2, "y": 1}},
+            {"type": "portal", "id": "pp",
+             "a": {"mapId": "m", "position": {"x": 3, "y": 1}, "direction": "south"},
+             "b": {"mapId": "m", "position": {"x": 0, "y": 3}, "direction": "east"}},
+            {"type": "flag", "id": "fa", "map": "m", "position": {"x": 3, "y": 2}}
+        ],
+        "conditions": [{"type": "match", "player": "A", "flag": "fa"}]
+    })"));
+    const RuleSet rBeside = RuleSet::fromLevel(landBesidePortal);
+    const LevelAnalysis aBeside = analyzeLevel(landBesidePortal, rBeside);
+    EXPECT_TRUE(aBeside.ok);
+    EXPECT_EQ(aBeside.length, 1);
+    EXPECT_TRUE(aBeside.cheeseAudit.analyzed);
+    EXPECT_EQ(aBeside.cheeseAudit.lowCostBypassCount, 0);
+    EXPECT_FALSE(hasTag(aBeside.warnings, "SUBOPTIMAL_CHEESE"));
+    for (const BypassItem &bi : aBeside.cheeseAudit.bypasses)
+        EXPECT_TRUE(bi.id != "pp");
+
+    // 2. 出容器直接穿过父箱外侧传送门通关：pp 必须被识别为硬必经而非 +0 绕过
+    const LevelData exitThroughPortal = parseLevel(parseJson(R"({
+        "maps": [
+            {"id": "m", "tiles": [
+                "WWWWWWW",
+                "W..W..W",
+                "W..W..W",
+                "W..W..W",
+                "WWWWWWW"
+            ]},
+            {"id": "t", "tiles": [
+                "WWW",
+                "W..",
+                "WWW"
+            ]}
+        ],
+        "objects": [
+            {"type": "parabox", "id": "P", "map": "m", "position": {"x": 2, "y": 2},
+             "target": "t"},
+            {"type": "player", "id": "A", "map": "t", "position": {"x": 2, "y": 1}},
+            {"type": "portal", "id": "pp",
+             "a": {"mapId": "m", "position": {"x": 3, "y": 2}, "direction": "west"},
+             "b": {"mapId": "m", "position": {"x": 3, "y": 2}, "direction": "east"}},
+            {"type": "flag", "id": "fa", "map": "m", "position": {"x": 4, "y": 2}}
+        ],
+        "conditions": [{"type": "match", "player": "A", "flag": "fa"}]
+    })"));
+    const RuleSet rThru = RuleSet::fromLevel(exitThroughPortal);
+    const LevelAnalysis aThru = analyzeLevel(exitThroughPortal, rThru);
+    EXPECT_TRUE(aThru.ok);
+    EXPECT_EQ(aThru.length, 1);
+    EXPECT_TRUE(aThru.cheeseAudit.analyzed);
+    EXPECT_EQ(aThru.cheeseAudit.lowCostBypassCount, 0);
+    EXPECT_EQ(aThru.cheeseAudit.minBypassDelta, -1);
+    EXPECT_TRUE(aThru.cheeseAudit.hardRequiredItems >= 2);
+    EXPECT_FALSE(hasTag(aThru.warnings, "SUBOPTIMAL_CHEESE"));
+}
+
+TEST(analyze_无传送带多帧关门切割边正确记录门审计事件) {
+    // 无传送带：A 离开压板 pl 同拍把箱子 B 推上开启中的门 d1，第 1 帧关门将 B 切开通关
+    const LevelData multiFrameCut = parseLevel(parseJson(R"({
+        "maps": [{"id": "m", "tiles": [
+            "WWWWWWW",
+            "W.....W",
+            "W.....W",
+            "W.....W",
+            "WWWWWWW"
+        ]}],
+        "objects": [
+            {"type": "player", "id": "A", "position": {"x": 1, "y": 1}},
+            {"type": "box", "id": "B", "position": {"x": 2, "y": 1}},
+            {"type": "plate", "id": "pl", "position": {"x": 1, "y": 1}},
+            {"type": "door", "id": "d1", "position": {"x": 3, "y": 1},
+             "signals": ["pl"]}
+        ],
+        "conditions": [{"type": "entity-cut", "player": "B"}]
+    })"));
+    const RuleSet rCut = RuleSet::fromLevel(multiFrameCut);
+    EXPECT_FALSE(rCut.hasConveyors);
+    EXPECT_TRUE(rCut.hasDoors);
+    const LevelAnalysis aCut = analyzeLevel(multiFrameCut, rCut);
+    EXPECT_TRUE(aCut.ok);
+    EXPECT_EQ(aCut.length, 1);
+    EXPECT_TRUE(aCut.cheeseAudit.analyzed);
+    EXPECT_EQ(aCut.cheeseAudit.lowCostBypassCount, 0);
+    EXPECT_EQ(aCut.cheeseAudit.minBypassDelta, -1);
+    EXPECT_FALSE(hasTag(aCut.warnings, "SUBOPTIMAL_CHEESE"));
+    for (const BypassItem &bi : aCut.cheeseAudit.bypasses)
+        EXPECT_TRUE(bi.id != "d1");
+}
+
+TEST(analyze_容器与离旗回撤逃课审计验证) {
+    // 验证真实关 ex2-8（焚桥）：容器等核心机制为硬必经，离旗回撤为 +2 低代价绕过
+    const LevelData ex28 = loadLevelFile(repoPath("levels/ex/ex2-8.json"));
+    const RuleSet rEx28 = RuleSet::fromLevel(ex28);
+    const LevelAnalysis aEx28 = analyzeLevel(ex28, rEx28);
+    EXPECT_TRUE(aEx28.ok);
+    EXPECT_TRUE(aEx28.cheeseAudit.analyzed);
+    EXPECT_TRUE(aEx28.cheeseAudit.hardRequiredItems >= 4);
+    bool foundVacate = false;
+    for (const BypassItem &bi : aEx28.cheeseAudit.bypasses) {
+        if (bi.id == "flag-vacate") {
+            foundVacate = true;
+            EXPECT_EQ(bi.kind, std::string("flag-vacate"));
+            EXPECT_EQ(bi.delta, 2);
+        }
+    }
+    EXPECT_TRUE(foundVacate);
+}

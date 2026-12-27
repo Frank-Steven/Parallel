@@ -269,3 +269,84 @@ TEST(cli_analyze表格输出与无旧分隔符) {
     EXPECT_EQ(bidirBad.code, 1);
     EXPECT_NE(bidirBad.err.find("--bidir"), std::string::npos);
 }
+
+TEST(cli_analyze非最优解探索逃课与simulate选项) {
+    // 1. 默认单关输出包含玩家探索与逃课审计，不含试玩模拟
+    const CliResult single = invokeSolver({levelPath(), "--analyze"});
+    EXPECT_EQ(single.code, 0);
+    EXPECT_NE(single.out.find("玩家探索"), std::string::npos);
+    EXPECT_NE(single.out.find("逃课审计"), std::string::npos);
+    EXPECT_EQ(single.out.find("试玩模拟"), std::string::npos);
+
+    // 2. 开启 --simulate --sim-runs 32 后单关输出含试玩模拟与首通
+    const CliResult singleSim =
+        invokeSolver({levelPath(), "--analyze", "--simulate", "--sim-runs", "32"});
+    EXPECT_EQ(singleSim.code, 0);
+    EXPECT_NE(singleSim.out.find("试玩模拟"), std::string::npos);
+    EXPECT_NE(singleSim.out.find("首通"), std::string::npos);
+
+    // 3. 批量表默认含试错与逃课列，开启 --simulate 后追加首通列
+    const CliResult batch = invokeSolver(
+        {repoPath("levels/1-1.json"), repoPath("levels/1-2.json"), "--analyze"});
+    EXPECT_EQ(batch.code, 0);
+    EXPECT_NE(batch.out.find("试错"), std::string::npos);
+    EXPECT_NE(batch.out.find("逃课"), std::string::npos);
+    EXPECT_EQ(batch.out.find("首通"), std::string::npos);
+
+    const CliResult batchSim = invokeSolver(
+        {repoPath("levels/1-1.json"), repoPath("levels/1-2.json"), "--analyze",
+         "--simulate", "--sim-runs", "16"});
+    EXPECT_EQ(batchSim.code, 0);
+    EXPECT_NE(batchSim.out.find("首通"), std::string::npos);
+
+    // 4. JSON 协议契约：默认省略 simulation，开启时输出完整 simulation 与 maxLiveSccSize
+    const CliResult jsonDef = invokeSolver({levelPath(), "--analyze", "--json"});
+    EXPECT_EQ(jsonDef.code, 0);
+    const Json rDef = parseJson(jsonDef.out);
+    EXPECT_TRUE(rDef.at("stateGraph").find("maxLiveSccSize") != nullptr);
+    EXPECT_TRUE(rDef.at("playerExplore").at("analyzed").boolean);
+    EXPECT_TRUE(rDef.at("cheeseAudit").at("analyzed").boolean);
+    EXPECT_TRUE(rDef.find("simulation") == nullptr);
+
+    const CliResult jsonSim = invokeSolver(
+        {levelPath(), "--analyze", "--simulate", "--sim-runs", "16", "--json"});
+    EXPECT_EQ(jsonSim.code, 0);
+    const Json rSim = parseJson(jsonSim.out);
+    EXPECT_TRUE(rSim.find("simulation") != nullptr);
+    EXPECT_TRUE(rSim.at("simulation").at("ran").boolean);
+    EXPECT_EQ(static_cast<int>(rSim.at("simulation").at("runs").number), 16);
+
+    // 5. 错误参数校验
+    const CliResult badSim = invokeSolver({levelPath(), "--simulate"});
+    EXPECT_EQ(badSim.code, 1);
+    EXPECT_NE(badSim.err.find("--simulate"), std::string::npos);
+
+    const CliResult badSimRunsAlone =
+        invokeSolver({levelPath(), "--sim-runs", "32"});
+    EXPECT_EQ(badSimRunsAlone.code, 1);
+    EXPECT_NE(badSimRunsAlone.err.find("--sim-runs"), std::string::npos);
+
+    const CliResult badZero =
+        invokeSolver({levelPath(), "--analyze", "--sim-runs", "0"});
+    EXPECT_EQ(badZero.code, 1);
+    EXPECT_NE(badZero.err.find("--sim-runs"), std::string::npos);
+
+    const CliResult badLarge =
+        invokeSolver({levelPath(), "--analyze", "--sim-runs", "9999"});
+    EXPECT_EQ(badLarge.code, 1);
+    EXPECT_NE(badLarge.err.find("--sim-runs"), std::string::npos);
+
+    // 6. --ascii 纯 7-bit 检查（单关与批量均含 --simulate）
+    const CliResult asciiSingle = invokeSolver(
+        {levelPath(), "--analyze", "--simulate", "--sim-runs", "16", "--ascii"});
+    EXPECT_EQ(asciiSingle.code, 0);
+    for (unsigned char ch : asciiSingle.out)
+        EXPECT_TRUE(ch < 0x80);
+
+    const CliResult asciiBatch = invokeSolver(
+        {repoPath("levels/1-1.json"), repoPath("levels/1-2.json"), "--analyze",
+         "--simulate", "--sim-runs", "16", "--ascii"});
+    EXPECT_EQ(asciiBatch.code, 0);
+    for (unsigned char ch : asciiBatch.out)
+        EXPECT_TRUE(ch < 0x80);
+}
