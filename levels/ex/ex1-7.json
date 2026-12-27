@@ -1,0 +1,98 @@
+{
+  "maps": [
+    {
+      "id": "m",
+      "tiles": [
+        "WWWWWWWWW",
+        "WWW...WWW",
+        "WWW.....W",
+        "WWW..W.WW",
+        "W.W..WWWW",
+        "W.......W",
+        "WWWWWWWWW"
+      ]
+    }
+  ],
+  "objects": [
+    {
+      "type": "player",
+      "id": "A",
+      "map": "m",
+      "position": { "x": 5, "y": 5 }
+    },
+    {
+      "type": "player",
+      "id": "B",
+      "map": "m",
+      "position": { "x": 3, "y": 2 }
+    },
+    {
+      "type": "box",
+      "id": "X",
+      "map": "m",
+      "position": { "x": 4, "y": 4 }
+    },
+    {
+      "type": "box",
+      "id": "Y",
+      "map": "m",
+      "position": { "x": 4, "y": 2 }
+    },
+    {
+      "type": "conveyor",
+      "id": "c1",
+      "map": "m",
+      "position": { "x": 6, "y": 2 },
+      "entrance": "west",
+      "exit": "east"
+    },
+    {
+      "type": "switch",
+      "id": "sw",
+      "map": "m",
+      "position": { "x": 7, "y": 2 },
+      "active": false
+    },
+    {
+      "type": "conveyor",
+      "id": "c2",
+      "map": "m",
+      "position": { "x": 6, "y": 5 },
+      "entrance": "west",
+      "exit": "east"
+    },
+    {
+      "type": "door",
+      "id": "d1",
+      "map": "m",
+      "position": { "x": 7, "y": 5 },
+      "signals": ["sw"]
+    },
+    {
+      "type": "plate",
+      "id": "p",
+      "map": "m",
+      "position": { "x": 1, "y": 4 }
+    },
+    {
+      "type": "lamp",
+      "id": "l1",
+      "map": "m",
+      "position": { "x": 6, "y": 3 },
+      "signals": ["sw", "p"],
+      "signalMode": "any"
+    },
+    {
+      "type": "flag",
+      "id": "fa",
+      "map": "m",
+      "position": { "x": 5, "y": 2 }
+    }
+  ],
+  "conditions": [
+    { "type": "entity-cut", "player": "Y" },
+    { "type": "lamps", "on": ["l1"] },
+    { "type": "loop" },
+    { "type": "match", "player": "A", "flag": "fa" }
+  ]
+}

@@ -1,0 +1,110 @@
+{
+  "maps": [
+    {
+      "id": "m",
+      "tiles": [
+        "WWWWWWWWW",
+        "WWWWW..WW",
+        "W......WW",
+        "W..WW..WW",
+        "W..W....W",
+        "WWWW...WW",
+        "WWWWWWWWW"
+      ]
+    }
+  ],
+  "objects": [
+    {
+      "type": "player",
+      "id": "A",
+      "map": "m",
+      "position": { "x": 1, "y": 2 }
+    },
+    {
+      "type": "player",
+      "id": "B",
+      "map": "m",
+      "position": { "x": 5, "y": 2 }
+    },
+    {
+      "type": "box",
+      "id": "X",
+      "map": "m",
+      "position": { "x": 2, "y": 3 }
+    },
+    {
+      "type": "box",
+      "id": "Y",
+      "map": "m",
+      "position": { "x": 2, "y": 2 }
+    },
+    {
+      "type": "conveyor",
+      "id": "c1",
+      "map": "m",
+      "position": { "x": 3, "y": 2 },
+      "entrance": "west",
+      "exit": "east"
+    },
+    {
+      "type": "conveyor",
+      "id": "c2",
+      "map": "m",
+      "position": { "x": 4, "y": 2 },
+      "entrance": "west",
+      "exit": "east"
+    },
+    {
+      "type": "conveyor",
+      "id": "cp",
+      "map": "m",
+      "position": { "x": 7, "y": 4 },
+      "entrance": "west",
+      "exit": "east"
+    },
+    {
+      "type": "portal",
+      "id": "p1",
+      "a": {
+        "mapId": "m",
+        "position": { "x": 8, "y": 4 },
+        "direction": "west"
+      },
+      "b": {
+        "mapId": "m",
+        "position": { "x": 4, "y": 1 },
+        "direction": "south"
+      }
+    },
+    {
+      "type": "flag",
+      "id": "fa",
+      "map": "m",
+      "position": { "x": 2, "y": 2 }
+    },
+    {
+      "type": "flag",
+      "id": "fb",
+      "map": "m",
+      "position": { "x": 5, "y": 1 }
+    },
+    {
+      "type": "flag",
+      "id": "fx",
+      "map": "m",
+      "position": { "x": 3, "y": 2 }
+    },
+    {
+      "type": "flag",
+      "id": "fy",
+      "map": "m",
+      "position": { "x": 7, "y": 4 }
+    }
+  ],
+  "conditions": [
+    { "type": "match", "player": "A", "flag": "fa" },
+    { "type": "match", "player": "B", "flag": "fb" },
+    { "type": "match", "player": "X", "flag": "fx" },
+    { "type": "match", "player": "Y", "flag": "fy" }
+  ]
+}

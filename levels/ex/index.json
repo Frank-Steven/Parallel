@@ -1,0 +1,56 @@
+{
+  "chapters": [
+    {
+      "id": "EX-1",
+      "title": "拓展章 EX-1 · 裂流",
+      "levels": [
+        "ex1-1.json",
+        "ex1-2.json",
+        "ex1-3.json",
+        "ex1-4.json",
+        "ex1-5.json",
+        "ex1-6.json",
+        "ex1-7.json",
+        "ex1-8.json",
+        "ex1-9.json"
+      ]
+    },
+    {
+      "id": "EX-2",
+      "title": "拓展章 EX-2 · 魔方",
+      "levels": [
+        "ex2-1.json",
+        "ex2-2.json",
+        "ex2-3.json",
+        "ex2-4.json",
+        "ex2-5.json",
+        "ex2-6.json",
+        "ex2-7.json",
+        "ex2-8.json",
+        "ex2-9.json",
+        "ex2-10.json"
+      ]
+    }
+  ],
+  "names": {
+    "ex1-1.json": "让权",
+    "ex1-2.json": "回响",
+    "ex1-3.json": "穿匣",
+    "ex1-4.json": "让行",
+    "ex1-5.json": "汇流",
+    "ex1-6.json": "锚台",
+    "ex1-7.json": "连响",
+    "ex1-8.json": "止水",
+    "ex1-9.json": "截带",
+    "ex2-1.json": "拧方",
+    "ex2-2.json": "凌空",
+    "ex2-3.json": "刹停",
+    "ex2-4.json": "断桥",
+    "ex2-5.json": "难捉",
+    "ex2-6.json": "偏序",
+    "ex2-7.json": "魔方",
+    "ex2-8.json": "焚桥",
+    "ex2-9.json": "寸土",
+    "ex2-10.json": "天枢"
+  }
+}

@@ -1,0 +1,96 @@
+{
+  "maps": [
+    {
+      "id": "m",
+      "tiles": [
+        "WWWWWWW",
+        "W..WW.W",
+        "W..WW.W",
+        "W..WWWW",
+        "WWWWWWW"
+      ]
+    },
+    {
+      "id": "t",
+      "tiles": [
+        "W..",
+        "...",
+        "W.W"
+      ]
+    }
+  ],
+  "objects": [
+    {
+      "type": "player",
+      "id": "A",
+      "map": "m",
+      "position": { "x": 1, "y": 3 }
+    },
+    {
+      "type": "player",
+      "id": "B",
+      "map": "m",
+      "position": { "x": 2, "y": 1 }
+    },
+    {
+      "type": "parabox",
+      "id": "P",
+      "map": "m",
+      "position": { "x": 2, "y": 3 },
+      "target": "t",
+      "orientation": { "rotation": 1 }
+    },
+    {
+      "type": "clone",
+      "id": "C",
+      "of": "P",
+      "map": "t",
+      "position": { "x": 2, "y": 1 }
+    },
+    {
+      "type": "portal",
+      "id": "pt",
+      "a": {
+        "mapId": "oracle:t:epsilon",
+        "position": { "x": 2, "y": 2 },
+        "direction": "north"
+      },
+      "b": {
+        "mapId": "m",
+        "position": { "x": 4, "y": 2 },
+        "direction": "east"
+      }
+    },
+    {
+      "type": "switch",
+      "id": "sw",
+      "map": "m",
+      "position": { "x": 1, "y": 2 },
+      "active": true
+    },
+    {
+      "type": "door",
+      "id": "dP",
+      "map": "m",
+      "position": { "x": 2, "y": 3 },
+      "signals": ["sw"]
+    },
+    {
+      "type": "flag",
+      "id": "fa",
+      "map": "m",
+      "position": { "x": 5, "y": 1 }
+    },
+    {
+      "type": "flag",
+      "id": "fb",
+      "map": "m",
+      "position": { "x": 1, "y": 3 }
+    }
+  ],
+  "conditions": [
+    { "type": "map-cut", "map": "t" },
+    { "type": "match", "player": "A", "flag": "fa" },
+    { "type": "match", "player": "B", "flag": "fb" }
+  ]
+}

@@ -1,0 +1,93 @@
+{
+  "maps": [
+    {
+      "id": "m",
+      "tiles": [
+        "WWWWWWW",
+        "W..W..W",
+        "W..W..W",
+        "WW.W..W",
+        "WWWWWWW"
+      ]
+    },
+    {
+      "id": "t",
+      "tiles": [
+        "W.W",
+        "W.W",
+        "W.W"
+      ]
+    }
+  ],
+  "objects": [
+    {
+      "type": "player",
+      "id": "A",
+      "map": "m",
+      "position": { "x": 1, "y": 2 }
+    },
+    {
+      "type": "player",
+      "id": "B",
+      "map": "m",
+      "position": { "x": 5, "y": 3 }
+    },
+    {
+      "type": "box",
+      "id": "X",
+      "map": "m",
+      "position": { "x": 5, "y": 2 }
+    },
+    {
+      "type": "parabox",
+      "id": "P",
+      "map": "m",
+      "position": { "x": 2, "y": 2 },
+      "target": "t"
+    },
+    {
+      "type": "portal",
+      "id": "p1",
+      "a": {
+        "mapId": "m",
+        "position": { "x": 3, "y": 2 },
+        "direction": "west"
+      },
+      "b": {
+        "mapId": "m",
+        "position": { "x": 5, "y": 0 },
+        "direction": "south"
+      }
+    },
+    {
+      "type": "flag",
+      "id": "fa",
+      "map": "m",
+      "position": { "x": 1, "y": 1 }
+    },
+    {
+      "type": "flag",
+      "id": "fb",
+      "map": "m",
+      "position": { "x": 5, "y": 1 }
+    },
+    {
+      "type": "flag",
+      "id": "fx",
+      "map": "t",
+      "position": { "x": 1, "y": 1 }
+    },
+    {
+      "type": "flag",
+      "id": "fp",
+      "map": "m",
+      "position": { "x": 5, "y": 3 }
+    }
+  ],
+  "conditions": [
+    { "type": "match", "player": "A", "flag": "fa" },
+    { "type": "match", "player": "B", "flag": "fb" },
+    { "type": "match", "player": "X", "flag": "fx" },
+    { "type": "match", "player": "P", "flag": "fp" }
+  ]
+}

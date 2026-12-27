@@ -1,0 +1,87 @@
+{
+  "maps": [
+    {
+      "id": "m",
+      "tiles": [
+        "WWWWWWWWW",
+        "WW..W...W",
+        "W.......W",
+        "WW..W...W",
+        "WWWWWWWWW"
+      ]
+    },
+    {
+      "id": "t",
+      "tiles": [
+        "WW.WW",
+        "WW..W",
+        "WWWWW"
+      ]
+    }
+  ],
+  "objects": [
+    {
+      "type": "player",
+      "id": "A",
+      "map": "m",
+      "position": { "x": 3, "y": 3 }
+    },
+    {
+      "type": "player",
+      "id": "B",
+      "map": "m",
+      "position": { "x": 1, "y": 2 }
+    },
+    {
+      "type": "parabox",
+      "id": "P",
+      "map": "m",
+      "position": { "x": 2, "y": 2 },
+      "target": "t"
+    },
+    {
+      "type": "conveyor",
+      "id": "c1",
+      "map": "m",
+      "position": { "x": 3, "y": 2 },
+      "entrance": "west",
+      "exit": "east"
+    },
+    {
+      "type": "door",
+      "id": "d1",
+      "map": "m",
+      "position": { "x": 4, "y": 2 },
+      "signals": ["pl"]
+    },
+    {
+      "type": "plate",
+      "id": "pl",
+      "map": "t",
+      "position": { "x": 3, "y": 1 }
+    },
+    {
+      "type": "flag",
+      "id": "fa",
+      "map": "m",
+      "position": { "x": 6, "y": 1 }
+    },
+    {
+      "type": "flag",
+      "id": "fb",
+      "map": "m",
+      "position": { "x": 5, "y": 1 }
+    },
+    {
+      "type": "flag",
+      "id": "fp",
+      "map": "m",
+      "position": { "x": 7, "y": 1 }
+    }
+  ],
+  "conditions": [
+    { "type": "match", "player": "A", "flag": "fa" },
+    { "type": "match", "player": "B", "flag": "fb" },
+    { "type": "match", "player": "P", "flag": "fp" }
+  ]
+}

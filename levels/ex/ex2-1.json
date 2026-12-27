@@ -1,0 +1,87 @@
+{
+  "maps": [
+    {
+      "id": "t1",
+      "tiles": [
+        "WWWWW",
+        "W...W",
+        "..W.W",
+        "WWWWW",
+        "WWWWW"
+      ]
+    },
+    {
+      "id": "t2",
+      "tiles": [
+        "WWW",
+        "W.W",
+        "W.W"
+      ]
+    },
+    {
+      "id": "t3",
+      "tiles": [
+        "WWWWW",
+        "WW..W",
+        "WW.WW"
+      ]
+    }
+  ],
+  "objects": [
+    {
+      "type": "player",
+      "id": "A",
+      "map": "t1",
+      "position": {
+        "x": 1,
+        "y": 1
+      }
+    },
+    {
+      "type": "parabox",
+      "id": "p2",
+      "map": "t1",
+      "position": {
+        "x": 2,
+        "y": 1
+      },
+      "target": "t2"
+    },
+    {
+      "type": "parabox",
+      "id": "p3",
+      "map": "t2",
+      "position": {
+        "x": 1,
+        "y": 1
+      },
+      "target": "t3"
+    },
+    {
+      "type": "parabox",
+      "id": "p1",
+      "map": "t3",
+      "position": {
+        "x": 3,
+        "y": 1
+      },
+      "target": "t1"
+    },
+    {
+      "type": "flag",
+      "id": "fa",
+      "map": "t1",
+      "position": {
+        "x": 3,
+        "y": 2
+      }
+    }
+  ],
+  "conditions": [
+    {
+      "type": "match",
+      "player": "A",
+      "flag": "fa"
+    }
+  ]
+}

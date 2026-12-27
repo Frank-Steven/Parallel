@@ -1,0 +1,117 @@
+{
+  "maps": [
+    {
+      "id": "m",
+      "tiles": [
+        "W....",
+        "W...W",
+        "W....",
+        "W..WW",
+        "WWWWW"
+      ]
+    }
+  ],
+  "objects": [
+    {
+      "type": "player",
+      "id": "A",
+      "map": "m",
+      "position": { "x": 2, "y": 0 }
+    },
+    {
+      "type": "player",
+      "id": "B",
+      "map": "m",
+      "position": { "x": 2, "y": 1 }
+    },
+    {
+      "type": "box",
+      "id": "X",
+      "map": "m",
+      "position": { "x": 1, "y": 0 }
+    },
+    {
+      "type": "parabox",
+      "id": "P",
+      "map": "m",
+      "position": { "x": 2, "y": 2 },
+      "target": "m"
+    },
+    {
+      "type": "door",
+      "id": "d1",
+      "map": "m",
+      "position": { "x": 3, "y": 2 },
+      "signals": ["q"]
+    },
+    {
+      "type": "plate",
+      "id": "q",
+      "map": "oracle:m:infinity",
+      "position": { "x": 1, "y": 3 }
+    },
+    {
+      "type": "conveyor",
+      "id": "k1",
+      "map": "m",
+      "position": { "x": 4, "y": 2 },
+      "entrance": "west",
+      "exit": "east"
+    },
+    {
+      "type": "conveyor",
+      "id": "k2",
+      "map": "oracle:m:infinity",
+      "position": { "x": 3, "y": 2 },
+      "entrance": "west",
+      "exit": "south"
+    },
+    {
+      "type": "conveyor",
+      "id": "k3",
+      "map": "oracle:m:infinity",
+      "position": { "x": 3, "y": 3 },
+      "entrance": "north",
+      "exit": "west"
+    },
+    {
+      "type": "conveyor",
+      "id": "k4",
+      "map": "oracle:m:infinity",
+      "position": { "x": 2, "y": 3 },
+      "entrance": "east",
+      "exit": "north"
+    },
+    {
+      "type": "portal",
+      "id": "pt",
+      "a": {
+        "mapId": "oracle:m:infinity",
+        "position": { "x": 2, "y": 2 },
+        "direction": "south"
+      },
+      "b": {
+        "mapId": "m",
+        "position": { "x": 4, "y": 1 },
+        "direction": "south"
+      }
+    },
+    {
+      "type": "flag",
+      "id": "fa",
+      "map": "m",
+      "position": { "x": 3, "y": 2 }
+    },
+    {
+      "type": "flag",
+      "id": "fb",
+      "map": "oracle:m:infinity",
+      "position": { "x": 1, "y": 3 }
+    }
+  ],
+  "conditions": [
+    { "type": "loop" },
+    { "type": "match", "player": "A", "flag": "fa" },
+    { "type": "match", "player": "B", "flag": "fb" }
+  ]
+}
