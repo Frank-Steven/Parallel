@@ -195,3 +195,25 @@ TEST(cli_threads选项解析与校验) {
     EXPECT_EQ(bad.code, 1);
     EXPECT_NE(bad.err.find("--threads"), std::string::npos);
 }
+
+TEST(cli_analyze选项与json输出) {
+    const CliResult ok = invokeSolver(
+        {levelPath(), "--analyze", "--ablate", "--reverse-depth", "3",
+         "--json"});
+    EXPECT_EQ(ok.code, 0);
+    EXPECT_TRUE(ok.err.empty());
+    const Json root = parseJson(ok.out);
+    EXPECT_TRUE(root.at("ok").boolean);
+    EXPECT_EQ(root.at("source").string, std::string("bfs"));
+    EXPECT_TRUE(root.at("score").at("total").number > 0.0);
+    EXPECT_TRUE(root.at("ablation").find("redundantCount") != nullptr);
+
+    const CliResult badAblate = invokeSolver({levelPath(), "--ablate"});
+    EXPECT_EQ(badAblate.code, 1);
+    EXPECT_NE(badAblate.err.find("--ablate"), std::string::npos);
+
+    const CliResult badDepth =
+        invokeSolver({levelPath(), "--analyze", "--reverse-depth", "99"});
+    EXPECT_EQ(badDepth.code, 1);
+    EXPECT_NE(badDepth.err.find("--reverse-depth"), std::string::npos);
+}

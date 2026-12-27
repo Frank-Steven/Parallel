@@ -1,0 +1,157 @@
+// SPDX-License-Identifier: MIT
+
+#pragma once
+
+#include "engine/level.h"
+#include "engine/rules.h"
+#include "engine/world.h"
+
+#include <cstddef>
+#include <string>
+#include <vector>
+
+namespace parallel {
+
+    /** 关卡结构分析选项 */
+    struct AnalyzeOptions {
+        int maxDepth = 50;
+        size_t maxStates = 2000000;
+        int threads = 0;
+        double timeoutSeconds = 0.0;
+        /** 若非空，作为 BFS 未完成时的回退轨迹，或在 forceGivenMoves 时直接分析 */
+        std::string givenMoves;
+        /** true 时跳过自动 BFS，直接分析 givenMoves */
+        bool forceGivenMoves = false;
+        /** 构造最优解 DAG 时的最大枚举最短解条数 */
+        size_t maxDagSolutions = 512;
+        /** 构造最优解 DAG 时的正向已访问状态上限，避免超大关耗尽内存 */
+        size_t maxDagVisited = 1500000;
+        /** 从终局出发的反向漏斗深度（0 表示关闭反图漏斗） */
+        int reverseDepth = 5;
+        /** 反向漏斗最大展开状态数 */
+        size_t maxReverseStates = 1200;
+        /** 单步反图前驱查询候选上限 */
+        size_t reverseMaxCandidates = 50000;
+        /** 是否开启未踏足地板格逐格封墙消融体检 */
+        bool ablate = false;
+        /** 精确 BFS 消融的状态上限；超过时退化为轨迹回放消融 */
+        size_t maxExactAblationVisited = 250000;
+    };
+
+    /** 告警或亮点条目 */
+    struct AnalyzeTag {
+        std::string code;
+        std::string zh;
+        std::string en;
+    };
+
+    /** 分项子分与综合参考分（每项 0..20，总分 0..100） */
+    struct ScoreBreakdown {
+        double density = 0.0;
+        double bottleneck = 0.0;
+        double endgame = 0.0;
+        double depthReuse = 0.0;
+        double cleanliness = 0.0;
+        double total = 0.0;
+    };
+
+    /** 单关结构分析与量化评分结果 */
+    struct LevelAnalysis {
+        bool ok = false;
+        std::string error;
+        /** 解轨迹来源："bfs" | "witness" | "verify" */
+        std::string source;
+        bool optimalKnown = false;
+
+        std::string moves;
+        int length = 0;
+        size_t bfsVisited = 0;
+        size_t bfsExpanded = 0;
+        double solveSeconds = 0.0;
+        double totalSeconds = 0.0;
+
+        /** 最优解骨架 DAG 统计 */
+        bool dagKnown = false;
+        size_t solutionCount = 0;
+        bool solutionsTruncated = false;
+        int chokePoints = 0;
+        double chokeRatio = 0.0;
+        double avgDagWidth = 0.0;
+        size_t maxDagWidth = 0;
+        std::vector<size_t> dagLayerWidths;
+
+        /** 终局反图漏斗统计 */
+        int reverseDepthRequested = 0;
+        int reverseDepthReached = 0;
+        bool funnelSkippedMapCut = false;
+        bool funnelTruncated = false;
+        /** 是否以真循环点火前态 S_{L-1} 做单帧玩家决策漏斗（剥离传送带极限环吸引域） */
+        bool funnelFromPreLoop = false;
+        size_t predecessors1 = 0;
+        size_t reverseTotalStates = 0;
+        int forcedTailSteps = 0;
+        double reverseBranching = 0.0;
+        std::vector<size_t> reverseLayerCounts;
+        /** 真循环终局的环长、原始吸引域 1 步前驱数与玩家点火位置组合数 */
+        int loopCycleLength = 0;
+        size_t loopBasinPredecessors1 = 0;
+        size_t loopIgnitionPlayers = 0;
+
+        /** 空间与信息密度统计 */
+        int declaredMaps = 0;
+        int floorCells = 0;
+        int visitedFloorCells = 0;
+        int dynamicEntities = 0;
+        int totalMechanisms = 0;
+        int usedMechanisms = 0;
+        double stepsPerFloor = 0.0;
+        double stepsPerEntity = 0.0;
+        double spatialCoverage = 0.0;
+        double mechanismUtilization = 1.0;
+
+        /** 深度、反直觉与元件复用统计 */
+        int pushSteps = 0;
+        double pushRatio = 0.0;
+        int goalDetours = 0;
+        int flagVacates = 0;
+        int portalCrossings = 0;
+        int containerTransfers = 0;
+        int switchToggles = 0;
+        int doorTransitions = 0;
+        int conveyorFrames = 0;
+        int cutEvents = 0;
+        bool loopTriggered = false;
+        int multiRoleEntities = 0;
+        int extraEntityRoles = 0;
+
+        /** 赶路与操作噪点统计 */
+        int straightRunSteps = 0;
+        int maxStraightRun = 0;
+        int noOpSteps = 0;
+        double tediumRatio = 0.0;
+
+        /** 可选废格消融统计 */
+        bool ablationRan = false;
+        /** "exact-bfs" | "replay" | "" */
+        std::string ablationMode;
+        int ablationTested = 0;
+        int redundantCount = 0;
+        double redundantRatio = 0.0;
+        std::vector<std::string> redundantCells;
+
+        ScoreBreakdown score;
+        std::vector<AnalyzeTag> warnings;
+        std::vector<AnalyzeTag> highlights;
+    };
+
+    /**
+     * 对单个关卡执行正向求解、最优解骨架、终局反图漏斗、深度复用与可选消融体检
+     * @param level - 关卡原始数据（消融模式下用于构造封墙变体）
+     * @param rules - 已构建好的关卡静态规则
+     * @param options - 分析参数
+     * @returns 完整的结构统计、分项参考分与告警/亮点列表
+     */
+    LevelAnalysis analyzeLevel(const LevelData &level, const RuleSet &rules,
+                               const AnalyzeOptions &options = {});
+
+} // namespace parallel

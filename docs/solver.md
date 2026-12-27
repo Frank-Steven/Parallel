@@ -229,6 +229,30 @@ ctest --test-dir solver/build --output-on-failure
 
 未解时不输出 `solutions`。解收集模式下的 `--timeout` 同样生效；超时或取消时 `solved` 为 false，且不输出不完整的结果。
 
+## 结构分析与评分
+
+`--analyze` 结合正向求解、最短解 DAG、v2 精确反图漏斗与可选废格消融，输出关卡的结构指标、0–100 综合参考分（密度 / 咽喉 / 终局 / 复用 / 干净五项各 20 分）以及告警/亮点标签。支持单关与多文件/目录，并兼容 `--json` 与 `--ascii`。
+
+| 选项                 | 行为                                                                  |
+| -------------------- | --------------------------------------------------------------------- |
+| `--analyze`          | 启用结构分析与量化评分                                                |
+| `--ablate`           | 配合 `--analyze`，将未踏足地板格逐格临时封墙复算，定位零影响冗余废格  |
+| `--reverse-depth N`  | 配合 `--analyze`，终局反图漏斗的反向 BFS 深度（0–12，默认 5）         |
+| `--witness-file <f>` | 配合 `--analyze`，指定 `filename:MOVES` 格式回退解表，BFS 超限时回退  |
+| `--verify <moves>`   | 配合单关 `--analyze`，跳过自动求解直接围绕给定解路径计算指标          |
+
+- `--ablate`、`--reverse-depth`、`--witness-file` 必须与 `--analyze` 组合；`--analyze` 不能与 `--play`、`--tui`、`--replay`、`--state`、`--dump`、`--dump-final`、`--step`、`--bench`、`--repeat > 1`、`--out`、`--via` 或解收集模式组合。
+- 真循环终局默认拆离传送带吸引域：先统计原始吸引域前驱数与玩家点火位置组合数，再以点火前态做单帧玩家决策漏斗，避免长循环相位滞后误判为终局漏风。
+- 常见告警标签：`DEAD_SPACE`（冗余废格/低地板覆盖）、`UNUSED_MECHANISM`（未触发机关）、`HIGH_TEDIUM`（连续空走偏多）、`LOOSE_ENDGAME`（终局反图前驱偏松）、`WIDE_SOLUTIONS`（最短解路径过宽）、`LOW_DENSITY`（大而空）、`SOLVER_FALLBACK`（未完成全量 BFS 而基于 witness 估算）。
+
+```bash
+# 单关详细结构报告与废格消融
+./solver/build/parallel_solver levels/2-c2.json --analyze --ablate
+
+# 批量扫描整套 67 关（超大关自动回退 witness）
+./solver/build/parallel_solver levels --analyze --ablate --witness-file solver/tests/witnesses.txt
+```
+
 ## 退出码
 
 | 码  | 含义                                                                                                      |

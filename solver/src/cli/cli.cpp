@@ -9,6 +9,7 @@
 #include "cli/terminal.h"
 #include "cli/text.h"
 #include "cli/tui/app.h"
+#include "analysis/metrics.h"
 #include "engine/level.h"
 #include "engine/rules.h"
 #include "engine/world.h"
@@ -39,6 +40,12 @@ namespace parallel {
             std::string outPath;
             std::string verifyMoves;
             std::string viaPath;
+            std::string witnessFile;
+
+            bool analyze = false;
+            bool ablate = false;
+            int reverseDepth = 5;
+            bool reverseDepthExplicit = false;
 
             bool astar = false;
             bool astarSafe = false;
@@ -139,6 +146,16 @@ namespace parallel {
                     << "  --emit-hash         print the initial state debug "
                        "hash\n"
                     << "\n"
+                    << "Analysis:\n"
+                    << "  --analyze           compute structural metrics, "
+                       "scores (0-100) and warnings\n"
+                    << "  --ablate            with --analyze, test blocking "
+                       "unvisited floor tiles\n"
+                    << "  --reverse-depth N   with --analyze, reverse funnel "
+                       "BFS depth (default 5)\n"
+                    << "  --witness-file <f>  with --analyze, fallback "
+                       "filename:MOVES witness file\n"
+                    << "\n"
                     << "Output:\n"
                     << "  --notation <nsew|vim|emacs|arrows|wasd|lrud>\n"
                     << "                      move keys (default nsew; --play "
@@ -219,6 +236,12 @@ namespace parallel {
                 << "  以上三种收集模式互斥，且不能与 --astar/--astar-safe 同时使用\n"
                 << "  --bench             输出每一关的统计与总计\n"
                 << "  --emit-hash         输出初始状态的调试哈希\n"
+                << "\n"
+                << "结构分析与评分：\n"
+                << "  --analyze           输出关卡量化结构指标、0-100 参考分与告警标签\n"
+                << "  --ablate            配合 --analyze，逐格封墙消融排查冗余废格\n"
+                << "  --reverse-depth N   配合 --analyze，终局反图漏斗搜索深度（默认 5）\n"
+                << "  --witness-file <f>  配合 --analyze，指定 filename:MOVES 回退解表\n"
                 << "\n"
                 << "输出：\n"
                 << "  --notation <nsew|vim|emacs|arrows|wasd|lrud>\n"
@@ -426,6 +449,17 @@ namespace parallel {
                 } else if (name == "--emit-hash") {
                     noValue();
                     options.emitHash = true;
+                } else if (name == "--analyze") {
+                    noValue();
+                    options.analyze = true;
+                } else if (name == "--ablate") {
+                    noValue();
+                    options.ablate = true;
+                } else if (name == "--reverse-depth") {
+                    options.reverseDepth = static_cast<int>(takeInteger(0, 12));
+                    options.reverseDepthExplicit = true;
+                } else if (name == "--witness-file") {
+                    options.witnessFile = takeValue();
                 } else if (name == "--play") {
                     noValue();
                     options.play = true;
@@ -680,6 +714,37 @@ namespace parallel {
                         tr(ascii,
                            "--verify 搭配 --state 时只能使用 --dump-final",
                            "--verify with --state requires --dump-final"));
+                }
+            }
+            if (options.ablate && !options.analyze) {
+                throw std::runtime_error(
+                    tr(ascii, "--ablate 必须配合 --analyze 使用",
+                       "--ablate requires --analyze"));
+            }
+            if (options.reverseDepthExplicit && !options.analyze) {
+                throw std::runtime_error(
+                    tr(ascii, "--reverse-depth 必须配合 --analyze 使用",
+                       "--reverse-depth requires --analyze"));
+            }
+            if (!options.witnessFile.empty() && !options.analyze) {
+                throw std::runtime_error(
+                    tr(ascii, "--witness-file 必须配合 --analyze 使用",
+                       "--witness-file requires --analyze"));
+            }
+            if (options.analyze) {
+                if (options.play || options.tui || options.replay ||
+                    options.state || options.dump || options.dumpFinal ||
+                    options.step || options.bench || options.repeat > 1 ||
+                    !options.outPath.empty() || !options.viaPath.empty() ||
+                    collectEnabled) {
+                    throw std::runtime_error(
+                        tr(ascii,
+                           "--analyze 不能与 --play/--tui/--replay/--state/"
+                           "--dump/--dump-final/--step/--bench/--repeat/--out/"
+                           "--via/解收集模式组合",
+                           "--analyze cannot be combined with --play/--tui/"
+                           "--replay/--state/--dump/--dump-final/--step/"
+                           "--bench/--repeat/--out/--via/collection modes"));
                 }
             }
             if (!options.viaPath.empty()) {
@@ -2183,6 +2248,484 @@ namespace parallel {
             return 0;
         }
 
+        std::unordered_map<std::string, std::string> loadWitnessMap(
+            const std::string &path, bool ascii) {
+            std::unordered_map<std::string, std::string> map;
+            const std::string content = readTextFile(path, ascii);
+            std::istringstream in(content);
+            std::string line;
+            while (std::getline(in, line)) {
+                const std::string trimmed = trimText(line);
+                if (trimmed.empty() || trimmed[0] == '#')
+                    continue;
+                const size_t colon = trimmed.find(':');
+                if (colon == std::string::npos)
+                    continue;
+                const std::string name = trimText(trimmed.substr(0, colon));
+                const std::string moves = trimText(trimmed.substr(colon + 1));
+                if (!name.empty() && !moves.empty())
+                    map[name] = moves;
+            }
+            return map;
+        }
+
+        void printAnalyzeJsonItem(const std::string &levelName,
+                                  const LevelAnalysis &a) {
+            std::cout << "{\"level\":";
+            printJsonString(levelName);
+            std::cout << ",\"ok\":" << (a.ok ? "true" : "false");
+            if (!a.ok) {
+                std::cout << ",\"error\":";
+                printJsonString(a.error);
+                std::cout << "}";
+                return;
+            }
+            std::cout << ",\"source\":";
+            printJsonString(a.source);
+            std::cout << ",\"optimalKnown\":"
+                      << (a.optimalKnown ? "true" : "false");
+            std::cout << ",\"length\":" << a.length;
+            std::cout << ",\"bfsVisited\":" << a.bfsVisited;
+            std::cout << ",\"solveSeconds\":" << std::fixed
+                      << std::setprecision(4) << a.solveSeconds;
+            std::cout << ",\"totalSeconds\":" << std::fixed
+                      << std::setprecision(4) << a.totalSeconds;
+            std::cout << ",\"score\":{\"total\":" << std::fixed
+                      << std::setprecision(1) << a.score.total
+                      << ",\"density\":" << a.score.density
+                      << ",\"bottleneck\":" << a.score.bottleneck
+                      << ",\"endgame\":" << a.score.endgame
+                      << ",\"depthReuse\":" << a.score.depthReuse
+                      << ",\"cleanliness\":" << a.score.cleanliness << "}";
+            std::cout << ",\"dag\":{\"known\":"
+                      << (a.dagKnown ? "true" : "false")
+                      << ",\"solutions\":" << a.solutionCount
+                      << ",\"truncated\":"
+                      << (a.solutionsTruncated ? "true" : "false")
+                      << ",\"chokePoints\":" << a.chokePoints
+                      << ",\"chokeRatio\":" << std::setprecision(3)
+                      << a.chokeRatio << ",\"avgWidth\":" << a.avgDagWidth
+                      << ",\"maxWidth\":" << a.maxDagWidth << "}";
+            std::cout << ",\"reverseFunnel\":{\"depthReached\":"
+                      << a.reverseDepthReached
+                      << ",\"skippedMapCut\":"
+                      << (a.funnelSkippedMapCut ? "true" : "false")
+                      << ",\"fromPreLoop\":"
+                      << (a.funnelFromPreLoop ? "true" : "false")
+                      << ",\"truncated\":"
+                      << (a.funnelTruncated ? "true" : "false")
+                      << ",\"predecessors1\":" << a.predecessors1
+                      << ",\"totalStates\":" << a.reverseTotalStates
+                      << ",\"forcedTailSteps\":" << a.forcedTailSteps
+                      << ",\"branching\":" << std::setprecision(3)
+                      << a.reverseBranching;
+            if (a.funnelFromPreLoop) {
+                std::cout << ",\"loopCycleLength\":" << a.loopCycleLength
+                          << ",\"loopBasinPredecessors1\":"
+                          << a.loopBasinPredecessors1
+                          << ",\"loopIgnitionPlayers\":"
+                          << a.loopIgnitionPlayers;
+            }
+            std::cout << ",\"layers\":[";
+            for (size_t i = 0; i < a.reverseLayerCounts.size(); ++i) {
+                if (i > 0)
+                    std::cout << ",";
+                std::cout << a.reverseLayerCounts[i];
+            }
+            std::cout << "]}";
+            std::cout << ",\"space\":{\"declaredMaps\":" << a.declaredMaps
+                      << ",\"floorCells\":" << a.floorCells
+                      << ",\"visitedFloorCells\":" << a.visitedFloorCells
+                      << ",\"spatialCoverage\":" << std::setprecision(3)
+                      << a.spatialCoverage
+                      << ",\"dynamicEntities\":" << a.dynamicEntities
+                      << ",\"stepsPerFloor\":" << a.stepsPerFloor
+                      << ",\"stepsPerEntity\":" << a.stepsPerEntity
+                      << ",\"usedMechanisms\":" << a.usedMechanisms
+                      << ",\"totalMechanisms\":" << a.totalMechanisms
+                      << ",\"mechanismUtilization\":"
+                      << a.mechanismUtilization << "}";
+            std::cout << ",\"depth\":{\"pushSteps\":" << a.pushSteps
+                      << ",\"pushRatio\":" << std::setprecision(3)
+                      << a.pushRatio << ",\"goalDetours\":" << a.goalDetours
+                      << ",\"flagVacates\":" << a.flagVacates
+                      << ",\"portalCrossings\":" << a.portalCrossings
+                      << ",\"containerTransfers\":" << a.containerTransfers
+                      << ",\"switchToggles\":" << a.switchToggles
+                      << ",\"doorTransitions\":" << a.doorTransitions
+                      << ",\"conveyorFrames\":" << a.conveyorFrames
+                      << ",\"cutEvents\":" << a.cutEvents
+                      << ",\"loopTriggered\":"
+                      << (a.loopTriggered ? "true" : "false")
+                      << ",\"multiRoleEntities\":" << a.multiRoleEntities
+                      << ",\"extraEntityRoles\":" << a.extraEntityRoles << "}";
+            std::cout << ",\"tedium\":{\"straightRunSteps\":"
+                      << a.straightRunSteps
+                      << ",\"maxStraightRun\":" << a.maxStraightRun
+                      << ",\"noOpSteps\":" << a.noOpSteps
+                      << ",\"tediumRatio\":" << std::setprecision(3)
+                      << a.tediumRatio << "}";
+            if (a.ablationRan) {
+                std::cout << ",\"ablation\":{\"mode\":";
+                printJsonString(a.ablationMode);
+                std::cout << ",\"tested\":" << a.ablationTested
+                          << ",\"redundantCount\":" << a.redundantCount
+                          << ",\"redundantRatio\":" << std::setprecision(3)
+                          << a.redundantRatio << ",\"redundantCells\":[";
+                for (size_t i = 0; i < a.redundantCells.size(); ++i) {
+                    if (i > 0)
+                        std::cout << ",";
+                    printJsonString(a.redundantCells[i]);
+                }
+                std::cout << "]}";
+            }
+            std::cout << ",\"warnings\":[";
+            for (size_t i = 0; i < a.warnings.size(); ++i) {
+                if (i > 0)
+                    std::cout << ",";
+                printJsonString(a.warnings[i].code);
+            }
+            std::cout << "],\"highlights\":[";
+            for (size_t i = 0; i < a.highlights.size(); ++i) {
+                if (i > 0)
+                    std::cout << ",";
+                printJsonString(a.highlights[i].code);
+            }
+            std::cout << "]}";
+        }
+
+        void printAnalyzeSingleText(const std::string &levelName,
+                                    const LevelAnalysis &a, bool ascii) {
+            if (!a.ok) {
+                std::cout << levelName << ": "
+                          << tr(ascii, "分析失败：", "analysis failed: ")
+                          << a.error << "\n";
+                return;
+            }
+            std::cout << "=== " << levelName << " ===\n";
+            std::cout << tr(ascii, "总分：", "Total score: ") << std::fixed
+                      << std::setprecision(1) << a.score.total << " / 100"
+                      << "  [密度 " << a.score.density << " | 咽喉 "
+                      << a.score.bottleneck << " | 终局 " << a.score.endgame
+                      << " | 复用 " << a.score.depthReuse << " | 干净 "
+                      << a.score.cleanliness << "]\n";
+            std::cout << tr(ascii, "路径：", "Path: ") << a.length
+                      << tr(ascii, " 步（来源：", " steps (source: ") << a.source
+                      << tr(ascii, "，耗时 ", ", time ") << std::setprecision(2)
+                      << a.totalSeconds << "s"
+                      << tr(ascii, "）\n", ")\n");
+            if (a.dagKnown) {
+                std::cout << tr(ascii, "最优解骨架：", "Shortest DAG: ")
+                          << a.solutionCount
+                          << (a.solutionsTruncated ? "+" : "")
+                          << tr(ascii, " 条解，咽喉点 ", " sols, chokes ")
+                          << a.chokePoints << " ("
+                          << static_cast<int>(std::round(a.chokeRatio * 100.0))
+                          << "%)"
+                          << tr(ascii, "，均宽 ", ", avgW ")
+                          << std::setprecision(2) << a.avgDagWidth
+                          << tr(ascii, "，最大宽 ", ", maxW ") << a.maxDagWidth
+                          << "\n";
+            }
+            if (a.funnelSkippedMapCut) {
+                std::cout
+                    << tr(ascii, "终局反图：末步为 map-cut（跳过跨切图反推）\n",
+                          "Reverse funnel: skipped (map-cut finale)\n");
+            } else if (a.reverseDepthReached > 0) {
+                if (a.funnelFromPreLoop) {
+                    std::cout
+                        << tr(ascii, "终局反图（点火前单帧，环长 ",
+                              "Reverse funnel (pre-loop, cyc=")
+                        << a.loopCycleLength
+                        << tr(ascii, "）：点火位 ", "): ign=")
+                        << a.loopIgnitionPlayers
+                        << tr(ascii, "（吸引域 ", " (basin=")
+                        << a.loopBasinPredecessors1
+                        << tr(ascii, "），分支 ", "), br=")
+                        << std::setprecision(2) << a.reverseBranching
+                        << tr(ascii, "，各层 [", ", layers=[");
+                } else {
+                    std::cout << tr(ascii, "终局反图（深 ", "Reverse funnel (d=")
+                              << a.reverseDepthReached
+                              << tr(ascii, "）：1 步前驱 ", "): pred1=")
+                              << a.predecessors1
+                              << tr(ascii, "，分支 ", ", br=")
+                              << std::setprecision(2) << a.reverseBranching
+                              << tr(ascii, "，唯一尾链 ", ", forcedTail=")
+                              << a.forcedTailSteps
+                              << tr(ascii, "，各层 [", ", layers=[");
+                }
+                for (size_t i = 0; i < a.reverseLayerCounts.size(); ++i) {
+                    if (i > 0)
+                        std::cout << ",";
+                    std::cout << a.reverseLayerCounts[i];
+                }
+                std::cout << "]"
+                          << (a.funnelTruncated
+                                  ? tr(ascii, "（截断）", " (truncated)")
+                                  : "")
+                          << "\n";
+            }
+            std::cout << tr(ascii, "空间密度：", "Space: ")
+                      << a.visitedFloorCells << "/" << a.floorCells
+                      << tr(ascii, " 格（", " tiles (")
+                      << static_cast<int>(std::round(a.spatialCoverage * 100.0))
+                      << "%），" << std::setprecision(2) << a.stepsPerFloor
+                      << tr(ascii, " 步/格，", " steps/tile, ")
+                      << a.stepsPerEntity
+                      << tr(ascii, " 步/体，机关 ", " steps/obj, mechs ")
+                      << a.usedMechanisms << "/" << a.totalMechanisms << "\n";
+            std::cout << tr(ascii, "互动深度：", "Depth: ")
+                      << tr(ascii, "推箱占比 ", "push=")
+                      << static_cast<int>(std::round(a.pushRatio * 100.0))
+                      << "%"
+                      << tr(ascii, "，回撤 ", ", detours=") << a.goalDetours
+                      << tr(ascii, "，离旗 ", ", flagVacates=") << a.flagVacates
+                      << tr(ascii, "，多角色体 ", ", multiRole=")
+                      << a.multiRoleEntities
+                      << tr(ascii, "，赶路占比 ", ", tedium=")
+                      << static_cast<int>(std::round(a.tediumRatio * 100.0))
+                      << "% (maxRun=" << a.maxStraightRun << ")\n";
+            if (a.ablationRan) {
+                std::cout << tr(ascii, "废格消融（", "Ablation (")
+                          << a.ablationMode << tr(ascii, "）：测 ", "): tested ")
+                          << a.ablationTested
+                          << tr(ascii, " 格，冗余 ", ", redundant ")
+                          << a.redundantCount << " ("
+                          << static_cast<int>(
+                                 std::round(a.redundantRatio * 100.0))
+                          << "%)";
+                if (!a.redundantCells.empty()) {
+                    std::cout << " [";
+                    const size_t show =
+                        std::min<size_t>(a.redundantCells.size(), 12);
+                    for (size_t i = 0; i < show; ++i) {
+                        if (i > 0)
+                            std::cout << ", ";
+                        std::cout << a.redundantCells[i];
+                    }
+                    if (a.redundantCells.size() > show)
+                        std::cout << ", ...";
+                    std::cout << "]";
+                }
+                std::cout << "\n";
+            }
+            if (!a.highlights.empty()) {
+                std::cout << tr(ascii, "亮点：", "Highlights: ");
+                for (size_t i = 0; i < a.highlights.size(); ++i) {
+                    if (i > 0)
+                        std::cout << " / ";
+                    std::cout << (ascii ? a.highlights[i].en
+                                        : a.highlights[i].zh);
+                }
+                std::cout << "\n";
+            }
+            if (!a.warnings.empty()) {
+                std::cout << tr(ascii, "告警：", "Warnings: ");
+                for (size_t i = 0; i < a.warnings.size(); ++i) {
+                    if (i > 0)
+                        std::cout << " / ";
+                    std::cout << "[" << a.warnings[i].code << "] "
+                              << (ascii ? a.warnings[i].en : a.warnings[i].zh);
+                }
+                std::cout << "\n";
+            }
+        }
+
+        int runAnalyze(const std::vector<std::string> &files,
+                       const Options &options) {
+            std::unordered_map<std::string, std::string> witnessMap;
+            if (!options.witnessFile.empty()) {
+                witnessMap = loadWitnessMap(options.witnessFile, options.ascii);
+            }
+
+            std::string verifiedCanonical;
+            if (!options.verifyMoves.empty()) {
+                requireSingleFile(files, "--verify", "--verify", options.ascii);
+                std::vector<Direction> decoded;
+                std::string error;
+                if (!decodeMoves(options.verifyMoves, options.notation, decoded,
+                                 error, options.ascii)) {
+                    throw std::runtime_error(
+                        std::string(tr(options.ascii, "解路径解析失败：",
+                                       "cannot parse moves: ")) +
+                        error);
+                }
+                verifiedCanonical = canonicalFromDirections(decoded);
+            }
+
+            struct Entry {
+                std::string name;
+                LevelAnalysis analysis;
+            };
+            std::vector<Entry> results;
+            results.reserve(files.size());
+            bool anyError = false;
+
+            for (const std::string &path : files) {
+                const std::string name =
+                    std::filesystem::path(path).filename().string();
+                LevelAnalysis analysis;
+                try {
+                    const LevelData level = loadLevelFile(path);
+                    const RuleSet rules = RuleSet::fromLevel(level);
+                    AnalyzeOptions aopt;
+                    aopt.maxDepth = options.maxDepth;
+                    aopt.maxStates = options.maxStates;
+                    aopt.threads = options.threads;
+                    aopt.timeoutSeconds = options.timeoutSeconds;
+                    aopt.reverseDepth = options.reverseDepth;
+                    aopt.ablate = options.ablate;
+                    if (!verifiedCanonical.empty()) {
+                        aopt.givenMoves = verifiedCanonical;
+                        aopt.forceGivenMoves = true;
+                    } else {
+                        auto it = witnessMap.find(name);
+                        if (it != witnessMap.end())
+                            aopt.givenMoves = it->second;
+                    }
+                    analysis = analyzeLevel(level, rules, aopt);
+                } catch (const std::exception &e) {
+                    analysis.ok = false;
+                    analysis.error = e.what();
+                }
+                if (!analysis.ok)
+                    anyError = true;
+                results.push_back(Entry{name, std::move(analysis)});
+            }
+
+            if (options.json) {
+                if (results.size() == 1) {
+                    printAnalyzeJsonItem(results[0].name, results[0].analysis);
+                    std::cout << "\n";
+                } else {
+                    std::cout << "[\n";
+                    for (size_t i = 0; i < results.size(); ++i) {
+                        if (i > 0)
+                            std::cout << ",\n";
+                        std::cout << "  ";
+                        printAnalyzeJsonItem(results[i].name,
+                                             results[i].analysis);
+                    }
+                    std::cout << "\n]\n";
+                }
+                return anyError ? 2 : 0;
+            }
+
+            if (results.size() == 1) {
+                printAnalyzeSingleText(results[0].name, results[0].analysis,
+                                       options.ascii);
+                return anyError ? 2 : 0;
+            }
+
+            // 批量文本模式：逐关表格 + Top/Bottom 排名 + 告警汇总
+            std::cout << std::left << std::setw(12) << "LEVEL" << std::right
+                      << std::setw(6) << "SCORE" << std::setw(5) << "LEN"
+                      << std::setw(5) << "SRC" << std::setw(24)
+                      << "D/B/E/R/C" << std::setw(7) << "SOLS" << std::setw(5)
+                      << "CHK" << std::setw(10) << "REV1/BR" << std::setw(6)
+                      << "COV%" << std::setw(6) << "TED%";
+            if (options.ablate)
+                std::cout << std::setw(7) << "DEAD";
+            std::cout << "  TAGS\n";
+
+            for (const Entry &e : results) {
+                const LevelAnalysis &a = e.analysis;
+                if (!a.ok) {
+                    std::cout << std::left << std::setw(12) << e.name
+                              << "  ERROR: " << a.error << "\n";
+                    continue;
+                }
+                std::ostringstream sub;
+                sub << std::fixed << std::setprecision(0) << a.score.density
+                    << "/" << a.score.bottleneck << "/" << a.score.endgame
+                    << "/" << a.score.depthReuse << "/" << a.score.cleanliness;
+                std::ostringstream rev;
+                if (a.funnelSkippedMapCut) {
+                    rev << "mapcut";
+                } else if (a.funnelFromPreLoop) {
+                    rev << "L" << a.loopIgnitionPlayers << "/" << std::fixed
+                        << std::setprecision(1) << a.reverseBranching;
+                } else {
+                    rev << a.predecessors1 << "/" << std::fixed
+                        << std::setprecision(1) << a.reverseBranching;
+                }
+                std::string sols = "-";
+                if (a.dagKnown) {
+                    sols = std::to_string(a.solutionCount) +
+                           (a.solutionsTruncated ? "+" : "");
+                }
+                std::string srcTag =
+                    a.source == "bfs" ? "bfs"
+                                      : (a.source == "witness" ? "wit" : "ver");
+                std::cout << std::left << std::setw(12) << e.name << std::right
+                          << std::setw(6) << std::fixed << std::setprecision(1)
+                          << a.score.total << std::setw(5) << a.length
+                          << std::setw(5) << srcTag << std::setw(24)
+                          << sub.str() << std::setw(7) << sols << std::setw(5)
+                          << (a.dagKnown ? std::to_string(a.chokePoints) : "-")
+                          << std::setw(10) << rev.str() << std::setw(6)
+                          << static_cast<int>(
+                                 std::round(a.spatialCoverage * 100.0))
+                          << std::setw(6)
+                          << static_cast<int>(std::round(a.tediumRatio * 100.0));
+                if (options.ablate)
+                    std::cout << std::setw(7) << a.redundantCount;
+                std::cout << "  ";
+                bool firstTag = true;
+                for (const AnalyzeTag &w : a.warnings) {
+                    if (!firstTag)
+                        std::cout << ",";
+                    std::cout << "!" << w.code;
+                    firstTag = false;
+                }
+                for (const AnalyzeTag &h : a.highlights) {
+                    if (!firstTag)
+                        std::cout << ",";
+                    std::cout << "+" << h.code;
+                    firstTag = false;
+                }
+                std::cout << "\n";
+            }
+
+            std::vector<size_t> order;
+            for (size_t i = 0; i < results.size(); ++i) {
+                if (results[i].analysis.ok)
+                    order.push_back(i);
+            }
+            std::sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+                return results[a].analysis.score.total >
+                       results[b].analysis.score.total;
+            });
+
+            if (!order.empty()) {
+                const size_t topN = std::min<size_t>(10, order.size());
+                std::cout << "\n"
+                          << tr(options.ascii, "--- Top 10 综合参考分 ---\n",
+                                "--- Top 10 Scores ---\n");
+                for (size_t i = 0; i < topN; ++i) {
+                    const Entry &e = results[order[i]];
+                    std::cout << std::setw(2) << (i + 1) << ". " << std::left
+                              << std::setw(12) << e.name << std::right
+                              << std::fixed << std::setprecision(1)
+                              << e.analysis.score.total << " ("
+                              << e.analysis.length << " steps)\n";
+                }
+                std::cout << "\n"
+                          << tr(options.ascii, "--- Bottom 10 综合参考分 ---\n",
+                                "--- Bottom 10 Scores ---\n");
+                for (size_t i = 0; i < topN; ++i) {
+                    const Entry &e = results[order[order.size() - 1 - i]];
+                    std::cout << std::setw(2) << (i + 1) << ". " << std::left
+                              << std::setw(12) << e.name << std::right
+                              << std::fixed << std::setprecision(1)
+                              << e.analysis.score.total << " ("
+                              << e.analysis.length << " steps)\n";
+                }
+            }
+            return anyError ? 2 : 0;
+        }
+
     } // namespace
 
     int runCli(int argc, char **argv) {
@@ -2217,6 +2760,9 @@ namespace parallel {
 
             if (options.state)
                 requireSingleFile(files, "--state", "--state", options.ascii);
+
+            if (options.analyze)
+                return runAnalyze(files, options);
 
             if (options.allSolutions || options.solutionAt >= 0 ||
                 options.solutionUnder >= 0) {
