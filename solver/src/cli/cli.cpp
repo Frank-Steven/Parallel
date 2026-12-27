@@ -2395,8 +2395,13 @@ namespace parallel {
             std::cout << ",\"space\":{\"declaredMaps\":" << a.declaredMaps
                       << ",\"floorCells\":" << a.floorCells
                       << ",\"visitedFloorCells\":" << a.visitedFloorCells
+                      << ",\"breathingCells\":" << a.breathingCells
+                      << ",\"deadPocketCells\":" << a.deadPocketCells
+                      << ",\"deadPocketCount\":" << a.deadPocketCount
                       << ",\"spatialCoverage\":" << std::setprecision(3)
                       << a.spatialCoverage
+                      << ",\"whitespaceIndex\":" << a.whitespaceIndex
+                      << ",\"deadPocketRatio\":" << a.deadPocketRatio
                       << ",\"dynamicEntities\":" << a.dynamicEntities
                       << ",\"stepsPerFloor\":" << a.stepsPerFloor
                       << ",\"stepsPerEntity\":" << a.stepsPerEntity
@@ -2421,6 +2426,9 @@ namespace parallel {
             std::cout << ",\"tedium\":{\"straightRunSteps\":"
                       << a.straightRunSteps
                       << ",\"maxStraightRun\":" << a.maxStraightRun
+                      << ",\"tediousWalkSteps\":" << a.tediousWalkSteps
+                      << ",\"phaseShiftWalkSteps\":" << a.phaseShiftWalkSteps
+                      << ",\"maxUnisonRun\":" << a.maxUnisonRun
                       << ",\"noOpSteps\":" << a.noOpSteps
                       << ",\"tediumRatio\":" << std::setprecision(3)
                       << a.tediumRatio << "}";
@@ -2903,11 +2911,18 @@ namespace parallel {
                 makeScoreBar(a.score.density, 20.0, 10, ascii, color),
                 std::to_string(a.visitedFloorCells) + "/" +
                     std::to_string(a.floorCells) +
-                    tr(ascii, " 格 (", " tiles (") +
+                    tr(ascii, " 格 (活跃 ", " tiles (") +
                     std::to_string(static_cast<int>(
                         std::round(a.spatialCoverage * 100.0))) +
-                    "%), " + fmtFixed(a.stepsPerFloor, 2) +
-                    tr(ascii, " 步/格, 机关 ", " steps/tile, mechs ") +
+                    tr(ascii, "%), 留白 ", "%), breath ") +
+                    std::to_string(static_cast<int>(
+                        std::round(a.whitespaceIndex * 100.0))) +
+                    "% (" + std::to_string(a.breathingCells) +
+                    tr(ascii, "), 废区 ", "), deadZone ") +
+                    std::to_string(static_cast<int>(
+                        std::round(a.deadPocketRatio * 100.0))) +
+                    "% (" + std::to_string(a.deadPocketCells) +
+                    tr(ascii, "), 机关 ", "), mechs ") +
                     std::to_string(a.usedMechanisms) + "/" +
                     std::to_string(a.totalMechanisms),
             });
@@ -2984,11 +2999,14 @@ namespace parallel {
             });
 
             std::string cleanDesc =
-                tr(ascii, "赶路 ", "tedium ") +
+                tr(ascii, "无效赶路 ", "tedium ") +
                 std::to_string(
                     static_cast<int>(std::round(a.tediumRatio * 100.0))) +
-                tr(ascii, "% (最长直走 ", "% (maxRun ") +
-                std::to_string(a.maxStraightRun) + ")";
+                tr(ascii, "% (齐步连走 ", "% (unisonRun ") +
+                std::to_string(a.maxUnisonRun) +
+                tr(ascii, ", 错位停拍 ", ", phaseShift ") +
+                std::to_string(a.phaseShiftWalkSteps) +
+                tr(ascii, "步)", ")");
             if (a.ablationRan) {
                 cleanDesc +=
                     tr(ascii, ", 废格 ", ", dead ") +
@@ -3450,6 +3468,7 @@ namespace parallel {
                 tr(options.ascii, "必经点", "Chokes"),
                 tr(options.ascii, "终局前驱/分支", "EndPred/Br"),
                 tr(options.ascii, "覆盖率", "Cov"),
+                tr(options.ascii, "留白/废区", "Breath/Dead"),
                 tr(options.ascii, "赶路率", "Tedium"),
                 tr(options.ascii, "活态", "Live"),
                 tr(options.ascii, "死深", "DeadD"),
@@ -3459,7 +3478,7 @@ namespace parallel {
             };
             mainTable.rightAlign = {false, true, true, true, false, true,
                                     true,  true, true, true, true,  true,
-                                    true,  true, true, true};
+                                    true,  true, true, true, true};
             if (options.simulate) {
                 mainTable.headers.push_back(tr(options.ascii, "首通", "Win%"));
                 mainTable.rightAlign.push_back(true);
@@ -3623,6 +3642,20 @@ namespace parallel {
                     }
                 }
 
+                const int breathPct = static_cast<int>(
+                    std::round(a.whitespaceIndex * 100.0));
+                const int deadPct = static_cast<int>(
+                    std::round(a.deadPocketRatio * 100.0));
+                std::string wsCell = std::to_string(breathPct) + "/" +
+                                     std::to_string(deadPct) + "%";
+                if (a.deadPocketRatio >= 0.25 && a.deadPocketCells >= 5) {
+                    wsCell = tint(color, "\x1b[31m", wsCell);
+                } else if (a.deadPocketRatio >= 0.15) {
+                    wsCell = tint(color, "\x1b[33m", wsCell);
+                } else if (a.whitespaceIndex >= 0.15) {
+                    wsCell = tint(color, "\x1b[36m", wsCell);
+                }
+
                 std::vector<std::string> row = {
                     e.name,
                     tint(color, scColor, scoreStr),
@@ -3636,6 +3669,7 @@ namespace parallel {
                     std::to_string(
                         static_cast<int>(std::round(a.spatialCoverage * 100.0))) +
                         "%",
+                    wsCell,
                     std::to_string(
                         static_cast<int>(std::round(a.tediumRatio * 100.0))) +
                         "%",
@@ -3697,8 +3731,8 @@ namespace parallel {
             }
             mainTable.addFooter(tr(
                 options.ascii,
-                "图例  ! 告警  + 结构亮点  ~ 误导 · 终局「环N」= 真循环点火位 · 阶段「必经/经过」(* = 有绕段) · 逃课「严/无/+Δ」",
-                "Legend  ! warn  + good  ~ trap | EndPred 'LN' = loop ign | Phase 'req/opt' (* = bypass) | Cheese 'strict/none/+d'"));
+                "图例  ! 告警  + 结构亮点  ~ 误导 · 留白/废区 = 健康留白%/孤立废区% · 赶路 = 无效长直走 · 阶段「必经/经过」(* = 有绕段) · 逃课「严/无/+Δ」",
+                "Legend  ! warn  + good  ~ trap | Breath/Dead = breath%/deadZone% | Tedium = excess straight walk | Phase 'req/opt' (* = bypass) | Cheese 'strict/none/+d'"));
             mainTable.print(std::cout, options.ascii, color);
 
             // 三栏合并排名表：结构分 Top 10 / 误导分 Top 10 / 结构分 Bottom 10

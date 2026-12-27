@@ -569,4 +569,18 @@ namespace parallel {
         return false;
     }
 
+    bool DeadlockPruner::isStaticBoxDead(int subjectSlot, int flagSlot,
+                                         int cellId) const {
+        for (const BoxMatchEntry &bm : boxMatches_) {
+            if (bm.subjectSlot == subjectSlot && bm.flagSlot == flagSlot) {
+                if (cellId < 0 ||
+                    static_cast<size_t>(cellId) >= bm.reachable.size()) {
+                    return true;
+                }
+                return bm.reachable[static_cast<size_t>(cellId)] == 0;
+            }
+        }
+        return false;
+    }
+
 } // namespace parallel

@@ -258,12 +258,19 @@ namespace parallel {
         int declaredMaps = 0;
         int floorCells = 0;
         int visitedFloorCells = 0;
+        int breathingCells = 0;
+        int deadPocketCells = 0;
+        int deadPocketCount = 0;
         int dynamicEntities = 0;
         int totalMechanisms = 0;
         int usedMechanisms = 0;
         double stepsPerFloor = 0.0;
         double stepsPerEntity = 0.0;
         double spatialCoverage = 0.0;
+        /** 留白指数：健康留白格占总地板格比例（不含孤立/纵深废区） */
+        double whitespaceIndex = 0.0;
+        /** 孤立/纵深废区格占总地板格比例 */
+        double deadPocketRatio = 0.0;
         double mechanismUtilization = 1.0;
 
         /** 深度、反直觉与元件复用统计 */
@@ -284,6 +291,9 @@ namespace parallel {
         /** 赶路与操作噪点统计 */
         int straightRunSteps = 0;
         int maxStraightRun = 0;
+        int tediousWalkSteps = 0;
+        int phaseShiftWalkSteps = 0;
+        int maxUnisonRun = 0;
         int noOpSteps = 0;
         double tediumRatio = 0.0;
 

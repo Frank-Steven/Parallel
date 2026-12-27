@@ -350,3 +350,49 @@ TEST(cli_analyze非最优解探索逃课与simulate选项) {
     for (unsigned char ch : asciiBatch.out)
         EXPECT_TRUE(ch < 0x80);
 }
+
+TEST(cli_analyze输出留白指数与无效赶路明细) {
+    const std::string p11 = repoPath("levels/1-1.json");
+    const std::string p12 = repoPath("levels/1-2.json");
+
+    // 1. 单关中文与 ASCII 表格均展示留白/废区与无效赶路
+    const CliResult singleCn = invokeSolver({p11, "--analyze"});
+    EXPECT_EQ(singleCn.code, 0);
+    EXPECT_NE(singleCn.out.find("留白"), std::string::npos);
+    EXPECT_NE(singleCn.out.find("废区"), std::string::npos);
+    EXPECT_NE(singleCn.out.find("无效赶路"), std::string::npos);
+
+    const CliResult singleAscii = invokeSolver({p11, "--analyze", "--ascii"});
+    EXPECT_EQ(singleAscii.code, 0);
+    EXPECT_NE(singleAscii.out.find("breath"), std::string::npos);
+    EXPECT_NE(singleAscii.out.find("deadZone"), std::string::npos);
+    for (unsigned char ch : singleAscii.out)
+        EXPECT_TRUE(ch < 0x80);
+
+    // 2. 批量表格展示留白/废区列
+    const CliResult batchCn = invokeSolver({p11, p12, "--analyze"});
+    EXPECT_EQ(batchCn.code, 0);
+    EXPECT_NE(batchCn.out.find("留白/废区"), std::string::npos);
+
+    const CliResult batchAscii =
+        invokeSolver({p11, p12, "--analyze", "--ascii"});
+    EXPECT_EQ(batchAscii.code, 0);
+    EXPECT_NE(batchAscii.out.find("Breath/Dead"), std::string::npos);
+    for (unsigned char ch : batchAscii.out)
+        EXPECT_TRUE(ch < 0x80);
+
+    // 3. JSON 输出包含留白指数与细化赶路字段
+    const CliResult jsonRes = invokeSolver({p11, "--analyze", "--json"});
+    EXPECT_EQ(jsonRes.code, 0);
+    const Json root = parseJson(jsonRes.out);
+    const Json &space = root.at("space");
+    EXPECT_TRUE(space.find("breathingCells") != nullptr);
+    EXPECT_TRUE(space.find("deadPocketCells") != nullptr);
+    EXPECT_TRUE(space.find("deadPocketCount") != nullptr);
+    EXPECT_TRUE(space.find("whitespaceIndex") != nullptr);
+    EXPECT_TRUE(space.find("deadPocketRatio") != nullptr);
+    const Json &ted = root.at("tedium");
+    EXPECT_TRUE(ted.find("tediousWalkSteps") != nullptr);
+    EXPECT_TRUE(ted.find("phaseShiftWalkSteps") != nullptr);
+    EXPECT_TRUE(ted.find("maxUnisonRun") != nullptr);
+}

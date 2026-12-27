@@ -626,3 +626,195 @@ TEST(analyze_容器与离旗回撤逃课审计验证) {
     }
     EXPECT_TRUE(foundVacate);
 }
+
+TEST(analyze_教程关直觉探索试玩首通与无零代价离旗误报) {
+    // 1. 1-1.json：无任何机关，某条最短解偶然跨过旗子不应误报 +0 离旗逃课
+    const LevelData l11 = loadLevelFile(repoPath("levels/1-1.json"));
+    const RuleSet r11 = RuleSet::fromLevel(l11);
+    AnalyzeOptions simOpt;
+    simOpt.simulate = true;
+    simOpt.simRuns = 128;
+    const LevelAnalysis a11 = analyzeLevel(l11, r11, simOpt);
+    EXPECT_TRUE(a11.ok);
+    EXPECT_FALSE(hasTag(a11.warnings, "SUBOPTIMAL_CHEESE"));
+    EXPECT_EQ(a11.cheeseAudit.lowCostBypassCount, 0);
+    EXPECT_TRUE(a11.simulation.solveRate >= 0.20);
+
+    // 2. 1-2.json：修复单箱静死墙视觉回退后，死区探索与死区耗步大幅收敛，首通率显著回升
+    const LevelData l12 = loadLevelFile(repoPath("levels/1-2.json"));
+    const RuleSet r12 = RuleSet::fromLevel(l12);
+    const LevelAnalysis a12 = analyzeLevel(l12, r12, simOpt);
+    EXPECT_TRUE(a12.ok);
+    EXPECT_TRUE(a12.playerExplore.analyzed);
+    EXPECT_TRUE(a12.playerExplore.exploreRatio <= 25.0);
+    EXPECT_TRUE(a12.playerExplore.deadRatio < 0.20);
+    EXPECT_TRUE(a12.simulation.deadStepRatio >= 0.0 &&
+                a12.simulation.deadStepRatio < 0.20);
+    EXPECT_TRUE(a12.simulation.solveRate >= 0.05);
+
+    // 3. 2-1.json：镜像教学关首通率高于高难陷阱关，形成清晰梯度
+    const LevelData l21 = loadLevelFile(repoPath("levels/2-1.json"));
+    const RuleSet r21 = RuleSet::fromLevel(l21);
+    const LevelAnalysis a21 = analyzeLevel(l21, r21, simOpt);
+    EXPECT_TRUE(a21.ok);
+    EXPECT_TRUE(a21.simulation.solveRate >= 0.04);
+
+    // 4. ex2-8.json：真高难陷阱关仍保持极低首通率与高探索倍率
+    const LevelData ex28 = loadLevelFile(repoPath("levels/ex/ex2-8.json"));
+    const RuleSet rEx28 = RuleSet::fromLevel(ex28);
+    const LevelAnalysis aEx28 = analyzeLevel(ex28, rEx28, simOpt);
+    EXPECT_TRUE(aEx28.ok);
+    EXPECT_TRUE(aEx28.playerExplore.exploreRatio > 50.0);
+    EXPECT_TRUE(aEx28.simulation.solveRate <= 0.02);
+    EXPECT_TRUE(a11.simulation.solveRate > a12.simulation.solveRate);
+    EXPECT_TRUE(a12.simulation.solveRate > aEx28.simulation.solveRate);
+}
+
+TEST(analyze_留白指数区分健康留白与孤立废区) {
+    // 1. 1-1.json：规整两房留白，应有可观健康留白指数且不误触发废区/密度低告警
+    const LevelData l11 = loadLevelFile(repoPath("levels/1-1.json"));
+    const RuleSet r11 = RuleSet::fromLevel(l11);
+    const LevelAnalysis a11 = analyzeLevel(l11, r11);
+    EXPECT_TRUE(a11.ok);
+    EXPECT_EQ(a11.visitedFloorCells + a11.breathingCells + a11.deadPocketCells,
+              a11.floorCells);
+    EXPECT_TRUE(a11.breathingCells >= 6);
+    EXPECT_TRUE(a11.whitespaceIndex > 0.20);
+    EXPECT_TRUE(a11.deadPocketRatio < 0.10);
+    EXPECT_FALSE(hasTag(a11.warnings, "DEAD_SPACE"));
+    EXPECT_FALSE(hasTag(a11.warnings, "LOW_DENSITY"));
+
+    // 2. 单格窄口死房（4+ 格未踏足且仅 1 格开口邻接主路）：必须整片识别为孤立废区并告警
+    const LevelData alcove = parseLevel(parseJson(R"({
+        "maps": [{"id": "m", "tiles": [
+            "WWWWWWWWW",
+            "W....WWWW",
+            "WWWW.WWWW",
+            "WWWW..WWW",
+            "WWWW..WWW",
+            "WWWWWWWWW",
+            "WWWWWWWWW"
+        ]}],
+        "objects": [
+            {"type": "player", "id": "A", "position": {"x": 1, "y": 1}},
+            {"type": "flag", "id": "fa", "position": {"x": 3, "y": 1}}
+        ],
+        "conditions": [{"type": "match", "player": "A", "flag": "fa"}]
+    })"));
+    const RuleSet rAlc = RuleSet::fromLevel(alcove);
+    const LevelAnalysis aAlc = analyzeLevel(alcove, rAlc);
+    EXPECT_TRUE(aAlc.ok);
+    EXPECT_EQ(aAlc.visitedFloorCells + aAlc.breathingCells +
+                  aAlc.deadPocketCells,
+              aAlc.floorCells);
+    EXPECT_TRUE(aAlc.deadPocketCount >= 1);
+    EXPECT_TRUE(aAlc.deadPocketCells >= 5);
+    EXPECT_TRUE(aAlc.deadPocketRatio >= 0.40);
+    EXPECT_TRUE(hasTag(aAlc.warnings, "DEAD_SPACE"));
+
+    // 3. 完全隔绝的未踏足密室（touchCount == 0）：必须全部记为孤立废区
+    const LevelData isolated = parseLevel(parseJson(R"({
+        "maps": [{"id": "m", "tiles": [
+            "WWWWWWWWW",
+            "W...W...W",
+            "WWWWWWWWW"
+        ]}],
+        "objects": [
+            {"type": "player", "id": "A", "position": {"x": 1, "y": 1}},
+            {"type": "flag", "id": "fa", "position": {"x": 3, "y": 1}}
+        ],
+        "conditions": [{"type": "match", "player": "A", "flag": "fa"}]
+    })"));
+    const RuleSet rIso = RuleSet::fromLevel(isolated);
+    const LevelAnalysis aIso = analyzeLevel(isolated, rIso);
+    EXPECT_TRUE(aIso.ok);
+    EXPECT_EQ(aIso.visitedFloorCells + aIso.breathingCells +
+                  aIso.deadPocketCells,
+              aIso.floorCells);
+    EXPECT_EQ(aIso.deadPocketCount, 1);
+    EXPECT_EQ(aIso.deadPocketCells, 3);
+    EXPECT_EQ(aIso.breathingCells, 0);
+
+    // 4. 100% 踏足紧致关：留白指数与废区率均为 0
+    const LevelData tight = parseLevel(parseJson(R"({
+        "maps": [{"id": "m", "tiles": ["WWWWW", "W...W", "WWWWW"]}],
+        "objects": [
+            {"type": "player", "id": "A", "position": {"x": 1, "y": 1}},
+            {"type": "flag", "id": "fa", "position": {"x": 3, "y": 1}}
+        ],
+        "conditions": [{"type": "match", "player": "A", "flag": "fa"}]
+    })"));
+    const RuleSet rTight = RuleSet::fromLevel(tight);
+    const LevelAnalysis aTight = analyzeLevel(tight, rTight);
+    EXPECT_TRUE(aTight.ok);
+    EXPECT_EQ(aTight.breathingCells, 0);
+    EXPECT_EQ(aTight.deadPocketCells, 0);
+    EXPECT_EQ(aTight.whitespaceIndex, 0.0);
+    EXPECT_EQ(aTight.deadPocketRatio, 0.0);
+}
+
+TEST(analyze_无效赶路排除短步与抵墙错位并命中长齐步直走) {
+    // 1. 合成抵墙错位关：B 顶住东墙，A 连续 3 步东错位对齐到达旗子，零无效赶路
+    const LevelData desync = parseLevel(parseJson(R"({
+        "maps": [{"id": "m", "tiles": [
+            "WWWWWWWWW",
+            "W....WWWW",
+            "WWWWW.WWW",
+            "WWWWWWWWW",
+            "WWWWWWWWW"
+        ]}],
+        "objects": [
+            {"type": "player", "id": "A", "position": {"x": 1, "y": 1}},
+            {"type": "player", "id": "B", "position": {"x": 5, "y": 2}},
+            {"type": "flag", "id": "fa", "position": {"x": 4, "y": 1}},
+            {"type": "flag", "id": "fb", "position": {"x": 5, "y": 2}}
+        ],
+        "conditions": [
+            {"type": "match", "player": "A", "flag": "fa"},
+            {"type": "match", "player": "B", "flag": "fb"}
+        ]
+    })"));
+    const RuleSet rDes = RuleSet::fromLevel(desync);
+    const LevelAnalysis aDes = analyzeLevel(desync, rDes);
+    EXPECT_TRUE(aDes.ok);
+    EXPECT_EQ(aDes.length, 3);
+    EXPECT_EQ(aDes.phaseShiftWalkSteps, 3);
+    EXPECT_EQ(aDes.tediousWalkSteps, 0);
+    EXPECT_EQ(aDes.tediumRatio, 0.0);
+    EXPECT_FALSE(hasTag(aDes.warnings, "HIGH_TEDIUM"));
+
+    // 2. 真实关 1-1 与 6-3：不应因短 2 步或抵墙错位误报 HIGH_TEDIUM
+    const LevelData l11 = loadLevelFile(repoPath("levels/1-1.json"));
+    const RuleSet r11 = RuleSet::fromLevel(l11);
+    const LevelAnalysis a11 = analyzeLevel(l11, r11);
+    EXPECT_TRUE(a11.ok);
+    EXPECT_TRUE(a11.phaseShiftWalkSteps >= 4);
+    EXPECT_TRUE(a11.tediumRatio < 0.15);
+    EXPECT_FALSE(hasTag(a11.warnings, "HIGH_TEDIUM"));
+
+    const LevelData l63 = loadLevelFile(repoPath("levels/6-3.json"));
+    const RuleSet r63 = RuleSet::fromLevel(l63);
+    const LevelAnalysis a63 = analyzeLevel(l63, r63);
+    EXPECT_TRUE(a63.ok);
+    EXPECT_TRUE(a63.maxUnisonRun <= 2);
+    EXPECT_EQ(a63.tediousWalkSteps, 0);
+    EXPECT_FALSE(hasTag(a63.warnings, "HIGH_TEDIUM"));
+
+    // 3. 合成 6 格纯齐步长走廊：必须命中 maxUnisonRun == 6、无效赶路 4 步与 HIGH_TEDIUM
+    const LevelData hall = parseLevel(parseJson(R"({
+        "maps": [{"id": "m", "tiles": ["WWWWWWWWW", "W.......W", "WWWWWWWWW"]}],
+        "objects": [
+            {"type": "player", "id": "A", "position": {"x": 1, "y": 1}},
+            {"type": "flag", "id": "fa", "position": {"x": 7, "y": 1}}
+        ],
+        "conditions": [{"type": "match", "player": "A", "flag": "fa"}]
+    })"));
+    const RuleSet rHall = RuleSet::fromLevel(hall);
+    const LevelAnalysis aHall = analyzeLevel(hall, rHall);
+    EXPECT_TRUE(aHall.ok);
+    EXPECT_EQ(aHall.length, 6);
+    EXPECT_EQ(aHall.maxUnisonRun, 6);
+    EXPECT_EQ(aHall.tediousWalkSteps, 4);
+    EXPECT_TRUE(aHall.tediumRatio > 0.60);
+    EXPECT_TRUE(hasTag(aHall.warnings, "HIGH_TEDIUM"));
+}

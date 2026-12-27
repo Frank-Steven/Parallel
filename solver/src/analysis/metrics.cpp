@@ -496,13 +496,186 @@ namespace parallel {
             }
         }
 
+        /**
+         * 将声明地图上的未踏足地板划分为健康留白与孤立/纵深废区
+         * @description
+         * 从已踏足格出发在可走地板上做多源 4 邻域 BFS，再按 4 连通分解未踏足格：
+         * 完全不可达、窄口死房（4+ 格且仅 1 格邻接活跃区）或纵深荒地（4+ 格块内距活跃区 >= 3 步）
+         * 归为孤立废区；已被使用的静态机关所在格不记为废区；其余记为健康留白，构成留白指数。
+         */
+        void computeWhitespaceMetrics(
+            const RuleSet &rules, const std::vector<uint8_t> &visitedCellMask,
+            const std::vector<uint8_t> &usedStaticSlot, LevelAnalysis &out) {
+            const int totalCells = rules.totalCells;
+            if (totalCells <= 0 || out.floorCells <= 0)
+                return;
+
+            constexpr int kDx[4] = {0, 1, 0, -1};
+            constexpr int kDy[4] = {-1, 0, 1, 0};
+
+            std::vector<uint8_t> usedStaticCell(static_cast<size_t>(totalCells),
+                                                0);
+            const auto markUsedSlots = [&](const std::vector<int> &slots) {
+                for (int slot : slots) {
+                    if (usedStaticSlot[static_cast<size_t>(slot)] == 0)
+                        continue;
+                    const Cell &home =
+                        rules.entities[static_cast<size_t>(slot)].home;
+                    if (home.map < 0 || home.map >= rules.declaredMapCount)
+                        continue;
+                    const int cid = rules.cellId(home);
+                    if (cid >= 0)
+                        usedStaticCell[static_cast<size_t>(cid)] = 1;
+                }
+            };
+            markUsedSlots(rules.switchSlots);
+            markUsedSlots(rules.lampSlots);
+            markUsedSlots(rules.plateSlots);
+            markUsedSlots(rules.doorSlots);
+            markUsedSlots(rules.keyholeSlots);
+            markUsedSlots(rules.conveyorSlots);
+
+            // 1. 多源 BFS：计算每个声明地图地板格到最近活跃格的 4 邻域步行距离
+            std::vector<int> dist(static_cast<size_t>(totalCells), -1);
+            std::vector<int> q;
+            q.reserve(static_cast<size_t>(out.floorCells));
+
+            for (int m = 0; m < rules.declaredMapCount; ++m) {
+                const MapInfo &mi = rules.maps[static_cast<size_t>(m)];
+                for (int y = 0; y < mi.height; ++y) {
+                    for (int x = 0; x < mi.width; ++x) {
+                        const Cell c{static_cast<int16_t>(m),
+                                     static_cast<int16_t>(x),
+                                     static_cast<int16_t>(y)};
+                        if (rules.blocked(c))
+                            continue;
+                        const int cid = rules.cellId(c);
+                        if (cid >= 0 &&
+                            visitedCellMask[static_cast<size_t>(cid)] != 0) {
+                            dist[static_cast<size_t>(cid)] = 0;
+                            q.push_back(cid);
+                        }
+                    }
+                }
+            }
+
+            for (size_t head = 0; head < q.size(); ++head) {
+                const int cid = q[head];
+                const int d = dist[static_cast<size_t>(cid)];
+                const Cell cell = rules.cellById[static_cast<size_t>(cid)];
+                for (int dir = 0; dir < 4; ++dir) {
+                    const Cell nb{cell.map,
+                                  static_cast<int16_t>(cell.x + kDx[dir]),
+                                  static_cast<int16_t>(cell.y + kDy[dir])};
+                    if (!rules.validCell(nb) || rules.blocked(nb))
+                        continue;
+                    const int ncid = rules.cellId(nb);
+                    if (ncid >= 0 && dist[static_cast<size_t>(ncid)] < 0) {
+                        dist[static_cast<size_t>(ncid)] = d + 1;
+                        q.push_back(ncid);
+                    }
+                }
+            }
+
+            // 2. 分解未踏足地板的 4 连通块，按开口宽度与纵深划分健康留白与孤立废区
+            std::vector<uint8_t> compSeen(static_cast<size_t>(totalCells), 0);
+            std::vector<int> comp;
+
+            for (int m = 0; m < rules.declaredMapCount; ++m) {
+                const MapInfo &mi = rules.maps[static_cast<size_t>(m)];
+                for (int y = 0; y < mi.height; ++y) {
+                    for (int x = 0; x < mi.width; ++x) {
+                        const Cell start{static_cast<int16_t>(m),
+                                         static_cast<int16_t>(x),
+                                         static_cast<int16_t>(y)};
+                        if (rules.blocked(start))
+                            continue;
+                        const int startId = rules.cellId(start);
+                        if (startId < 0 ||
+                            visitedCellMask[static_cast<size_t>(startId)] !=
+                                0 ||
+                            compSeen[static_cast<size_t>(startId)] != 0) {
+                            continue;
+                        }
+
+                        comp.clear();
+                        compSeen[static_cast<size_t>(startId)] = 1;
+                        comp.push_back(startId);
+                        int touchCount = 0;
+
+                        for (size_t head = 0; head < comp.size(); ++head) {
+                            const int cid = comp[head];
+                            if (dist[static_cast<size_t>(cid)] == 1)
+                                ++touchCount;
+                            const Cell cell =
+                                rules.cellById[static_cast<size_t>(cid)];
+                            for (int dir = 0; dir < 4; ++dir) {
+                                const Cell nb{
+                                    cell.map,
+                                    static_cast<int16_t>(cell.x + kDx[dir]),
+                                    static_cast<int16_t>(cell.y + kDy[dir])};
+                                if (!rules.validCell(nb) || rules.blocked(nb))
+                                    continue;
+                                const int ncid = rules.cellId(nb);
+                                if (ncid < 0 ||
+                                    visitedCellMask[static_cast<size_t>(ncid)] !=
+                                        0 ||
+                                    compSeen[static_cast<size_t>(ncid)] != 0) {
+                                    continue;
+                                }
+                                compSeen[static_cast<size_t>(ncid)] = 1;
+                                comp.push_back(ncid);
+                            }
+                        }
+
+                        const int compSize = static_cast<int>(comp.size());
+                        const bool disconnected = (touchCount == 0);
+                        const bool narrowAlcove =
+                            (compSize >= 4 && touchCount == 1);
+                        bool hasDeadInComp = false;
+
+                        for (int cid : comp) {
+                            const bool deepUnused =
+                                (compSize >= 4 &&
+                                 dist[static_cast<size_t>(cid)] >= 3);
+                            const bool isUsedStatic =
+                                usedStaticCell[static_cast<size_t>(cid)] != 0;
+                            if (!isUsedStatic &&
+                                (disconnected || narrowAlcove || deepUnused)) {
+                                ++out.deadPocketCells;
+                                hasDeadInComp = true;
+                            } else {
+                                ++out.breathingCells;
+                            }
+                        }
+                        if (hasDeadInComp)
+                            ++out.deadPocketCount;
+                    }
+                }
+            }
+
+            out.whitespaceIndex = static_cast<double>(out.breathingCells) /
+                                  static_cast<double>(out.floorCells);
+            out.deadPocketRatio = static_cast<double>(out.deadPocketCells) /
+                                  static_cast<double>(out.floorCells);
+        }
+
         /** 按 5×20 透明加权公式计算综合参考分，并生成告警与亮点标签 */
         void computeScoresAndTags(LevelAnalysis &out) {
-            // 1. 信息密度（0..20）：步数/地板格 + 步数/动态体 + 空间覆盖率
+            // 1. 信息密度（0..20）：健康留白按轻权折算，孤立废区全额计入，避免诱导锯齿墙
+            const double effectiveFloor =
+                static_cast<double>(out.visitedFloorCells +
+                                    out.deadPocketCells) +
+                0.35 * static_cast<double>(out.breathingCells);
+            const double effectiveStepsPerFloor =
+                effectiveFloor > 0.0
+                    ? static_cast<double>(out.length) / effectiveFloor
+                    : 0.0;
+            const double nonDeadRatio = 1.0 - out.deadPocketRatio;
             const double densityScore =
-                clamp01(out.stepsPerFloor / 0.80) * 10.0 +
+                clamp01(effectiveStepsPerFloor / 0.80) * 10.0 +
                 clamp01(out.stepsPerEntity / 6.0) * 6.0 +
-                clamp01(out.spatialCoverage / 0.75) * 4.0;
+                clamp01(nonDeadRatio / 0.85) * 4.0;
 
             // 2. 咽喉与解窄度（0..20）
             double bottleneckScore = 0.0;
@@ -597,19 +770,18 @@ namespace parallel {
             const double depthReuseScore =
                 pushPart + detourPart + reusePart + mechPart;
 
-            // 5. 操作干净度（0..20）
+            // 5. 操作干净度（0..20）：仅惩罚无效长赶路与孤立废区，宽容短步与健康留白
             double clean = 20.0;
-            if (out.tediumRatio > 0.15)
-                clean -= clamp01((out.tediumRatio - 0.15) / 0.35) * 8.0;
-            if (out.maxStraightRun >= 4) {
-                clean -=
-                    clamp01(static_cast<double>(out.maxStraightRun - 3) / 5.0) *
-                    4.0;
-            }
-            if (out.spatialCoverage < 0.45)
-                clean -= clamp01((0.45 - out.spatialCoverage) / 0.35) * 4.0;
-            if (out.ablationRan && out.redundantRatio > 0.15)
-                clean -= clamp01((out.redundantRatio - 0.15) / 0.35) * 4.0;
+            if (out.tediumRatio > 0.12)
+                clean -= clamp01((out.tediumRatio - 0.12) / 0.33) * 8.0;
+            const int runExcess =
+                std::max(out.maxUnisonRun - 3, out.maxStraightRun - 5);
+            if (runExcess > 0)
+                clean -= clamp01(static_cast<double>(runExcess) / 5.0) * 4.0;
+            if (out.deadPocketRatio > 0.15)
+                clean -= clamp01((out.deadPocketRatio - 0.15) / 0.35) * 4.0;
+            if (out.ablationRan && out.redundantRatio > 0.25)
+                clean -= clamp01((out.redundantRatio - 0.25) / 0.35) * 4.0;
             if (out.totalMechanisms > out.usedMechanisms) {
                 const double unusedFrac =
                     static_cast<double>(out.totalMechanisms -
@@ -643,16 +815,19 @@ namespace parallel {
                         " 格）",
                     "redundant floor tiles (" +
                         std::to_string(out.redundantCount) + ")"});
-            } else if (out.spatialCoverage < 0.40 && out.floorCells >= 16) {
+            } else if (out.deadPocketRatio >= 0.25 &&
+                       out.deadPocketCells >= 5) {
                 out.warnings.push_back(AnalyzeTag{
                     "DEAD_SPACE",
-                    "地板利用率偏低（" +
-                        std::to_string(
-                            static_cast<int>(out.spatialCoverage * 100.0)) +
+                    "存在孤立/纵深废区（" +
+                        std::to_string(out.deadPocketCells) + " 格，" +
+                        std::to_string(static_cast<int>(
+                            std::round(out.deadPocketRatio * 100.0))) +
                         "%）",
-                    "low floor coverage (" +
-                        std::to_string(
-                            static_cast<int>(out.spatialCoverage * 100.0)) +
+                    "isolated/deep dead zone (" +
+                        std::to_string(out.deadPocketCells) + " tiles, " +
+                        std::to_string(static_cast<int>(
+                            std::round(out.deadPocketRatio * 100.0))) +
                         "%)"});
             }
             if (out.totalMechanisms > out.usedMechanisms) {
@@ -662,13 +837,20 @@ namespace parallel {
                     "存在未触发机关（" + std::to_string(unused) + " 个）",
                     "unused mechanisms (" + std::to_string(unused) + ")"});
             }
-            if (out.tediumRatio >= 0.30 || out.maxStraightRun >= 5) {
+            if (out.tediumRatio >= 0.25 || out.maxUnisonRun >= 5 ||
+                out.maxStraightRun >= 7) {
                 out.warnings.push_back(AnalyzeTag{
                     "HIGH_TEDIUM",
-                    "连续赶路偏多（最长直走 " +
-                        std::to_string(out.maxStraightRun) + " 步）",
-                    "high hallway tedium (max run " +
-                        std::to_string(out.maxStraightRun) + ")"});
+                    "无效长赶路偏多（无效赶路 " +
+                        std::to_string(static_cast<int>(
+                            std::round(out.tediumRatio * 100.0))) +
+                        "%，最长齐步 " + std::to_string(out.maxUnisonRun) +
+                        " 步）",
+                    "high hallway tedium (" +
+                        std::to_string(static_cast<int>(
+                            std::round(out.tediumRatio * 100.0))) +
+                        "%, max unison run " +
+                        std::to_string(out.maxUnisonRun) + ")"});
             }
             if (out.reverseDepthReached > 0 && !out.funnelSkippedMapCut) {
                 if (out.funnelFromPreLoop) {
@@ -716,7 +898,8 @@ namespace parallel {
                         std::to_string(out.solutionCount) +
                         (out.solutionsTruncated ? "+" : "") + ")"});
             }
-            if (out.floorCells >= 30 && out.stepsPerFloor < 0.35) {
+            if (out.floorCells >= 30 && out.stepsPerFloor < 0.35 &&
+                out.deadPocketRatio >= 0.20) {
                 out.warnings.push_back(AnalyzeTag{
                     "LOW_DENSITY", "地图偏大而步数偏短（信息密度低）",
                     "large board with low step density"});
@@ -824,7 +1007,7 @@ namespace parallel {
         int visualIntuitionCost(const RuleSet &rules, const Heuristic &heur,
                                 const World &world) {
             const auto [sat, tot] = conditionProgress(rules, world);
-            return 3 * (tot - sat) + heur.estimateVisual(world);
+            return 2 * (tot - sat) + heur.estimateVisual(world);
         }
 
         /** 次优逃课审计对象定义（单关最多绑定 32 位边事件掩码） */
@@ -1810,6 +1993,10 @@ namespace parallel {
 
                 if (bypassLen < 0) {
                     ++ca.hardRequiredItems;
+                } else if (auditItems[k].kind == AuditItem::Kind::FlagVacate &&
+                           bypassLen <= baseL) {
+                    // 存在等长不离旗最优解时，离旗仅属某条并列路径偶然路过，不计逃课审计
+                    --ca.auditedItems;
                 } else {
                     const int delta = std::max(0, bypassLen - baseL);
                     ca.bypasses.push_back(BypassItem{
@@ -1945,7 +2132,12 @@ namespace parallel {
                  fg.distToWin[0] < kGraphDistInf)
                     ? fg.distToWin[0]
                     : out.length;
-            const int stepCap = std::max(40, std::min(120, baseL * 3));
+            const int stepCap = std::max(48, std::min(140, baseL * 4));
+            constexpr double kSimBeta = 0.55;
+            constexpr int kSimVisitPenalty = 8;
+            constexpr int kSimBacktrackPenalty = 4;
+            constexpr int kSimDiffCap = 20;
+            constexpr int kSimNoNewCap = 16;
 
             uint64_t rng = 0x504152414C4C454CULL;
             const auto nextRand01 = [&]() -> double {
@@ -2014,8 +2206,9 @@ namespace parallel {
                             const int cnt =
                                 (visitStamp[v] == epStamp) ? visitCount[v] : 0;
                             const int eff =
-                                static_cast<int>(fg.nodes[v].phi) + 4 * cnt +
-                                (v == prev ? 6 : 0);
+                                static_cast<int>(fg.nodes[v].phi) +
+                                kSimVisitPenalty * cnt +
+                                (v == prev ? kSimBacktrackPenalty : 0);
                             candNode[candCount] = v;
                             candEff[candCount] = eff;
                             candDeadLoop[candCount] = false;
@@ -2030,9 +2223,10 @@ namespace parallel {
                         double weights[4] = {};
                         double sumW = 0.0;
                         for (int i = 0; i < candCount; ++i) {
-                            const int diff = std::min(20, candEff[i] - minEff);
+                            const int diff =
+                                std::min(kSimDiffCap, candEff[i] - minEff);
                             weights[i] =
-                                std::exp(-0.8 * static_cast<double>(diff));
+                                std::exp(-kSimBeta * static_cast<double>(diff));
                             sumW += weights[i];
                         }
                         double pick = nextRand01() * sumW;
@@ -2056,7 +2250,7 @@ namespace parallel {
                         } else {
                             if (visitCount[cur] < 255)
                                 ++visitCount[cur];
-                            if (++noNewStreak >= 8)
+                            if (++noNewStreak >= kSimNoNewCap)
                                 break;
                         }
                     }
@@ -2146,7 +2340,8 @@ namespace parallel {
                             candKeys[candCount] = nk;
                             candPhi[candCount] = nPhi;
                             candEff[candCount] =
-                                nPhi + 4 * cnt + (isPrev ? 6 : 0);
+                                nPhi + kSimVisitPenalty * cnt +
+                                (isPrev ? kSimBacktrackPenalty : 0);
                             candDeadLoop[candCount] = false;
                             ++candCount;
                         }
@@ -2159,9 +2354,10 @@ namespace parallel {
                         double weights[4] = {};
                         double sumW = 0.0;
                         for (int i = 0; i < candCount; ++i) {
-                            const int diff = std::min(20, candEff[i] - minEff);
+                            const int diff =
+                                std::min(kSimDiffCap, candEff[i] - minEff);
                             weights[i] =
-                                std::exp(-0.8 * static_cast<double>(diff));
+                                std::exp(-kSimBeta * static_cast<double>(diff));
                             sumW += weights[i];
                         }
                         double pick = nextRand01() * sumW;
@@ -2189,7 +2385,7 @@ namespace parallel {
                         } else {
                             if (it->second < 255)
                                 ++it->second;
-                            if (++noNewStreak >= 8)
+                            if (++noNewStreak >= kSimNoNewCap)
                                 break;
                         }
                     }
@@ -3055,6 +3251,7 @@ namespace parallel {
 
         const int words = rules.layout.wordCount;
         int curStraightRun = 0;
+        int curUnisonRun = 0;
         uint64_t prevDoors = trace.states[0].openDoors(rules);
         uint64_t prevLamps =
             rules.lampSlots.empty() ? 0 : trace.states[0].litLamps(rules);
@@ -3270,6 +3467,7 @@ namespace parallel {
                             const int lSlot = __builtin_ctzll(m);
                             m &= m - 1;
                             usedStaticSlot[static_cast<size_t>(lSlot)] = 1;
+                            anyMechanismEvent = true;
                         }
                         prevLamps = curLamps;
                     }
@@ -3339,15 +3537,52 @@ namespace parallel {
                 }
             }
 
-            // 连续同向空走统计
+            // 细分纯空走：区分抵墙错位停拍与齐步直走，仅将长齐步直走/超长顶墙/空步计入无效赶路
             const bool pureWalk = !anyNonPlayerMoved && !anyMechanismEvent;
-            if (pureWalk && t > 0 && out.moves[t] == out.moves[t - 1]) {
+            int playersMoved = 0;
+            int playersBlocked = 0;
+            for (int pSlot : rules.playerSlots) {
+                if (!before.visible(rules, pSlot) ||
+                    !after.visible(rules, pSlot)) {
+                    continue;
+                }
+                if (before.cell[pSlot] == after.cell[pSlot])
+                    ++playersBlocked;
+                else
+                    ++playersMoved;
+            }
+            const bool isPhaseShift =
+                pureWalk && playersMoved > 0 && playersBlocked > 0;
+            const bool isUnisonWalk =
+                pureWalk && playersMoved > 0 && playersBlocked == 0;
+            const bool isNoOpStep =
+                keyEquals(packKey(rules, before), packKey(rules, after),
+                          words) &&
+                !hasRealCycle(tr);
+
+            if (isPhaseShift)
+                ++out.phaseShiftWalkSteps;
+
+            if (pureWalk && playersMoved > 0 && t > 0 &&
+                out.moves[t] == out.moves[t - 1] && curStraightRun > 0) {
                 ++out.straightRunSteps;
                 ++curStraightRun;
-                out.maxStraightRun =
-                    std::max(out.maxStraightRun, curStraightRun);
             } else {
-                curStraightRun = pureWalk ? 1 : 0;
+                curStraightRun = (pureWalk && playersMoved > 0) ? 1 : 0;
+            }
+            out.maxStraightRun = std::max(out.maxStraightRun, curStraightRun);
+
+            if (isUnisonWalk && t > 0 && out.moves[t] == out.moves[t - 1] &&
+                curUnisonRun > 0) {
+                ++curUnisonRun;
+            } else {
+                curUnisonRun = isUnisonWalk ? 1 : 0;
+            }
+            out.maxUnisonRun = std::max(out.maxUnisonRun, curUnisonRun);
+
+            if (isNoOpStep || (isUnisonWalk && curUnisonRun >= 3) ||
+                (isPhaseShift && curStraightRun >= 5)) {
+                ++out.tediousWalkSteps;
             }
         }
 
@@ -3403,9 +3638,12 @@ namespace parallel {
         if (out.length > 0) {
             out.pushRatio = static_cast<double>(out.pushSteps) /
                             static_cast<double>(out.length);
-            out.tediumRatio = static_cast<double>(out.straightRunSteps) /
+            out.tediumRatio = static_cast<double>(out.tediousWalkSteps) /
                               static_cast<double>(out.length);
         }
+
+        // 计算健康留白指数与孤立/纵深废区分布
+        computeWhitespaceMetrics(rules, visitedCellMask, usedStaticSlot, out);
 
         // 第四步：终局反图漏斗
         const World &goalWorld = trace.states.back();

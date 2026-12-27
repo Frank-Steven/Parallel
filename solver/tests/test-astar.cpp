@@ -622,3 +622,69 @@ TEST(heuristic_estimateVisual不对可见死锁箱归零并对消失实体记惩
     EXPECT_FALSE(hFast.dead(live));
     EXPECT_EQ(hFast.estimateVisual(live), hFast.estimate(live));
 }
+
+TEST(heuristic_estimateVisual惩罚单箱静死墙且不对多箱冻结作弊) {
+    // 1. 1-2.json：把 O1 向北推进左上死角 (4,1)，pushDistances_=-1 不得退回步行距离而低于 (4,2)
+    const RuleSet r12 = RuleSet::fromLevel(loadLevelFile(repoPath("levels/1-2.json")));
+    const Heuristic h12(r12, Heuristic::Mode::Fast);
+    const World init12 = World::initial(r12);
+    World at42 = init12;
+    TurnScratch scratch;
+    // A(4,7) 连走 4 步北把 O1 推到 (4,2)（仍可解），第 5 步推进死角 (4,1)（单箱静死）
+    for (int i = 0; i < 4; ++i)
+        runTurn(r12, at42, Direction::North, scratch);
+    EXPECT_TRUE(at42.cell[r12.slotById.at("O1")] == (Cell{0, 4, 2}));
+    EXPECT_FALSE(h12.dead(at42));
+    World deadCorner = at42;
+    runTurn(r12, deadCorner, Direction::North, scratch);
+    EXPECT_TRUE(deadCorner.cell[r12.slotById.at("O1")] == (Cell{0, 4, 1}));
+    EXPECT_TRUE(h12.dead(deadCorner));
+    EXPECT_TRUE(h12.estimateVisual(deadCorner) >= 24);
+    EXPECT_TRUE(h12.estimateVisual(deadCorner) > h12.estimateVisual(at42));
+
+    // 2. 四箱风车互锁：每个单箱自身都静态可达，但四箱互锁判死；estimateVisual 不应作弊加 +24
+    const RuleSet pinwheel = parseRules(R"({
+        "maps": [{"id": "m", "tiles": [
+            "WWWWWWWWW",
+            "W..W....W",
+            "W....W..W",
+            "W.W.....W",
+            "W...W...W",
+            "W.......W",
+            "WWWWWWWWW"
+        ]}],
+        "objects": [
+            {"type": "player", "id": "A", "position": {"x": 7, "y": 5}},
+            {"type": "box", "id": "B1", "position": {"x": 3, "y": 2}},
+            {"type": "box", "id": "B4", "position": {"x": 4, "y": 2}},
+            {"type": "box", "id": "B2", "position": {"x": 3, "y": 3}},
+            {"type": "box", "id": "B3", "position": {"x": 4, "y": 3}},
+            {"type": "flag", "id": "f", "position": {"x": 6, "y": 5}}
+        ],
+        "conditions": [{"type": "match", "player": "B1", "flag": "f"}]
+    })");
+    const Heuristic hPin(pinwheel, Heuristic::Mode::Fast);
+    const World wPin = World::initial(pinwheel);
+    EXPECT_TRUE(hPin.dead(wPin));
+    const int visPin = hPin.estimateVisual(wPin);
+    EXPECT_TRUE(visPin >= 6 && visPin < 24);
+
+    // 3. 未就位箱子的视觉接近代价：玩家向未就位箱子靠近时视觉代价下降，紧贴后接近代价归零
+    const RuleSet approachRules = parseRules(R"({
+        "maps": [{"id": "m", "tiles": ["WWWWWWWWW", "W.......W", "WWWWWWWWW"]}],
+        "objects": [
+            {"type": "player", "id": "A", "position": {"x": 1, "y": 1}},
+            {"type": "box", "id": "B", "position": {"x": 5, "y": 1}},
+            {"type": "flag", "id": "f", "position": {"x": 7, "y": 1}}
+        ],
+        "conditions": [{"type": "match", "player": "B", "flag": "f"}]
+    })");
+    const Heuristic hApp(approachRules, Heuristic::Mode::Fast);
+    const World farA = World::initial(approachRules);
+    World nearA = farA;
+    nearA.cell[approachRules.slotById.at("A")] = Cell{0, 4, 1};
+    // farA 距箱 4 格（接近代价 3）+ 推箱 2 = 5；nearA 紧贴箱（接近代价 0）+ 推箱 2 = 2
+    EXPECT_EQ(hApp.estimateVisual(farA), 5);
+    EXPECT_EQ(hApp.estimateVisual(nearA), 2);
+    EXPECT_EQ(hApp.estimate(farA), 2);
+}

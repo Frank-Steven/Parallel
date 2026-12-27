@@ -31,6 +31,9 @@ namespace parallel {
         /** 判定给定世界状态是否 100% 必然无法通关 */
         bool isDead(const World &world) const;
 
+        /** 判定无容器关卡中单箱 Match 主体是否落入静态不可达死格（不涉及多箱冻结） */
+        bool isStaticBoxDead(int subjectSlot, int flagSlot, int cellId) const;
+
     private:
         struct BoxMatchEntry {
             int subjectSlot = -1;

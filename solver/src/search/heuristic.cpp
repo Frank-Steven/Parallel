@@ -883,6 +883,12 @@ namespace parallel {
                 }
                 const Cell &subject = world.cell[condition.subjectSlot];
                 const int subjectId = rules_.cellId(subject);
+                if (penalizeInvisible &&
+                    pruner_.isStaticBoxDead(condition.subjectSlot,
+                                            condition.flagSlot, subjectId)) {
+                    contribution = kInvisiblePenalty;
+                    break;
+                }
                 int distance =
                     subjectId >= 0 && !distances_[index].empty()
                         ? distances_[index][static_cast<size_t>(subjectId)]
@@ -1015,6 +1021,25 @@ namespace parallel {
                 }
                 if (distance < 0)
                     distance = 0;
+                if (penalizeInvisible && distance > 0 &&
+                    rules_.entities[static_cast<size_t>(condition.subjectSlot)]
+                        .isBox) {
+                    int minApproach = -1;
+                    for (int pSlot : rules_.playerSlots) {
+                        if (!world.visible(rules_, pSlot))
+                            continue;
+                        const Cell &pc = world.cell[pSlot];
+                        if (pc.map != subject.map)
+                            continue;
+                        const int md = std::abs(pc.x - subject.x) +
+                                       std::abs(pc.y - subject.y);
+                        const int approach = md > 1 ? md - 1 : 0;
+                        if (minApproach < 0 || approach < minApproach)
+                            minApproach = approach;
+                    }
+                    if (minApproach > 0)
+                        distance += minApproach;
+                }
                 contribution = distance;
                 break;
             }
