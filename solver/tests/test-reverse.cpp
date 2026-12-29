@@ -51,7 +51,7 @@ namespace {
 
         for (size_t head = 0;
              head < queue.size() && edges.size() < maxCheckedEdges; ++head) {
-            const World &cur = queue[head];
+            const World cur = queue[head]; // 值拷贝：内层 queue.push_back 扩容不会使引用失效
             for (Direction dir : kDirs) {
                 World next = cur;
                 const TurnResult turn = runTurn(rules, next, dir, scratch);
@@ -164,7 +164,7 @@ TEST(reverse_全67关非切割单帧精确率与召回率100) {
         std::vector<Edge> edges;
         for (size_t head = 0; head < queue.size() && edges.size() < 25;
              ++head) {
-            const World &cur = queue[head];
+            const World cur = queue[head]; // 值拷贝：内层 queue.push_back 扩容不会使引用失效
             for (Direction dir : kDirs) {
                 World next = cur;
                 const TurnResult turn = runTurn(rules, next, dir, scratch);

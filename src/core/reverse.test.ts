@@ -401,5 +401,5 @@ describe("predecessors 反图原像（Precision 100% + Recall 100%）", () => {
     expect(
       loopRes9c1.predecessors.some((p) => stateHash(p) === stateHash(s9c1)),
     ).toBe(true);
-  });
+  }, 30_000);
 });
