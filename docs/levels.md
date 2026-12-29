@@ -2,9 +2,9 @@
 
 > 67 关（10 章：37 主线 + 30 不阻塞主线的挑战关 ★）的清单、逐关数据与设计标准。关卡 JSON 的字段、加载期校验与状态快照见 [关卡 JSON 格式](level-format.md)。
 
-- 状态：**67 / 67 可解**；已知最短步数合计 **1514**。
+- 状态：**67 / 67 可解**；全部由精确 BFS 证明最短，步数合计 **1277**。
 - 推进规则：每章主线 3–4 关，按顺序解锁下一主线关与下一章；挑战关（`challenges` / `★`）随所在章解锁，不阻塞主线推进，也不触发终末之诗（终末之诗仅在最后一主线关 `10-3 阁楼` 通关后触发）。
-- 验证：64 关已由 BFS 或可采纳 A*（`--astar-safe`）证明最短；3 关为已验证 witness（`7-c5`、`9-c3`、`10-2`）。
+- 验证：67 / 67 关均已由精确 BFS 证明最短（9800X3D 全量求解 < 1s）。
 - `L` = 已知最短步数。完整 67 条解见 `solver/tests/witnesses.txt`，CI 逐关 `--verify`。
 
 ## 章节
@@ -26,83 +26,77 @@
 
 | 关卡 | 名字 | 类型 | L | conditions | 验证 |
 | :--- | :--- | :---: | --: | :--- | :--- |
-| `1-1` | 醒来 | 主线 | 14 | `match` | BFS / A* safe |
-| `1-2` | 天井 | 主线 |  9 | `match` | BFS / A* safe |
-| `1-3` | 台阶 | 主线 | 18 | `match` | BFS / A* safe |
-| `1-4` | 垫步 | 主线 | 18 | `match` | BFS / A* safe |
-| `2-1` | 照影 | 主线 |  7 | `match` | BFS / A* safe |
-| `2-2` | 并步 | 主线 | 19 | `match` | BFS / A* safe |
-| `2-3` | 转角 | 主线 | 14 | `match` | BFS / A* safe |
-| `2-4` | 让道 | 主线 | 22 | `match` | BFS / A* safe |
-| `2-c1` | 夹道 | 挑战 ★ | 23 | `match` | BFS / A* safe |
-| `2-c2` | 中途 | 挑战 ★ | 27 | `match` | BFS / A* safe |
-| `2-c3` | 转手 | 挑战 ★ | 24 | `match` | BFS / A* safe |
-| `2-c4` | 斜交 | 挑战 ★ | 19 | `match` | BFS / A* safe |
-| `3-1` | 搭手 | 主线 | 22 | `match` | BFS / A* safe |
-| `3-2` | 松手 | 主线 | 24 | `match+lamps off` | BFS / A* safe |
-| `3-3` | 落闩 | 主线 | 18 | `match` | BFS / A* safe |
-| `3-4` | 擦肩 | 主线 | 25 | `match` | BFS / A* safe |
-| `3-c1` | 相望 | 挑战 ★ | 22 | `match` | BFS / A* safe |
-| `3-c2` | 借光 | 挑战 ★ | 21 | `match+lamps on/off` | BFS / A* safe |
-| `3-c3` | 合拍 | 挑战 ★ | 24 | `match+lamps on/off` | BFS / A* safe |
-| `3-c4` | 静默 | 挑战 ★ | 33 | `match+lamps off` | BFS / A* safe |
-| `4-1` | 扶门 | 主线 | 17 | `match+entity-cut` | BFS / A* safe |
-| `4-2` | 放手 | 主线 | 23 | `entity-cut+match` | BFS / A* safe |
-| `4-3` | 撤步 | 主线 | 22 | `entity-cut+match` | BFS / A* safe |
-| `4-c1` | 遗物 | 挑战 ★ | 29 | `entity-cut+match` | BFS / A* safe |
-| `4-c2` | 原位 | 挑战 ★ | 33 | `entity-cut+match` | BFS / A* safe |
-| `5-1` | 穿缝 | 主线 |  6 | `match` | BFS / A* safe |
-| `5-2` | 对岸 | 主线 | 20 | `match` | BFS / A* safe |
-| `5-3` | 错轴 | 主线 | 20 | `match` | BFS / A* safe |
-| `5-4` | 口袋 | 主线 | 22 | `match` | BFS / A* safe |
-| `5-c1` | 错位 | 挑战 ★ | 30 | `match` | BFS / A* safe |
-| `5-c2` | 隔刃 | 挑战 ★ | 20 | `entity-cut+match` | BFS / A* safe |
-| `6-1` | 入匣 | 主线 |  7 | `match` | BFS / A* safe |
-| `6-2` | 应声 | 主线 | 17 | `match` | BFS / A* safe |
-| `6-3` | 旋身 | 主线 | 16 | `match` | BFS / A* safe |
-| `6-4` | 照面 | 主线 | 17 | `self-contain+match` | BFS / A* safe |
-| `6-c1` | 侧身 | 挑战 ★ | 17 | `match` | BFS / A* safe |
-| `6-c2` | 豁口 | 挑战 ★ | 22 | `match` | BFS / A* safe |
-| `6-c3` | 落脚 | 挑战 ★ | 27 | `match` | BFS / A* safe |
-| `6-c4` | 取景 | 挑战 ★ | 28 | `match` | BFS / A* safe |
-| `6-c5` | 拥挤 | 挑战 ★ | 26 | `self-contain+match` | BFS / A* safe |
-| `7-1` | 留守 | 主线 | 23 | `map-cut+match` | BFS / A* safe |
-| `7-2` | 匣中 | 主线 | 20 | `map-cut+match` | BFS / A* safe |
-| `7-3` | 衔尾 | 主线 | 25 | `map-cut+self-contain+match` | BFS / A* safe |
-| `7-4` | 转身 | 主线 | 20 | `map-cut+match` | BFS / A* safe |
-| `7-c1` | 同归 | 挑战 ★ | 18 | `entity-cut+map-cut+match` | BFS / A* safe |
-| `7-c2` | 替身 | 挑战 ★ | 21 | `match+entity-cut` | BFS / A* safe |
-| `7-c3` | 搬家 | 挑战 ★ | 31 | `map-cut+match` | BFS / A* safe |
-| `7-c4` | 失声 | 挑战 ★ | 37 | `map-cut+entity-cut+match` | BFS / A* safe |
-| `7-c5` | 归途 | 挑战 ★ | 41 | `entity-cut+map-cut+match` | witness |
-| `7-c6` | 两难 | 挑战 ★ | 45 | `entity-cut+map-cut+match` | BFS / A* safe |
-| `8-1` | 空页 | 主线 |  5 | `enter-oracle(infinity)+enter-oracle(epsilon)` | BFS / A* safe |
-| `8-2` | 渡口 | 主线 | 20 | `enter-oracle(epsilon)+entity-cut+lamps off+match` | BFS / A* safe |
-| `8-3` | 首尾 | 主线 | 26 | `enter-oracle(infinity)+enter-oracle(epsilon)+map-cut` | BFS / A* safe |
-| `8-c1` | 内室 | 挑战 ★ | 28 | `enter-oracle(epsilon)+self-contain+lamps off+match` | BFS / A* safe |
-| `8-c2` | 折界 | 挑战 ★ | 23 | `enter-oracle(epsilon)+enter-oracle(infinity)` | BFS / A* safe |
-| `9-1` | 发条 | 主线 |  4 | `match+loop` | BFS / A* safe |
-| `9-2` | 换手 | 主线 | 19 | `match+loop` | BFS / A* safe |
-| `9-3` | 对镜 | 主线 | 21 | `loop+self-contain+match` | BFS / A* safe |
-| `9-4` | 巡夜 | 主线 | 23 | `loop+match` | BFS / A* safe |
-| `9-c1` | 目送 | 挑战 ★ | 28 | `match+loop` | BFS / A* safe |
-| `9-c2` | 余温 | 挑战 ★ | 30 | `loop+map-cut+lamps on+match` | BFS / A* safe |
-| `9-c3` | 接力 | 挑战 ★ | 43 | `match+loop` | witness |
-| `10-1` | 上弦 | 主线 | 20 | `self-contain+loop+match` | BFS / A* safe |
-| `10-2` | 借刀 | 主线 | 26 | `self-contain+map-cut+entity-cut+match` | witness |
-| `10-3` | 阁楼 | 主线 | 30 | `loop+self-contain+map-cut+match` | BFS / A* safe |
-| `10-c1` | 自影 | 挑战 ★ | 32 | `match+self-contain+lamps off` | BFS / A* safe |
-| `10-c2` | 入夜 | 挑战 ★ | 33 | `map-cut+match+lamps off` | BFS / A* safe |
+| `1-1` | 醒来 | 主线 | 15 | `match` | BFS |
+| `1-2` | 天井 | 主线 |  9 | `match` | BFS |
+| `1-3` | 台阶 | 主线 | 12 | `match` | BFS |
+| `1-4` | 垫步 | 主线 | 18 | `match` | BFS |
+| `2-1` | 照影 | 主线 |  7 | `match` | BFS |
+| `2-2` | 并步 | 主线 | 19 | `match` | BFS |
+| `2-3` | 转角 | 主线 | 14 | `match` | BFS |
+| `2-4` | 让道 | 主线 | 17 | `match` | BFS |
+| `2-c1` | 夹道 | 挑战 ★ | 20 | `match` | BFS |
+| `2-c2` | 中途 | 挑战 ★ | 14 | `match` | BFS |
+| `2-c3` | 转手 | 挑战 ★ | 24 | `match` | BFS |
+| `2-c4` | 斜交 | 挑战 ★ | 19 | `match` | BFS |
+| `3-1` | 搭手 | 主线 | 15 | `match` | BFS |
+| `3-2` | 松手 | 主线 | 15 | `match+lamps off` | BFS |
+| `3-3` | 落闩 | 主线 | 18 | `match` | BFS |
+| `3-4` | 擦肩 | 主线 | 20 | `match` | BFS |
+| `3-c1` | 相望 | 挑战 ★ | 17 | `match` | BFS |
+| `3-c2` | 借光 | 挑战 ★ | 21 | `match+lamps on/off` | BFS |
+| `3-c3` | 合拍 | 挑战 ★ | 20 | `match+lamps on/off` | BFS |
+| `3-c4` | 静默 | 挑战 ★ | 32 | `match+lamps off` | BFS |
+| `4-1` | 扶门 | 主线 | 16 | `match+entity-cut` | BFS |
+| `4-2` | 放手 | 主线 | 20 | `entity-cut+match` | BFS |
+| `4-3` | 撤步 | 主线 | 22 | `entity-cut+match` | BFS |
+| `4-c1` | 遗物 | 挑战 ★ | 23 | `entity-cut+match` | BFS |
+| `4-c2` | 就地 | 挑战 ★ | 32 | `entity-cut+match` | BFS |
+| `5-1` | 穿缝 | 主线 |  6 | `match` | BFS |
+| `5-2` | 对岸 | 主线 | 15 | `match` | BFS |
+| `5-3` | 错轴 | 主线 | 20 | `match` | BFS |
+| `5-4` | 口袋 | 主线 | 22 | `match` | BFS |
+| `5-c1` | 错位 | 挑战 ★ | 28 | `match` | BFS |
+| `5-c2` | 隔刃 | 挑战 ★ | 20 | `entity-cut+match` | BFS |
+| `6-1` | 入匣 | 主线 |  7 | `match` | BFS |
+| `6-2` | 应声 | 主线 | 14 | `match` | BFS |
+| `6-3` | 旋身 | 主线 | 16 | `match` | BFS |
+| `6-4` | 照面 | 主线 | 15 | `self-contain+match` | BFS |
+| `6-c1` | 侧身 | 挑战 ★ | 16 | `match` | BFS |
+| `6-c2` | 豁口 | 挑战 ★ | 20 | `match` | BFS |
+| `6-c3` | 落脚 | 挑战 ★ | 26 | `match` | BFS |
+| `6-c4` | 取景 | 挑战 ★ | 25 | `match` | BFS |
+| `6-c5` | 拥挤 | 挑战 ★ | 20 | `self-contain+match` | BFS |
+| `7-1` | 留守 | 主线 | 18 | `map-cut+match` | BFS |
+| `7-2` | 匣中 | 主线 | 14 | `map-cut+match` | BFS |
+| `7-3` | 衔尾 | 主线 | 23 | `map-cut+self-contain+match` | BFS |
+| `7-4` | 转身 | 主线 | 20 | `map-cut+match` | BFS |
+| `7-c1` | 同归 | 挑战 ★ | 19 | `entity-cut+map-cut+match` | BFS |
+| `7-c2` | 替身 | 挑战 ★ | 20 | `match+entity-cut` | BFS |
+| `7-c3` | 搬家 | 挑战 ★ | 27 | `map-cut+match` | BFS |
+| `7-c4` | 失声 | 挑战 ★ | 34 | `map-cut+match` | BFS |
+| `7-c5` | 归途 | 挑战 ★ | 28 | `entity-cut+map-cut+match` | BFS |
+| `7-c6` | 两难 | 挑战 ★ | 25 | `entity-cut+map-cut+match` | BFS |
+| `8-1` | 空页 | 主线 |  9 | `enter-oracle(infinity)+enter-oracle(epsilon)` | BFS |
+| `8-2` | 渡口 | 主线 | 21 | `enter-oracle(epsilon)+entity-cut+lamps off+match` | BFS |
+| `8-3` | 首尾 | 主线 | 21 | `enter-oracle(infinity)+enter-oracle(epsilon)+map-cut` | BFS |
+| `8-c1` | 内室 | 挑战 ★ | 21 | `enter-oracle(epsilon)+self-contain+lamps off+match` | BFS |
+| `8-c2` | 折界 | 挑战 ★ | 23 | `enter-oracle(epsilon)+enter-oracle(infinity)` | BFS |
+| `9-1` | 发条 | 主线 |  5 | `match+loop` | BFS |
+| `9-2` | 换手 | 主线 | 19 | `match+loop` | BFS |
+| `9-3` | 对镜 | 主线 | 16 | `loop+self-contain+match` | BFS |
+| `9-4` | 巡夜 | 主线 | 17 | `loop+match` | BFS |
+| `9-c1` | 目送 | 挑战 ★ | 28 | `match+loop` | BFS |
+| `9-c2` | 余温 | 挑战 ★ | 16 | `loop+map-cut+lamps on+match` | BFS |
+| `9-c3` | 接力 | 挑战 ★ | 20 | `match+loop` | BFS |
+| `10-1` | 上弦 | 主线 | 20 | `self-contain+loop+match` | BFS |
+| `10-2` | 借刀 | 主线 | 18 | `self-contain+map-cut+entity-cut+match` | BFS |
+| `10-3` | 阁楼 | 主线 | 27 | `loop+self-contain+map-cut+match` | BFS |
+| `10-c1` | 自影 | 挑战 ★ | 17 | `match+self-contain+lamps off` | BFS |
+| `10-c2` | 入夜 | 挑战 ★ | 22 | `map-cut+match+lamps off` | BFS |
 
 ## witness
 
-`solver/tests/witnesses.txt` 保存 67 关各一条已验证解，长度与表中的 `L` 一致；CI 逐关 `--verify`。下表列出仍未证明最短的 3 关，长度为当前已知最好解：
-
-```text
-7-c5   41 步  NNSWSSSSWSSNESWWWWWWSSSEEEENESEEESSWWWWWW
-9-c3   43 步  WENWWWEESEEENWWWSWSSSSWWWNWWWNNEWSESSEEEEES
-10-2   26 步  EEENNNWWWWSSSESSESENNSSSSS
-```
+`solver/tests/witnesses.txt` 保存全部 67 关各一条精确 BFS 最短解，长度与表中的 `L` 一致；CI 逐关 `--verify`（67/67 全部已由 BFS 证明最短，不再存在未证最短的 witness）。
 
 `loop` 关以 `--verify` 为准，A* 对 loop 可能返回假解。
 
@@ -137,11 +131,14 @@ done < solver/tests/witnesses.txt
 
 ## 设计标准
 
-- 版本：v1.0
-- 日期：2026-11-24
+- 版本：v2.0
+- 日期：2026-12-26
 - 适用范围：非教学关；hard / challenge 关
 - 不适用范围：每章第一关的教学关（可以直白，不要求第一眼计划失败）
-- 前置约定：`loop` 语义以 solver 为准——真循环内所有帧都必须满足所有非 loop 条件；单帧自环不算。渲染与 TUI 的可读性由客户端保证，关卡设计不依赖隐藏信息。
+- 前置约定：
+  - `loop` 语义以 solver 为准——真循环内所有帧都必须满足所有非 loop 条件；单帧自环不算。
+  - **静止闸门**是 Parallel 区别于 *Patrick's Parabox* 的核心边界：本轮最终 `blocked` 静止的容器才允许进出，移动中的 Parabox 严禁进出。
+  - 渲染与 TUI 的可读性由客户端保证，关卡设计不依赖隐藏信息。
 
 ### 0. 一句话
 
@@ -354,7 +351,48 @@ B 的不可替代决策：
 
 **一句话：好难关不是“非状态步少”，是“每一步都在改变模型或确认模型”。**
 
-### 11. 一句话收尾
+### 11. v2.0 实战复盘：去拼装、静止闸门与空间洁癖
+
+结合 10 章 67 关重构、线下试玩反馈与对 *Patrick's Parabox*（PP）机制分叉的反解，新增五条硬标准：
+
+#### 2–3 元素化学反应，杜绝“超级拼装”
+
+好难关不是把箱子、板、门、开关、灯、传送门、Parabox 全部塞进一关凑 6–7 种机关；玩家在满屏零件里只会“拆锁”而不会“顿悟”。
+
+- 主线关严格控制在 **2–3 种核心元素**，让老元素（镜面、旋转、切割、传送门）在后续章节自然回归并产生 1+1>2 的化学反应；
+- 极端耦合、长程规划或规则边界题统一收进不阻塞主线的 `challenges`（`★`）槽位；
+- 不参与条件或核心阻挡的装饰灯、多余开关一律删掉。
+
+#### 把「静止闸门（`blocked`）」玩成 Parallel 的独家王牌
+
+Parallel 禁止移动中的 Parabox 进出，这不是阉割，而是与 PP 彻底拉开辨识度的设计富矿：
+
+- **不硬仿互斥机制**：PP 的 `Eat`（容器滑行吞吃）与 `Extrude`（撞受阻边反向挤出父箱）依赖“边移动边进出”，与静止闸门互斥，绝不强行照搬；
+- **深挖独有题型**：
+  - **活墙背板（Live Blocking）**：角色 B 用身体顶住容器 1 拍使其 `blocked` 开闸放 A 进出，下一拍 B 撤离容器立刻恢复自由（把单人死墙两难变成双人单拍时间窗，如 `6-3 旋身`）；
+  - **移动关闸安全顶推**：开口朝前的 Parabox 顶着一串箱子滑过走廊全程关闸不误吞，撞墙刹停的最后一拍才精准开闸吞入；
+  - **动态断桥**：两只相邻容器只有在同时 `blocked` 时才可直穿，另一角色推一下邻箱即可瞬间断桥。
+
+#### D4 朝向群（旋转 × 镜像）贯穿全游
+
+PP 的 `Flip` 只有水平镜像（Z2 群，2 种朝向）；Parallel 原生支持 **D4 群（4 种旋转 × 2 种镜像 = 8 种朝向）** 且支持**带朝向的 Parabox / 克隆**。
+
+- 旋转与镜像不能止步于第 2 章；把静止旋转箱当成**“朝向加工厂”**（钻进旋转箱/克隆永久改朝向，再和另一角色正交解耦），往往 **0 开关 0 灯、≤ 23 步**就能打出全游最高脑力密度（代表：`6-3 旋身`、`8-c2 折界`、`10-1 上弦`、`2-c4 斜交`）。
+
+#### 神谕当活空间，循环做演出终局
+
+- 5×5 运行时 Oracle 地图不是单向死胡同，可以直接在其中放置压力板、门或传送门回控主图（如 `8-3 首尾`、`8-c2 折界`），甚至对神谕图本身执行 `map-cut`；
+- 终关与章末高潮优先追求“机制汇演 + 一眼震撼”，多帧 `loop` 真循环的动态演出感往往胜过纯静态 45 步搬运。
+
+#### 空间洁癖与热力图验收
+
+地图里任何“看起来像房间、实际一步都不踩”的区域都会严重消耗玩家注意力，让人怀疑自己漏了机制。
+
+- 完稿后必须用 witness 轨迹检查未踏足区域：凡是**被墙/柱单独圈出却从不踏足的假房间**（如旧 `2-c2` 右上空房）、**封闭 1 格洞**（如旧 `6-c2`）和**多层多余外圈厚墙**，一律填实或裁掉；
+- 填墙/裁图后必须用 BFS 复核最短步数未因新增墙锚而变短（防止引入意外逃课）；
+- 检查并清理冗余条件（如同时写 `entity-cut(p)` 与 `map-cut(t)`）与误导性关名（如旧 `原位` 改 `就地`）。
+
+### 12. 一句话收尾
 
 > **好难关不是让玩家走得更远，而是让玩家在同一个格子上看见第二种用途；不是让两个人各走一条路，而是让两条路在同一个格子上撞车。**
 

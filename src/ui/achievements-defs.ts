@@ -1,4 +1,4 @@
-/** 31 枚成就章静态定义、求解器最优步数表与收藏品 ID 映射。 */
+/** 32 枚成就章静态定义、求解器最优步数表与收藏品 ID 映射。 */
 
 export type AchievementId =
   // 一、菜单与系统彩蛋（4 枚）
@@ -14,7 +14,7 @@ export type AchievementId =
   | "time-rewind"
   | "last-second-undo"
   | "closer-look"
-  // 三、机关与规则奇观（10 枚）
+  // 三、机关与规则奇观（11 枚）
   | "self-cut"
   | "whole-room-cut"
   | "double-cut"
@@ -25,6 +25,7 @@ export type AchievementId =
   | "hamster-wheel"
   | "both-oracles"
   | "orphan-oracle"
+  | "conveyor-brake"
   // 四、技巧、毅力与终局里程碑（10 枚）
   | "no-regret"
   | "three-streak"
@@ -193,7 +194,7 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     ],
   },
 
-  // 三、机关与规则奇观（9 枚）
+  // 三、机关与规则奇观（11 枚）
   {
     id: "self-cut",
     title: "痛下杀手",
@@ -294,13 +295,23 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
       note("达成条件：角色身处无穷小（ε）或无穷大（∞）神谕空间时，其来源地图对应的悖论盒被门切掉，角色仍在神谕空间中安然存活。"),
     ],
   },
+  {
+    id: "conveyor-brake",
+    title: "以静制动",
+    stampText: "制动",
+    archiveCode: "成就 · 22",
+    segments: [
+      lore("两条传送带在空位前针锋相对，谁也不肯先让半格。你从侧面轻轻抵住箱子——横向的推力被垂直抵消了一拍，箱子纹丝不动，另一条轨道却趁机滑出了僵局。"),
+      note("达成条件：单回合内靠垂直动量抵消让受传送带推动的物体原地停住，同时让另一条传送带上原本受阻的实体趁机脱困。"),
+    ],
+  },
 
   // 四、技巧、毅力与终局里程碑（10 枚）
   {
     id: "no-regret",
     title: "无悔一步",
     stampText: "无悔",
-    archiveCode: "成就 · 22",
+    archiveCode: "成就 · 23",
     segments: [
       lore("从落脚第一格到亮起最后一面旗，没有一次回头，也没有一次重来。每一步都像提前在心里排好队，稳稳当当落进它该去的位置。"),
       note("达成条件：在第 4 章及之后的任意关卡中，0 撤销、0 重置一次通关。"),
@@ -310,7 +321,7 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     id: "three-streak",
     title: "一气呵成",
     stampText: "连胜",
-    archiveCode: "成就 · 23",
+    archiveCode: "成就 · 24",
     segments: [
       lore("第一关干净收尾，第二关行云流水，第三关依旧滴水不漏。连过三关未曾犹豫半步，节奏顺得像一口气吹亮了三盏灯。"),
       note("达成条件：连续通关 3 个不同的关卡，期间全程 0 撤销、0 重置。"),
@@ -320,7 +331,7 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     id: "optimal-clear",
     title: "一步不差",
     stampText: "最优",
-    archiveCode: "成就 · 24",
+    archiveCode: "成就 · 25",
     segments: [
       lore("没有多余的试探，没有绕远的拐弯，每一拍都精准踩在最短路径的节拍器上——连严谨的求解器看了，都得默默递上一枚满分印章。"),
       note("达成条件：在第 6 章及之后的任意关卡中，0 撤销、0 重置且步数 ≤ 求解器最优步数通关。"),
@@ -330,7 +341,7 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     id: "attic-flawless",
     title: "破晓阁楼",
     stampText: "破晓",
-    archiveCode: "成就 · 25",
+    archiveCode: "成就 · 26",
     segments: [
       lore("传送门、切图、自含与发条环在阁楼里层层咬合，而你一气推演到底，不退一步、不重开一次，亲手推开了天亮前的最后一扇窗。"),
       note("达成条件：在最终主线关「10-3 阁楼」做到 0 撤销、0 重置一次通关。"),
@@ -340,7 +351,7 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     id: "ten-chapters-flawless",
     title: "十章无瑕",
     stampText: "无瑕",
-    archiveCode: "成就 · 26",
+    archiveCode: "成就 · 27",
     segments: [
       lore("从最初同时落脚的暗蓝方格，到边界之外收束成线的阁楼，整整十章路途，每一章里都留下一枚零失误的干净脚印。"),
       note("达成条件：第 1 至第 10 章每一章至少有 1 关做到 0 撤销、0 重置通关。"),
@@ -350,7 +361,7 @@ export const ACHIEVEMENTS: readonly AchievementDef[] = [
     id: "thousand-steps",
     title: "百转千回",
     stampText: "执着",
-    archiveCode: "成就 · 27",
+    archiveCode: "成就 · 28",
     segments: [
       lore("两百四十九步还没放弃，第二百五十步依然肯往前迈。哪怕绕遍了房间的每一寸地砖，只要没有按下重置，这段漫长的试错终究还是通向了终点。"),
       note("达成条件：单关内累计走满 ≥ 250 步不重开并最终通关。"),
@@ -415,8 +426,8 @@ export const OPTIMAL_STEPS: Readonly<Record<string, number>> = {
   "2-2.json": 19,
   "2-3.json": 14,
   "2-4.json": 22,
-  "2-c1.json": 23,
-  "2-c2.json": 27,
+  "2-c1.json": 20,
+  "2-c2.json": 14,
   "2-c3.json": 24,
   "2-c4.json": 19,
   "3-1.json": 22,
@@ -425,13 +436,13 @@ export const OPTIMAL_STEPS: Readonly<Record<string, number>> = {
   "3-4.json": 25,
   "3-c1.json": 22,
   "3-c2.json": 21,
-  "3-c3.json": 24,
+  "3-c3.json": 20,
   "3-c4.json": 33,
   "4-1.json": 17,
   "4-2.json": 23,
   "4-3.json": 22,
   "4-c1.json": 29,
-  "4-c2.json": 33,
+  "4-c2.json": 24,
   "5-1.json": 6,
   "5-2.json": 20,
   "5-3.json": 20,
@@ -442,38 +453,38 @@ export const OPTIMAL_STEPS: Readonly<Record<string, number>> = {
   "6-2.json": 17,
   "6-3.json": 16,
   "6-4.json": 17,
-  "6-c1.json": 17,
+  "6-c1.json": 16,
   "6-c2.json": 22,
   "6-c3.json": 27,
-  "6-c4.json": 28,
+  "6-c4.json": 19,
   "6-c5.json": 26,
   "7-1.json": 23,
   "7-2.json": 20,
-  "7-3.json": 25,
+  "7-3.json": 23,
   "7-4.json": 20,
   "7-c1.json": 18,
   "7-c2.json": 21,
-  "7-c3.json": 31,
+  "7-c3.json": 25,
   "7-c4.json": 37,
-  "7-c5.json": 41,
-  "7-c6.json": 45,
+  "7-c5.json": 27,
+  "7-c6.json": 30,
   "8-1.json": 5,
   "8-2.json": 20,
-  "8-3.json": 26,
+  "8-3.json": 19,
   "8-c1.json": 28,
   "8-c2.json": 23,
   "9-1.json": 4,
   "9-2.json": 19,
-  "9-3.json": 21,
+  "9-3.json": 19,
   "9-4.json": 23,
   "9-c1.json": 28,
-  "9-c2.json": 30,
-  "9-c3.json": 43,
+  "9-c2.json": 24,
+  "9-c3.json": 35,
   "10-1.json": 20,
-  "10-2.json": 26,
+  "10-2.json": 18,
   "10-3.json": 30,
   "10-c1.json": 32,
-  "10-c2.json": 33,
+  "10-c2.json": 24,
 };
 
 /** 成就 id → 收藏品卡片 id（"achievement:<id>"）。 */

@@ -118,28 +118,32 @@ export class GameState {
     const parabox = buildParaboxIndex(level);
     const staticEntities = new Map<string, Entity>();
     const dynamicEntities = new Map<string, Entity>();
+    const dynamicTemplates = new Map<string, Entity>();
     const order: string[] = [];
 
     const activeSwitches = new Set<string>();
     for (const object of level.objects) {
-      if (object.type !== "portal" && object.cut) continue;
+      if (object.type === "portal") continue;
       const entity = buildEntity(object, defaultMap);
       if (!entity) continue;
+      if (!isStaticEntity(entity)) {
+        if (isClone(entity)) {
+          const target = parabox.targets.get(entity.of);
+          if (target === undefined) {
+            throw new Error(`克隆 ${entity.id} 的父箱不存在：${entity.of}`);
+          }
+          dynamicTemplates.set(entity.id, { ...entity, target });
+        } else {
+          dynamicTemplates.set(entity.id, entity);
+        }
+      }
+      if (object.cut) continue;
       order.push(entity.id);
       if (object.type === "switch" && object.active) {
         activeSwitches.add(entity.id);
       }
       if (isStaticEntity(entity)) staticEntities.set(entity.id, entity);
-      else dynamicEntities.set(entity.id, entity);
-    }
-
-    for (const [id, entity] of dynamicEntities) {
-      if (!isClone(entity)) continue;
-      const target = parabox.targets.get(entity.of);
-      if (target === undefined) {
-        throw new Error(`克隆 ${id} 的父箱不存在：${entity.of}`);
-      }
-      dynamicEntities.set(id, { ...entity, target });
+      else dynamicEntities.set(entity.id, dynamicTemplates.get(entity.id)!);
     }
 
     const latchStates = new Map<string, boolean>();
@@ -149,7 +153,13 @@ export class GameState {
       }
     }
 
-    const rules = GameRules.fromLevel(level, staticEntities, order, parabox);
+    const rules = GameRules.fromLevel(
+      level,
+      staticEntities,
+      order,
+      parabox,
+      dynamicTemplates,
+    );
     return new GameState(rules, dynamicEntities, latchStates,
       new Set(level.cutMaps ?? []), level.looped ?? false);
   }

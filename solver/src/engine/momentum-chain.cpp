@@ -22,14 +22,11 @@ namespace parallel {
 
         int openContainerAt(const RuleSet &rules, const World &world,
                             const Cell &cell, uint64_t openContainers) {
-            if (openContainers == 0)
-                return -1;
-            int occupants[kMaxEntities];
-            const int count =
-                entitiesAt(rules, world, cell, occupants, kMaxEntities);
-            for (int i = 0; i < count; ++i) {
-                const int slot = occupants[i];
-                if (((openContainers >> slot) & 1) != 0)
+            uint64_t mask = openContainers;
+            while (mask != 0) {
+                const int slot = __builtin_ctzll(mask);
+                mask &= mask - 1;
+                if (world.visible(rules, slot) && world.cell[slot] == cell)
                     return slot;
             }
             return -1;
@@ -129,12 +126,14 @@ namespace parallel {
 
         int firstMover(const RuleSet &rules, const World &world,
                        const Cell &cell, uint64_t openContainers) {
-            int occupants[kMaxEntities];
-            const int count =
-                entitiesAt(rules, world, cell, occupants, kMaxEntities);
-            for (int i = 0; i < count; ++i) {
-                const int slot = occupants[i];
+            const bool noCut = world.cut == 0;
+            for (int slot : rules.dynamicSlots) {
                 if (((openContainers >> slot) & 1) != 0)
+                    continue;
+                const bool visible =
+                    noCut ? (((world.alive >> slot) & 1) != 0)
+                          : world.visible(rules, slot);
+                if (!visible || !(world.cell[slot] == cell))
                     continue;
                 if (canMove(rules, world, slot) &&
                     acceptsMomentum(rules, world, slot)) {
@@ -223,7 +222,7 @@ namespace parallel {
                                      const Momentum *momentums,
                                      ChainScratch &scratch) {
             const int chainCount = scratch.chainCount;
-            for (int entity = 0; entity < rules.entityCount; ++entity) {
+            for (int entity : rules.dynamicSlots) {
                 scratch.tokenHead[entity] = -1;
                 scratch.on[entity].clear();
             }
@@ -833,25 +832,37 @@ namespace parallel {
                 MoveType::Operated, MoveType::Pushed, openContainers);
         }
 
-        for (int conveyorSlot : rules.conveyorSlots) {
-            const Cell &conveyorCell = world.cell[conveyorSlot];
-            const EntityDef &conveyor =
-                rules.entities[static_cast<size_t>(conveyorSlot)];
-            int occupants[kMaxEntities];
-            const int count =
-                entitiesAt(rules, world, conveyorCell, occupants, kMaxEntities);
-            for (int i = 0; i < count; ++i) {
-                const int entity = occupants[i];
-                if (!canMove(rules, world, entity))
+        if (rules.hasConveyors) {
+            uint64_t riderMask = 0;
+            for (int slot : rules.dynamicSlots) {
+                if (((openContainers >> slot) & 1) != 0)
                     continue;
-                if (((openContainers >> entity) & 1) != 0)
+                if (!world.visible(rules, slot) || !canMove(rules, world, slot))
                     continue;
-                if (scratch.chainCount >= kMaxChains)
-                    break;
-                scratch.chains[scratch.chainCount++] =
-                    walkChain(rules, world, scratch, entity, conveyor.exit,
-                              MoveType::Passive, MoveType::Passive,
-                              openContainers);
+                if (conveyorAt(rules, world, world.cell[slot]) >= 0)
+                    riderMask |= uint64_t{1} << static_cast<uint64_t>(slot);
+            }
+            if (riderMask != 0) {
+                for (int conveyorSlot : rules.conveyorSlots) {
+                    if (!world.visible(rules, conveyorSlot))
+                        continue;
+                    const Cell &conveyorCell = world.cell[conveyorSlot];
+                    const EntityDef &conveyor =
+                        rules.entities[static_cast<size_t>(conveyorSlot)];
+                    uint64_t m = riderMask;
+                    while (m != 0) {
+                        const int entity = __builtin_ctzll(m);
+                        m &= m - 1;
+                        if (!(world.cell[entity] == conveyorCell))
+                            continue;
+                        if (scratch.chainCount >= kMaxChains)
+                            break;
+                        scratch.chains[scratch.chainCount++] = walkChain(
+                            rules, world, scratch, entity, conveyor.exit,
+                            MoveType::Passive, MoveType::Passive,
+                            openContainers);
+                    }
+                }
             }
         }
 

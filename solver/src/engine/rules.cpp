@@ -33,19 +33,9 @@ namespace parallel {
     }
 
     Cell RuleSet::cellAt(int id) const {
-        Cell cell;
-        if (id < 0)
-            return cell;
-        for (const MapInfo &map : maps) {
-            if (id >= map.offset && id < map.offset + map.width * map.height) {
-                const int local = id - map.offset;
-                cell.map = static_cast<int16_t>(&map - maps.data());
-                cell.x = static_cast<int16_t>(local % map.width);
-                cell.y = static_cast<int16_t>(local / map.width);
-                return cell;
-            }
-        }
-        return cell;
+        if (id < 0 || id >= static_cast<int>(cellById.size()))
+            return Cell{};
+        return cellById[static_cast<size_t>(id)];
     }
 
     bool RuleSet::validCell(const Cell &cell) const {
@@ -123,8 +113,9 @@ namespace parallel {
     }
 
     int RuleSet::parentOfMap(int map) const {
-        auto it = parentBoxByMap.find(map);
-        return it == parentBoxByMap.end() ? -1 : it->second;
+        if (map < 0 || map >= static_cast<int>(parentByMapVec.size()))
+            return -1;
+        return parentByMapVec[static_cast<size_t>(map)];
     }
 
     int RuleSet::oracleOf(int map, bool epsilon) const {
@@ -215,6 +206,19 @@ namespace parallel {
         if (rules.totalCells > kMaxCells) {
             fail("总格数超过上限 " + std::to_string(kMaxCells));
         }
+        rules.cellById.resize(static_cast<size_t>(rules.totalCells));
+        for (size_t mapIdx = 0; mapIdx < rules.maps.size(); ++mapIdx) {
+            const MapInfo &map = rules.maps[mapIdx];
+            for (int y = 0; y < map.height; ++y) {
+                for (int x = 0; x < map.width; ++x) {
+                    const int id = map.offset + y * map.width + x;
+                    rules.cellById[static_cast<size_t>(id)] = Cell{
+                        static_cast<int16_t>(mapIdx), static_cast<int16_t>(x),
+                        static_cast<int16_t>(y)};
+                }
+            }
+        }
+        rules.parentByMapVec.assign(rules.maps.size(), -1);
 
         // 2. 实体槽位：objects 顺序，跳过 portal
         const std::string defaultMap = level.maps[0].id;
@@ -326,8 +330,15 @@ namespace parallel {
                     fail("parabox " + def.id + " 的 target 地图不存在");
                 }
                 def.targetMap = it->second;
-                rules.parentBoxByMap[def.targetMap] =
+                const int boxSlot =
                     static_cast<int>(&def - rules.entities.data());
+                rules.parentBoxByMap[def.targetMap] = boxSlot;
+                if (def.targetMap >= 0 &&
+                    def.targetMap <
+                        static_cast<int>(rules.parentByMapVec.size())) {
+                    rules.parentByMapVec[static_cast<size_t>(def.targetMap)] =
+                        boxSlot;
+                }
             } else if (object.type == ObjectType::Clone) {
                 auto it = rules.slotById.find(object.of);
                 if (it == rules.slotById.end()) {
@@ -421,6 +432,34 @@ namespace parallel {
                 rules.cellId(rules.entities[static_cast<size_t>(slot)].home);
             if (id >= 0 && rules.conveyorAtCell[static_cast<size_t>(id)] < 0)
                 rules.conveyorAtCell[static_cast<size_t>(id)] = slot;
+        }
+
+        rules.switchAtCell.assign(static_cast<size_t>(rules.totalCells), -1);
+        for (int slot : rules.switchSlots) {
+            const int id =
+                rules.cellId(rules.entities[static_cast<size_t>(slot)].home);
+            if (id < 0)
+                continue;
+            int &entry = rules.switchAtCell[static_cast<size_t>(id)];
+            entry = entry == -1 ? slot : -2;
+        }
+
+        rules.doorAtCell.assign(static_cast<size_t>(rules.totalCells), -1);
+        for (int slot : rules.doorSlots) {
+            const int id =
+                rules.cellId(rules.entities[static_cast<size_t>(slot)].home);
+            if (id < 0)
+                continue;
+            int &entry = rules.doorAtCell[static_cast<size_t>(id)];
+            entry = entry == -1 ? slot : -2;
+        }
+
+        rules.staticAliveMask = 0;
+        for (int slot : rules.staticSlots) {
+            rules.staticAliveMask |= uint64_t{1} << static_cast<uint64_t>(slot);
+            const EntityDef &def = rules.entities[static_cast<size_t>(slot)];
+            if (def.isDoor || def.occupies)
+                rules.occupyingStaticSlots.push_back(slot);
         }
 
         rules.hasDoors = !rules.doorSlots.empty();

@@ -1,13 +1,20 @@
+import { entityCell } from "../core/cell";
 import {
   DIRECTION_BY_NAME,
   DIRECTION_DELTAS,
+  applyOrientation,
   opposite,
   sameCell,
 } from "../core/direction";
 import type { Direction } from "../core/direction";
-import { isMovableEntity } from "../core/entity";
+import { isConveyor, isMovableEntity } from "../core/entity";
+import type { Entity } from "../core/entity";
+import type { Momentum } from "../core/momentum";
+import { resolveMomentumChains } from "../core/momentum-chain";
+import { canMove, getEntityAt } from "../core/queries";
 import { openDoors } from "../core/signals";
 import type { GameState } from "../core/state";
+import { stepAutonomousFrame } from "../core/turn";
 import { OPTIMAL_STEPS } from "./achievements-defs";
 import type { AchievementId } from "./achievements-defs";
 import { isAllLevelsCleared } from "./collectible-data";
@@ -75,6 +82,10 @@ export class LevelAchievementTracker {
       if (this.portalStreak >= 4) earned.push("portal-dizzy");
     } else {
       this.portalStreak = 0;
+    }
+
+    if (checkConveyorBrake(direction, previous, states)) {
+      earned.push("conveyor-brake");
     }
 
     this.maxDepthReached = Math.max(this.maxDepthReached, historyDepth);
@@ -276,5 +287,71 @@ function turnHadPlayerPortalJump(previous: GameState, states: readonly GameState
       }
     }
   }
+  return false;
+}
+
+/**
+ * 判定「以静制动」：
+ * 1. 本回合第 0 帧中，至少有一个站在传送带上的可移动实体成功移动，且在无玩家输入时该实体会被顶住原地不动；
+ * 2. 同一帧中，存在某个可移动实体同时收到传送带（passive）动量与与其垂直的玩家推动（pushed/operated）动量，
+ *    在动量仲裁中互相抵消清零并原地停住。
+ */
+function checkConveyorBrake(
+  direction: Direction,
+  previous: GameState,
+  states: readonly GameState[],
+): boolean {
+  const firstFrame = states[0];
+  if (!firstFrame) return false;
+
+  const movedRiders: Entity[] = [];
+  for (const staticEnt of previous.rules.staticEntities.values()) {
+    if (!isConveyor(staticEnt)) continue;
+    for (const rider of getEntityAt(previous, entityCell(staticEnt))) {
+      if (!canMove(previous, rider)) continue;
+      const next = firstFrame.entities.get(rider.id);
+      if (next && (next.mapId !== rider.mapId || !sameCell(next.position, rider.position))) {
+        movedRiders.push(rider);
+      }
+    }
+  }
+  if (movedRiders.length === 0) return false;
+
+  const autoNext = stepAutonomousFrame(previous);
+  if (!autoNext) return false;
+  const freedRider = movedRiders.some((rider) => {
+    const autoEnt = autoNext.entities.get(rider.id);
+    return autoEnt !== undefined && autoEnt.mapId === rider.mapId && sameCell(autoEnt.position, rider.position);
+  });
+  if (!freedRider) return false;
+
+  const momentums = new Map<Entity, Momentum>();
+  for (const entity of previous.statefulEntities().values()) {
+    momentums.set(entity, {
+      given: entity.type === "player" ? applyOrientation(entity.orientation, direction) : undefined,
+      on: new Map(),
+      via: new Set(),
+    });
+  }
+  const wave = resolveMomentumChains(previous, momentums);
+
+  for (const entity of previous.statefulEntities().values()) {
+    if (!canMove(previous, entity)) continue;
+    const next = firstFrame.entities.get(entity.id);
+    if (!next || next.mapId !== entity.mapId || !sameCell(next.position, entity.position)) continue;
+    if ((wave.on.get(entity)?.size ?? 0) > 0) continue;
+
+    const tokens = wave.delivered.get(entity);
+    if (!tokens || tokens.length < 2) continue;
+    const passiveDirs = tokens.filter((t) => t.type === "passive").map((t) => t.direction);
+    if (passiveDirs.length === 0) continue;
+    const hasPerpendicularPlayerPush = tokens.some(
+      (t) =>
+        (t.type === "pushed" || t.type === "operated") &&
+        passiveDirs.some((pd) => t.direction !== pd && t.direction !== opposite(pd)),
+    );
+    if (hasPerpendicularPlayerPush) return true;
+  }
+
   return false;
 }

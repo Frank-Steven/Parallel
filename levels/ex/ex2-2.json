@@ -1,0 +1,122 @@
+{
+  "maps": [
+    {
+      "id": "m",
+      "tiles": [
+        "WWWWW",
+        "W...W",
+        "W...W",
+        "W...W",
+        "WWWWW"
+      ]
+    },
+    {
+      "id": "t",
+      "tiles": [
+        "W.W",
+        "W.W",
+        "W.W"
+      ]
+    }
+  ],
+  "objects": [
+    {
+      "type": "player",
+      "id": "A",
+      "map": "m",
+      "position": {
+        "x": 1,
+        "y": 2
+      }
+    },
+    {
+      "type": "player",
+      "id": "B",
+      "map": "m",
+      "position": {
+        "x": 3,
+        "y": 1
+      },
+      "orientation": {
+        "rotation": 1
+      }
+    },
+    {
+      "type": "parabox",
+      "id": "P",
+      "map": "m",
+      "position": {
+        "x": 2,
+        "y": 2
+      },
+      "target": "t"
+    },
+    {
+      "type": "box",
+      "id": "X",
+      "map": "t",
+      "position": {
+        "x": 1,
+        "y": 1
+      }
+    },
+    {
+      "type": "flag",
+      "id": "fx",
+      "map": "m",
+      "position": {
+        "x": 1,
+        "y": 1
+      }
+    },
+    {
+      "type": "flag",
+      "id": "fa",
+      "map": "t",
+      "position": {
+        "x": 1,
+        "y": 1
+      }
+    },
+    {
+      "type": "flag",
+      "id": "fp",
+      "map": "m",
+      "position": {
+        "x": 3,
+        "y": 1
+      }
+    },
+    {
+      "type": "flag",
+      "id": "fb",
+      "map": "m",
+      "position": {
+        "x": 1,
+        "y": 3
+      }
+    }
+  ],
+  "conditions": [
+    {
+      "type": "match",
+      "player": "X",
+      "flag": "fx"
+    },
+    {
+      "type": "match",
+      "player": "A",
+      "flag": "fa"
+    },
+    {
+      "type": "match",
+      "player": "P",
+      "flag": "fp"
+    },
+    {
+      "type": "match",
+      "player": "B",
+      "flag": "fb"
+    }
+  ]
+}

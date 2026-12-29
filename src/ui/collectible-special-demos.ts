@@ -7,7 +7,7 @@ import { SPECIAL_DEMOS_5_7 } from "./demos/special-5-7";
 import { SPECIAL_DEMOS_8_10 } from "./demos/special-8-10";
 
 /**
- * 全部 30 枚成就章的专属微缩剧本：按成就 ID（如 `"end-poem"`、`"wall-stubborn"`）索引，
+ * 全部 32 枚成就章的专属微缩剧本：按成就 ID（如 `"end-poem"`、`"wall-stubborn"`）索引，
  * 与 `ACHIEVEMENTS` 严格一一对应。
  */
 export const ACHIEVEMENT_DEMOS: Readonly<Record<string, ChapterDemoSpec>> = {

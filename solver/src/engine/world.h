@@ -5,6 +5,7 @@
 #include "engine/rules.h"
 
 #include <cstdint>
+#include <cstring>
 #include <string>
 
 namespace parallel {
@@ -55,6 +56,29 @@ namespace parallel {
     /** 打包 / 解包本源状态 */
     Key packKey(const RuleSet &rules, const World &world);
     void unpackKey(const RuleSet &rules, const Key &key, World &world);
+    /** 向已初始化静态槽位的 World 覆写动态字段（跳过静态实体复制） */
+    void unpackKeyInto(const RuleSet &rules, const Key &key, World &world);
+
+    /** 只复制实际存在的 entityCount 个槽位，避开 480B 整结构拷贝 */
+    inline void copyWorld(const RuleSet &rules, World &dst, const World &src) {
+        const size_t n = static_cast<size_t>(rules.entityCount);
+        std::memcpy(dst.cell, src.cell, n * sizeof(Cell));
+        std::memcpy(dst.orient, src.orient, n * sizeof(uint8_t));
+        dst.alive = src.alive;
+        dst.latch = src.latch;
+        dst.cut = src.cut;
+        dst.latchedKeys = src.latchedKeys;
+    }
+
+    /** 64 位双射混合函数（SplitMix64 终结器），避免线性探查聚集 */
+    inline uint64_t mix64(uint64_t x) {
+        x ^= x >> 30;
+        x *= 0xbf58476d1ce4e5b9ull;
+        x ^= x >> 27;
+        x *= 0x94d049bb133111ebull;
+        x ^= x >> 31;
+        return x;
+    }
 
     /**
      * 把可互换箱子按 (存活, 格 id) 规范化到固定槽位

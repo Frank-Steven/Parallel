@@ -7,6 +7,7 @@
 
 #include <array>
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -20,13 +21,14 @@ namespace parallel {
     constexpr int kMaxCells = 8192;
 
     /** 地图上的一格；越界的坐标也是合法值（用于走出边界后的地形判定） */
-    struct Cell {
+    struct alignas(8) Cell {
         int16_t map = -1;
         int16_t x = 0;
         int16_t y = 0;
+        int16_t pad = 0;
 
         bool operator==(const Cell &other) const {
-            return map == other.map && x == other.x && y == other.y;
+            return std::memcmp(this, &other, sizeof(Cell)) == 0;
         }
     };
 
@@ -151,6 +153,18 @@ namespace parallel {
         std::vector<int> staticCellSlots;
         /** 每格第一个静态传送带槽位；-1 表示没有 */
         std::vector<int> conveyorAtCell;
+        /** 每格开关槽位；-1 表示没有，-2 表示该格有多个开关（回退扫描） */
+        std::vector<int> switchAtCell;
+        /** 每格门槽位；-1 表示没有，-2 表示该格有多个门 */
+        std::vector<int> doorAtCell;
+        /** 可占格静态实体槽位（door/switch/lamp），仲裁跳过 flag/plate/conveyor/keyhole */
+        std::vector<int> occupyingStaticSlots;
+        /** 全局格 id → 格坐标（O(1) 反查） */
+        std::vector<Cell> cellById;
+        /** 目标地图下标 → 真 parabox 槽位（O(1) 数组，-1 表示无父箱） */
+        std::vector<int> parentByMapVec;
+        /** 静态实体的常驻存活掩码（unpackKey 直接复用） */
+        uint64_t staticAliveMask = 0;
 
         bool hasDoors = false;
         bool hasSwitches = false;

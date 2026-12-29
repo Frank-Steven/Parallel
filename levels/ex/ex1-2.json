@@ -1,0 +1,113 @@
+{
+  "maps": [
+    {
+      "id": "m",
+      "tiles": [
+        "WWWWWWW",
+        "W.WW..W",
+        "W.....W",
+        "WW.W..W",
+        "WWWWWWW"
+      ]
+    }
+  ],
+  "objects": [
+    {
+      "type": "player",
+      "id": "A",
+      "map": "m",
+      "position": { "x": 5, "y": 2 }
+    },
+    {
+      "type": "player",
+      "id": "B",
+      "map": "m",
+      "position": { "x": 1, "y": 2 }
+    },
+    {
+      "type": "box",
+      "id": "X",
+      "map": "m",
+      "position": { "x": 2, "y": 2 }
+    },
+    {
+      "type": "box",
+      "id": "Y",
+      "map": "m",
+      "position": { "x": 4, "y": 2 }
+    },
+    {
+      "type": "switch",
+      "id": "sw",
+      "map": "m",
+      "position": { "x": 2, "y": 3 },
+      "active": false
+    },
+    {
+      "type": "door",
+      "id": "d1",
+      "map": "m",
+      "position": { "x": 3, "y": 2 },
+      "signals": ["sw"]
+    },
+    {
+      "type": "door",
+      "id": "d2",
+      "map": "m",
+      "position": { "x": 4, "y": 1 },
+      "signals": ["sw"]
+    },
+    {
+      "type": "lamp",
+      "id": "l1",
+      "map": "m",
+      "position": { "x": 4, "y": 3 },
+      "signals": ["sw"]
+    },
+    {
+      "type": "portal",
+      "id": "p1",
+      "a": {
+        "mapId": "m",
+        "position": { "x": 6, "y": 2 },
+        "direction": "west"
+      },
+      "b": {
+        "mapId": "m",
+        "position": { "x": 2, "y": 1 },
+        "direction": "south"
+      }
+    },
+    {
+      "type": "flag",
+      "id": "fa",
+      "map": "m",
+      "position": { "x": 5, "y": 1 }
+    },
+    {
+      "type": "flag",
+      "id": "fb",
+      "map": "m",
+      "position": { "x": 1, "y": 1 }
+    },
+    {
+      "type": "flag",
+      "id": "fx",
+      "map": "m",
+      "position": { "x": 5, "y": 3 }
+    },
+    {
+      "type": "flag",
+      "id": "fy",
+      "map": "m",
+      "position": { "x": 2, "y": 2 }
+    }
+  ],
+  "conditions": [
+    { "type": "match", "player": "A", "flag": "fa" },
+    { "type": "match", "player": "B", "flag": "fb" },
+    { "type": "match", "player": "X", "flag": "fx" },
+    { "type": "match", "player": "Y", "flag": "fy" },
+    { "type": "lamps", "off": ["l1"] }
+  ]
+}

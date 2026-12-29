@@ -3,15 +3,13 @@
   {
    "id": "m",
    "tiles": [
-    "WWWWWWWWWWWWWWWWW",
-    "W.............WWW",
-    "W.............WWW",
-    "W.WWWWWWWWWWW.WWW",
-    "W.WWWWWWWWWWW....",
-    "W.............WWW",
-    "W.......W.....WWW",
-    "WWWWWWWWWWWWWWWWW",
-    "WWWWWWWWWWWWWWWWW"
+    "WWWWWWWWWWW",
+    "W.......WWW",
+    "W.......WWW",
+    "W.WWWWW...W",
+    "W.......WWW",
+    "W.....WWWWW",
+    "WWWWWWWWWWW"
    ]
   },
   {
@@ -38,7 +36,7 @@
    "map": "m",
    "position": {
     "x": 1,
-    "y": 6
+    "y": 5
    }
   },
   {
@@ -55,8 +53,8 @@
    "id": "p",
    "map": "m",
    "position": {
-    "x": 4,
-    "y": 6
+    "x": 3,
+    "y": 5
    },
    "target": "t"
   },
@@ -65,7 +63,7 @@
    "id": "q",
    "map": "m",
    "position": {
-    "x": 4,
+    "x": 3,
     "y": 2
    },
    "target": "u"
@@ -75,8 +73,8 @@
    "id": "dP",
    "map": "m",
    "position": {
-    "x": 7,
-    "y": 6
+    "x": 5,
+    "y": 5
    },
    "signals": [
     "swP"
@@ -87,7 +85,7 @@
    "id": "dQ",
    "map": "m",
    "position": {
-    "x": 9,
+    "x": 7,
     "y": 2
    },
    "signals": [
@@ -99,8 +97,8 @@
    "id": "dR",
    "map": "m",
    "position": {
-    "x": 14,
-    "y": 4
+    "x": 8,
+    "y": 3
    },
    "signals": [
     "swR"
@@ -111,8 +109,8 @@
    "id": "swP",
    "map": "m",
    "position": {
-    "x": 16,
-    "y": 4
+    "x": 9,
+    "y": 3
    },
    "active": true
   },
@@ -134,15 +132,15 @@
     "x": 1,
     "y": 1
    },
-   "active": true
+   "active": false
   },
   {
    "type": "flag",
    "id": "fa",
    "map": "m",
    "position": {
-    "x": 12,
-    "y": 5
+    "x": 6,
+    "y": 4
    }
   },
   {
@@ -151,7 +149,7 @@
    "map": "m",
    "position": {
     "x": 1,
-    "y": 5
+    "y": 4
    }
   }
  ],

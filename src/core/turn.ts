@@ -632,6 +632,72 @@ export function hasRealCycle(result: MovementResult): boolean {
 }
 
 /**
+ * 在无玩家输入的情况下推进单帧自主演化（关门切割或传送带单步）
+ * @description 与 `runTurn` 第 1 帧之后的单轮迭代严格一致；若既无切割也无传送带动量，返回 `undefined`。
+ * @param state - 当前帧状态
+ * @returns 推进后的下一帧状态，或无自主演化时返回 `undefined`
+ * @internal 供反图多帧传送带与切割逆闭包验真使用
+ */
+export function stepAutonomousFrame(state: GameState): GameState | undefined {
+  const cut = cutClosedDoors(state);
+  if (cut !== state) return cut;
+
+  const momentums = resetMomentums(state.statefulEntities().values());
+  const doors = state.openDoors();
+  const openContainers = new Set<Entity>();
+
+  let pass = runUnifiedPass(state, momentums, openContainers, doors);
+  if (!hasMomentum(momentums)) return undefined;
+
+  while (true) {
+    const nextFrontier = findNextApertureFrontier(state, pass, openContainers);
+    if (nextFrontier.size === 0) break;
+    for (const container of nextFrontier) openContainers.add(container);
+    pass = runUnifiedPass(state, momentums, openContainers, doors);
+  }
+
+  const switchPresses = collectSwitchPresses(state, momentums, openContainers);
+  let next = commit(state, pass.final, pass.moved);
+  next = applySwitchToggles(next, switchTogglesFromPresses(switchPresses));
+  return next;
+}
+
+/**
+ * 仅执行玩家输入 `direction` 的第 0 帧（不含前置关门切割与后续自主帧）
+ * @description 若该状态不存在前置关门切割，返回值与 `runTurn(state, direction).states[0]` 严格一致；
+ * 若存在前置关门切割或无任何初动量，返回 `undefined`。
+ * @param state - 起始状态
+ * @param direction - 玩家输入方向
+ * @returns 第 0 帧演化后的状态，或无第 0 帧演化时返回 `undefined`
+ * @internal 供反图第 0 帧预过滤加速多帧与真循环验真使用
+ */
+export function stepPlayerFrame(
+  state: GameState,
+  direction: Direction,
+): GameState | undefined {
+  if (cutClosedDoors(state) !== state) return undefined;
+
+  const momentums = seedMomentums(state.statefulEntities().values(), direction);
+  const doors = state.openDoors();
+  const openContainers = new Set<Entity>();
+
+  let pass = runUnifiedPass(state, momentums, openContainers, doors);
+  if (!hasMomentum(momentums)) return undefined;
+
+  while (true) {
+    const nextFrontier = findNextApertureFrontier(state, pass, openContainers);
+    if (nextFrontier.size === 0) break;
+    for (const container of nextFrontier) openContainers.add(container);
+    pass = runUnifiedPass(state, momentums, openContainers, doors);
+  }
+
+  const switchPresses = collectSwitchPresses(state, momentums, openContainers);
+  let next = commit(state, pass.final, pass.moved);
+  next = applySwitchToggles(next, switchTogglesFromPresses(switchPresses));
+  return next;
+}
+
+/**
  * 执行一次玩家输入，按统一迭代动量引擎反复推进直到稳定。
  * @internal 仅供 `GameState.applyMovement` 使用
  */

@@ -5,6 +5,7 @@
 #include "engine/rules.h"
 #include "engine/turn.h"
 #include "engine/world.h"
+#include "search/deadlock.h"
 #include "search/heuristic.h"
 
 #include <atomic>
@@ -43,6 +44,16 @@ namespace parallel {
         bool boxSymmetry = true;
         int maxDepth = 40;
         size_t maxStates = 2000000;
+        /** BFS 并行线程数；0 表示自动（按硬件核心数），1 表示单线程 */
+        int threads = 0;
+        /** 是否启用基于 v2 精确反图的轻量双向 BFS（仅在完备终局集可控时生效，严格保最短） */
+        bool bidirectional = false;
+        /** 双向 BFS 反向预展开最大层数 */
+        int bidirReverseDepth = 5;
+        /** 双向 BFS 完备合法终局态枚举上限；超过则自动回退标准正向 BFS */
+        size_t bidirMaxGoalSeeds = 64;
+        /** 双向 BFS 反向表最大状态数 */
+        size_t bidirMaxReverseStates = 4096;
         /** 收集方式；solve() 忽略 */
         CollectMode collectMode = CollectMode::Shortest;
         /** Exact / Under 的步数；Shortest 忽略 */
@@ -68,6 +79,10 @@ namespace parallel {
         size_t expanded = 0;
         size_t visited = 0;
         double seconds = 0;
+        /** 本次求解是否实际启用了反向预展开撞集 */
+        bool usedBidirectional = false;
+        /** 双向 BFS 完整反向展开的层数 */
+        int bidirReverseDepthReached = 0;
     };
 
     /** 枚举所有最短解的结果 */
@@ -87,6 +102,10 @@ namespace parallel {
         size_t expanded = 0;
         size_t visited = 0;
         double seconds = 0;
+        /** 本次求解是否实际启用了反向预展开撞集 */
+        bool usedBidirectional = false;
+        /** 双向 BFS 完整反向展开的层数 */
+        int bidirReverseDepthReached = 0;
     };
 
     /** 单线程 BFS / A* 求解器；节点按打包 key 去重 */
@@ -128,24 +147,33 @@ namespace parallel {
         size_t tableCount_ = 0;
         size_t mask_ = 0;
         int wordCount_ = 1;
+        /** loop 位在 Key 中的字下标与位掩码（打包进 totalBits，不额外占整字） */
+        int loopWord_ = 0;
+        uint64_t loopBit_ = 0;
 
         TurnScratch scratch_;
         std::unique_ptr<Heuristic> heuristic_;
         bool heuristicSafe_ = false;
+        std::unique_ptr<DeadlockPruner> pruner_;
 
         const Heuristic &heuristic(bool safe);
+        const DeadlockPruner &pruner();
         /** 打包世界状态；存在 loop 条件时把上一回合的循环位写入额外字 */
         Key keyOf(const World &world, bool looped) const;
-        /** 1 字 key 的 FNV-1a 快路径；多字回退到 hashKey */
+        /** 1 字 key 的 SplitMix64 快路径；多字回退到 hashKey */
         uint64_t hashOf(const Key &key) const {
-            if (wordCount_ == 1) {
-                return (14695981039346656037ull ^ key.words[0]) *
-                       1099511628211ull;
-            }
+            if (wordCount_ == 1)
+                return mix64(key.words[0]);
             return hashKey(key, wordCount_);
         }
-        uint32_t lookup(const Key &key) const;
-        void insertKey(const Key &key, uint32_t nodeIndex);
+        uint32_t lookup(const Key &key, uint64_t hash) const;
+        uint32_t lookup(const Key &key) const {
+            return lookup(key, hashOf(key));
+        }
+        void insertKey(const Key &key, uint64_t hash, uint32_t nodeIndex);
+        void insertKey(const Key &key, uint32_t nodeIndex) {
+            insertKey(key, hashOf(key), nodeIndex);
+        }
         void rehash(size_t capacity);
         std::string reconstruct(uint32_t nodeIndex) const;
     };

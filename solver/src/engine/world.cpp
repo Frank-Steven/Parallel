@@ -116,12 +116,13 @@ namespace parallel {
                 } else if (def.isKeyhole) {
                     on = world.keyholeActive(rules, slot);
                 } else {
-                    // 压力板：格上有可移动（未锁存）的实体
-                    int occupants[kMaxEntities];
-                    const int count = entitiesAt(rules, world, world.cell[slot],
-                                                 occupants, kMaxEntities);
-                    for (int i = 0; i < count; ++i) {
-                        if (canMove(rules, world, occupants[i])) {
+                    // 压力板：格上有可移动（未锁存）的实体（先用 64 位 Cell 相等短路，再判可见与可动）
+                    const Cell &plateCell = world.cell[slot];
+                    for (int dyn : rules.dynamicSlots) {
+                        if (!(world.cell[dyn] == plateCell))
+                            continue;
+                        if (world.visible(rules, dyn) &&
+                            canMove(rules, world, dyn)) {
                             on = true;
                             break;
                         }
@@ -229,6 +230,57 @@ namespace parallel {
             key.words[0] = word;
             return key;
         }
+#if defined(__SIZEOF_INT128__)
+        if (layout.wordCount == 2) {
+            __extension__ using u128 = unsigned __int128;
+            u128 bits = 0;
+            uint64_t visibleMask = 0;
+            const uint64_t cellMask =
+                (uint64_t{1} << layout.cellBits) - 1;
+            int offset = layout.cellBase;
+            for (int slot : rules.dynamicSlots) {
+                const bool visible = world.visible(rules, slot);
+                if (visible)
+                    visibleMask |= uint64_t{1} << static_cast<uint64_t>(slot);
+                const uint64_t value =
+                    visible ? static_cast<uint64_t>(rules.cellId(world.cell[slot]))
+                            : 0;
+                bits |= static_cast<u128>(value & cellMask) << offset;
+                offset += layout.cellBits;
+            }
+            offset = layout.orientBase;
+            for (int slot : rules.playerSlots) {
+                const bool visible = ((visibleMask >> slot) & 1) != 0;
+                bits |= static_cast<u128>(
+                            visible ? uint64_t{world.orient[slot]} : 0)
+                        << offset;
+                offset += 3;
+            }
+            offset = layout.latchBase;
+            for (int slot : rules.switchSlots) {
+                const bool visible = world.visible(rules, slot);
+                const uint64_t value =
+                    visible && ((world.latch >> slot) & 1) != 0 ? 1 : 0;
+                bits |= static_cast<u128>(value) << offset;
+                ++offset;
+            }
+            offset = layout.cutBase;
+            for (size_t map = 0; map < rules.maps.size(); ++map) {
+                bits |= static_cast<u128>(
+                            (world.cut >> static_cast<uint32_t>(map)) & 1)
+                        << offset;
+                ++offset;
+            }
+            offset = layout.aliveBase;
+            for (int slot : rules.dynamicSlots) {
+                bits |= static_cast<u128>((visibleMask >> slot) & 1) << offset;
+                ++offset;
+            }
+            key.words[0] = static_cast<uint64_t>(bits);
+            key.words[1] = static_cast<uint64_t>(bits >> 64);
+            return key;
+        }
+#endif
 
         int offset = layout.cellBase;
         for (int slot : rules.dynamicSlots) {
@@ -268,21 +320,9 @@ namespace parallel {
         return key;
     }
 
-    void unpackKey(const RuleSet &rules, const Key &key, World &world) {
+    void unpackKeyInto(const RuleSet &rules, const Key &key, World &world) {
         const KeyLayout &layout = rules.layout;
-        world = World{};
-        for (int slot = 0; slot < rules.entityCount; ++slot) {
-            const EntityDef &def = rules.entities[static_cast<size_t>(slot)];
-            world.cell[slot] = def.home;
-            world.orient[slot] = def.orientation.index;
-        }
-
-        uint64_t alive = 0;
-        for (int slot = 0; slot < rules.entityCount; ++slot) {
-            if (rules.entities[static_cast<size_t>(slot)].movable)
-                continue;
-            alive |= uint64_t{1} << static_cast<uint64_t>(slot);
-        }
+        uint64_t alive = rules.staticAliveMask;
         if (layout.wordCount == 1) {
             // 单字关卡直接读一个 64 位字，跳过 readBits 的跨字检查
             const uint64_t word = key.words[0];
@@ -303,6 +343,9 @@ namespace parallel {
                 offset += layout.cellBits;
                 if (((alive >> slot) & 1) != 0)
                     world.cell[slot] = rules.cellAt(id);
+                else
+                    world.cell[slot] =
+                        rules.entities[static_cast<size_t>(slot)].home;
             }
 
             offset = layout.orientBase;
@@ -327,9 +370,68 @@ namespace parallel {
                     world.cut |= uint32_t{1} << static_cast<uint32_t>(map);
                 ++offset;
             }
-            world.syncLatchedKeys(rules);
+            if (rules.hasKeys)
+                world.syncLatchedKeys(rules);
+            else
+                world.latchedKeys = 0;
             return;
         }
+#if defined(__SIZEOF_INT128__)
+        if (layout.wordCount == 2) {
+            __extension__ using u128 = unsigned __int128;
+            const u128 bits = static_cast<u128>(key.words[0]) |
+                              (static_cast<u128>(key.words[1]) << 64);
+            int offset = layout.aliveBase;
+            for (int slot : rules.dynamicSlots) {
+                if ((static_cast<uint64_t>(bits >> offset) & 1) != 0)
+                    alive |= uint64_t{1} << static_cast<uint64_t>(slot);
+                ++offset;
+            }
+            world.alive = alive;
+
+            const uint64_t cellMask =
+                (uint64_t{1} << layout.cellBits) - 1;
+            offset = layout.cellBase;
+            for (int slot : rules.dynamicSlots) {
+                const int id = static_cast<int>(
+                    static_cast<uint64_t>(bits >> offset) & cellMask);
+                offset += layout.cellBits;
+                if (((alive >> slot) & 1) != 0)
+                    world.cell[slot] = rules.cellAt(id);
+                else
+                    world.cell[slot] =
+                        rules.entities[static_cast<size_t>(slot)].home;
+            }
+
+            offset = layout.orientBase;
+            for (int slot : rules.playerSlots) {
+                world.orient[slot] =
+                    static_cast<uint8_t>(static_cast<uint64_t>(bits >> offset) & 7);
+                offset += 3;
+            }
+
+            world.latch = 0;
+            offset = layout.latchBase;
+            for (int slot : rules.switchSlots) {
+                if ((static_cast<uint64_t>(bits >> offset) & 1) != 0)
+                    world.latch |= uint64_t{1} << static_cast<uint64_t>(slot);
+                ++offset;
+            }
+
+            world.cut = 0;
+            offset = layout.cutBase;
+            for (size_t map = 0; map < rules.maps.size(); ++map) {
+                if ((static_cast<uint64_t>(bits >> offset) & 1) != 0)
+                    world.cut |= uint32_t{1} << static_cast<uint32_t>(map);
+                ++offset;
+            }
+            if (rules.hasKeys)
+                world.syncLatchedKeys(rules);
+            else
+                world.latchedKeys = 0;
+            return;
+        }
+#endif
 
         int offset = layout.aliveBase;
         for (int slot : rules.dynamicSlots) {
@@ -347,12 +449,16 @@ namespace parallel {
             offset += layout.cellBits;
             if (((alive >> slot) & 1) != 0) {
                 world.cell[slot] = rules.cellAt(id);
+            } else {
+                world.cell[slot] =
+                    rules.entities[static_cast<size_t>(slot)].home;
             }
         }
 
         offset = layout.orientBase;
         for (int slot : rules.playerSlots) {
-            world.orient[slot] = static_cast<uint8_t>(readBits(key.words, offset, 3));
+            world.orient[slot] =
+                static_cast<uint8_t>(readBits(key.words, offset, 3));
             offset += 3;
         }
 
@@ -374,7 +480,19 @@ namespace parallel {
             offset += 1;
         }
 
-        world.syncLatchedKeys(rules);
+        if (rules.hasKeys)
+            world.syncLatchedKeys(rules);
+        else
+            world.latchedKeys = 0;
+    }
+
+    void unpackKey(const RuleSet &rules, const Key &key, World &world) {
+        for (int slot = 0; slot < rules.entityCount; ++slot) {
+            const EntityDef &def = rules.entities[static_cast<size_t>(slot)];
+            world.cell[slot] = def.home;
+            world.orient[slot] = def.orientation.index;
+        }
+        unpackKeyInto(rules, key, world);
     }
 
     void canonicalizeBoxSymmetry(const RuleSet &rules, World &world) {
@@ -435,10 +553,9 @@ namespace parallel {
     }
 
     uint64_t hashKey(const Key &key, int wordCount) {
-        uint64_t hash = 14695981039346656037ull;
-        for (int i = 0; i < wordCount; ++i) {
-            hash ^= key.words[i];
-            hash *= 1099511628211ull;
+        uint64_t hash = mix64(key.words[0]);
+        for (int i = 1; i < wordCount; ++i) {
+            hash = mix64(hash ^ (key.words[i] + 0x9e3779b97f4a7c15ull));
         }
         return hash;
     }
@@ -745,7 +862,6 @@ namespace parallel {
                                       const RuleSet::Condition &condition,
                                       bool looped) {
         ConditionStatus status;
-        const uint64_t lamps = world.litLamps(rules);
         switch (condition.kind) {
         case WinConditionType::Match: {
             status.total = 1;
@@ -772,6 +888,7 @@ namespace parallel {
             return status;
         }
         case WinConditionType::Lamps: {
+            const uint64_t lamps = world.litLamps(rules);
             status.total = static_cast<int>(condition.lampStates.size());
             bool allVisible = true;
             for (const auto &[slot, lit] : condition.lampStates) {

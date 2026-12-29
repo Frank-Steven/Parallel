@@ -8,11 +8,11 @@
         "W....W....W",
         "W.........W",
         "W....W.W..W",
-        "W....W.W..W",
-        "W....W.W..W",
-        "W....W.W..W",
-        "W....W.W..W",
-        "W.W..W.W..W",
+        "W....W.WWWW",
+        "W....W.WWWW",
+        "W....W.W.WW",
+        "W....W.WWWW",
+        "W.W..W.WWWW",
         "WWWWWWWWWWW"
       ]
     }
