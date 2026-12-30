@@ -330,6 +330,11 @@ export class GuideOverlay {
     this.refresh();
   }
 
+  /** 叠层根 DOM（健康对账识别孤儿节点用）。 */
+  get rootElement(): HTMLElement {
+    return this.root;
+  }
+
   /** 是否已进入淡出/销毁（淡出期间事件监听已摘除，不再拦截底层交互）。 */
   isFading(): boolean {
     return this.fadingOut || this.disposed;

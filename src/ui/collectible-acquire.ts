@@ -553,6 +553,7 @@ export class CollectibleAcquireModal {
   }
 
   private onKeyDown = (event: KeyboardEvent): void => {
+    if (typeof document !== "undefined" && document.body?.dataset.lifeboatActive === "1") return;
     if (this.closed || this.closing) return;
     // 引导叠层开启期间把按键先交给引导处理（引导推进/跳过或按键穿透回本页）
     if (guide.isActive()) return;
@@ -597,6 +598,11 @@ export class CollectibleAcquireModal {
   }
 
   /** 外部强制立即销毁；同样走一次幂等清理与 onClosed 回调（由调用方按实例身份去重，保证引导挂起一定释放）。 */
+  /** 根 DOM 是否仍在文档中（collectible-flow 状态对账用）。 */
+  isAttached(): boolean {
+    return this.root.isConnected;
+  }
+
   dispose(): void {
     this.finishCleanup();
   }

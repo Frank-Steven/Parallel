@@ -243,6 +243,40 @@ export class CollectibleFlow {
     for (const cb of cur.onDones) cb();
   }
 
+  /** 健康快照：开态但根 DOM 已不在文档 / 关态但文档残留 modal / 无 modal 却有排队任务均为失配。 */
+  healthSnapshot(): { open: boolean; modalAttached: boolean; domModalCount: number; desync: boolean } {
+    if (typeof document === "undefined") return { open: false, modalAttached: false, domModalCount: 0, desync: false };
+    const modalAttached = this.modal ? this.modal.isAttached() : false;
+    const domModalCount = document.querySelectorAll(".acquisition-modal").length;
+    const desync =
+      (this.modal !== null && !modalAttached) ||
+      (this.modal === null && domModalCount > 0) ||
+      (this.modal === null && this.jobs.length > 0);
+    return { open: this.isOpen(), modalAttached, domModalCount, desync };
+  }
+
+  /** 状态↔DOM 对账修复：清理僵尸 modal DOM 与失配内部状态（释放挂起引导），不触发旧任务的完成回调。 */
+  reconcile(): boolean {
+    const before = this.healthSnapshot();
+    if (!before.desync) return false;
+    if (this.modal && !before.modalAttached) {
+      this.dispose();
+    }
+    if (typeof document !== "undefined" && !this.modal) {
+      for (const el of document.querySelectorAll(".acquisition-modal")) el.remove();
+      if (this.jobs.length > 0) {
+        const next = this.jobs.shift()!;
+        try {
+          this.launch(next);
+        } catch (error) {
+          console.error("[collectible-flow] 对账恢复排队任务失败，已清理", error);
+          this.dispose();
+        }
+      }
+    }
+    return true;
+  }
+
   dispose(): void {
     this.jobs.length = 0;
     this.activeJob = null;

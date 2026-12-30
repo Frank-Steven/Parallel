@@ -3,6 +3,9 @@
 /** Tauri 全局桥（tauri.conf.json app.withGlobalTauri=true 时注入） */
 interface Window {
   __TAURI__?: {
+    core?: {
+      invoke?: (command: string, args?: Record<string, unknown>) => Promise<unknown>;
+    };
     app?: {
       exit?: (code?: number) => Promise<void>;
     };
