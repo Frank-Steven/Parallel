@@ -53,6 +53,7 @@ import type { SceneManager } from "../scene";
 import type { Stage } from "../stage";
 import { keyName, loadSettings, recordLevelCleared, activeSlot } from "../store";
 import { isFinalLevel, levelIndex, levelTitle, levelUrl, nextLevel, sameChapter } from "../levels";
+import { isExUrl } from "../ex-levels";
 import { consumeLevelTerrains, prefetchLevel } from "../level-prewarm";
 import type { KeyAction } from "../store";
 import {
@@ -2888,6 +2889,11 @@ export class LevelPage extends Page {
     this.leaving = true;
     this.stopLoopPresentation();
     const levelsScene = this.manager.sceneNamed<LevelSelectPage>("levels");
+    if (isExUrl(this.url)) {
+      levelsScene?.requestReturnEx(this.url);
+      this.manager.goTo("levels");
+      return;
+    }
     const chapters = levelIndex().chapters;
     const homeIdx = Math.max(
       0,

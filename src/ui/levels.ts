@@ -18,6 +18,8 @@ export interface LevelIndex {
   names: Record<string, string>;
 }
 
+import { exLevelTitle, exManifest, exNextUrl, exSameChapter, isExUrl } from "./ex-levels";
+
 /** 清单加载失败时的兜底：只有第一关。 */
 const FALLBACK: LevelIndex = {
   chapters: [{ id: "1", title: "第 1 章", levels: ["1-1.json"], challenges: [] }],
@@ -106,6 +108,7 @@ export function levelName(url: string): string {
 
 /** 关卡 URL → 带名字的标题（"/2-3.json" → "2-3 · 借光"；无名字时退回 "2-3"）。 */
 export function levelTitle(url: string): string {
+  if (isExUrl(url)) return exLevelTitle(exManifest(), url);
   const name = levelName(url);
   const title = levelIndex().names[`${name}.json`];
   return title ? `${name} · ${title}` : name;
@@ -144,6 +147,7 @@ export function firstLevelUrl(): string {
 
 /** 主线流程中的下一关；挑战关或已是最后一主线关时为 null。 */
 export function nextLevel(url: string): string | null {
+  if (isExUrl(url)) return exNextUrl(exManifest(), url);
   const all = allLevelUrls();
   const index = all.indexOf(url);
   return index >= 0 && index + 1 < all.length ? all[index + 1] : null;
@@ -157,6 +161,9 @@ export function isFinalLevel(url: string): boolean {
 
 /** 两个关卡 URL 是否属于同一章节（通关连跳只限同章，跨章返回选关页）。 */
 export function sameChapter(a: string, b: string): boolean {
+  if (isExUrl(a) || isExUrl(b)) {
+    return isExUrl(a) && isExUrl(b) && exSameChapter(exManifest(), a, b);
+  }
   return levelIndex().chapters.some((chapter) => {
     const urls = chapterAllFiles(chapter).map(levelUrl);
     return urls.includes(a) && urls.includes(b);

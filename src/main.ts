@@ -5,6 +5,7 @@ import { awardAchievement } from "./ui/achievements";
 import { IdleWatcherTimer } from "./ui/idle-watcher";
 import { SceneManager } from "./ui/scene";
 import { loadLevelIndex } from "./ui/levels";
+import { loadExLevelIndex } from "./ui/ex-levels";
 import {
   GAMEBOY_SUSPENDED,
   gameboyFraming,
@@ -39,7 +40,7 @@ async function main(): Promise<void> {
   // 游戏窗口不提供系统右键菜单（画布与控件都没有上下文操作）
   window.addEventListener("contextmenu", (event) => event.preventDefault());
   // 关卡清单（章节/流程顺序）先就位，选关页与进度链都依赖它
-  await loadLevelIndex();
+  await Promise.all([loadLevelIndex(), loadExLevelIndex()]);
   audio.init();
   audio.setVolumes(loadSettings().volumes);
   window.addEventListener(SETTINGS_CHANGED, () => audio.setVolumes(loadSettings().volumes));

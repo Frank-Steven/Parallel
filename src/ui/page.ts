@@ -273,6 +273,7 @@ export abstract class Page implements Scene {
 
   /** 底部按键提示（layout 时锚定到地图的水平投影范围，见 layout） */
   private readonly hints: HTMLElement[] = [];
+  private readonly hintRenderers: (() => void)[] = [];
 
   /**
    * DOM 逐帧跟随镜头投影（仅活跃场景被管理器调用）。
@@ -355,8 +356,14 @@ export abstract class Page implements Scene {
     this.layer.appendChild(hint);
     this.hints.push(hint);
     const render = () => hint.replaceChildren(...parts());
+    this.hintRenderers.push(render);
     render();
     window.addEventListener(SETTINGS_CHANGED, render, { signal: this.abort.signal });
+  }
+
+  /** 主动重刷动态按键提示文案（如选关页切换视角后 back 提示变化）。 */
+  protected refreshHints(): void {
+    for (const render of this.hintRenderers) render();
   }
 
   /** 提示条显隐（终末之诗等沉浸段落隐藏按键提示）。 */

@@ -804,6 +804,9 @@ export function reconcileDevClearedProgress(
   const valid = new Set(allUrls);
   const done = new Set([...cleared].filter((u) => valid.has(u)));
   const orderedCleared = allUrls.filter((u) => done.has(u));
+  // EX 拓展关通关记录不参与主线重算，但原样保留不被 dev 调整抹掉
+  const extraExCleared = [...new Set(cleared)].filter((u): u is string => typeof u === "string" && u.startsWith("/ex/") && u.endsWith(".json"));
+  for (const u of extraExCleared) orderedCleared.push(u);
   const unlocked = computeUnlockedUrls(chapters, done);
   const mainUrls = chapters.flatMap((ch) => ch.levels.map(levelUrl));
   const firstUnfinished = mainUrls.find((u) => !done.has(u));

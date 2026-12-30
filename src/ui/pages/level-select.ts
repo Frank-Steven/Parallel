@@ -1,11 +1,14 @@
-import { boundsOfTiles, islandTiles, solidCellsOfTiles } from "../tiles";
+import * as THREE from "three";
+import { islandTiles } from "../tiles";
+import type { Vec2 } from "../../core/direction";
+import { DEFAULT_MOTION } from "../../renderer/camera";
 import { containsCell } from "../../renderer/geometry";
 import type { Rect } from "../../renderer/geometry";
 import { MAIN_MAP_ID } from "../../renderer/map-view";
 import type { TerrainSpec } from "../../renderer/map-view";
-import { makeTerrain } from "../../renderer/theme";
 import type { CharacterSpec } from "../character";
 import { Page, kbd, NAV_DELAY_MS } from "../page";
+import type { KbItem } from "../page";
 import type { SceneManager } from "../scene";
 import type { Stage } from "../stage";
 import { levelDisplayLabel, levelIndex, levelUrl } from "../levels";
@@ -36,6 +39,31 @@ import { collectibleFlow } from "../collectible-flow";
 import { hasUnreadCollectibleLamp, isFullCollectionStamped, isNonRequiredCollectibleId } from "../collectible-data";
 import { awardAchievement } from "../achievements";
 import { EndPoem } from "../end-poem";
+import { exChapterIndexOfUrl, exManifest, exUrl, exBridgeStage } from "../ex-levels";
+import {
+  BIG_BOUNDS,
+  BRIDGE_ASSEMBLY_MS,
+  I1_ISLAND,
+  I2_ISLAND,
+  TRI_BY_ID,
+  TRI_SPECS,
+  buildBigTiles,
+  collectWalkObstacles,
+  defaultExLevelFocus,
+  exSlotVisual,
+  resolveJunctionTriKey,
+  revealProgressFor,
+  resolveIslandBtnDir,
+  viewRectForMode,
+  visibleTrisForView,
+  walkFollowRect,
+  walkTargetsForMode,
+} from "../ex-bridge-model";
+import type { BridgeSegment, NavDir, TriId, ViewMode } from "../ex-bridge-model";
+import { createTileTerrainHandle } from "../ex-tile-terrain";
+import type { TileTerrainHandle } from "../ex-tile-terrain";
+import { createBridgeDebrisHandle, createSvgTriOverlay } from "../ex-bridge-view";
+import type { BridgeDebrisHandle, SvgTriOverlay } from "../ex-bridge-view";
 import { guide } from "../guide";
 import { audio } from "../../audio";
 import type { MusicKey } from "../../audio/music";
@@ -84,6 +112,17 @@ const MAIN_PALETTE = {
   open: { bg: 0x252436, border: 0x8a703c, text: "#cfc19c" },
   locked: { bg: 0x1c1f30, border: 0x38405c, text: "#8a91ab" },
 } as const;
+const EX1_PALETTE = {
+  cleared: { bg: 0x1d4b58, border: 0x7fe3f2, text: "#dffaff" },
+  open: { bg: 0x1f3340, border: 0x4d95a8, text: "#bfe9f2" },
+  locked: { bg: 0x1c1f30, border: 0x38405c, text: "#8a91ab" },
+} as const;
+const EX2_PALETTE = {
+  cleared: { bg: 0x5c3526, border: 0xf2a075, text: "#ffe5d8" },
+  open: { bg: 0x352a30, border: 0xa86d55, text: "#efc3ae" },
+  locked: { bg: 0x1c1f30, border: 0x38405c, text: "#8a91ab" },
+} as const;
+
 const CHALLENGE_PALETTE = {
   cleared: { bg: 0x3b2f73, border: 0xb095ff, text: "#e6dcff" },
   open: { bg: 0x22203c, border: 0x62568f, text: "#bfb5e6" },
@@ -107,7 +146,8 @@ const SPECS: CharacterSpec[] = [
 
 export class LevelSelectPage extends Page {
   readonly music: MusicKey = "p001";
-  private readonly tiles: string[];
+  private readonly baseMainTiles: string[];
+  private tiles: string[];
   private readonly leftHeader: TextBlock;
   private readonly chapterTitle: TextBlock;
   private readonly progressText: TextBlock;
@@ -118,6 +158,31 @@ export class LevelSelectPage extends Page {
   private readonly collectibleButton: ButtonBlock;
   private readonly buttonGroup = new ButtonGroup(this);
   private chapter = 0;
+  // ---------- EX 拓展大地图（砖块桥 + T 字路口 + i1/i2 岛） ----------
+  private exView: ViewMode = "main";
+  private returnExView: ViewMode | null = null;
+  private returnExFocusSlot: number | null = null;
+  private bridgeStage: 0 | 1 | 2 = 0;
+  private assemblyStarts: Partial<Record<BridgeSegment, number>> = {};
+  private lastTileKey = "";
+  private lastStagePollMs = 0;
+  private walkSeq = 0;
+  private cameraFollowMode: ViewMode | null = null;
+  private cameraRectOverride: { minX: number; minY: number; maxX: number; maxY: number } | null = null;
+  private crackOverviewActive = false;
+  private readonly ex1Buttons: ButtonBlock[] = [];
+  private readonly ex2Buttons: ButtonBlock[] = [];
+  private readonly ex1KbItems: KbItem[] = [];
+  private readonly ex2KbItems: KbItem[] = [];
+  private readonly exSlotByItem = new Map<KbItem, { pack: 0 | 1; slot: number }>();
+  private readonly buttonKbCache = new WeakMap<ButtonBlock, KbItem>();
+  private exHeaders!: { i1: TextBlock; i2: TextBlock; i1Sub: TextBlock; i2Sub: TextBlock };
+  private tileTerrain: TileTerrainHandle | null = null;
+  private debris: BridgeDebrisHandle | null = null;
+  private readonly triSvg: SvgTriOverlay;
+  private readonly triKbItems: Record<TriId, KbItem>;
+  private readonly triItemMap = new Map<KbItem, TriId>();
+  private hoveredTri: TriId | null = null;
   private collectible: CollectibleModal | null = null;
   private poem: EndPoem | null = null;
   private hiddenForPoem: HTMLElement[] = [];
@@ -139,12 +204,14 @@ export class LevelSelectPage extends Page {
     super(stage, manager, "levels");
     const index = levelIndex();
 
-    this.tiles = islandTiles(ISLAND_COLS, ISLAND_ROWS, (x, y) => {
+    this.baseMainTiles = islandTiles(ISLAND_COLS, ISLAND_ROWS, (x, y) => {
       if (containsCell(DIVIDER, { x, y })) return true;
       if (containsCell(HOME_RECT, { x, y }) || containsCell(COLLECTIBLE_RECT, { x, y })) return true;
       if (index.chapters.some((_, i) => containsCell(chapterRect(i), { x, y }))) return true;
       return [...MAINLINE_RECTS, ...CHALLENGE_RECTS].some((r) => containsCell(r, { x, y }));
     });
+    this.bridgeStage = exBridgeStage(index.chapters, exManifest(), this.clearedList());
+    this.tiles = buildBigTiles(this.baseMainTiles, this.bridgeStage);
 
     this.leftHeader = new TextBlock(this, "left-header", LEFT_HEADER_RECT, "章节", "secondary");
     this.chapterTitle = new TextBlock(this, "chapter-title", CHAPTER_TITLE_RECT, "", "normal");
@@ -211,6 +278,71 @@ export class LevelSelectPage extends Page {
       group: this.buttonGroup,
       action: () => this.openCollectible(this.chapter),
     });
+    for (const pack of [0, 1] as const) {
+      const buttons = pack === 0 ? this.ex1Buttons : this.ex2Buttons;
+      const kbList = pack === 0 ? this.ex1KbItems : this.ex2KbItems;
+      const layout = pack === 0 ? I1_ISLAND : I2_ISLAND;
+      layout.buttonsWorld.forEach((rect, i) => {
+        const btn = new ButtonBlock(this, {
+          id: `ex${pack + 1}-slot:${i}`,
+          rect,
+          text: "",
+          group: this.buttonGroup,
+          color: () => this.exColor(pack, i),
+          action: () => this.clickExLevel(pack, i),
+          onIntent: () => {
+            const u = this.exSlotUrl(pack, i);
+            if (u) prefetchLevel(u, 14);
+          },
+          onHoverPrefetch: () => {
+            const u = this.exSlotUrl(pack, i);
+            if (u) prefetchLevel(u, 4);
+          },
+        });
+        buttons.push(btn);
+        const kb = btn.kbItem();
+        kbList.push(kb);
+        this.exSlotByItem.set(kb, { pack, slot: i });
+      });
+    }
+    this.exHeaders = {
+      i1: new TextBlock(this, "ex-i1-header", I1_ISLAND.headerWorld, "EX-1 · 裂流", "normal"),
+      i2: new TextBlock(this, "ex-i2-header", I2_ISLAND.headerWorld, "EX-2 · 重匣", "normal"),
+      i1Sub: new TextBlock(this, "ex-i1-sub", I1_ISLAND.subHeaderWorld, "", "secondary"),
+      i2Sub: new TextBlock(this, "ex-i2-sub", I2_ISLAND.subHeaderWorld, "", "secondary"),
+    };
+
+    this.triSvg = createSvgTriOverlay({
+      world: this.stage.world,
+      layer: this.layer,
+      onActivate: (id) => this.activateTriangle(id, false),
+      onHover: (id, on) => {
+        if (on) {
+          this.hoveredTri = id;
+          audio.play("hover", { cooldown: 0.05 });
+        } else if (this.hoveredTri === id) {
+          this.hoveredTri = null;
+        }
+      },
+    });
+    this.triKbItems = Object.fromEntries(
+      TRI_SPECS.map((spec) => {
+        const item: KbItem = {
+          hover: () => {
+            this.hoveredTri = spec.id;
+          },
+          leave: () => {
+            if (this.hoveredTri === spec.id) this.hoveredTri = null;
+          },
+          click: () => this.activateTriangle(spec.id, true),
+          pos: { x: spec.center.x, y: spec.center.y },
+          el: this.triSvg.elementOf(spec.id),
+        };
+        this.triItemMap.set(item, spec.id);
+        return [spec.id, item];
+      }),
+    ) as Record<TriId, KbItem>;
+
     // 库存/已读变化即同步按钮未读白灯（如页面停留不动时解锁「摸鱼观察员」等新卡直接入库的场景）
     window.addEventListener(
       COLLECTIBLES_CHANGED,
@@ -223,19 +355,313 @@ export class LevelSelectPage extends Page {
       { signal: this.abort.signal },
     );
 
-    this.addHint(() => {
-      const km = loadSettings().keymap;
-      return [
-        kbd(keyName(km.up)),
-        kbd(keyName(km.left)),
-        kbd(keyName(km.down)),
-        kbd(keyName(km.right)),
-        " 选择 · ",
-        kbd(keyName(km.confirm)),
-        " 确认 · ",
-        kbd(keyName(km.back)),
-        " 主菜单",
+    this.addHint(() => this.exHintParts());
+  }
+
+  private exHintParts(): (string | HTMLElement)[] {
+    const km = loadSettings().keymap;
+    const backLabel = this.exView === "main" ? " 主菜单" : " 返回";
+    return [
+      kbd(keyName(km.up)),
+      kbd(keyName(km.left)),
+      kbd(keyName(km.down)),
+      kbd(keyName(km.right)),
+      " 选择 · ",
+      kbd(keyName(km.confirm)),
+      " 前往 · ",
+      kbd(keyName(km.back)),
+      backLabel,
+    ];
+  }
+
+  private exStageSeenKey(): string {
+    return `parallel:ex-bridge-stage:${activeSlot()?.index ?? -1}`;
+  }
+
+  private exSlotUrl(pack: 0 | 1, slot: number): string | null {
+    const file = exManifest().chapters[pack]?.levels[slot];
+    return file ? exUrl(file) : null;
+  }
+
+  private exColor(pack: 0 | 1, slot: number): ButtonColorScheme {
+    const v = exSlotVisual(exManifest(), pack, slot, this.bridgeStage, this.clearedList());
+    const pal = pack === 0 ? EX1_PALETTE : EX2_PALETTE;
+    if (!v.unlocked) return pal.locked;
+    return v.cleared ? pal.cleared : pal.open;
+  }
+
+  private clickExLevel(pack: 0 | 1, slot: number): void {
+    if (!exSlotVisual(exManifest(), pack, slot, this.bridgeStage, this.clearedList()).unlocked) return;
+    const url = this.exSlotUrl(pack, slot);
+    if (!url) return;
+    prefetchLevel(url, 14);
+    void this.manager.startLevel(url);
+  }
+
+  /** 从 EX 关卡退出/结算回选关：落到对应拓展岛（由场景转场把角色送上该岛） */
+  requestReturnEx(url: string): void {
+    const packIdx = exChapterIndexOfUrl(exManifest(), url);
+    if (packIdx < 0) return;
+    const mode: ViewMode = packIdx === 1 ? "i2" : "i1";
+    const file = url.startsWith("/ex/") ? url.slice(4) : url;
+    const slot = exManifest().chapters[packIdx]?.levels.indexOf(file) ?? -1;
+    this.returnExView = mode;
+    this.returnExFocusSlot = slot >= 0 ? slot : null;
+    this.exView = mode;
+    this.cameraFollowMode = null;
+    this.cameraRectOverride = null;
+    this.pendingAutoOpen = null;
+    this.returnChapterIndex = null;
+  }
+
+  /** 应用当前阶段 + 铺设进度生成 tiles 到合并地形句柄，并同步角色寻路阻挡 */
+  private syncTilesToWorld(nowMs: number, force = false): void {
+    // 量化到 24 档且铺图直接使用同一量化值（floor(p*24)/24 只在 p===1 时取到 1），保证最后一排一定精确铺满且至多重建 24 次
+    const q = (startMs: number | undefined) =>
+      startMs === undefined ? 24 : Math.floor(revealProgressFor(startMs, nowMs) * 24);
+    const qTrunk = q(this.assemblyStarts.trunk);
+    const qI1 = q(this.assemblyStarts.i1);
+    const qI2 = q(this.assemblyStarts.i2);
+    const key = `${this.bridgeStage}|${qTrunk}|${qI1}|${qI2}`;
+    if (!force && key === this.lastTileKey) return;
+    this.lastTileKey = key;
+    this.tiles = buildBigTiles(this.baseMainTiles, this.bridgeStage, { trunk: qTrunk / 24, i1: qI1 / 24, i2: qI2 / 24 });
+    this.tileTerrain?.sync(this.tiles);
+    if (this.active() || this.exView !== "main") {
+      this.stage.setBounds(BIG_BOUNDS);
+      this.stage.setStaticWalls(this.solidCells());
+    }
+  }
+
+  private applyCameraTarget(instant: boolean): void {
+    const cam = this.stage.world.rig.primary;
+    cam.padding = this.cameraFollowMode !== null ? 2.4 : 1.15;
+    cam.motion = { ...DEFAULT_MOTION };
+    this.stage.world.setCameraTarget(() => this.viewTargetRect(), instant);
+  }
+
+  private viewTargetRect(): Rect {
+    if (this.cameraFollowMode !== null) {
+      return walkFollowRect(this.stage.charactersRect());
+    }
+    if (this.cameraRectOverride) return this.cameraRectOverride;
+    return viewRectForMode(this.exView, this.bridgeStage);
+  }
+
+  /**
+   * 触发路标或返回键后：不瞬移角色，而是让角色通过真实 BFS 寻路沿桥走到目标岛/路口，
+   * 镜头先跟随角色走（cameraFollowMode），全员停下（whenIdle）后再落到目标岛完整取景。
+   */
+  private walkPartyTo(mode: ViewMode, viaKeyboard: boolean): void {
+    const token = ++this.walkSeq;
+    this.exView = mode;
+    this.hoveredTri = null;
+    this.crackOverviewActive = false;
+    this.cameraRectOverride = null;
+    this.buttonGroup.clearPending();
+    this.stage.cancelInteraction();
+    this.blurKb();
+    this.kbIndex = null;
+    this.kbContext = 0;
+    this.syncKbdMode();
+    this.syncKbItemsForView();
+    this.refreshContent();
+    this.refreshHints();
+
+    this.stage.setBounds(BIG_BOUNDS);
+    this.stage.setStaticWalls(this.solidCells());
+    const targets = walkTargetsForMode(mode);
+    const specs: CharacterSpec[] = this.stage.charIds().map((id, i) => ({
+      id,
+      spawn: { x: targets[i % targets.length].target.minX, y: targets[i % targets.length].target.minY },
+      target: { ...targets[i % targets.length].target },
+      region: { ...targets[i % targets.length].region },
+    }));
+    // 设置 region 后使用 walkToTargets 做真实寻路
+    this.cameraFollowMode = mode;
+    this.applyCameraTarget(false);
+    this.stage.walkToTargets(specs, this.solidCells());
+
+    const finishWalk = () => {
+      if (token !== this.walkSeq || this.cameraFollowMode !== mode) return;
+      this.cameraFollowMode = null;
+      this.applyCameraTarget(false);
+      if (viaKeyboard) {
+        const idx = this.defaultFocusIndexForView(mode);
+        if (idx >= 0) this.applyKbFocus(idx);
+      }
+    };
+    this.stage.whenIdle(finishWalk);
+    this.later(finishWalk, 12_000); // 极端卡住兜底（仅当仍在本次行走 token 内才执行一次）
+  }
+
+  private defaultFocusIndexForView(mode: ViewMode, specificSlot?: number): number {
+    const items = this.kbContexts[0] ?? [];
+    if (mode === "main") return Math.min(this.chapter, this.chapterButtons.length - 1);
+    if (mode === "junction") {
+      const id = visibleTrisForView("junction", this.bridgeStage)[0] ?? "tri:to-main";
+      return items.indexOf(this.triKbItems[id]);
+    }
+    if (mode === "i1") {
+      const slot = specificSlot ?? defaultExLevelFocus(exManifest(), 0, this.bridgeStage, this.clearedList());
+      return items.indexOf(this.ex1KbItems[slot] ?? this.ex1KbItems[0]);
+    }
+    const slot = specificSlot ?? defaultExLevelFocus(exManifest(), 1, this.bridgeStage, this.clearedList());
+    return items.indexOf(this.ex2KbItems[slot] ?? this.ex2KbItems[0]);
+  }
+
+  private activateTriangle(id: TriId, viaKeyboard: boolean): void {
+    if (this.poem || this.collectible || collectibleFlow.isOpen() || this.manager.locked()) return;
+    const spec = TRI_BY_ID[id];
+    // 安全校验：未显示的三角不响应（i2 未接通时不存在去 i2 的三角）
+    if (!visibleTrisForView(this.exView, this.bridgeStage).includes(id)) return;
+    audio.play("select", { cooldown: 0.05 });
+    this.walkPartyTo(spec.targetView, viaKeyboard);
+  }
+
+  private syncKbItemsForView(): void {
+    this.kbContext = 0;
+    if (this.exView === "main") {
+      this.kbContexts[0] = [
+        ...this.kbButtonList().map((b) => this.cachedButtonKb(b)),
+        ...(this.bridgeStage >= 1 ? [this.triKbItems["tri:bridge"]] : []),
       ];
+    } else if (this.exView === "junction") {
+      this.kbContexts[0] = visibleTrisForView("junction", this.bridgeStage).map((id) => this.triKbItems[id]);
+    } else if (this.exView === "i1") {
+      this.kbContexts[0] = [...this.ex1KbItems, this.triKbItems["tri:i1-back"]];
+    } else {
+      this.kbContexts[0] = [...this.ex2KbItems, this.triKbItems["tri:i2-back"]];
+    }
+    if (this.kbIndex !== null && this.kbIndex >= (this.kbContexts[0]?.length ?? 0)) this.kbIndex = null;
+  }
+
+  private cachedButtonKb(b: ButtonBlock): KbItem {
+    let kb = this.buttonKbCache.get(b);
+    if (!kb) {
+      kb = b.kbItem();
+      this.buttonKbCache.set(b, kb);
+    }
+    return kb;
+  }
+
+  /** 按阶段与已播记录判断是否需要播裂开/补桥演出；角色在桥铺好后真实沿桥走过去 */
+  private tryStartCrackReveal(nowMs: number, onArrival: boolean): void {
+    const stage = exBridgeStage(levelIndex().chapters, exManifest(), this.clearedList());
+    if (stage === 0) {
+      if (this.bridgeStage !== 0) {
+        this.bridgeStage = 0;
+        this.assemblyStarts = {};
+        this.exView = "main";
+        this.cameraFollowMode = null;
+        this.cameraRectOverride = null;
+        this.crackOverviewActive = false;
+        this.lastTileKey = "";
+        this.refreshContent();
+        this.syncKbItemsForView();
+      }
+      this.bridgeStage = stage;
+      return;
+    }
+    let seen = 0;
+    try { seen = Number(localStorage.getItem(this.exStageSeenKey()) ?? "0") || 0; } catch { seen = stage; }
+    const prev = this.bridgeStage;
+    const isNewUnlock = stage > seen;
+    this.bridgeStage = stage;
+
+    if (!isNewUnlock) {
+      if (prev !== stage) {
+        this.lastTileKey = "";
+        this.refreshContent();
+      }
+      return;
+    }
+    // 有弹窗时不偷播：留待下次无弹窗/到达时播
+    if (this.pendingAutoOpen || this.collectible || collectibleFlow.isOpen()) return;
+    if (!onArrival && !this.active()) return;
+
+    try { localStorage.setItem(this.exStageSeenKey(), String(stage)); } catch { /* ignore */ }
+    // 镜头先从主线岛或断口位置平滑推向建造全景，桥板按真实地图块逐排铺出
+    this.cameraFollowMode = null;
+    this.exView = "junction";
+    const starts: Partial<Record<BridgeSegment, number>> = {};
+    if (prev === 0 || stage === 1) {
+      starts.trunk = nowMs + 380;
+      starts.i1 = nowMs + 1250;
+    }
+    if (stage === 2) starts.i2 = nowMs + (prev === 0 ? 1450 : 420);
+    this.assemblyStarts = { ...this.assemblyStarts, ...starts };
+
+    this.crackOverviewActive = true;
+    this.cameraRectOverride = prev === 0
+      ? { minX: 0, minY: 9, maxX: 33, maxY: 27 }
+      : { minX: -1, minY: 19, maxX: 18, maxY: 37 };
+    this.applyCameraTarget(false);
+    this.refreshContent();
+    this.refreshHints();
+
+    if (stage >= 2 && prev === 0) {
+      // 从 0 直接到 2：两段桥依次铺完后再让人物沿桥走到路口
+      this.later(() => this.beginCrackWalkOver("junction"), 4800);
+    } else if (stage === 1) {
+      this.later(() => this.beginCrackWalkOver("junction"), 3200);
+    } else {
+      // 从 1 到 2：只铺 i2 桥，不强行拉人物去 i2，铺完后镜头收回 T 字路口标准取景（i2 路标出现）
+      this.later(() => {
+        if (this.exView !== "junction" || this.cameraFollowMode !== null) return;
+        this.crackOverviewActive = false;
+        this.cameraRectOverride = null;
+        this.applyCameraTarget(false);
+      }, 2700);
+    }
+  }
+
+  /** 桥铺好后让角色真实寻路沿桥走到目标区域（镜头跟随） */
+  private beginCrackWalkOver(mode: ViewMode): void {
+    if (this.poem || this.collectible || collectibleFlow.isOpen() || this.manager.locked()) return;
+    if (this.exView !== "junction" && mode === "junction") return;
+    this.cameraRectOverride = null;
+    this.walkPartyTo(mode, false);
+  }
+
+  private updateExPerFrame(nowMs: number): void {
+    if (nowMs - this.lastStagePollMs > 450 && this.active() && !this.collectible && !collectibleFlow.isOpen()) {
+      this.lastStagePollMs = nowMs;
+      this.tryStartCrackReveal(nowMs, false);
+    }
+    this.syncTilesToWorld(nowMs);
+    // 清理播完的组装计时器
+    for (const seg of ["trunk", "i1", "i2"] as const) {
+      const st = this.assemblyStarts[seg];
+      if (st !== undefined && nowMs - st > BRIDGE_ASSEMBLY_MS + 100) delete this.assemblyStarts[seg];
+    }
+    this.debris?.update(
+      this.bridgeStage,
+      this.assemblyStarts.i2 !== undefined,
+      nowMs,
+    );
+
+    // 拓展岛控件与标题在桥未裂开时隐藏
+    const exReady = this.bridgeStage >= 1;
+    for (const b of [...this.ex1Buttons, ...this.ex2Buttons]) {
+      b.object.visible = exReady;
+      const el = b.kbItem().el;
+      if (el) el.style.visibility = exReady ? "" : "hidden";
+    }
+    for (const tb of [this.exHeaders.i1, this.exHeaders.i2, this.exHeaders.i1Sub, this.exHeaders.i2Sub]) {
+      tb.el.style.visibility = exReady ? "" : "hidden";
+    }
+
+    const items = this.kbContexts[0] ?? [];
+    const curItem = this.kbIndex !== null ? items[this.kbIndex] : undefined;
+    const focusedId = curItem ? this.triItemMap.get(curItem) ?? null : null;
+    this.triSvg.update({
+      visibleIds: visibleTrisForView(this.exView, this.bridgeStage),
+      interactive: this.cameraFollowMode === null && !this.crackOverviewActive,
+      labels: Object.fromEntries(TRI_SPECS.map((t) => [t.id, t.label])) as Partial<Record<TriId, string>>,
+      focusedId,
+      hoveredId: this.hoveredTri,
+      nowMs,
     });
   }
 
@@ -377,6 +803,21 @@ export class LevelSelectPage extends Page {
       button.setDisabled(!isChapterUnlocked(index.chapters, i, this.clearedList()));
       button.refresh();
     });
+    this.bridgeStage = exBridgeStage(index.chapters, exManifest(), this.clearedList());
+    const ex = exManifest();
+    const done = this.clearedList();
+    for (const pack of [0, 1] as const) {
+      const list = pack === 0 ? this.ex1Buttons : this.ex2Buttons;
+      list.forEach((btn, i) => {
+        const v = exSlotVisual(ex, pack, i, this.bridgeStage, done);
+        btn.setText(v.label || "—");
+        btn.setDisabled(!v.url || !v.unlocked);
+        btn.refresh();
+      });
+      const ch = ex.chapters[pack];
+      const clearedCount = ch ? ch.levels.filter((f) => done.includes(exUrl(f))).length : 0;
+      (pack === 0 ? this.exHeaders.i1Sub : this.exHeaders.i2Sub).setText(`${clearedCount} / ${ch?.levels.length ?? 0} 已通关`);
+    }
     this.collectibleButton.setUnreadLamp(this.hasUnreadLamp());
     this.maybeNotifyButtonLampGuide();
   }
@@ -536,32 +977,64 @@ export class LevelSelectPage extends Page {
 
   layout(): void {
     super.layout();
+    this.updateExPerFrame(performance.now());
     this.collectible?.layout();
     this.poem?.tick(performance.now());
   }
 
   cameraTarget() {
-    return () => boundsOfTiles(this.tiles);
+    return () => this.viewTargetRect();
   }
 
   characters(): CharacterSpec[] {
-    return SPECS;
+    const mode = this.returnExView ?? (this.exView === "junction" ? "main" : this.exView);
+    if (mode === "main") return SPECS;
+    const targets = walkTargetsForMode(mode);
+    return ["A", "B"].map((id, i) => ({
+      ...SPECS[i],
+      id,
+      spawn: { x: targets[i].target.minX, y: targets[i].target.minY },
+      target: { ...targets[i].target },
+      region: { ...targets[i].region },
+    }));
+  }
+
+  override noWanderCells(): Vec2[] {
+    // 桥面上的格不允许角色闲置游走停留（防止角色在桥上乱走或堵住去路）
+    return [...super.noWanderCells(), ...this.trunkAndBridgeCells()];
+  }
+
+  private trunkAndBridgeCells(): Vec2[] {
+    const out: Vec2[] = [];
+    for (let y = 14; y <= 32; y++) {
+      for (let x = 15; x <= 22; x++) out.push({ x, y });
+      for (const x of [4, 5, 6, 7, 8, 9]) out.push({ x, y });
+    }
+    return out;
   }
 
   bounds(): Rect {
-    return boundsOfTiles(this.tiles);
+    // 大地图边界供角色寻路使用；镜头取景由 cameraTarget 独立控制
+    return BIG_BOUNDS;
   }
 
   solidCells() {
-    return solidCellsOfTiles(this.tiles);
+    return collectWalkObstacles(this.tiles, [...I1_ISLAND.buttonsWorld, ...I2_ISLAND.buttonsWorld]);
   }
 
   terrains(): TerrainSpec[] {
-    const group = makeTerrain(this.tiles);
+    const group = new THREE.Group();
+    this.syncTilesToWorld(performance.now(), true);
+    this.tileTerrain = createTileTerrainHandle(this.tiles);
+    group.add(this.tileTerrain.group);
+    this.debris = createBridgeDebrisHandle();
+    group.add(this.debris.group);
     for (const block of [
       ...this.chapterButtons,
       ...this.mainButtons,
       ...this.challengeButtons,
+      ...this.ex1Buttons,
+      ...this.ex2Buttons,
       this.homeButton,
       this.collectibleButton,
     ]) {
@@ -588,6 +1061,12 @@ export class LevelSelectPage extends Page {
       reqChapter != null && levelIndex().chapters[reqChapter]
         ? reqChapter
         : this.chapterOfCurrent();
+    this.exView = this.returnExView ?? "main";
+    this.cameraRectOverride = null;
+    this.crackOverviewActive = false;
+    this.bridgeStage = exBridgeStage(levelIndex().chapters, exManifest(), this.clearedList());
+    this.lastTileKey = "";
+    this.syncTilesToWorld(performance.now(), true);
     this.refreshContent();
   }
 
@@ -606,8 +1085,24 @@ export class LevelSelectPage extends Page {
     this.kbIndex = null;
     this.kbContext = 0;
     this.syncKbdMode();
-    this.kbContexts = [this.kbButtonList().map((button) => button.kbItem())];
+    const retMode = this.returnExView;
+    const retSlot = this.returnExFocusSlot;
+    this.returnExView = null;
+    this.returnExFocusSlot = null;
+    if (retMode) this.exView = retMode;
+    this.cameraFollowMode = null;
+    this.cameraRectOverride = null;
+    this.stage.setBounds(BIG_BOUNDS);
+    this.stage.setStaticWalls(this.solidCells());
+    this.tryStartCrackReveal(performance.now(), true);
+    this.syncKbItemsForView();
+    this.applyCameraTarget(true);
+    if (retMode && retSlot !== null) {
+      const idx = this.defaultFocusIndexForView(this.exView, retSlot);
+      void idx; // 与主线一致不主动亮键盘框，等玩家按键
+    }
     this.finishArrivalFlows();
+    this.refreshHints();
   }
 
   private finishArrivalFlows(): void {
@@ -632,6 +1127,15 @@ export class LevelSelectPage extends Page {
   }
 
   onDepart(): void {
+    this.walkSeq++;
+    this.cameraFollowMode = null;
+    this.cameraRectOverride = null;
+    this.crackOverviewActive = false;
+    this.assemblyStarts = {};
+    this.exView = "main";
+    this.returnExView = null;
+    this.returnExFocusSlot = null;
+    this.hoveredTri = null;
     this.pendingAutoOpen = null;
     this.returnChapterIndex = null;
     this.returnNextGuideIndex = null;
@@ -714,8 +1218,61 @@ export class LevelSelectPage extends Page {
 
     let from = this.kbIndex;
     if (from === null || !enabled(from)) {
+      if (this.exView !== "main") {
+        const defIdx = this.defaultFocusIndexForView(this.exView);
+        if (defIdx >= 0 && enabled(defIdx)) this.applyKbFocus(defIdx);
+        return true;
+      }
       from = fallbackChapter();
       if (from >= 0 && enabled(from)) this.applyKbFocus(from);
+      return true;
+    }
+
+    const curItem0 = items[from];
+    const curTri = curItem0 ? this.triItemMap.get(curItem0) : undefined;
+    if (curTri) {
+      const dirName: NavDir = dir.y < 0 ? "up" : dir.y > 0 ? "down" : dir.x < 0 ? "left" : "right";
+      if (this.exView === "main" && curTri === "tri:bridge") {
+        if (dirName === "up") {
+          const idx = Math.min(this.chapter, this.chapterButtons.length - 1);
+          if (enabled(idx)) this.applyKbFocus(idx);
+        }
+        return true;
+      }
+      if (this.exView === "junction") {
+        const vis = visibleTrisForView("junction", this.bridgeStage);
+        const nextTri = resolveJunctionTriKey(dirName, curTri, vis);
+        const idx = items.indexOf(this.triKbItems[nextTri]);
+        if (idx >= 0 && idx !== from && enabled(idx)) this.applyKbFocus(idx);
+        return true;
+      }
+      // i1 / i2 岛上的返回路标：向岛内方向键回到关卡按钮
+      const pack = this.exView === "i1" ? 0 : 1;
+      const slot = defaultExLevelFocus(exManifest(), pack, this.bridgeStage, this.clearedList());
+      const kb = pack === 0 ? this.ex1KbItems[slot] : this.ex2KbItems[slot];
+      const idx = items.indexOf(kb);
+      if (idx >= 0 && (dirName === "right" || dirName === "down" || dirName === "up")) this.applyKbFocus(idx);
+      return true;
+    }
+
+    if (this.exView === "i1" || this.exView === "i2") {
+      const pack = this.exView === "i1" ? 0 : 1;
+      const meta = this.exSlotByItem.get(curItem0);
+      const curSlot = meta?.slot ?? 0;
+      const buttons = pack === 0 ? this.ex1Buttons : this.ex2Buttons;
+      const nodes = buttons.map((b, slot) => ({ slot, x: b.center.x, y: b.center.y, enabled: !b.kbItem().disabled?.() }));
+      const dirName: NavDir = dir.y < 0 ? "up" : dir.y > 0 ? "down" : dir.x < 0 ? "left" : "right";
+      const nextSlot = resolveIslandBtnDir(nodes, curSlot, dirName);
+      if (nextSlot !== null) {
+        const kb = pack === 0 ? this.ex1KbItems[nextSlot] : this.ex2KbItems[nextSlot];
+        const idx = items.indexOf(kb);
+        if (idx >= 0) this.applyKbFocus(idx);
+      } else if (dirName === "up" || dirName === "left") {
+        // 岛内走到边缘：聚焦本岛返回路标（i1、i2 必有一个返回三角）
+        const backKb = pack === 0 ? this.triKbItems["tri:i1-back"] : this.triKbItems["tri:i2-back"];
+        const idx = items.indexOf(backKb);
+        if (idx >= 0) this.applyKbFocus(idx);
+      }
       return true;
     }
 
@@ -771,6 +1328,11 @@ export class LevelSelectPage extends Page {
         }
       });
       target = best >= 0 ? best : from;
+      // 主线底排向下无更低按钮时，焦点移到桥头下桥倒三角
+      if (best < 0 && dir.y > 0 && this.bridgeStage >= 1 && this.exView === "main") {
+        const triIdx = items.indexOf(this.triKbItems["tri:bridge"]);
+        if (triIdx >= 0) target = triIdx;
+      }
     }
 
     if (target !== null && target !== from && enabled(target)) this.applyKbFocus(target);
@@ -859,9 +1421,26 @@ export class LevelSelectPage extends Page {
     const km = loadSettings().keymap;
     if (key === km.back.toLowerCase()) {
       event.preventDefault();
+      if (this.exView === "i1") {
+        this.activateTriangle("tri:i1-back", true);
+        return;
+      }
+      if (this.exView === "i2") {
+        this.activateTriangle("tri:i2-back", true);
+        return;
+      }
+      if (this.exView === "junction") {
+        this.activateTriangle("tri:to-main", true);
+        return;
+      }
       this.homeButton.click();
       return;
     }
     this.kbNavigate(event);
+  }
+
+  override dispose(): void {
+    this.triSvg.dispose();
+    super.dispose();
   }
 }
