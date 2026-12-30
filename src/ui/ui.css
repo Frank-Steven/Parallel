@@ -394,6 +394,45 @@ body {
   transition: opacity 0.6s;
 }
 
+/* 转场黑场 Tips：无框纯文字，黑场盖满后淡入、揭示前淡出；永不拦截输入。
+   位置偏下避开黑场中央走位的角色；竖屏窄比例下改放顶部，避开虚拟按键与走位角色。 */
+.transition-tips {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 3.5vh;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.24s ease;
+  z-index: 5;
+}
+
+.transition-tips.show {
+  opacity: 1;
+  transition: opacity 0.3s ease;
+}
+
+.transition-tips-text {
+  max-width: min(84vw, 720px);
+  text-align: center;
+  font-family: system-ui, -apple-system, "PingFang SC", sans-serif;
+  font-size: clamp(13px, 2.1vmin, 18px);
+  font-weight: 400;
+  line-height: 1.8;
+  letter-spacing: 0.06em;
+  color: #cfd6e8;
+  text-shadow: 0 0 14px rgba(8, 10, 20, 0.9);
+}
+
+@media (max-aspect-ratio: 3/4) {
+  .transition-tips {
+    bottom: auto;
+    top: 13vh;
+  }
+}
+
 /* 关卡内 HUD：关卡名与通关条件提示。内容（.level-center）按设计空间 2×
    光栅化（字号/图标/间距均为显示的 2 倍），level.ts 逐帧写 transform 缩放
    = 0.85 × 全局 UI 比例尺（与提示/虚拟按键边缘距同尺，见 ui/scale.ts，比例尺

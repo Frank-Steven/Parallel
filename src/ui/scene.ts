@@ -17,6 +17,7 @@ import { recordLevelStarted } from "./store";
 import { levelIndex, levelUrl } from "./levels";
 import { collectibleFlow } from "./collectible-flow";
 import { guide } from "./guide";
+import { TransitionTips } from "./transition-tips";
 import type { LevelSelectPage } from "./pages/level-select";
 
 /**
@@ -120,6 +121,7 @@ export class SceneManager {
   /** 转场代际：过期转场遗留的轮询（waitOpen）据此识别并丢弃——否则持续
    *  拖拽窗口导致镜头长期不就位时，旧轮询会在下一场景里迟发 onReveal */
   private transitionSeq = 0;
+  private readonly transitionTips = new TransitionTips();
   private readonly timeouts = new Set<number>();
   /** 当前按住的键（见过 keydown 未见 keyup） */
   private readonly heldKeys = new Set<string>();
@@ -223,6 +225,7 @@ export class SceneManager {
 
   /** 启动直落（无转场，画面尚未呈现；开发深链用）。 */
   start(name: string): void {
+    this.transitionTips.forceHide();
     const scene = this.scenes.get(name)!;
     const specs = scene.characters();
     this.stage.setBounds(scene.bounds());
@@ -323,6 +326,8 @@ export class SceneManager {
     try {
       // 一、旧场景物体消失：黑场盖满（旧岛撤下不可见）
       await this.blackoutTo(1);
+      if (seq !== this.transitionSeq) return;
+      this.transitionTips.begin(seq);
       // 二~五：换岛重锚、编制落地、布局匹配、走位开始（见 swapScene）
       this.swapScene(scene, views);
       // 黑场盖满期间预编译新场景与合成层着色器，摊平揭示首帧编译尖峰
@@ -340,6 +345,7 @@ export class SceneManager {
       await this.stageIdle();
       // 七、新场景淡入：镜头转向新岛取景——变焦拉远揭示新岛（运镜），
       // 黑场同步淡出，二者并行、不做额外等待
+      this.transitionTips.end(seq);
       this.revealScene(scene);
       const revealDone = this.blackoutTo(0);
       // 揭示装配：平铺场景（关卡）待镜头就位到等效取景框后开张——直渲 →
@@ -379,6 +385,7 @@ export class SceneManager {
       await opened;
     } catch (error) {
       console.error(error);
+      if (seq === this.transitionSeq) this.transitionTips.forceHide();
       // 转场异常兜底解锁：绝不能让 transitioning 永久为 true 把游戏锁死在黑场/旧页
       if (seq === this.transitionSeq) {
         this.transitioning = false;
