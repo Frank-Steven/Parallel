@@ -358,6 +358,13 @@ export class LevelSelectPage extends Page {
     this.addHint(() => this.exHintParts());
   }
 
+  /** 沿桥寻路（cameraFollowMode）或裂岛铺桥演出（crackOverviewActive）期间视同忙状态：
+   *  统一拒绝按钮悬停（walkAround）、点击挤压（interact）、按下高亮与键盘焦点/确认，
+   *  防止角色在 main-i1-i2 途中被按钮选中事件拉走掉头。 */
+  protected override busy(): boolean {
+    return this.cameraFollowMode !== null || this.crackOverviewActive;
+  }
+
   private exHintParts(): (string | HTMLElement)[] {
     const km = loadSettings().keymap;
     const backLabel = this.exView === "main" ? " 主菜单" : " 返回";
@@ -511,7 +518,7 @@ export class LevelSelectPage extends Page {
   }
 
   private activateTriangle(id: TriId, viaKeyboard: boolean): void {
-    if (this.poem || this.collectible || collectibleFlow.isOpen() || this.manager.locked()) return;
+    if (this.poem || this.collectible || collectibleFlow.isOpen() || this.manager.locked() || this.busy()) return;
     const spec = TRI_BY_ID[id];
     // 安全校验：未显示的三角不响应（i2 未接通时不存在去 i2 的三角）
     if (!visibleTrisForView(this.exView, this.bridgeStage).includes(id)) return;
