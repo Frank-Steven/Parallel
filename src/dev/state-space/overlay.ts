@@ -244,7 +244,7 @@ class StateSpaceOverlayController {
             <span><i class="ssv-dot" style="background:#f042fa"></i>直觉绕远误导</span>
             <span><i class="ssv-dot" style="background:#ff5c24"></i>直觉踩坑死局</span>
             <span><i class="ssv-dot" style="background:#c084fc"></i>当前游玩(光环)</span>
-            <span>左键旋转 · 右键/Shift 平移 · 滚轮缩放 · 点击选点</span>
+            <span>左键拖拽转头 · WASD/Space/LShift 飞行 · 点击选点</span>
           </div>
           <div class="ssv-loading">正在导出并布局状态空间...</div>
         </div>
@@ -408,7 +408,7 @@ class StateSpaceOverlayController {
   private renderLegend(): void {
     const dot = (color: string, text: string) =>
       `<span><i class="ssv-dot" style="background:${color}"></i>${text}</span>`;
-    const hint = `<span>左键旋转 · 右键/Shift 平移 · 滚轮缩放 · 点击选点</span>`;
+    const hint = `<span>左键拖拽转头 · WASD/Space/LShift 飞行 · 点击选点</span>`;
 
     if (this.scaleMode === "macro") {
       this.legendEl.innerHTML = [
