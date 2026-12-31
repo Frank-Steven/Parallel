@@ -4,6 +4,8 @@ import type { Bounds3D } from "./dispose";
 export interface CameraControllerCallbacks {
   onClick: (clientX: number, clientY: number) => void;
   onHover?: (clientX: number, clientY: number) => void;
+  /** 最近恒星查询（距离、视觉半径与位置）；用于动态飞行速度 */
+  nearestStar?: () => { dist: number; radius: number; x: number; y: number; z: number } | null;
 }
 
 /**
@@ -23,6 +25,9 @@ export class CameraController {
   private yaw = Math.PI * 0.25;
   private pitch = Math.asin(-Math.cos(Math.PI * 0.42));
   private flySpeed = 36;
+  /** 满速距离：与最近恒星相距超过此距离即全速飞行（按场景跨度在 fitBounds 内标定） */
+  private cruiseMu = 8;
+  private farCap = Infinity;
 
   private dragging: "none" | "look" = "none";
   private dragMoved = false;
@@ -58,6 +63,8 @@ export class CameraController {
   /** 将相机瞬移到能够完整容纳包围盒的位置（保持当前视角朝向） */
   fitBounds(bounds: Bounds3D): void {
     this.flySpeed = Math.max(6, bounds.span * 0.6);
+    this.cruiseMu = bounds.span * 0.5;
+    this.farCap = bounds.span * 1.5;
     this.applyOrientation();
     this.tmpViewDir.set(0, 0, -1).applyQuaternion(this.camera.quaternion);
     const back = bounds.span * 1.45;
@@ -94,6 +101,15 @@ export class CameraController {
     this.keys.clear();
   }
 
+  /** 外部按键注入（overlay 独占键盘后的转发路径）；自带 window 监听保留给独立使用场景 */
+  pressKey(code: string): void {
+    this.keys.add(code);
+  }
+
+  releaseKey(code: string): void {
+    this.keys.delete(code);
+  }
+
   private applyOrientation(): void {
     this.tmpEuler.set(this.pitch, this.yaw, 0);
     this.camera.quaternion.setFromEuler(this.tmpEuler);
@@ -122,10 +138,36 @@ export class CameraController {
     if (this.keys.has("ShiftLeft")) this.tmpMove.sub(this.tmpUp);
 
     if (this.tmpMove.lengthSq() === 0) return;
-    this.tmpMove.normalize().multiplyScalar(this.flySpeed * dt);
+    this.tmpMove.normalize();
+
+    // 动态速度：越近越慢、越远越快——与最近恒星距离 d 线性提速，cruiseMu 处达满速；
+    // 设 12% 地板，贴星表时仍是可用的慢速而非蠕行。
+    let speed = this.flySpeed;
+    const near = this.callbacks.nearestStar ? this.callbacks.nearestStar() : null;
+    if (near) {
+      speed =
+        this.flySpeed * Math.min(1, Math.max(near.dist / this.cruiseMu, 0.12));
+    }
+    this.tmpMove.multiplyScalar(speed * dt);
 
     // 键盘飞行直接跟手；聚焦过渡仍走 desiredTarget -> target lerp
     this.desiredTarget.add(this.tmpMove);
+
+    // 飞行边界：把相机钳在距最近恒星的 [radius, farCap] 壳层内——
+    // 撞到边界时沿壳面滑动，而不是速度归零的硬刹停。
+    if (near) {
+      const vx = this.desiredTarget.x - near.x;
+      const vy = this.desiredTarget.y - near.y;
+      const vz = this.desiredTarget.z - near.z;
+      const dNew = Math.sqrt(vx * vx + vy * vy + vz * vz);
+      const dSafe = Math.max(dNew, 1e-6);
+      let k = 1;
+      if (dNew > this.farCap) k = this.farCap / dSafe;
+      else if (dNew < near.radius) k = near.radius / dSafe;
+      if (k !== 1) {
+        this.desiredTarget.set(near.x + vx * k, near.y + vy * k, near.z + vz * k);
+      }
+    }
     this.target.copy(this.desiredTarget);
   }
 

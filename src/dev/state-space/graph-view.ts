@@ -16,7 +16,7 @@ import {
   type GraphViewOptions,
   type HoverInfo,
 } from "./graph/dispose";
-import { EdgeLayer } from "./graph/edge-layer";
+import { EdgeLayer, type EdgeGroup } from "./graph/edge-layer";
 import {
   MACRO_SPREAD,
   MacroLayer,
@@ -123,6 +123,7 @@ export class StateSpaceGraphView {
               this.opts.onHover?.(this.pickAt(clientX, clientY));
             }
           : undefined,
+        nearestStar: () => this.starField.getNearestStar(),
       },
     );
 
@@ -168,6 +169,7 @@ export class StateSpaceGraphView {
       graph,
       this.activeMicroPos,
       this.filterVisible,
+      this.corridorMask,
       this.filters,
       this.lastSpan,
     );
@@ -213,6 +215,7 @@ export class StateSpaceGraphView {
       this.graph,
       this.activeMicroPos,
       this.filterVisible,
+      this.corridorMask,
       this.filters,
       this.lastSpan,
     );
@@ -271,6 +274,7 @@ export class StateSpaceGraphView {
         this.graph,
         this.activeMicroPos,
         this.filterVisible,
+        this.corridorMask,
         this.filters,
         this.lastSpan,
       );
@@ -285,6 +289,13 @@ export class StateSpaceGraphView {
       this.rebuildMarkers();
       if (bounds) this.cameraController.fitBounds(bounds);
     }
+    this.lastLodAt = 0;
+  }
+
+  /** 面板五条不透明度滑条的统一入口（死局同时作用于死局节点与死局边） */
+  setEdgeOpacities(op: Partial<Record<EdgeGroup, number>>): void {
+    this.edgeLayer.setOpacities(op);
+    if (op.dead !== undefined) this.starField.setDeadAlpha(op.dead);
     this.lastLodAt = 0;
   }
 
@@ -335,6 +346,15 @@ export class StateSpaceGraphView {
       p[sccId * 3 + 2] * MACRO_SPREAD,
       dist,
     );
+  }
+
+  /** 键盘注入：overlay 独占键盘期间把飞行按键转发给相机控制器 */
+  injectKeyDown(code: string): void {
+    this.cameraController.pressKey(code);
+  }
+
+  injectKeyUp(code: string): void {
+    this.cameraController.releaseKey(code);
   }
 
   resize(): void {

@@ -10,24 +10,71 @@ interface DimUniformHolder {
   uDimK?: { value: number };
 }
 
+/** 五类边的分组键（优先级：死局 > 最优解 > 走廊 > SCC内/SCC外） */
+export type EdgeGroup =
+  | "optimal"
+  | "corridor"
+  | "intraScc"
+  | "interScc"
+  | "dead";
+
 /**
- * 微观实体圆柱边渲染层：
- * - 静态普通边 / 悬崖边（depthTest: true）
- * - 最优解骨架边（depthTest: false，置顶）
- * - 动态路径与选中节点 2 跳邻域边（depthTest: false，置顶）
+ * 微观实体圆柱边渲染层，五桶互斥分类（优先级：死局 > 最优解 > 走廊 > SCC内/SCC外）：
+ * - intraEdgesObj：SCC 内边
+ * - interEdgesObj：SCC 外边
+ * - corridorEdgesObj：最优解走廊边（两端均在 corridorMask）
+ * - optimalEdgesObj：最优解骨架边（置顶）
+ * - deadEdgesObj：任何一端为死局的边（含悬崖）
+ * - dynamicEdgesObj：动态路径与选中节点 2 跳邻域边（置顶，独立于五桶）
+ * 每桶不透明度由 setOpacities 实时控制，无硬编码特判
  */
 export class EdgeLayer {
   readonly group = new THREE.Group();
 
-  private staticEdgesObj: THREE.InstancedMesh | null = null;
+  private intraEdgesObj: THREE.InstancedMesh | null = null;
+  private interEdgesObj: THREE.InstancedMesh | null = null;
+  private corridorEdgesObj: THREE.InstancedMesh | null = null;
   private optimalEdgesObj: THREE.InstancedMesh | null = null;
+  private deadEdgesObj: THREE.InstancedMesh | null = null;
   private dynamicEdgesObj: THREE.InstancedMesh | null = null;
   private dimK = 0.0075;
+
+  private opacities: Record<EdgeGroup, number> = {
+    optimal: 1.0,
+    corridor: 1.0,
+    intraScc: 0.75,
+    interScc: 0.5,
+    dead: 0.5,
+  };
+
+  /** 面板滑条实时入口：立即作用于已存在的桶，rebuild 时沿用同一组值 */
+  setOpacities(next: Partial<Record<EdgeGroup, number>>): void {
+    Object.assign(this.opacities, next);
+    const buckets: [EdgeGroup, THREE.InstancedMesh | null][] = [
+      ["intraScc", this.intraEdgesObj],
+      ["interScc", this.interEdgesObj],
+      ["corridor", this.corridorEdgesObj],
+      ["optimal", this.optimalEdgesObj],
+      ["dead", this.deadEdgesObj],
+    ];
+    for (const [key, obj] of buckets) {
+      if (!obj) continue;
+      // 死局边同时受"SCC 外"滑条控制：有效不透明度 = 死局 × SCC外
+      const eff =
+        key === "dead"
+          ? this.opacities.dead * this.opacities.interScc
+          : this.opacities[key];
+      (obj.material as THREE.MeshBasicMaterial).opacity = eff;
+    }
+  }
 
   setDimK(k: number): void {
     this.dimK = k;
     for (const obj of [
-      this.staticEdgesObj,
+      this.intraEdgesObj,
+      this.interEdgesObj,
+      this.corridorEdgesObj,
+      this.deadEdgesObj,
       this.optimalEdgesObj,
       this.dynamicEdgesObj,
     ]) {
@@ -44,11 +91,18 @@ export class EdgeLayer {
     graph: PsgGraph,
     positions: Float32Array,
     filterVisible: Uint8Array,
+    corridorMask: Uint8Array,
     filters: GraphFilters,
     span: number,
   ): void {
-    this.removeMesh(this.staticEdgesObj);
-    this.staticEdgesObj = null;
+    this.removeMesh(this.intraEdgesObj);
+    this.intraEdgesObj = null;
+    this.removeMesh(this.interEdgesObj);
+    this.interEdgesObj = null;
+    this.removeMesh(this.corridorEdgesObj);
+    this.corridorEdgesObj = null;
+    this.removeMesh(this.deadEdgesObj);
+    this.deadEdgesObj = null;
     this.removeMesh(this.optimalEdgesObj);
     this.optimalEdgesObj = null;
 
@@ -61,18 +115,29 @@ export class EdgeLayer {
     }
 
     const drawGeneral = filters.showAllEdges || visibleCount <= 50000;
-    const maxGeneral = 150000;
-    const maxCliff = 30000;
+    // 全部边模式：不抽样、放宽封顶（用户显式要求全量，性能代价由其承担）；
+    // 否则超大队列抽样 + 封顶保底帧率
+    const maxGeneral = filters.showAllEdges ? 600000 : 150000;
+    const maxCliff = filters.showAllEdges ? 200000 : 30000;
     const sampleStride =
-      drawGeneral && visibleCount > 60000
+      !filters.showAllEdges && drawGeneral && visibleCount > 60000
         ? Math.max(1, Math.floor((visibleCount * 2) / maxGeneral))
         : 1;
 
     const baseR = Math.min(0.25, Math.max(0.006, span * 0.00018));
 
-    const segPos: number[] = [];
-    const segCol: number[] = [];
-    const segRad: number[] = [];
+    const intraPos: number[] = [];
+    const intraCol: number[] = [];
+    const intraRad: number[] = [];
+    const interPos: number[] = [];
+    const interCol: number[] = [];
+    const interRad: number[] = [];
+    const corridorPos: number[] = [];
+    const corridorCol: number[] = [];
+    const corridorRad: number[] = [];
+    const deadPos: number[] = [];
+    const deadCol: number[] = [];
+    const deadRad: number[] = [];
     const optPos: number[] = [];
     const optCol: number[] = [];
     const optRad: number[] = [];
@@ -114,6 +179,18 @@ export class EdgeLayer {
         const vLive = graph.distToWin[v] >= 0;
         const vOpt = (graph.flags[v] & NODE_FLAG_OPTIMAL) !== 0;
 
+        // 1) 死局：任何一端为死局（含悬崖），统一死局桶
+        if (!uLive || !vLive) {
+          if (cliffCount < maxCliff) {
+            // 死-死边无向去重（v>u）；活↔死混合边只从活端推一次，避免两端各画一根
+            if (uLive !== vLive ? uLive : v > u) {
+              pushEdge(deadPos, deadCol, deadRad, u, v, 0.72, 0.24, 0.28, baseR);
+              cliffCount++;
+            }
+          }
+          continue;
+        }
+        // 2) 最优解骨架边
         if (
           filters.showOptimal &&
           uOpt &&
@@ -123,57 +200,92 @@ export class EdgeLayer {
           pushEdge(optPos, optCol, optRad, u, v, 1.0, 0.9, 0.25, baseR * 2.2);
           continue;
         }
-        if (uLive && !vLive) {
-          if (cliffCount < maxCliff) {
-            pushEdge(
-              segPos,
-              segCol,
-              segRad,
-              u,
-              v,
-              1.0,
-              0.34,
-              0.24,
-              baseR * 1.3,
-            );
-            cliffCount++;
-          }
-          continue;
-        }
+        // 3) 走廊边 4) SCC 内边 5) SCC 外边
         if (drawGeneral && generalCount < maxGeneral) {
           if (sampleStride === 1 || (u + d) % sampleStride === 0) {
-            if (uLive && vLive) {
-              if (v > u) {
-                pushEdge(segPos, segCol, segRad, u, v, 0.32, 0.74, 0.88, baseR);
-                generalCount++;
+            if (v > u) {
+              if (corridorMask[u] !== 0 && corridorMask[v] !== 0) {
+                pushEdge(
+                  corridorPos,
+                  corridorCol,
+                  corridorRad,
+                  u,
+                  v,
+                  0.55,
+                  0.85,
+                  0.45,
+                  baseR,
+                );
+              } else {
+                const crossScc = !(
+                  graph.scc[u] >= 0 &&
+                  graph.scc[u] === graph.scc[v]
+                );
+                const target = crossScc
+                  ? [interPos, interCol, interRad]
+                  : [intraPos, intraCol, intraRad];
+                pushEdge(target[0], target[1], target[2], u, v, 0.32, 0.74, 0.88, baseR);
               }
-            } else if (!uLive && !vLive) {
-              if (v > u) {
-                pushEdge(segPos, segCol, segRad, u, v, 0.72, 0.24, 0.28, baseR);
-                generalCount++;
-              }
+              generalCount++;
             }
           }
         }
       }
     }
 
-    this.staticEdgesObj = this.buildSolidEdges(
-      segPos,
-      segCol,
-      segRad,
-      0.52,
+    // SCC 内边
+    this.intraEdgesObj = this.buildSolidEdges(
+      intraPos,
+      intraCol,
+      intraRad,
+      this.opacities.intraScc,
       0.78,
       true,
       0,
     );
-    if (this.staticEdgesObj) this.group.add(this.staticEdgesObj);
+    if (this.intraEdgesObj) this.group.add(this.intraEdgesObj);
+
+    // SCC 外边
+    this.interEdgesObj = this.buildSolidEdges(
+      interPos,
+      interCol,
+      interRad,
+      this.opacities.interScc,
+      0.78,
+      true,
+      0,
+    );
+    if (this.interEdgesObj) this.group.add(this.interEdgesObj);
+
+    // 最优解走廊边
+    this.corridorEdgesObj = this.buildSolidEdges(
+      corridorPos,
+      corridorCol,
+      corridorRad,
+      this.opacities.corridor,
+      0.78,
+      true,
+      0,
+    );
+    if (this.corridorEdgesObj) this.group.add(this.corridorEdgesObj);
+
+    // 死局边（含悬崖）：有效不透明度 = 死局 × SCC外
+    this.deadEdgesObj = this.buildSolidEdges(
+      deadPos,
+      deadCol,
+      deadRad,
+      this.opacities.dead * this.opacities.interScc,
+      0.78,
+      true,
+      0,
+    );
+    if (this.deadEdgesObj) this.group.add(this.deadEdgesObj);
 
     this.optimalEdgesObj = this.buildSolidEdges(
       optPos,
       optCol,
       optRad,
-      0.92,
+      this.opacities.optimal,
       1.0,
       true,
       10,
@@ -280,7 +392,10 @@ export class EdgeLayer {
   clear(): void {
     disposeObject3D(this.group);
     this.group.clear();
-    this.staticEdgesObj = null;
+    this.intraEdgesObj = null;
+    this.interEdgesObj = null;
+    this.corridorEdgesObj = null;
+    this.deadEdgesObj = null;
     this.optimalEdgesObj = null;
     this.dynamicEdgesObj = null;
   }

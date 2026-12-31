@@ -69,14 +69,14 @@ class StateSpaceOverlayController {
 
   private levels: DevLevelEntry[] = [];
   private currentLevelPath = "levels/1-1.json";
-  private maxStates = 300000;
+  private maxStates = 1000000;
   private deadDepth = 1;
   private scaleMode: GraphScaleMode = "micro";
   private layoutMode: LayoutMode = "force";
-  private colorScheme: ColorScheme = "intuition";
+  private colorScheme: ColorScheme = "scc";
   private hideDead = false;
   private showOptimal = true;
-  private showAllEdges = false;
+  private showAllEdges = true;
   private corridorOnly = false;
   private intuitionOnly = false;
   private filterSccId: number | null = null;
@@ -99,11 +99,12 @@ class StateSpaceOverlayController {
   private colorSelect!: HTMLSelectElement;
   private deadDepthSelect!: HTMLSelectElement;
   private maxStatesSelect!: HTMLSelectElement;
-  private hideDeadCb!: HTMLInputElement;
-  private showOptCb!: HTMLInputElement;
-  private showAllEdgesCb!: HTMLInputElement;
-  private corridorCb!: HTMLInputElement;
-  private intuitionCb!: HTMLInputElement;
+  private viewBtn!: HTMLButtonElement;
+  private opOptimal!: HTMLInputElement;
+  private opCorridor!: HTMLInputElement;
+  private opIntra!: HTMLInputElement;
+  private opInter!: HTMLInputElement;
+  private opDead!: HTMLInputElement;
   private locateBtn!: HTMLButtonElement;
   private statusBanner!: HTMLDivElement;
   private legendEl!: HTMLDivElement;
@@ -124,6 +125,7 @@ class StateSpaceOverlayController {
     this.buildDom();
     document.body.appendChild(this.root);
     window.addEventListener("keydown", this.onGlobalKeyDown, true);
+    window.addEventListener("keyup", this.onGlobalKeyUp, true);
   }
 
   async init(): Promise<void> {
@@ -158,6 +160,7 @@ class StateSpaceOverlayController {
     this.fetchAbort = null;
     this.stopPlayback();
     window.removeEventListener("keydown", this.onGlobalKeyDown, true);
+    window.removeEventListener("keyup", this.onGlobalKeyUp, true);
     this.graphView?.dispose();
     this.boardPreview?.dispose();
     this.graphView = null;
@@ -166,28 +169,46 @@ class StateSpaceOverlayController {
     if (activeController === this) activeController = null;
   }
 
+  /** overlay 打开期间转发给 3D 视图的飞行按键（其余键一律吞掉，游戏静音） */
+  private static readonly FORWARD_CODES = new Set([
+    "KeyW",
+    "KeyA",
+    "KeyS",
+    "KeyD",
+    "Space",
+    "ShiftLeft",
+    "ShiftRight",
+  ]);
+
   private readonly onGlobalKeyDown = (e: KeyboardEvent) => {
-    // 只拦截 overlay 自己消费的键，其余放行（WASD/Space 等给 graph-view 飞行平移）；
-    // 播放/暂停从空格挪到 P，空格让给 graph-view 做垂直上升
+    // overlay 打开期间独占全部键盘：游戏静音，飞行键显式转发给 graph-view 相机，
+    // 避免 WASD/Space/Shift 同时驱动游戏角色和状态图相机
+    const t = e.target;
+    if (t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement)
+      return;
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopImmediatePropagation();
       this.dispose();
       return;
     }
+    e.preventDefault();
+    e.stopImmediatePropagation();
     if (e.key === "ArrowLeft") {
-      e.preventDefault();
-      e.stopImmediatePropagation();
       this.stepPlayback(-1);
     } else if (e.key === "ArrowRight") {
-      e.preventDefault();
-      e.stopImmediatePropagation();
       this.stepPlayback(1);
     } else if (e.key === "p" || e.key === "P") {
-      e.preventDefault();
-      e.stopImmediatePropagation();
       this.togglePlayback();
+    } else if (StateSpaceOverlayController.FORWARD_CODES.has(e.code)) {
+      this.graphView?.injectKeyDown(e.code);
     }
+  };
+
+  private readonly onGlobalKeyUp = (e: KeyboardEvent) => {
+    // keyup 同样拦截：controller 自己的 window 监听在捕获阶段被掐，不转发会"卡键"
+    e.stopImmediatePropagation();
+    this.graphView?.injectKeyUp(e.code);
   };
 
   private buildDom(): void {
@@ -202,10 +223,10 @@ class StateSpaceOverlayController {
           <option value="winFunnel">终局漏斗</option>
         </select>
         <select class="ssv-color-sel" title="着色方案">
-          <option value="intuition" selected>配色：直觉陷阱</option>
+          <option value="intuition">配色：直觉陷阱</option>
           <option value="distToWin">配色：距终局</option>
           <option value="liveDead">配色：活死/悬崖</option>
-          <option value="scc">配色：Tarjan SCC</option>
+          <option value="scc" selected>配色：Tarjan SCC</option>
           <option value="distFromStart">配色：距起点</option>
         </select>
         <select class="ssv-dead-sel" title="死海折叠深度">
@@ -216,14 +237,17 @@ class StateSpaceOverlayController {
         </select>
         <select class="ssv-cap-sel" title="最大展开状态数">
           <option value="50000">上限 50K</option>
-          <option value="300000" selected>上限 300K</option>
-          <option value="1000000">上限 1M</option>
+          <option value="300000">上限 300K</option>
+          <option value="1000000" selected>上限 1M</option>
         </select>
-        <label><input type="checkbox" class="ssv-cb-intuition" />直觉+最优</label>
-        <label><input type="checkbox" class="ssv-cb-corridor" />最优解走廊</label>
-        <label><input type="checkbox" class="ssv-cb-dead" />隐藏死局</label>
-        <label><input type="checkbox" class="ssv-cb-opt" checked />最优解</label>
-        <label><input type="checkbox" class="ssv-cb-edges" />全部边</label>
+        <button class="ssv-view-btn" title="切换视图范围（直觉+最优 ⇄ 全部边）">视图：直觉+最优</button>
+        <div class="ssv-op-grid" title="各类对象不透明度">
+          <label>最优解 <input type="range" class="ssv-op-optimal" min="0" max="100" value="100" /></label>
+          <label>走廊 <input type="range" class="ssv-op-corridor" min="0" max="100" value="100" /></label>
+          <label>SCC内 <input type="range" class="ssv-op-intra" min="0" max="100" value="75" /></label>
+          <label>SCC外 <input type="range" class="ssv-op-inter" min="0" max="100" value="50" /></label>
+          <label>死局 <input type="range" class="ssv-op-dead" min="0" max="100" value="50" /></label>
+        </div>
         <button class="ssv-locate-btn" title="定位并聚焦当前游玩状态">定位当前状态</button>
         <button class="ssv-import-btn" title="导入离线导出的 .psg 文件">导入 .psg</button>
         <input type="file" class="ssv-file-input" accept=".psg" style="display:none" />
@@ -286,11 +310,12 @@ class StateSpaceOverlayController {
     this.colorSelect = this.root.querySelector(".ssv-color-sel")!;
     this.deadDepthSelect = this.root.querySelector(".ssv-dead-sel")!;
     this.maxStatesSelect = this.root.querySelector(".ssv-cap-sel")!;
-    this.intuitionCb = this.root.querySelector(".ssv-cb-intuition")!;
-    this.corridorCb = this.root.querySelector(".ssv-cb-corridor")!;
-    this.hideDeadCb = this.root.querySelector(".ssv-cb-dead")!;
-    this.showOptCb = this.root.querySelector(".ssv-cb-opt")!;
-    this.showAllEdgesCb = this.root.querySelector(".ssv-cb-edges")!;
+    this.viewBtn = this.root.querySelector(".ssv-view-btn")!;
+    this.opOptimal = this.root.querySelector(".ssv-op-optimal")!;
+    this.opCorridor = this.root.querySelector(".ssv-op-corridor")!;
+    this.opIntra = this.root.querySelector(".ssv-op-intra")!;
+    this.opInter = this.root.querySelector(".ssv-op-inter")!;
+    this.opDead = this.root.querySelector(".ssv-op-dead")!;
     this.locateBtn = this.root.querySelector(".ssv-locate-btn")!;
     this.statusBanner = this.root.querySelector(".ssv-status-banner")!;
     this.legendEl = this.root.querySelector(".ssv-legend")!;
@@ -335,26 +360,49 @@ class StateSpaceOverlayController {
       void this.fetchAndLoadGraph();
     });
 
+    const syncViewBtn = () => {
+      // 双状态视图开关：A 直觉+最优（intuitionOnly）⇄ B 全部边（showAllEdges）
+      this.viewBtn.textContent = this.showAllEdges
+        ? "视图：全部边"
+        : "视图：直觉+最优";
+    };
     const syncFilters = () => {
-      this.intuitionOnly = this.intuitionCb.checked;
-      this.corridorOnly = this.corridorCb.checked;
-      this.hideDead = this.hideDeadCb.checked;
-      this.showOptimal = this.showOptCb.checked;
-      this.showAllEdges = this.showAllEdgesCb.checked;
       this.graphView?.setFilters({
         intuitionOnly: this.intuitionOnly,
-        corridorOnly: this.corridorOnly,
-        hideDead: this.hideDead,
-        showOptimal: this.showOptimal,
+        corridorOnly: false,
+        hideDead: false,
+        showOptimal: true,
         showAllEdges: this.showAllEdges,
         filterSccId: this.filterSccId,
       });
     };
-    this.intuitionCb.addEventListener("change", syncFilters);
-    this.corridorCb.addEventListener("change", syncFilters);
-    this.hideDeadCb.addEventListener("change", syncFilters);
-    this.showOptCb.addEventListener("change", syncFilters);
-    this.showAllEdgesCb.addEventListener("change", syncFilters);
+    this.viewBtn.addEventListener("click", () => {
+      this.showAllEdges = !this.showAllEdges;
+      this.intuitionOnly = !this.showAllEdges;
+      syncViewBtn();
+      syncFilters();
+    });
+    syncViewBtn();
+    syncFilters();
+
+    const syncOpacity = () => {
+      this.graphView?.setEdgeOpacities({
+        optimal: Number(this.opOptimal.value) / 100,
+        corridor: Number(this.opCorridor.value) / 100,
+        intraScc: Number(this.opIntra.value) / 100,
+        interScc: Number(this.opInter.value) / 100,
+        dead: Number(this.opDead.value) / 100,
+      });
+    };
+    for (const el of [
+      this.opOptimal,
+      this.opCorridor,
+      this.opIntra,
+      this.opInter,
+      this.opDead,
+    ]) {
+      el.addEventListener("input", syncOpacity);
+    }
 
     this.locateBtn.addEventListener("click", () => {
       if (!this.playerTrace || this.playerTrace.nodeId < 0) return;
