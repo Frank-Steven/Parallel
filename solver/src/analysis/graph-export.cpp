@@ -978,7 +978,7 @@ namespace parallel {
         void runForceLayout(std::vector<float> &pos, size_t count,
                             const std::vector<LayoutEdge> &edges,
                             const std::vector<float> &targetY, int iterations,
-                            int threads) {
+                            int threads, float stepScale = 1.0f) {
             if (count == 0)
                 return;
             if (count == 1) {
@@ -1035,8 +1035,11 @@ namespace parallel {
                     static_cast<float>(iter) /
                     static_cast<float>(std::max(1, iterations));
                 const float cool = 1.0f - progress;
-                const float dt = 0.36f * (0.15f + 0.85f * cool);
-                const float maxStep = 2.8f * (0.06f + 0.94f * cool);
+                // stepScale：阶段二低温微调用（<1 抑制步长，防止已收敛结构被冲散）
+                const float dt =
+                    0.36f * (0.15f + 0.85f * cool) * stepScale;
+                const float maxStep =
+                    2.8f * (0.06f + 0.94f * cool) * stepScale;
 
                 if (count > 256)
                     tree.build(pos, count);
@@ -1239,10 +1242,7 @@ namespace parallel {
                 }
             }
 
-            // 收集所有无向去重边，并按拓扑类型赋予差异化弹簧长度：
-            // - 同 SCC 内部边：短弹簧 + 强拉力（把可逆泥潭收拢成独立岛屿）
-            // - 跨 SCC 单向桥边：长弹簧（把必经咽喉拉成清晰可见的细颈）
-            // - 悬崖边：中等弹簧（挂在对应岛屿边缘）
+            // 收集所有无向去重边；弹簧长度规则见下方边构建处（唯一布局规则）
             std::vector<std::pair<uint32_t, uint32_t>> rawPairs;
             rawPairs.reserve(N * 3);
             for (size_t u = 0; u < N; ++u) {
@@ -1261,30 +1261,146 @@ namespace parallel {
             rawPairs.erase(std::unique(rawPairs.begin(), rawPairs.end()),
                            rawPairs.end());
 
+            std::vector<uint32_t> deg(N, 0);
+            for (const auto &pr : rawPairs) {
+                ++deg[pr.first];
+                ++deg[pr.second];
+            }
             std::vector<LayoutEdge> microEdges;
             microEdges.reserve(rawPairs.size());
             for (const auto &pr : rawPairs) {
-                const int32_t sa = graph.scc[pr.first];
-                const int32_t sb = graph.scc[pr.second];
-                float len = 1.0f;
-                float w = 1.0f;
-                if (sa >= 0 && sa == sb) {
-                    len = 0.85f;
-                    w = 1.45f;
-                } else if (sa >= 0 && sb >= 0 && sa != sb) {
-                    len = 3.6f;
-                    w = 0.9f;
-                } else if ((sa >= 0) != (sb >= 0)) {
-                    len = 2.0f;
-                    w = 0.85f;
-                }
-                microEdges.push_back(LayoutEdge{pr.first, pr.second, len, w});
+                const float degSum =
+                    static_cast<float>(deg[pr.first] + deg[pr.second]);
+                const float len = 1.0f / log(degSum);
+                microEdges.push_back(
+                    LayoutEdge{pr.first, pr.second, len, 1.0f});
             }
 
             const std::vector<float> noGuide;
             const int iters =
                 N <= 8000 ? 200 : (N <= 50000 ? 130 : 60);
+            const int refineIters = std::max(24, iters / 3);
             runForceLayout(graph.pos, N, microEdges, noGuide, iters, threads);
+
+            // —— 直径驱动三段式（共 3 遍力导向）——
+            // SCC 直径只能在收敛后测量（布局前位置是 BFS 树初始缠绕，无意义）；
+            // 每次微调后岛缘位置会被桥拉扯改变，故直径量两轮、桥长更新两轮：
+            // 自由成岛 → 量直径接桥微调 → 重测直径更新桥长 → 再微调收敛。
+            const size_t sccCount = graph.sccSize.size();
+            if (sccCount > 0) {
+                // 按 SCC 分桶（成员关系不变，只分一次；O(N)）
+                std::vector<std::vector<int32_t>> members(sccCount);
+                for (size_t i = 0; i < N; ++i) {
+                    const int32_t sc = graph.scc[i];
+                    if (sc >= 0)
+                        members[static_cast<size_t>(sc)].push_back(
+                            static_cast<int32_t>(i));
+                }
+                auto farthestIn = [&](const std::vector<int32_t> &bucket,
+                                      int32_t seed, const float *P) {
+                    const float sxp = P[static_cast<size_t>(seed) * 3 + 0];
+                    const float syp = P[static_cast<size_t>(seed) * 3 + 1];
+                    const float szp = P[static_cast<size_t>(seed) * 3 + 2];
+                    float bestD2 = -1.0f;
+                    int32_t best = seed;
+                    for (int32_t idx : bucket) {
+                        const size_t o = static_cast<size_t>(idx) * 3;
+                        const float dx = P[o] - sxp;
+                        const float dy = P[o + 1] - syp;
+                        const float dz = P[o + 2] - szp;
+                        const float d2 = dx * dx + dy * dy + dz * dz;
+                        if (d2 > bestD2) {
+                            bestD2 = d2;
+                            best = idx;
+                        }
+                    }
+                    return std::make_pair(best, bestD2);
+                };
+                // 双扫欧氏距离取直径 2-近似；每个 SCC 独立测量，互不干扰
+                std::vector<float> sccDiam(sccCount, 0.0f);
+                auto measureDiameters = [&]() {
+                    const float *P = graph.pos.data();
+                    for (size_t c = 0; c < sccCount; ++c) {
+                        if (members[c].empty())
+                            continue;
+                        const int32_t q =
+                            farthestIn(members[c], members[c][0], P).first;
+                        sccDiam[c] =
+                            std::sqrt(farthestIn(members[c], q, P).second);
+                    }
+                };
+                // 跨 SCC 弹簧 = 2 / 度数和对数 + 两侧 SCC 半径（直径均值）之和
+                auto applyBridgeLengths = [&]() {
+                    for (auto &e : microEdges) {
+                        const int32_t sa = graph.scc[e.u];
+                        const int32_t sb = graph.scc[e.v];
+                        if (sa >= 0 && sb >= 0 && sa != sb) {
+                            const float degSum = static_cast<float>(
+                                deg[e.u] + deg[e.v]);
+                            e.idealLen =
+                                2.0f / log(degSum) +
+                                (sccDiam[static_cast<size_t>(sa)] +
+                                 sccDiam[static_cast<size_t>(sb)]) *
+                                    0.5f;
+                        }
+                    }
+                };
+
+                // 岛直径硬约束：微调（拉伸）后任何 SCC 直径不得超过自由成岛
+                // 基线的 1.2 倍；超限绕质心均匀收缩——等比缩放对成对距离严格
+                // 成立，直径精确压回上限，不改变岛的形状
+                auto clampIslandDiameters = [&](const std::vector<float> &baseline) {
+                    for (size_t c = 0; c < sccCount; ++c) {
+                        if (members[c].empty())
+                            continue;
+                        const float limit = baseline[c] * 1.2f;
+                        if (limit <= 0.0f)
+                            continue;
+                        const float *P = graph.pos.data();
+                        const int32_t q =
+                            farthestIn(members[c], members[c][0], P).first;
+                        const float curDiam =
+                            std::sqrt(farthestIn(members[c], q, P).second);
+                        if (curDiam <= limit)
+                            continue;
+                        const float s = limit / curDiam;
+                        float mx = 0.0f, my = 0.0f, mz = 0.0f;
+                        for (int32_t idx : members[c]) {
+                            const size_t o = static_cast<size_t>(idx) * 3;
+                            mx += P[o];
+                            my += P[o + 1];
+                            mz += P[o + 2];
+                        }
+                        const float inv =
+                            1.0f / static_cast<float>(members[c].size());
+                        mx *= inv;
+                        my *= inv;
+                        mz *= inv;
+                        for (int32_t idx : members[c]) {
+                            const size_t o = static_cast<size_t>(idx) * 3;
+                            graph.pos[o] = mx + (graph.pos[o] - mx) * s;
+                            graph.pos[o + 1] =
+                                my + (graph.pos[o + 1] - my) * s;
+                            graph.pos[o + 2] =
+                                mz + (graph.pos[o + 2] - mz) * s;
+                        }
+                    }
+                };
+
+                // 第 2 遍：自由成岛后量直径、接桥，低温微调
+                measureDiameters();
+                const std::vector<float> baseDiam = sccDiam; // 拉伸前直径基线
+                applyBridgeLengths();
+                runForceLayout(graph.pos, N, microEdges, noGuide,
+                               refineIters, threads, 0.35f);
+                clampIslandDiameters(baseDiam);
+                // 第 3 遍：岛缘已被桥拉扯，重测直径、更新桥长，再收敛
+                measureDiameters();
+                applyBridgeLengths();
+                runForceLayout(graph.pos, N, microEdges, noGuide,
+                               refineIters, threads, 0.35f);
+                clampIslandDiameters(baseDiam);
+            }
         }
 
         const size_t S = graph.sccSize.size();
