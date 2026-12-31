@@ -449,3 +449,51 @@ TEST(cli_analyze批量多线程与单线程结果逐项一致) {
                   b.at("simulation").at("solvedRuns").number);
     }
 }
+
+TEST(cli_export_graph写入psg二进制并校验互斥) {
+    const std::string outFile =
+        (std::filesystem::temp_directory_path() / "parallel_test_1_1.psg")
+            .string();
+    std::error_code ec;
+    std::filesystem::remove(outFile, ec);
+
+    const CliResult ok = invokeSolver({
+        repoPath("levels/1-1.json"),
+        "--export-graph",
+        "--max-graph-states",
+        "1000",
+        "--dead-depth",
+        "1",
+        "--no-layout",
+        "--out",
+        outFile,
+    });
+    EXPECT_EQ(ok.code, 0);
+    EXPECT_TRUE(ok.err.empty());
+
+    const std::string bytes = readTextFile(outFile);
+    std::filesystem::remove(outFile, ec);
+    EXPECT_TRUE(bytes.size() > 8);
+    EXPECT_EQ(bytes.substr(0, 4), std::string("PSG1"));
+
+    const CliResult missingMain = invokeSolver({
+        repoPath("levels/1-1.json"),
+        "--max-graph-states",
+        "10",
+    });
+    EXPECT_NE(missingMain.code, 0);
+
+    const CliResult conflictAnalyze = invokeSolver({
+        repoPath("levels/1-1.json"),
+        "--export-graph",
+        "--analyze",
+    });
+    EXPECT_NE(conflictAnalyze.code, 0);
+
+    const CliResult twoFiles = invokeSolver({
+        repoPath("levels/1-1.json"),
+        repoPath("levels/1-2.json"),
+        "--export-graph",
+    });
+    EXPECT_NE(twoFiles.code, 0);
+}

@@ -117,7 +117,7 @@ export class SettingsPage extends Page {
   private devSummaryEl: HTMLDivElement | null = null;
   private devChalLabelEl: HTMLDivElement | null = null;
   private devFocusItems: { button: HTMLButtonElement; x: number; y: number; click: () => void }[] = [];
-  private devPoolRefs!: { chAllBtn: HTMLButtonElement; chNoneBtn: HTMLButtonElement; allBtn: HTMLButtonElement; noneBtn: HTMLButtonElement; guideResetBtn: HTMLButtonElement };
+  private devPoolRefs!: { chAllBtn: HTMLButtonElement; chNoneBtn: HTMLButtonElement; allBtn: HTMLButtonElement; noneBtn: HTMLButtonElement; guideResetBtn: HTMLButtonElement; stateSpaceBtn: HTMLButtonElement };
   private capturing: KeyAction | null = null;
   /** 结束捕获的那次按键在松开前一律抑制：按住不放产生的连发不能触发页面行为 */
   private suppressKey: string | null = null;
@@ -386,19 +386,25 @@ export class SettingsPage extends Page {
       this.devChalBtns.push(btn);
       this.devChalUrls.push(null);
     }
-    // 底部三个全局按钮（y=8 等距排开，避开 y9 角色走廊）：全部通关 / 清空进度 / 清空教程
-    const allBtn = makeBtn("dev-global", { x: 8.1, y: 8.0 }, 2.1, () => this.devSetAll(true));
+    // 底部四个全局按钮（y=8 等距排开，避开 y9 角色走廊）：全部通关 / 清空进度 / 清空教程 / 状态空间
+    const allBtn = makeBtn("dev-global", { x: 7.9, y: 8.0 }, 1.65, () => this.devSetAll(true));
     allBtn.textContent = "全部通关";
-    const noneBtn = makeBtn("dev-global", { x: 10.5, y: 8.0 }, 2.1, () => this.devSetAll(false));
+    const noneBtn = makeBtn("dev-global", { x: 9.65, y: 8.0 }, 1.65, () => this.devSetAll(false));
     noneBtn.textContent = "清空进度";
-    const guideResetBtn = makeBtn("dev-global", { x: 12.9, y: 8.0 }, 2.1, () => this.devResetGuides());
+    const guideResetBtn = makeBtn("dev-global", { x: 11.4, y: 8.0 }, 1.65, () => this.devResetGuides());
     guideResetBtn.textContent = "清空教程";
+    const stateSpaceBtn = makeBtn("dev-global", { x: 13.15, y: 8.0 }, 1.65, () => {
+      if (import.meta.env.DEV) {
+        void import("../../dev/state-space/overlay").then((m) => m.openStateSpaceOverlay());
+      }
+    });
+    stateSpaceBtn.textContent = "状态空间";
 
     this.subTextCells.dev.push(
       ...cellsOfRectSnapped({ minX: 7, minY: 1.6, maxX: 14, maxY: 8.3 }),
     );
     // 供 syncDevChapterView 同步键盘项引用
-    this.devPoolRefs = { chAllBtn, chNoneBtn, allBtn, noneBtn, guideResetBtn };
+    this.devPoolRefs = { chAllBtn, chNoneBtn, allBtn, noneBtn, guideResetBtn, stateSpaceBtn };
     this.building = null;
     this.subRoots = { volume: volumeRoot, display: displayRoot, keys: keysRoot, dev: devRoot };
     this.syncDevChapterView(false);
@@ -836,7 +842,7 @@ export class SettingsPage extends Page {
       this.devFocusItems.push({ button: btn, x, y, click });
     };
     this.devChipBtns.forEach((btn, i) => pushItem(btn, 7.46 + i * 0.68, 2, () => this.selectDevChapter(i)));
-    const { chAllBtn, chNoneBtn, allBtn, noneBtn, guideResetBtn } = this.devPoolRefs;
+    const { chAllBtn, chNoneBtn, allBtn, noneBtn, guideResetBtn, stateSpaceBtn } = this.devPoolRefs;
     pushItem(chAllBtn, 11.85, 2.9, () => this.devSetChapter(true));
     pushItem(chNoneBtn, 13.2, 2.9, () => this.devSetChapter(false));
     this.devMainBtns.forEach((btn, i) => {
@@ -853,9 +859,14 @@ export class SettingsPage extends Page {
         if (u) this.toggleLevelCleared(u);
       });
     });
-    pushItem(allBtn, 8.1, 8.0, () => this.devSetAll(true));
-    pushItem(noneBtn, 10.5, 8.0, () => this.devSetAll(false));
-    pushItem(guideResetBtn, 12.9, 8.0, () => this.devResetGuides());
+    pushItem(allBtn, 7.9, 8.0, () => this.devSetAll(true));
+    pushItem(noneBtn, 9.65, 8.0, () => this.devSetAll(false));
+    pushItem(guideResetBtn, 11.4, 8.0, () => this.devResetGuides());
+    pushItem(stateSpaceBtn, 13.15, 8.0, () => {
+      if (import.meta.env.DEV) {
+        void import("../../dev/state-space/overlay").then((m) => m.openStateSpaceOverlay());
+      }
+    });
 
     if (this.subRoots && this.subPage === "dev") this.refreshKb(preserveFocus);
   }

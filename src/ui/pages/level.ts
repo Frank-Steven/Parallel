@@ -202,6 +202,9 @@ export class LevelPage extends Page {
 
   private state: GameState;
   private history: GameState[] = [];
+  /** 与 history 同步的移动步序栈，用于开发模式状态空间定位当前游玩节点 */
+  private currentMoves: Direction[] = [];
+  private moveSnapshots: Direction[][] = [];
   /** 中间状态播放中（逐帧呈现动量循环）；播放期间不介入操作 */
   private playing = false;
   /** 动量循环播放链进行中（与钻箱变焦共同决定 playing 锁） */
@@ -2248,6 +2251,18 @@ export class LevelPage extends Page {
 
   onKey(event: KeyboardEvent): void {
     if (!this.manager.isActive(this)) return;
+    if (import.meta.env.DEV && event.key === "F9" && !event.repeat) {
+      if (!collectibleFlow.isOpen() && !this.poem) {
+        event.preventDefault();
+        void import("../../dev/state-space/overlay").then((m) =>
+          m.openStateSpaceOverlay({
+            initialLevelPath: this.url,
+            playerMoves: this.currentMoves.slice(),
+          }),
+        );
+        return;
+      }
+    }
     if (collectibleFlow.isOpen()) {
       event.preventDefault();
       return;
@@ -2356,6 +2371,9 @@ export class LevelPage extends Page {
       return;
     }
     this.history.push(previous);
+    const curMoves = (this.currentMoves ??= []);
+    (this.moveSnapshots ??= []).push(curMoves.slice());
+    curMoves.push(direction);
     this.steps++;
     const moveEarned = this.achTracker.onMove(direction, previous, states, this.history.length);
     if (moveEarned.length > 0) awardAchievements(moveEarned);
@@ -2793,6 +2811,7 @@ export class LevelPage extends Page {
     this.clearOverlayPresenting = false;
     const previous = this.history.pop();
     if (!previous) return;
+    this.currentMoves = this.moveSnapshots?.pop() ?? [];
     resetFlawlessStreak();
     const undoEarned = this.achTracker.onUndo({
       hadClearPending: wasClearPending,
@@ -2830,6 +2849,8 @@ export class LevelPage extends Page {
     resetFlawlessStreak();
     audio.play("reset", { cooldown: 0.1 });
     this.history.push(this.state);
+    (this.moveSnapshots ??= []).push((this.currentMoves ??= []).slice());
+    this.currentMoves = [];
     const current = this.state;
     this.state = GameState.fromLevel(this.level);
     this.steps = 0;

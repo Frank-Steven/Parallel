@@ -41,6 +41,7 @@ add_library(parallel_core STATIC
     src/engine/turn.cpp
     src/engine/reverse.cpp
     src/analysis/metrics.cpp
+    src/analysis/graph-export.cpp
     src/search/deadlock.cpp
     src/search/search.cpp
     src/search/heuristic.cpp
@@ -71,6 +72,7 @@ add_executable(parallel_solver_tests
     tests/test-turn.cpp
     tests/test-reverse.cpp
     tests/test-analyze.cpp
+    tests/test-graph-export.cpp
     tests/test-notation.cpp
     tests/test-render.cpp
     tests/test-session.cpp

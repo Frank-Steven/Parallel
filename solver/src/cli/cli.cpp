@@ -10,8 +10,13 @@
 #include "cli/text.h"
 #include "cli/tui/app.h"
 #include "cli/tui/frame.h"
+#include "analysis/graph-export.h"
 #include "analysis/metrics.h"
 #include "engine/level.h"
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
 #include "engine/rules.h"
 #include "engine/world.h"
 #include "search/search.h"
@@ -46,6 +51,12 @@ namespace parallel {
             std::string witnessFile;
 
             bool analyze = false;
+            bool exportGraph = false;
+            size_t maxGraphStates = 300000;
+            bool maxGraphStatesExplicit = false;
+            int deadDepth = -1;
+            bool deadDepthExplicit = false;
+            bool noLayout = false;
             bool ablate = false;
             bool simulate = false;
             int simRuns = 128;
@@ -168,6 +179,14 @@ namespace parallel {
                        "BFS depth (default 5)\n"
                     << "  --witness-file <f>  with --analyze, fallback "
                        "filename:MOVES witness file\n"
+                    << "  --export-graph      export state-space graph in "
+                       "PSG1 binary format (to --out or stdout)\n"
+                    << "  --max-graph-states N  with --export-graph, max "
+                       "explored states (default 300000)\n"
+                    << "  --dead-depth K      with --export-graph, prune dead "
+                       "states beyond K steps from live states\n"
+                    << "  --no-layout         with --export-graph, skip C++ "
+                       "3D force layout\n"
                     << "\n"
                     << "Output:\n"
                     << "  --notation <nsew|vim|emacs|arrows|wasd|lrud>\n"
@@ -258,6 +277,10 @@ namespace parallel {
                 << "  --sim-runs N        配合 --analyze，指定试玩模拟局数（1-2000，隐式开启 --simulate）\n"
                 << "  --reverse-depth N   配合 --analyze，终局反图漏斗搜索深度（默认 5）\n"
                 << "  --witness-file <f>  配合 --analyze，指定 filename:MOVES 回退解表\n"
+                << "  --export-graph      以 PSG1 二进制格式导出状态空间图（输出至 --out 或 stdout）\n"
+                << "  --max-graph-states N  配合 --export-graph，最大展开状态数（默认 300000）\n"
+                << "  --dead-depth K      配合 --export-graph，折叠距活态超过 K 步的深层死局\n"
+                << "  --no-layout         配合 --export-graph，跳过 C++ 3D 力导向布局计算\n"
                 << "\n"
                 << "输出：\n"
                 << "  --notation <nsew|vim|emacs|arrows|wasd|lrud>\n"
@@ -483,6 +506,20 @@ namespace parallel {
                     options.reverseDepthExplicit = true;
                 } else if (name == "--witness-file") {
                     options.witnessFile = takeValue();
+                } else if (name == "--export-graph") {
+                    noValue();
+                    options.exportGraph = true;
+                } else if (name == "--max-graph-states") {
+                    options.maxGraphStates =
+                        static_cast<size_t>(takeInteger(1, 5000000));
+                    options.maxGraphStatesExplicit = true;
+                } else if (name == "--dead-depth") {
+                    options.deadDepth =
+                        static_cast<int>(takeInteger(0, 1000));
+                    options.deadDepthExplicit = true;
+                } else if (name == "--no-layout") {
+                    noValue();
+                    options.noLayout = true;
                 } else if (name == "--play") {
                     noValue();
                     options.play = true;
@@ -777,6 +814,38 @@ namespace parallel {
                 throw std::runtime_error(
                     tr(ascii, "--witness-file 必须配合 --analyze 使用",
                        "--witness-file requires --analyze"));
+            }
+            if (options.maxGraphStatesExplicit && !options.exportGraph) {
+                throw std::runtime_error(
+                    tr(ascii, "--max-graph-states 必须配合 --export-graph 使用",
+                       "--max-graph-states requires --export-graph"));
+            }
+            if (options.deadDepthExplicit && !options.exportGraph) {
+                throw std::runtime_error(
+                    tr(ascii, "--dead-depth 必须配合 --export-graph 使用",
+                       "--dead-depth requires --export-graph"));
+            }
+            if (options.noLayout && !options.exportGraph) {
+                throw std::runtime_error(
+                    tr(ascii, "--no-layout 必须配合 --export-graph 使用",
+                       "--no-layout requires --export-graph"));
+            }
+            if (options.exportGraph) {
+                if (options.analyze || options.play || options.tui ||
+                    options.replay || options.state || options.dump ||
+                    options.dumpFinal || options.step || options.bench ||
+                    options.repeat > 1 || !options.viaPath.empty() ||
+                    !options.verifyMoves.empty() || collectEnabled) {
+                    throw std::runtime_error(
+                        tr(ascii,
+                           "--export-graph 不能与 --analyze/--play/--tui/"
+                           "--replay/--state/--dump/--dump-final/--step/"
+                           "--bench/--repeat/--via/--verify/解收集模式组合",
+                           "--export-graph cannot be combined with --analyze/"
+                           "--play/--tui/--replay/--state/--dump/--dump-final/"
+                           "--step/--bench/--repeat/--via/--verify/"
+                           "collection modes"));
+                }
             }
             if (options.analyze) {
                 if (options.play || options.tui || options.replay ||
@@ -3860,6 +3929,62 @@ namespace parallel {
             return hadError ? 2 : 0;
         }
 
+        int runExportGraph(const std::string &path, const Options &options) {
+            std::ifstream input(path, std::ios::binary);
+            if (!input) {
+                throw std::runtime_error(
+                    tr(options.ascii, "无法读取关卡文件：",
+                       "cannot read level file: ") +
+                    path);
+            }
+            std::ostringstream buffer;
+            buffer << input.rdbuf();
+            const std::string rawJson = buffer.str();
+
+            const LevelData level = parseLevel(parseJson(rawJson));
+            const RuleSet rules = RuleSet::fromLevel(level);
+
+            GraphExportOptions opt;
+            opt.maxStates = options.maxGraphStates;
+            opt.deadDepth = options.deadDepth;
+            opt.computeLayout = !options.noLayout;
+            opt.threads = options.threads;
+            opt.levelPath = path;
+            opt.levelJson = rawJson;
+
+            const ExportedStateGraph graph =
+                buildExportedStateGraph(level, rules, opt);
+            const std::vector<uint8_t> bin = serializePsgV1(graph);
+
+            if (!options.outPath.empty()) {
+                std::ofstream out(options.outPath,
+                                  std::ios::binary | std::ios::trunc);
+                if (!out) {
+                    throw std::runtime_error(
+                        tr(options.ascii, "无法写入输出文件：",
+                           "cannot write output file: ") +
+                        options.outPath);
+                }
+                out.write(reinterpret_cast<const char *>(bin.data()),
+                          static_cast<std::streamsize>(bin.size()));
+                if (!out) {
+                    throw std::runtime_error(
+                        tr(options.ascii, "写入输出文件失败：",
+                           "failed writing output file: ") +
+                        options.outPath);
+                }
+                return 0;
+            }
+
+#ifdef _WIN32
+            _setmode(_fileno(stdout), _O_BINARY);
+#endif
+            std::cout.write(reinterpret_cast<const char *>(bin.data()),
+                            static_cast<std::streamsize>(bin.size()));
+            std::cout.flush();
+            return 0;
+        }
+
     } // namespace
 
     int runCli(int argc, char **argv) {
@@ -3894,6 +4019,12 @@ namespace parallel {
 
             if (options.state)
                 requireSingleFile(files, "--state", "--state", options.ascii);
+
+            if (options.exportGraph) {
+                requireSingleFile(files, "--export-graph", "--export-graph",
+                                  options.ascii);
+                return runExportGraph(files.front(), options);
+            }
 
             if (options.analyze)
                 return runAnalyze(files, options);

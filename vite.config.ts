@@ -1,6 +1,10 @@
 import { defineConfig } from "vite";
 import { readFileSync } from "node:fs";
 import { execSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { stateSpaceDevPlugin } from "./src/dev/state-space/vite-plugin";
+
+const REPO_ROOT = fileURLToPath(new URL(".", import.meta.url));
 
 const pkg = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8")) as { version?: string };
 
@@ -15,6 +19,7 @@ function resolveGitSha(): string {
 
 export default defineConfig({
   root: "src",
+  plugins: [stateSpaceDevPlugin(REPO_ROOT)],
   define: {
     __APP_VERSION__: JSON.stringify(pkg.version ?? "0.0.0"),
     __GIT_SHA__: JSON.stringify(resolveGitSha()),
