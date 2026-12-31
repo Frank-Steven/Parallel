@@ -160,6 +160,8 @@ export class LevelSelectPage extends Page {
   private chapter = 0;
   // ---------- EX 拓展大地图（砖块桥 + T 字路口 + i1/i2 岛） ----------
   private exView: ViewMode = "main";
+  /** 路标当前实际展示的内容视图：沿桥行走途中保持出发视图不变，待落定后再换目标视图 */
+  private triDisplayView: ViewMode = "main";
   private returnExView: ViewMode | null = null;
   private returnExFocusSlot: number | null = null;
   private bridgeStage: 0 | 1 | 2 = 0;
@@ -662,9 +664,13 @@ export class LevelSelectPage extends Page {
     const items = this.kbContexts[0] ?? [];
     const curItem = this.kbIndex !== null ? items[this.kbIndex] : undefined;
     const focusedId = curItem ? this.triItemMap.get(curItem) ?? null : null;
+    const triInteractive = this.cameraFollowMode === null && !this.crackOverviewActive;
+    // 仅在落定可交互时切换展示的路标集合：行走全程 SVG 处于淡出/透明态，
+    // 出发路标原地淡出，避免目标岛路标在途中被立即挂载而「闪一下再消失、到位又淡入」
+    if (triInteractive) this.triDisplayView = this.exView;
     this.triSvg.update({
-      visibleIds: visibleTrisForView(this.exView, this.bridgeStage),
-      interactive: this.cameraFollowMode === null && !this.crackOverviewActive,
+      visibleIds: visibleTrisForView(this.triDisplayView, this.bridgeStage),
+      interactive: triInteractive,
       labels: Object.fromEntries(TRI_SPECS.map((t) => [t.id, t.label])) as Partial<Record<TriId, string>>,
       focusedId,
       hoveredId: this.hoveredTri,

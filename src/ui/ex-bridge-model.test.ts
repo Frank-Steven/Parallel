@@ -5,6 +5,8 @@ import {
   I1_ISLAND,
   I2_ISLAND,
   JUNCTION_RECT,
+  TRI_BY_ID,
+  junctionViewRect,
   TRI_SPECS,
   buildBigTiles,
   collectWalkObstacles,
@@ -122,6 +124,20 @@ describe("ex-bridge-model 宽路窄路口地图与寻路", () => {
       expect(baseW / h).toBeGreaterThan(2.4);
       // 模型无 hover 位移接口，多次计算完全一致
       expect(triangleWorldVertices(spec)).toEqual(v);
+    }
+  });
+
+  it("路口路标落在人行横道位（路口矩形外、支路地板内），且取景框完整覆盖路标与标签锚点", () => {
+    const t2 = buildBigTiles(mainTiles(), 2);
+    const view = junctionViewRect();
+    for (const id of ["tri:to-main", "tri:to-i1", "tri:to-i2"] as const) {
+      const spec = TRI_BY_ID[id];
+      const c = spec.center;
+      const inJunctionCells = c.x >= JUNCTION_RECT.minX && c.x <= JUNCTION_RECT.maxX && c.y >= JUNCTION_RECT.minY && c.y <= JUNCTION_RECT.maxY;
+      expect(inJunctionCells, `${id} 不应在路口内部`).toBe(false);
+      expect(t2[Math.round(c.y)][Math.round(c.x)]).toBe(".");
+      expect(containsCell(view, c)).toBe(true);
+      expect(containsCell(view, { x: c.x + spec.labelDir.x * 1.35, y: c.y + spec.labelDir.y * 1.35 })).toBe(true);
     }
   });
 

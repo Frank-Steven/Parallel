@@ -261,40 +261,43 @@ export interface TriSpec {
 export const TRI_SPECS: readonly TriSpec[] = [
   {
     id: "tri:bridge",
-    center: { x: 9.5, y: 15.2 },
+    center: { x: 9.5, y: 15.3 },
     dir: { x: 0, y: 1 },
-    baseWidth: 2.9,
-    length: 1.0,
+    baseWidth: 3.3,
+    length: 0.9,
     label: "风从下面来",
     labelDir: { x: 0, y: -1 },
     targetView: "junction",
   },
   {
+    // 北口人行横道位：主路桥面 y=20 横断过路，紧贴路口北边线（y=20.5）外侧
     id: "tri:to-main",
-    center: { x: 9.5, y: 21.6 },
+    center: { x: 9.5, y: 19.8 },
     dir: { x: 0, y: -1 },
-    baseWidth: 2.8,
-    length: 0.95,
+    baseWidth: 3.3,
+    length: 0.9,
     label: "回到灯下",
     labelDir: { x: 0, y: -1 },
     targetView: "main",
   },
   {
+    // 东口人行横道位：i1 支路 x=13/14 横断过路，紧贴路口东边线（x=12.5）外侧
     id: "tri:to-i1",
-    center: { x: 12.2, y: 23.5 },
+    center: { x: 13.6, y: 23.5 },
     dir: { x: 1, y: 0 },
-    baseWidth: 2.8,
-    length: 0.95,
+    baseWidth: 3.3,
+    length: 0.9,
     label: "潮声在右",
-    labelDir: { x: 0, y: 1 },
+    labelDir: { x: 1, y: 0 },
     targetView: "i1",
   },
   {
+    // 南口人行横道位：i2 支路 y=27/28 横断过路，紧贴路口南边线（y=26.5）外侧
     id: "tri:to-i2",
-    center: { x: 9.5, y: 25.4 },
+    center: { x: 9.5, y: 27.3 },
     dir: { x: 0, y: 1 },
-    baseWidth: 2.8,
-    length: 0.95,
+    baseWidth: 3.3,
+    length: 0.9,
     label: "深处有回响",
     labelDir: { x: 0, y: 1 },
     targetView: "i2",
@@ -360,8 +363,8 @@ export function mainViewRect(stage: 0 | 1 | 2): Rect {
 }
 
 export function junctionViewRect(): Rect {
-  // 框住桥头扁三角与路口三方向路标，下沿露出 i2 断桥残板；i1 岛整体在画面外不露半截按钮
-  return { minX: 3.0, minY: 12.8, maxX: 15.0, maxY: 27.4 };
+  // 框住三方向人行横道路标（含沿道路前方的文字标签）与中间路口空地；两座拓展岛均在画面外
+  return { minX: 3.7, minY: 17.6, maxX: 15.9, maxY: 29.6 };
 }
 
 export function viewRectForMode(mode: ViewMode, stage: 0 | 1 | 2): Rect {
