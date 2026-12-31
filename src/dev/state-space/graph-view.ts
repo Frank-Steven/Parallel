@@ -167,23 +167,29 @@ export class StateSpaceGraphView {
   private cursorNodeId: number | null = null;
   private playerNodeId: number | null = null;
 
-  // 轨道相机状态
+  // 飞行相机状态：target/desiredTarget 即相机位置（lerp 仅服务于聚焦/适配的平滑过渡），
+  // 朝向由 yaw/pitch 决定；flySpeed 为飞行速度（世界单位/秒），由 fitCameraToBounds 更新
   private target = new THREE.Vector3(0, 0, 0);
   private desiredTarget = new THREE.Vector3(0, 0, 0);
-  private spherical = new THREE.Spherical(36, Math.PI * 0.42, Math.PI * 0.25);
-  private desiredRadius = 36;
+  private yaw = Math.PI * 0.25;
+  private pitch = Math.asin(-Math.cos(Math.PI * 0.42)); // 与原初始视角等效
+  private flySpeed = 36;
 
-  private dragging: "none" | "orbit" | "pan" = "none";
+  private dragging: "none" | "look" = "none";
   private dragMoved = false;
   private lastPointerX = 0;
   private lastPointerY = 0;
   private lastHoverAt = 0;
+
+  private readonly keys = new Set<string>();
+  private lastFrameAt = performance.now();
 
   private rafId = 0;
   private disposed = false;
   private readonly resizeObserver: ResizeObserver;
   private readonly raycaster = new THREE.Raycaster();
   private readonly tmpVec = new THREE.Vector3();
+  private readonly tmpEuler = new THREE.Euler(0, 0, 0, "YXZ");
 
   constructor(options: GraphViewOptions) {
     this.opts = options;
@@ -203,6 +209,9 @@ export class StateSpaceGraphView {
 
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(48, 1, 0.1, 4000);
+    // 初始机位：原轨道相机等价位置（半径 36、phi/theta 同原 spherical）
+    this.target.setFromSphericalCoords(36, Math.PI * 0.42, Math.PI * 0.25);
+    this.desiredTarget.copy(this.target);
 
     const hemi = new THREE.HemisphereLight(0xf0f6ff, 0x1b2640, 0.85);
     const keyLight = new THREE.DirectionalLight(0xffffff, 1.25);
@@ -321,7 +330,6 @@ export class StateSpaceGraphView {
     if (!this.graph || nodeId < 0 || nodeId >= this.graph.nodeCount) return;
     const p = this.activeMicroPos;
     this.desiredTarget.set(p[nodeId * 3], p[nodeId * 3 + 1], p[nodeId * 3 + 2]);
-    this.desiredRadius = Math.min(this.desiredRadius, 18);
   }
 
   focusScc(sccId: number): void {
@@ -333,7 +341,6 @@ export class StateSpaceGraphView {
       p[sccId * 3 + 1] * spread,
       p[sccId * 3 + 2] * spread,
     );
-    this.desiredRadius = Math.min(this.desiredRadius, 18);
   }
 
   resize(): void {
@@ -906,6 +913,42 @@ export class StateSpaceGraphView {
     }
   }
 
+  /** WASD + Space/LShift 沿相机本地三轴正交飞行（跟随视角）；每帧由 tick 调用，dt 为秒 */
+  private updateKeyboardPan(dt: number): void {
+    if (this.keys.size === 0) return;
+    // 门禁：指针不在图区内不响应，避免和游戏/页面其他键盘操作冲突
+    if (!this.container.matches(":hover")) return;
+
+    // 飞行速度（世界单位/秒），由 fitCameraToBounds 按图规模更新
+    const speed = this.flySpeed;
+
+    // 三轴全部取自相机本地坐标系：互为正交、跟随头转
+    const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(
+      this.camera.quaternion,
+    );
+    const right = new THREE.Vector3(1, 0, 0).applyQuaternion(
+      this.camera.quaternion,
+    );
+    const up = new THREE.Vector3(0, 1, 0).applyQuaternion(
+      this.camera.quaternion,
+    );
+
+    const move = new THREE.Vector3();
+    if (this.keys.has("KeyW")) move.add(fwd); // 头朝方向
+    if (this.keys.has("KeyS")) move.sub(fwd);
+    if (this.keys.has("KeyD")) move.add(right); // 右平移
+    if (this.keys.has("KeyA")) move.sub(right); // 左平移
+    if (this.keys.has("Space")) move.add(up); // 视口上方
+    if (this.keys.has("ShiftLeft")) move.sub(up); // 视口下方（LShift）
+
+    if (move.lengthSq() === 0) return;
+    move.normalize().multiplyScalar(speed * dt);
+
+    // 键盘直接生效（干脆跟手）；聚焦/适配仍只写 desiredTarget、走 lerp 平滑
+    this.desiredTarget.add(move);
+    this.target.copy(this.desiredTarget);
+  }
+
   private fitCameraToBounds(): void {
     const g = this.graph;
     if (!g) return;
@@ -938,10 +981,14 @@ export class StateSpaceGraphView {
     const cy = 0.5 * (minY + maxY);
     const cz = 0.5 * (minZ + maxZ);
     const span = Math.max(maxX - minX, maxY - minY, maxZ - minZ, 6);
-    this.target.set(cx, cy, cz);
-    this.desiredTarget.set(cx, cy, cz);
-    this.desiredRadius = Math.max(12, span * 1.45);
-    this.spherical.radius = this.desiredRadius;
+    this.flySpeed = Math.max(6, span * 0.6); // 飞行速度随图规模自适应
+    // 保持当前朝向，沿视线后退到能装下整个图的位置（飞行相机版的"取景适配"）
+    const viewDir = new THREE.Vector3(0, 0, -1).applyQuaternion(
+      this.camera.quaternion,
+    );
+    const back = span * 1.45;
+    this.target.set(cx - viewDir.x * back, cy - viewDir.y * back, cz - viewDir.z * back);
+    this.desiredTarget.copy(this.target);
   }
 
   private pickAt(clientX: number, clientY: number): HoverInfo | null {
@@ -1018,7 +1065,8 @@ export class StateSpaceGraphView {
   }
 
   private readonly onPointerDown = (e: PointerEvent) => {
-    this.dragging = e.button === 2 || e.shiftKey ? "pan" : "orbit";
+    if (e.button !== 0) return; // 只保留左键：拖拽 = 转头；右键平移等已取消
+    this.dragging = "look";
     this.dragMoved = false;
     this.lastPointerX = e.clientX;
     this.lastPointerY = e.clientY;
@@ -1032,24 +1080,12 @@ export class StateSpaceGraphView {
       if (Math.abs(dx) + Math.abs(dy) > 2) this.dragMoved = true;
       this.lastPointerX = e.clientX;
       this.lastPointerY = e.clientY;
-      if (this.dragging === "orbit") {
-        this.spherical.theta -= dx * 0.0065;
-        this.spherical.phi = Math.max(
-          0.08,
-          Math.min(Math.PI - 0.08, this.spherical.phi - dy * 0.0065),
-        );
-      } else {
-        const panScale = this.spherical.radius * 0.0018;
-        const right = new THREE.Vector3(1, 0, 0).applyQuaternion(
-          this.camera.quaternion,
-        );
-        const up = new THREE.Vector3(0, 1, 0).applyQuaternion(
-          this.camera.quaternion,
-        );
-        this.desiredTarget.addScaledVector(right, -dx * panScale);
-        this.desiredTarget.addScaledVector(up, dy * panScale);
-        this.target.copy(this.desiredTarget);
-      }
+      // 拖拽 = 视角转头（mouselook）：yaw 水平转、pitch 俯仰（钳制防翻转）
+      this.yaw -= dx * 0.0065;
+      this.pitch = Math.max(
+        -Math.PI / 2 + 0.08,
+        Math.min(Math.PI / 2 - 0.08, this.pitch - dy * 0.0065),
+      );
       return;
     }
 
@@ -1077,21 +1113,32 @@ export class StateSpaceGraphView {
     }
   };
 
-  private readonly onWheel = (e: WheelEvent) => {
-    e.preventDefault();
-    const factor = e.deltaY > 0 ? 1.12 : 0.89;
-    this.desiredRadius = Math.max(3, Math.min(1800, this.desiredRadius * factor));
+  private readonly onContextMenu = (e: MouseEvent) => e.preventDefault();
+
+  private readonly onKeyDown = (e: KeyboardEvent): void => {
+    const t = e.target;
+    if (t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement) return;
+    if (e.code === "Space") e.preventDefault(); // 阻止空格滚动页面/触发按钮
+    this.keys.add(e.code);
   };
 
-  private readonly onContextMenu = (e: MouseEvent) => e.preventDefault();
+  private readonly onKeyUp = (e: KeyboardEvent): void => {
+    this.keys.delete(e.code);
+  };
+
+  private readonly onWindowBlur = (): void => {
+    this.keys.clear(); // 切走窗口时清空，防"卡键"
+  };
 
   private bindPointerEvents(): void {
     const el = this.renderer.domElement;
     el.addEventListener("pointerdown", this.onPointerDown);
     el.addEventListener("pointermove", this.onPointerMove);
     el.addEventListener("pointerup", this.onPointerUp);
-    el.addEventListener("wheel", this.onWheel, { passive: false });
     el.addEventListener("contextmenu", this.onContextMenu);
+    window.addEventListener("keydown", this.onKeyDown);
+    window.addEventListener("keyup", this.onKeyUp);
+    window.addEventListener("blur", this.onWindowBlur);
   }
 
   private unbindPointerEvents(): void {
@@ -1099,18 +1146,28 @@ export class StateSpaceGraphView {
     el.removeEventListener("pointerdown", this.onPointerDown);
     el.removeEventListener("pointermove", this.onPointerMove);
     el.removeEventListener("pointerup", this.onPointerUp);
-    el.removeEventListener("wheel", this.onWheel);
     el.removeEventListener("contextmenu", this.onContextMenu);
+    window.removeEventListener("keydown", this.onKeyDown);
+    window.removeEventListener("keyup", this.onKeyUp);
+    window.removeEventListener("blur", this.onWindowBlur);
   }
 
   private readonly tick = () => {
     if (this.disposed) return;
     this.rafId = requestAnimationFrame(this.tick);
+
+    // 帧间隔（秒），钳制上限防止切后台回来瞬移
+    const now = performance.now();
+    const dt = Math.min((now - this.lastFrameAt) / 1000, 0.1);
+    this.lastFrameAt = now;
+
+    this.updateKeyboardPan(dt);
+
+    // 位置：lerp 平滑只服务于聚焦/适配；朝向：yaw/pitch 直接合成（YXZ 先偏航后俯仰）
     this.target.lerp(this.desiredTarget, 0.16);
-    this.spherical.radius += (this.desiredRadius - this.spherical.radius) * 0.16;
-    this.tmpVec.setFromSpherical(this.spherical).add(this.target);
-    this.camera.position.copy(this.tmpVec);
-    this.camera.lookAt(this.target);
+    this.camera.position.copy(this.target);
+    this.tmpEuler.set(this.pitch, this.yaw, 0);
+    this.camera.quaternion.setFromEuler(this.tmpEuler);
     for (const child of this.markerGroup.children) {
       if (child.userData.billboard) child.lookAt(this.camera.position);
     }

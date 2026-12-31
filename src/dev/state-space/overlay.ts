@@ -167,20 +167,25 @@ class StateSpaceOverlayController {
   }
 
   private readonly onGlobalKeyDown = (e: KeyboardEvent) => {
-    e.stopImmediatePropagation();
+    // 只拦截 overlay 自己消费的键，其余放行（WASD/Space 等给 graph-view 飞行平移）；
+    // 播放/暂停从空格挪到 P，空格让给 graph-view 做垂直上升
     if (e.key === "Escape") {
       e.preventDefault();
+      e.stopImmediatePropagation();
       this.dispose();
       return;
     }
     if (e.key === "ArrowLeft") {
       e.preventDefault();
+      e.stopImmediatePropagation();
       this.stepPlayback(-1);
     } else if (e.key === "ArrowRight") {
       e.preventDefault();
+      e.stopImmediatePropagation();
       this.stepPlayback(1);
-    } else if (e.key === " ") {
+    } else if (e.key === "p" || e.key === "P") {
       e.preventDefault();
+      e.stopImmediatePropagation();
       this.togglePlayback();
     }
   };
