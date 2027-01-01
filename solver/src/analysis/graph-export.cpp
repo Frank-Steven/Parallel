@@ -1053,7 +1053,15 @@ namespace parallel {
             const float repStrength =
                 1.8f / std::pow(static_cast<float>(count), 0.42f);
             const float springK = 1.85f;
-            const float yGuideK = targetY.empty() ? 0.0f : 0.04f;
+            // 极轴导向强度：仅 targetY[i] != 0 的节点（起点/终点）被拽，
+            // 中间节点不受 y 向约束，避免把三维结构压扁成平面
+            const float yGuideK = targetY.empty() ? 0.0f : 0.6f;
+            // 导向力程饱和上限（单位：y 向距离）：终点被持续拢向一端，但
+            // 拉力上限 24（13x 弹簧系数）：弹簧近似橡皮筋，仍通过弹簧与图主体保持连接
+            const float poleMaxGap = 40.0f;
+            // 终点专用导向系数：所有终点（targetY > 0）一律用大系数单独拽，
+            // 不管连着多少条弹簧、被拉得多长，一律钉到 +Y 极点上
+            const float termGuideK = 2.0f;
             const float gravityK = 0.002f;
             const float theta2 = 0.64f; // theta = 0.8
             const float soft2 = 0.15f;
@@ -1119,8 +1127,14 @@ namespace parallel {
                             fz += dz * f;
                         }
 
-                        if (!targetY.empty()) {
-                            fy += (targetY[i] - py) * yGuideK;
+                        if (!targetY.empty() && targetY[i] != 0.0f) {
+                            float gap = targetY[i] - py;
+                            gap = std::max(-poleMaxGap,
+                                           std::min(poleMaxGap, gap));
+                            // 终点专用大系数，起点维持 yGuideK
+                            const float k = targetY[i] > 0.0f ? termGuideK
+                                                                : yGuideK;
+                            fy += gap * k;
                         }
 
                         float vx = (vel[i * 3 + 0] + fx * dt) * 0.82f;
@@ -1430,11 +1444,23 @@ namespace parallel {
                     LayoutEdge{pr.first, pr.second, len, 1.0f});
             }
 
-            const std::vector<float> noGuide;
+            // 全局极轴导向（力导向内部的 y 导向弹簧实现，不再有独立布局）：
+            // 起点拽向 -Y，所有终点（获胜态 / 获胜真循环出口）拽向 +Y；
+            // targetY[i] == 0 表示该节点不受导向，保持 VSEPR 键角张开的三维结构
+            const float poleDist =
+                std::max(10.0f, 3.0f * std::cbrt(static_cast<float>(N)));
+            std::vector<float> targetY(N, 0.0f);
+            targetY[0] = -poleDist;
+            for (size_t i = 0; i < N; ++i) {
+                if ((graph.flags[i] & kNodeFlagWin) != 0 ||
+                    (graph.flags[i] & kNodeFlagWinLoopOut) != 0) {
+                    targetY[i] = poleDist;
+                }
+            }
             const int iters =
                 N <= 8000 ? 200 : (N <= 50000 ? 130 : 60);
             const int refineIters = std::max(24, iters / 3);
-            runForceLayout(graph.pos, N, microEdges, noGuide, iters, threads);
+            runForceLayout(graph.pos, N, microEdges, targetY, iters, threads);
 
             // —— 直径驱动三段式（共 3 遍力导向）——
             // SCC 直径只能在收敛后测量（布局前位置是 BFS 树初始缠绕，无意义）；
@@ -1472,6 +1498,15 @@ namespace parallel {
                 };
                 // 双扫欧氏距离取直径 2-近似；每个 SCC 独立测量，互不干扰
                 std::vector<float> sccDiam(sccCount, 0.0f);
+                // 终局 SCC（获胜态/获胜循环出口单例）：邻接桥接弹簧不加直径
+                // 垫高——终局不与图主体隔开，只由极轴牵引把它们拢到一端
+                std::vector<uint8_t> terminalScc(sccCount, 0);
+                for (size_t c = 0; c < sccCount; ++c) {
+                    if (graph.sccSize[c] == 1 &&
+                        (graph.sccFlags[c] & kSccFlagHasWin) != 0) {
+                        terminalScc[c] = 1;
+                    }
+                }
                 auto measureDiameters = [&]() {
                     const float *P = graph.pos.data();
                     for (size_t c = 0; c < sccCount; ++c) {
@@ -1491,11 +1526,16 @@ namespace parallel {
                         if (sa >= 0 && sb >= 0 && sa != sb) {
                             const float degSum = static_cast<float>(
                                 deg[e.u] + deg[e.v]);
-                            e.idealLen =
-                                2.0f / log(degSum) +
+                            float pad =
                                 (sccDiam[static_cast<size_t>(sa)] +
                                  sccDiam[static_cast<size_t>(sb)]) *
-                                    0.5f;
+                                0.5f;
+                            // 终局单例：不加直径垫高，保持与邻接的正常弹簧距离
+                            if (terminalScc[static_cast<size_t>(sa)] != 0 ||
+                                terminalScc[static_cast<size_t>(sb)] != 0) {
+                                pad = 0.0f;
+                            }
+                            e.idealLen = 2.0f / log(degSum) + pad;
                         }
                     }
                 };
@@ -1545,13 +1585,13 @@ namespace parallel {
                 measureDiameters();
                 const std::vector<float> baseDiam = sccDiam; // 拉伸前直径基线
                 applyBridgeLengths();
-                runForceLayout(graph.pos, N, microEdges, noGuide,
+                runForceLayout(graph.pos, N, microEdges, targetY,
                                refineIters, threads, 0.35f);
                 clampIslandDiameters(baseDiam);
                 // 第 3 遍：岛缘已被桥拉扯，重测直径、更新桥长，再收敛
                 measureDiameters();
                 applyBridgeLengths();
-                runForceLayout(graph.pos, N, microEdges, noGuide,
+                runForceLayout(graph.pos, N, microEdges, targetY,
                                refineIters, threads, 0.35f);
                 clampIslandDiameters(baseDiam);
             }
@@ -1560,8 +1600,40 @@ namespace parallel {
         const size_t S = graph.sccSize.size();
         graph.sccPos.assign(S * 3, 0.0f);
         if (S > 0) {
-            // VSEPR 分子排布：强球间斥力 + 恒定键长弹簧，彻底撑开键角、避免团成海胆球
+            // 终局 SCC（单成员获胜态/获胜循环出口）不再单独布局：
+            // 不参与下方宏观 VSEPR 迭代，sccPos 直接取成员质心——即力导向
+            // （含起点↔终点极轴牵引）结果的派生量，宏观视图不再出现一坨
+            // 各自为政的"终局漏斗"
+            std::vector<uint8_t> terminalScc(S, 0);
+            std::vector<float> cnt(S, 0.0f);
+            for (size_t i = 0; i < N; ++i) {
+                const int32_t sc = graph.scc[i];
+                if (sc < 0)
+                    continue;
+                const size_t c = static_cast<size_t>(sc);
+                graph.sccPos[c * 3 + 0] += graph.pos[i * 3 + 0];
+                graph.sccPos[c * 3 + 1] += graph.pos[i * 3 + 1];
+                graph.sccPos[c * 3 + 2] += graph.pos[i * 3 + 2];
+                cnt[c] += 1.0f;
+            }
             for (size_t c = 0; c < S; ++c) {
+                if (cnt[c] > 0.0f) {
+                    const float inv = 1.0f / cnt[c];
+                    graph.sccPos[c * 3 + 0] *= inv;
+                    graph.sccPos[c * 3 + 1] *= inv;
+                    graph.sccPos[c * 3 + 2] *= inv;
+                }
+                if (graph.sccSize[c] == 1 &&
+                    (graph.sccFlags[c] & kSccFlagHasWin) != 0) {
+                    terminalScc[c] = 1;
+                }
+            }
+
+            // VSEPR 分子排布：强球间斥力 + 恒定键长弹簧，彻底撑开键角、避免团成海胆球
+            // （终局 SCC 已按成员质心就位，不在此参与迭代）
+            for (size_t c = 0; c < S; ++c) {
+                if (terminalScc[c])
+                    continue;
                 const float u =
                     hashUnit(static_cast<uint32_t>(c * 5 + 1)) * 2.0f - 1.0f;
                 const float phi = static_cast<float>(c) * kGoldenAngle;
@@ -1596,6 +1668,8 @@ namespace parallel {
                     const float maxStep = 2.4f * (0.06f + 0.94f * cool);
 
                     for (size_t i = 0; i < S; ++i) {
+                        if (terminalScc[i])
+                            continue;
                         const float px = graph.sccPos[i * 3 + 0];
                         const float py = graph.sccPos[i * 3 + 1];
                         const float pz = graph.sccPos[i * 3 + 2];
@@ -1605,7 +1679,7 @@ namespace parallel {
 
                         // 全对强排斥（VSEPR 核心：把所有非键合球与共价邻球推到最大键角）
                         for (size_t j = 0; j < S; ++j) {
-                            if (j == i)
+                            if (j == i || terminalScc[j])
                                 continue;
                             const float dx = px - graph.sccPos[j * 3 + 0];
                             const float dy = py - graph.sccPos[j * 3 + 1];
@@ -1619,6 +1693,8 @@ namespace parallel {
                             fz += dz * f;
                         }
                         for (uint32_t j : sccAdj[i]) {
+                            if (terminalScc[j])
+                                continue;
                             const float dx = graph.sccPos[j * 3 + 0] - px;
                             const float dy = graph.sccPos[j * 3 + 1] - py;
                             const float dz = graph.sccPos[j * 3 + 2] - pz;
