@@ -8,7 +8,9 @@
 #include "search/search.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <memory>
 #include <cstdint>
 #include <cstring>
 #include <iomanip>
@@ -975,10 +977,31 @@ namespace parallel {
             float weight;
         };
 
+        // VSEPR 键角弯曲势的目标键角（按中心原子配位数取值，弧度）
+        float vseprTargetAngle(int deg) {
+            if (deg <= 2)
+                return 3.14159265358979f;   // AX2：直线形 180°
+            if (deg == 3)
+                return 2.09439510239320f;   // AX3：平面三角形 120°
+            if (deg == 4)
+                return 1.91063323624902f;   // AX4：正四面体 arccos(-1/3)≈109.47°
+            return 3.14159265358979f;       // AX5+ 无完美排布，退化为最大角
+        }
+
+        void atomicAddFloat(std::vector<std::atomic<float>> &slot, size_t i,
+                            float delta) {
+            float old = slot[i].load(std::memory_order_relaxed);
+            while (!slot[i].compare_exchange_weak(
+                old, old + delta, std::memory_order_relaxed,
+                std::memory_order_relaxed)) {
+            }
+        }
+
         void runForceLayout(std::vector<float> &pos, size_t count,
                             const std::vector<LayoutEdge> &edges,
                             const std::vector<float> &targetY, int iterations,
-                            int threads, float stepScale = 1.0f) {
+                            int threads, float stepScale = 1.0f,
+                            float angleRepK = 0.6f) {
             if (count == 0)
                 return;
             if (count == 1) {
@@ -1012,6 +1035,9 @@ namespace parallel {
             }
 
             std::vector<float> vel(count * 3, 0.0f);
+            // VSEPR 键角斥力跨线程累加器（每节点一份 xyz）
+            std::vector<std::atomic<float>> angleFx(count), angleFy(count),
+                angleFz(count);
             BarnesHut3D tree;
 
             const unsigned hw = std::thread::hardware_concurrency();
@@ -1021,7 +1047,9 @@ namespace parallel {
                 workerCount = 1;
 
             // 强弹簧 + 适度斥力：保证相连节点紧紧拉在目标长度附近，
-            // 可逆 SCC 团块自然收拢成致密岛屿，咽喉桥被拉成清晰细颈
+            // 可逆 SCC 团块自然收拢成致密岛屿，咽喉桥被拉成清晰细颈；
+            // 另加 VSEPR 键角斥力（见下方迭代内 pass）：同一节点连边两两
+            // 按目标键角互斥，走廊撑直、团块撑圆
             const float repStrength =
                 1.8f / std::pow(static_cast<float>(count), 0.42f);
             const float springK = 1.85f;
@@ -1129,6 +1157,131 @@ namespace parallel {
                     }
                     for (auto &th : pool)
                         th.join();
+                }
+
+                // —— VSEPR 键角弯曲势：同一节点的所有连边弹簧两两相斥 ——
+                // 每对连边按中心度数取目标键角（AX2 180° / AX3 120° / AX4
+                // 109.47°），力 ∝ (θ₀−θ)/sinθ：偏小撑开、偏大收拢，小角处
+                // 自动增强（∝1/sinθ），与分子键角弯曲势同构。
+                const float angK = angleRepK * stepScale;
+                if (angK > 0.0f) {
+                    for (size_t i = 0; i < count; ++i) {
+                        angleFx[i].store(0.0f, std::memory_order_relaxed);
+                        angleFy[i].store(0.0f, std::memory_order_relaxed);
+                        angleFz[i].store(0.0f, std::memory_order_relaxed);
+                    }
+
+                    auto angleRange = [&](size_t begin, size_t end) {
+                        for (size_t u = begin; u < end; ++u) {
+                            const uint32_t b0 = adjOff[u];
+                            const uint32_t b1 = adjOff[u + 1];
+                            const uint32_t deg = b1 - b0;
+                            if (deg < 2)
+                                continue;
+                            const float t0 =
+                                vseprTargetAngle(static_cast<int>(deg));
+                            const float ux = pos[u * 3 + 0];
+                            const float uy = pos[u * 3 + 1];
+                            const float uz = pos[u * 3 + 2];
+                            for (uint32_t ii = b0; ii + 1 < b1; ++ii) {
+                                const uint32_t vi = adj[ii].to;
+                                const float ax = pos[vi * 3 + 0] - ux;
+                                const float ay = pos[vi * 3 + 1] - uy;
+                                const float az = pos[vi * 3 + 2] - uz;
+                                const float ra = std::sqrt(ax * ax + ay * ay +
+                                                           az * az + 1e-6f);
+                                const float iax = ax / ra;
+                                const float iay = ay / ra;
+                                const float iaz = az / ra;
+                                for (uint32_t jj = ii + 1; jj < b1; ++jj) {
+                                    const uint32_t vj = adj[jj].to;
+                                    const float bx = pos[vj * 3 + 0] - ux;
+                                    const float by = pos[vj * 3 + 1] - uy;
+                                    const float bz = pos[vj * 3 + 2] - uz;
+                                    const float rb = std::sqrt(bx * bx +
+                                                               by * by +
+                                                               bz * bz +
+                                                               1e-6f);
+                                    const float ibx = bx / rb;
+                                    const float iby = by / rb;
+                                    const float ibz = bz / rb;
+                                    float c = iax * ibx + iay * iby +
+                                              iaz * ibz;
+                                    if (c > 1.0f)
+                                        c = 1.0f;
+                                    else if (c < -1.0f)
+                                        c = -1.0f;
+                                    const float s =
+                                        std::sqrt(std::max(1.0f - c * c,
+                                                           0.04f));
+                                    const float theta = std::acos(c);
+                                    // 打开方向单位切向：(c·îa−îb)/s 把 vi 推离
+                                    // vj 一侧；幅度含 1/s²，小角处力发散
+                                    const float mag =
+                                        angK * (t0 - theta) / (s * s);
+                                    const float f1x = (c * iax - ibx) * mag;
+                                    const float f1y = (c * iay - iby) * mag;
+                                    const float f1z = (c * iaz - ibz) * mag;
+                                    const float f2x = (c * ibx - iax) * mag;
+                                    const float f2y = (c * iby - iay) * mag;
+                                    const float f2z = (c * ibz - iaz) * mag;
+                                    atomicAddFloat(angleFx, vi, f1x);
+                                    atomicAddFloat(angleFy, vi, f1y);
+                                    atomicAddFloat(angleFz, vi, f1z);
+                                    atomicAddFloat(angleFx, vj, f2x);
+                                    atomicAddFloat(angleFy, vj, f2y);
+                                    atomicAddFloat(angleFz, vj, f2z);
+                                    // 反作用到中心，避免中心被弹簧单向拽偏
+                                    atomicAddFloat(angleFx, u,
+                                                   -(f1x + f2x) * 0.5f);
+                                    atomicAddFloat(angleFy, u,
+                                                   -(f1y + f2y) * 0.5f);
+                                    atomicAddFloat(angleFz, u,
+                                                   -(f1z + f2z) * 0.5f);
+                                }
+                            }
+                        }
+                    };
+
+                    if (workerCount == 1) {
+                        angleRange(0, count);
+                    } else {
+                        std::vector<std::thread> pool;
+                        pool.reserve(static_cast<size_t>(workerCount));
+                        const size_t chunk =
+                            (count + static_cast<size_t>(workerCount) - 1) /
+                            static_cast<size_t>(workerCount);
+                        for (int t = 0; t < workerCount; ++t) {
+                            const size_t b = static_cast<size_t>(t) * chunk;
+                            if (b >= count)
+                                break;
+                            const size_t e = std::min(count, b + chunk);
+                            pool.emplace_back(angleRange, b, e);
+                        }
+                        for (auto &th : pool)
+                            th.join();
+                    }
+
+                    // 合并入速度：dt 缩放 + 单独限速，不挤占弹簧速度预算
+                    for (size_t i = 0; i < count; ++i) {
+                        float dx =
+                            angleFx[i].load(std::memory_order_relaxed) * dt;
+                        float dy =
+                            angleFy[i].load(std::memory_order_relaxed) * dt;
+                        float dz =
+                            angleFz[i].load(std::memory_order_relaxed) * dt;
+                        const float sp =
+                            std::sqrt(dx * dx + dy * dy + dz * dz);
+                        if (sp > maxStep) {
+                            const float sc = maxStep / sp;
+                            dx *= sc;
+                            dy *= sc;
+                            dz *= sc;
+                        }
+                        vel[i * 3 + 0] += dx;
+                        vel[i * 3 + 1] += dy;
+                        vel[i * 3 + 2] += dz;
+                    }
                 }
 
                 for (size_t i = 0; i < count * 3; ++i) {
@@ -1242,7 +1395,8 @@ namespace parallel {
                 }
             }
 
-            // 收集所有无向去重边；弹簧长度规则见下方边构建处（唯一布局规则）
+            // 收集所有无向去重边；弹簧长度规则见下方边构建处，
+            // 另有 VSEPR 键角斥力作用于同一节点的连边之间（见 runForceLayout）
             std::vector<std::pair<uint32_t, uint32_t>> rawPairs;
             rawPairs.reserve(N * 3);
             for (size_t u = 0; u < N; ++u) {
